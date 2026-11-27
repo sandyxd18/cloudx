@@ -1,5 +1,5 @@
-"""Cut a dead node's Ceph client off an image: blocklist every watcher of the image (the image has layering only, so
-there is no exclusive lock whose owner could be named)."""
+"""Cut a dead node's Ceph client off an image: blocklist every watcher of the image (an image made before the exclusive-lock
+feature was added to `create` has no lock whose owner could be named)."""
 import json
 
 import pytest
