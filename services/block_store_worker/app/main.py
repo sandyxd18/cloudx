@@ -459,6 +459,7 @@ def handle_create_cgsnapshot(args: dict) -> None:
     - LVM: loop over each volume and create an LVM snapshot sequentially.
     - Ceph: loop similarly (rbd group snapshot would be ideal but requires
       the group feature enabled; sequential is safe for lab use).
+    - NFS: one qcow2 snapshot per volume, in the same loop.
 
     On failure, the CGSnapshot record is marked as 'error' via conductor.
     Individual volume snapshots that already completed are preserved.
@@ -492,6 +493,8 @@ def handle_create_cgsnapshot(args: dict) -> None:
                 snap_path = lvm.snapshot(source_lv, snap_lv, max(1, size_gb // 10))
             elif backend == "ceph":
                 snap_path = ceph.snapshot(source_lv, snap_lv, 1)
+            elif backend == "nfs":  # the path of an NFS volume is the file; the driver adds the .qcow2 itself
+                snap_path = nfs.snapshot(source_lv.removesuffix(".qcow2"), snap_lv, 1)
             else:
                 raise ValueError(f"Unknown backend: {backend}")
 

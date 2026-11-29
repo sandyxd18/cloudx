@@ -52,6 +52,8 @@ schema between releases, so read the upgrade steps before moving a running cloud
   (`ACTIVE` or `SHUTOFF`; a VM in `ERROR` is still expected `ACTIVE`). Run on the 8-node lab: a stopped and a running
   protected VM on an isolated node were both recovered as `done`, in about 70 seconds.
 - `ha-watchdog` no longer destroys a protected VM while a live-migration job runs on it. On an isolated source node it used to kill the guest in the middle of the move: the migration failed, no copy of the guest ran, and the server stayed `MIGRATING` until an operator settled it. The watchdog now looks again every 5 seconds and destroys the VM on the first pass after the job has ended, or after `ha_watchdog_migration_grace` seconds (default 1800). Run on the 8-node lab: the watchdog waited while the migration job ran, the migration completed after the speed limit was lifted, and the server was `ACTIVE` on the target (`docs/ha.md`).
+- A consistency group snapshot of a group with NFS volumes failed with `Unknown backend: nfs`. The worker now takes a
+  snapshot of each NFS volume, as it does for LVM and Ceph.
 
 ## 1.0.15 (2026-11-27)
 
