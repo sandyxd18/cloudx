@@ -19,11 +19,15 @@ schema between releases, so read the upgrade steps before moving a running cloud
 - Instance HA protects servers whose volumes are on the NFS backend of block-store. `cloudx ha protect` used to answer
   `422 server volumes could not be located` for them, because an NFS volume has no host. An NFS volume now counts as
   shared storage; `POST /internal/fence` answers `no-fence` for it (CloudX does not manage the NFS server, so there is
-  nothing to revoke) and the recovery notes that only the image lock and `ha-watchdog` stop an old guest. The first
-  evacuation can end in `ERROR` while the old node's qcow2 lock is held (an NFSv4 lease of about 90 s), so ha-api evacuates
-  such a server again every 10 seconds for `ha_nfs_lock_wait` seconds (default 240). A node that is also cut off from the
-  NFS server is covered by the watchdog only (`docs/ha.md`, "Servers on NFS"). Update block-store and ha-api together.
-  Unit tests only: the NFS backend and the lock timings have not been run on a lab yet.
+  nothing to revoke) and the recovery notes that only the image lock and `ha-watchdog` stop an old guest. The evacuated
+  guest can meet a qcow2 that the old node still has locked (an NFSv4 lease of 90 s, or the old guest itself), so
+  `cloudx-compute-worker` starts a domain again every 5 seconds while libvirt says the disk is in use, for
+  `COMPUTE_START_LOCK_WAIT` seconds (default 150); other start errors fail at once. A node that is also cut off from the
+  NFS server is covered by the watchdog only (`docs/ha.md`, "Servers on NFS"). Update block-store, ha-api and
+  compute-worker together. Run on the 8-VM lab with an NFS server on `ceph01`: power-off and cut-off recoveries, lock
+  timings and the backend lifecycle are in `docs/ha.md`.
+- A volume type can be created with `--backend nfs` (the API and `cloudx volume-type create` refused it), and the
+  snapshot of an NFS volume no longer looks for `NAME.qcow2.qcow2`.
 - Instance HA protects servers whose volumes are on Ceph. `cloudx ha protect` used to answer `422 server volumes could
   not be located` for any server with a Ceph RBD volume, because a Ceph volume has no host in CloudX. A Ceph volume now
   counts as shared storage (a volume of a known LVM host on the server's own node, or of unknown host, is still
