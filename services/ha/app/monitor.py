@@ -17,10 +17,6 @@ SERVICES = {"compute": "compute", "block": "volume"}
 POLL = 10     # seconds between cycles
 CONFIRM = 30  # a suspect host must still be silent this long after it was first flagged
 VERIFY = 300  # seconds an evacuated server gets to turn ACTIVE
-# A server with an NFS volume may fail to start on the new node while the old node still holds the qcow2's lock (the
-# NFSv4 lease of a dead client runs out in about 90 s): it is evacuated again for this long, every NFS_RETRY seconds.
-NFS_LOCK_WAIT = int(os.getenv("HA_NFS_LOCK_WAIT", "240"))
-NFS_RETRY = 10
 WAIT = 5
 
 
@@ -97,34 +93,6 @@ def _wait_for(api, sid, want: str) -> bool:
         time.sleep(WAIT)
 
 
-def _wait_or_error(api, sid, want: str) -> str:
-    """Poll like _wait_for but stop at ERROR too. Returns the status that ended the wait: `want`, `ERROR`, or whatever
-    the server had when VERIFY ran out."""
-    end = time.monotonic() + VERIFY
-    while True:
-        status = api.server_status(sid)
-        if status in (want, "ERROR") or time.monotonic() >= end:
-            return status
-        time.sleep(WAIT)
-
-
-def _evacuate_nfs(api, sid, want: str) -> tuple[bool, str]:
-    """Evacuate a server that has an NFS volume and evacuate it again while it ends in ERROR, until the window of
-    NFS_LOCK_WAIT seconds is used up: the new qemu cannot open the file while the old node's lock is held. An evacuate
-    call that raises is not retried (the caller records it). Returns (good, why it failed)."""
-    end = time.monotonic() + NFS_LOCK_WAIT
-    while True:
-        api.evacuate(sid)
-        status = _wait_or_error(api, sid, want)
-        if status == want:
-            return True, ""
-        if status != "ERROR":
-            return False, f"not {want} within {VERIFY}s"
-        if time.monotonic() + NFS_RETRY >= end:
-            return False, f"still ERROR after {NFS_LOCK_WAIT}s; the image file may still be locked by the old node"
-        time.sleep(NFS_RETRY)
-
-
 def recover(db, api, h) -> None:
     """Order is fixed: forced_down, fence (iSCSI ACL, Ceph blocklist), evacuate. A fence failure means no evacuate at all."""
     from .main import Protected
@@ -162,12 +130,9 @@ def recover(db, api, h) -> None:
             f"no NFS fence for {', '.join(locked)}; only the image lock and the watchdog stop an old guest" if locked else ""]))
         r = _rec(db, h.host, sid, prot[sid], "running", note or None)
         try:
-            if SHARED_NFS in vol_hosts[sid]:
-                good, why = _evacuate_nfs(api, sid, want[sid])
-            else:
-                api.evacuate(sid)
-                good, why = _wait_for(api, sid, want[sid]), f"not {want[sid]} within {VERIFY}s"
-            r.status, r.message = ("done", note or None) if good else ("failed", why)
+            api.evacuate(sid)
+            good = _wait_for(api, sid, want[sid])
+            r.status, r.message = ("done", note or None) if good else ("failed", f"not {want[sid]} within {VERIFY}s")
         except Exception as exc:  # best-effort: record and carry on with the next server
             r.status, r.message = "failed", str(exc)[:200]
         r.finished_at = datetime.utcnow()

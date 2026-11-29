@@ -15,8 +15,6 @@ class Fake:
         self.fence_fails = False
         self.unfenced = []  # volumes on which fence found no Ceph client
         self.nofence = []  # NFS volumes: nothing to cut off
-        self.statuses = []  # scripted answers of server_status, popped one per call; then `status`
-        self.evacuate_fails = False
         self.status = "ACTIVE"
 
     def servers(self):
@@ -39,24 +37,9 @@ class Fake:
 
     def evacuate(self, sid):
         self.calls.append(("evacuate", sid))
-        if self.evacuate_fails:
-            raise RuntimeError("409 boom")
 
     def server_status(self, sid):
-        return self.statuses.pop(0) if self.statuses else self.status
-
-
-class Clock:
-    """Stands in for the time module of the monitor: sleeping moves the clock, nothing really waits."""
-
-    def __init__(self):
-        self.t = 0.0
-
-    def monotonic(self):
-        return self.t
-
-    def sleep(self, seconds):
-        self.t += seconds
+        return self.status
 
 
 @pytest.fixture
@@ -316,62 +299,3 @@ def test_an_errored_server_is_expected_to_come_back_active(env):
     mon.recover(db, api, db.get(m.Host, "h1"))
     r = db.scalars(m.select(m.Recovery).where(m.Recovery.server_id == "ok")).one()
     assert r.status == "done"
-
-
-# --- a server with an NFS volume is evacuated again while the old node's file lock may still be held ----------------
-def nfs_env(env, window, retry=10):
-    m, mon, db, api = env
-    mon.time = Clock()
-    mon.NFS_LOCK_WAIT, mon.NFS_RETRY = window, retry
-    api.vh["ok"] = [SHARED_NFS]
-    return m, mon, db, api
-
-
-def evacuations(api):
-    return [c for c in api.calls if c[0] == "evacuate"]
-
-
-def test_an_nfs_server_whose_first_evacuation_ends_in_error_is_evacuated_again(env):
-    m, mon, db, api = nfs_env(env, 60)
-    api.statuses = ["ERROR", "ACTIVE"]
-    mon.recover(db, api, db.get(m.Host, "h1"))
-    assert len(evacuations(api)) == 2
-    assert db.query(m.Recovery).one().status == "done"
-
-
-def test_an_nfs_server_that_stays_in_error_fails_at_the_end_of_the_window(env):
-    m, mon, db, api = nfs_env(env, 30)
-    api.status = "ERROR"
-    mon.recover(db, api, db.get(m.Host, "h1"))
-    assert len(evacuations(api)) == 3  # at 0, 10 and 20 seconds; not again at 30
-    r = db.query(m.Recovery).one()
-    assert r.status == "failed" and "ERROR" in r.message and "locked" in r.message and "30" in r.message
-    assert state(m, db) == "fenced"
-
-
-def test_an_evacuate_call_that_raises_is_not_retried(env):
-    m, mon, db, api = nfs_env(env, 60)
-    api.evacuate_fails = True
-    mon.recover(db, api, db.get(m.Host, "h1"))
-    assert len(evacuations(api)) == 1
-    r = db.query(m.Recovery).one()
-    assert r.status == "failed" and "boom" in r.message
-
-
-def test_a_stopped_nfs_server_waits_for_shutoff_and_retries_on_error(env):
-    m, mon, db, api = nfs_env(env, 60)
-    api.srv[0]["status"] = "SHUTOFF"
-    api.statuses = ["ERROR", "SHUTOFF"]
-    mon.recover(db, api, db.get(m.Host, "h1"))
-    assert len(evacuations(api)) == 2
-    assert db.query(m.Recovery).one().status == "done"
-
-
-def test_a_server_without_an_nfs_volume_is_evacuated_once(env):
-    m, mon, db, api = env
-    mon.time = Clock()
-    mon.NFS_LOCK_WAIT, mon.NFS_RETRY = 60, 10
-    api.status = "ERROR"
-    mon.recover(db, api, db.get(m.Host, "h1"))
-    assert len(evacuations(api)) == 1
-    assert db.query(m.Recovery).one().status == "failed"
