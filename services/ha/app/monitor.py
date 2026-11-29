@@ -51,14 +51,15 @@ class Api:
     def force_down(self, host: str) -> None:
         self.call("compute", "PUT", f"/os-services/{host}", {"forced_down": True})
 
-    def fence(self, iqn: str, volume_ids: list[str]) -> list[str]:
-        """Cut the dead node off the volumes. Raises when any of them could not be fenced; returns the ids of the Ceph
-        volumes on which no client was found (nothing to cut off: a powered-off node, or a watch that has expired)."""
+    def fence(self, iqn: str, volume_ids: list[str]) -> dict[str, str]:
+        """Cut the dead node off the volumes. Raises when any of them could not be fenced; returns {volume id: result}
+        for the volumes where nothing was cut: `no-watcher` (a Ceph image no client had open: a powered-off node, or a
+        watch that has expired) and `no-fence` (an NFS volume: only the image lock and the watchdog guard it)."""
         res = self.call("block", "POST", "/internal/fence", {"initiator_iqn": iqn, "volume_ids": volume_ids})["results"]
-        bad = {k: v for k, v in res.items() if v not in ("ok", "no-watcher")}
+        bad = {k: v for k, v in res.items() if v not in ("ok", "no-watcher", "no-fence")}
         if bad:
             raise Failure(f"fence failed: {bad}")
-        return [k for k, v in res.items() if v == "no-watcher"]
+        return {k: v for k, v in res.items() if v != "ok"}
 
     def evacuate(self, sid: str) -> None:
         self.call("compute", "POST", f"/servers/{sid}/evacuate")
@@ -105,7 +106,7 @@ def recover(db, api, h) -> None:
         ok = [sid for sid in ok if sid not in needs]
     want = {s["id"]: "SHUTOFF" if s["status"] == "SHUTOFF" else "ACTIVE" for s in mine}
     volumes = {sid: api.server_volume_ids(sid) for sid in ok}
-    unfenced: list[str] = []
+    unfenced: dict[str, str] = {}
     try:
         api.force_down(h.host)
         if ok:
@@ -121,8 +122,12 @@ def recover(db, api, h) -> None:
     nowd = "" if h.watchdog_at and (datetime.utcnow() - h.watchdog_at).total_seconds() <= 120 else \
         "no watchdog seen; old VMs may still run"
     for sid in ok:
-        idle = [v for v in volumes[sid] if v in unfenced]
-        note = "; ".join(filter(None, [nowd, f"no Ceph client found on {', '.join(idle)}; only the watchdog stops an old guest" if idle else ""]))
+        idle = [v for v in volumes[sid] if unfenced.get(v) == "no-watcher"]
+        locked = [v for v in volumes[sid] if unfenced.get(v) == "no-fence"]
+        note = "; ".join(filter(None, [
+            nowd,
+            f"no Ceph client found on {', '.join(idle)}; only the watchdog stops an old guest" if idle else "",
+            f"no NFS fence for {', '.join(locked)}; only the image lock and the watchdog stop an old guest" if locked else ""]))
         r = _rec(db, h.host, sid, prot[sid], "running", note or None)
         try:
             api.evacuate(sid)

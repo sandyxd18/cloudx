@@ -2,7 +2,7 @@ import importlib
 from datetime import datetime, timedelta
 
 import pytest
-from shared.ha_logic import SHARED_CEPH
+from shared.ha_logic import SHARED_CEPH, SHARED_NFS
 
 T0 = datetime(2026, 10, 19, 12, 0, 0)
 
@@ -14,6 +14,7 @@ class Fake:
         self.vh = {"ok": ["h2"]}
         self.fence_fails = False
         self.unfenced = []  # volumes on which fence found no Ceph client
+        self.nofence = []  # NFS volumes: nothing to cut off
         self.status = "ACTIVE"
 
     def servers(self):
@@ -32,7 +33,7 @@ class Fake:
         self.calls.append(("fence", iqn, tuple(ids)))
         if self.fence_fails:
             raise RuntimeError("fence boom")
-        return self.unfenced
+        return {i: "no-watcher" for i in self.unfenced} | {i: "no-fence" for i in self.nofence}
 
     def evacuate(self, sid):
         self.calls.append(("evacuate", sid))
@@ -226,6 +227,41 @@ def test_a_ceph_volume_with_no_client_to_cut_off_is_noted_and_the_server_still_m
     r = db.scalars(m.select(m.Recovery).where(m.Recovery.server_id == "ok")).one()
     assert r.status == "done" and "no Ceph client" in r.message and "vol-ok" in r.message
     assert "evacuate" in kinds(api)
+
+
+def test_a_server_on_nfs_only_is_fenced_and_evacuated_without_an_iqn(env):
+    m, mon, db, api = env
+    api.vh["ok"] = [SHARED_NFS]
+    db.get(m.Host, "h1").initiator_iqn = None
+    db.commit()
+    mon.cycle(db, api, T0)
+    mon.cycle(db, api, T0 + timedelta(seconds=31))
+    assert kinds(api) == ["force_down", "fence", "evacuate"]
+    assert api.calls[1] == ("fence", "", ("vol-ok",))
+    assert db.query(m.Recovery).one().status == "done"
+
+
+def test_an_nfs_volume_has_no_fence_and_the_recovery_says_so(env):
+    m, mon, db, api = env
+    api.vh["ok"] = [SHARED_NFS]
+    api.nofence = ["vol-ok"]
+    mon.recover(db, api, db.get(m.Host, "h1"))
+    r = db.scalars(m.select(m.Recovery).where(m.Recovery.server_id == "ok")).one()
+    assert r.status == "done" and "no NFS fence for vol-ok" in r.message and "image lock" in r.message
+    assert "no Ceph client" not in r.message
+    assert "evacuate" in kinds(api)
+
+
+def test_a_server_with_nfs_and_lvm_volumes_still_needs_the_iqn(env):
+    m, mon, db, api = env
+    api.vh["ok"] = [SHARED_NFS, "h2"]
+    db.get(m.Host, "h1").initiator_iqn = None
+    db.commit()
+    mon.cycle(db, api, T0)
+    mon.cycle(db, api, T0 + timedelta(seconds=31))
+    assert "fence" not in kinds(api) and "evacuate" not in kinds(api)
+    r = db.query(m.Recovery).one()
+    assert r.status == "skipped" and "initiator iqn" in r.message
 
 
 def test_a_stopped_server_is_done_when_it_is_shutoff_again_on_the_new_node(env):
