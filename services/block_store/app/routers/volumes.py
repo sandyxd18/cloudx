@@ -80,8 +80,9 @@ def create_volume_internal(payload: VolumeInternalIn, db: DB):
 @router.post("/internal/fence", dependencies=[InternalAuth])
 def fence(payload: dict, db: DB):
     """Cut a dead compute node off the given volumes: revoke its iSCSI ACL (LVM) or blocklist the Ceph clients that have
-    the image open (Ceph, which has no host: any worker does it). 200 even when some fail; the caller must read results:
-    "ok", "no-watcher" (a Ceph image nobody has open) or "error: ...". An LVM volume needs `initiator_iqn`."""
+    the image open (Ceph, which has no host: any worker does it). An NFS volume has nothing to revoke: "no-fence", and no
+    worker is asked. 200 even when some fail; the caller must read results: "ok", "no-watcher" (a Ceph image nobody has
+    open), "no-fence" (NFS) or "error: ...". An LVM volume needs `initiator_iqn`."""
     results = {}
     for vid in payload.get("volume_ids", []):
         try:
@@ -89,6 +90,9 @@ def fence(payload: dict, db: DB):
             if (volume.backend or "").lower() == "ceph":
                 reply = clients.call_worker(None, "fence_volume", {"volume_id": vid})
                 results[vid] = reply.get("result") or "ok"
+                continue
+            if (volume.backend or "").lower() == "nfs":  # a file on a shared export: no ACL per node to revoke
+                results[vid] = "no-fence"
                 continue
             if not payload.get("initiator_iqn"):
                 raise RuntimeError("no initiator iqn to revoke")

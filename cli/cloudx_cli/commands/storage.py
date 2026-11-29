@@ -175,8 +175,8 @@ def volume_type(ctx):
 
 @volume_type.command("create")
 @click.argument("name", metavar="NAME")
-@click.option("--backend", type=click.Choice(["lvm", "ceph"]), required=True,
-              help="Storage backend: lvm (block device) or ceph (RBD network disk)")
+@click.option("--backend", type=click.Choice(["lvm", "ceph", "nfs"]), required=True,
+              help="Storage backend: lvm (block device), ceph (RBD network disk) or nfs (qcow2 file on a shared export)")
 @click.option("--disk-type", "disk_type",
               type=click.Choice(["sata_ssd", "sas_ssd", "nvme_ssd", "sata_hdd", "sas_hdd"]),
               default="sata_ssd", show_default=True,

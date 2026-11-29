@@ -381,6 +381,8 @@ def handle_create_snapshot(args: dict) -> None:
     snap_lv     = _snap_lv_name(snapshot_id)
     # volume_path contains the device path → derive the lv name
     lv = volume_path.split("/")[-1] if volume_path else args.get("name", snap_lv)
+    if backend == "nfs":  # the path of an NFS volume is the file; the driver adds the .qcow2 itself
+        lv = lv.removesuffix(".qcow2")
 
     log.info("Creating snapshot %s from %s (%s)", snapshot_id, lv, backend)
     try:

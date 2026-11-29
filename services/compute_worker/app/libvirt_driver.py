@@ -355,13 +355,34 @@ def get_domain_raw_counters(name: str, tap_name: str | None, disk_target: str = 
         conn.close()
 
 
+# qemu refuses to start on a disk file another process holds open for write. For a volume on NFS that includes the
+# qemu of a node that has just died: the NFSv4 server keeps its lock until the client's lease runs out (about 90 s).
+# An evacuation therefore tries again for this many seconds, every START_LOCK_RETRY seconds, before it fails.
+START_LOCK_WAIT = int(os.getenv("COMPUTE_START_LOCK_WAIT", "150"))
+START_LOCK_RETRY = 5
+
+
+def _image_locked(exc: Exception) -> bool:
+    return "Is another process using the image" in str(exc)
+
+
 def define_and_start(xml: str) -> None:
     conn = connect()
     try:
         domain = conn.defineXML(xml)
         if domain is None:
             raise RuntimeError("libvirt defineXML returned no domain")
-        domain.create()
+        end = time.monotonic() + START_LOCK_WAIT
+        while True:
+            try:
+                domain.create()
+                return
+            except Exception as exc:
+                if not _image_locked(exc) or time.monotonic() + START_LOCK_RETRY >= end:
+                    raise
+                log.warning("disk of a domain is locked by another process; starting again in %ss: %s",
+                            START_LOCK_RETRY, str(exc).splitlines()[-1][:160])
+                time.sleep(START_LOCK_RETRY)
     finally:
         conn.close()
 

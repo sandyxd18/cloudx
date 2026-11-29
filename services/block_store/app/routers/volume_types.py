@@ -12,6 +12,8 @@ from ..schemas import VolumeTypeIn, VolumeTypeUpdateIn
 router = APIRouter()
 
 
+BACKENDS = ("lvm", "ceph", "nfs")
+
 # ── Volume Types ───────────────────────────────────────────────────────────────
 
 def _vt_to_dict(vt: VolumeType) -> dict:
@@ -27,8 +29,8 @@ def create_volume_type(
             status_code=400,
             detail=f"Invalid disk_type '{payload.disk_type}'. Valid values: {', '.join(DISK_TYPES)}"
         )
-    if payload.backend not in ("lvm", "ceph"):
-        raise HTTPException(status_code=400, detail="backend must be 'lvm' or 'ceph'")
+    if payload.backend not in BACKENDS:
+        raise HTTPException(status_code=400, detail=f"backend must be one of {', '.join(BACKENDS)}")
     if db.scalar(select(VolumeType).where(VolumeType.name == payload.name)):
         raise HTTPException(status_code=409, detail=f"volume type '{payload.name}' already exists")
     vt = VolumeType(**payload.model_dump())
