@@ -44,7 +44,7 @@ The API refuses a volume type whose driver is switched off (`LVM driver is disab
 | Snapshots and clones | LVM snapshots and copies | RBD snapshots and clones |
 | Guide | [quickstart.md](quickstart.md), [tutorials/multi-node.md](tutorials/multi-node.md) | [tutorials/ceph.md](tutorials/ceph.md) |
 
-NFS volumes exist in the code and the driver is on by default. The package guides do not cover them (only [tarball-install.md](tarball-install.md) does) and they have not been run on this release. Do not create a volume type with `--backend nfs` until that is done.
+NFS volumes exist in the code and the driver is on by default. The package guides do not cover them (only [tarball-install.md](tarball-install.md) does) and they have not been run on this release. Do not create a volume type with `--backend nfs` until that is done. Instance HA accepts servers with NFS volumes in the way `docs/ha.md` ("Servers on NFS") describes; that is also not run on a lab.
 
 The compute side needs no setting for the backend: it looks at the path of the volume and builds an LVM, RBD or file disk for libvirt.
 

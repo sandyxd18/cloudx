@@ -16,6 +16,14 @@ schema between releases, so read the upgrade steps before moving a running cloud
   Ceph". Run on the 8-node lab: a root volume that had the lock under a writing guest, and a data volume made with the lock moved from the old guest's Ceph client to the new one's in an evacuation. A guest writing to that data disk during the cut was not checked.
 
 ### Added
+- Instance HA protects servers whose volumes are on the NFS backend of block-store. `cloudx ha protect` used to answer
+  `422 server volumes could not be located` for them, because an NFS volume has no host. An NFS volume now counts as
+  shared storage; `POST /internal/fence` answers `no-fence` for it (CloudX does not manage the NFS server, so there is
+  nothing to revoke) and the recovery notes that only the image lock and `ha-watchdog` stop an old guest. The first
+  evacuation can end in `ERROR` while the old node's qcow2 lock is held (an NFSv4 lease of about 90 s), so ha-api evacuates
+  such a server again every 10 seconds for `ha_nfs_lock_wait` seconds (default 240). A node that is also cut off from the
+  NFS server is covered by the watchdog only (`docs/ha.md`, "Servers on NFS"). Update block-store and ha-api together.
+  Unit tests only: the NFS backend and the lock timings have not been run on a lab yet.
 - Instance HA protects servers whose volumes are on Ceph. `cloudx ha protect` used to answer `422 server volumes could
   not be located` for any server with a Ceph RBD volume, because a Ceph volume has no host in CloudX. A Ceph volume now
   counts as shared storage (a volume of a known LVM host on the server's own node, or of unknown host, is still

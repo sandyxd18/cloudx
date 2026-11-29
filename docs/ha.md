@@ -61,10 +61,21 @@ A server whose volumes are Ceph RBD images (alone, or next to LVM volumes on oth
 - Lab, 2026-11-29: a protected server with three volumes, a Ceph root volume, a Ceph data volume made with the `exclusive-lock` feature (`layering,exclusive-lock`) and an LVM data volume on the other compute node, was on `comp01`; only `comp01` was cut off from ha-api. After about 105 seconds the host was `fenced` and the server was `ACTIVE` on `comp02`, recovery `done` with no `no-watcher` note. The fence blocklisted both Ceph clients of the old guest (root image and data image, each logged `Blocklisted ... Fenced Ceph volume ...: ok`) and, in the same recovery, `comp02`'s worker unexported the LVM volume. Before the cut both images were locked by clients of `comp01`; afterwards both were locked by clients of `comp02`. What was not checked: that a write of the guest to the data disk was in progress, and that a write of the old guest after the fence failed (its clients were blocklisted, which is what makes it fail).
 - Not run on a lab: a server with a Ceph data volume made before the `exclusive-lock` change and a node cut off from Ceph as well, and a guest that formats and writes its data disk during the cut.
 
+## Servers on NFS
+
+A server whose volumes are on the NFS backend of block-store (qcow2 files on an export every node mounts) can be protected, alone or next to Ceph and LVM volumes. NFS volumes have not been run on a lab yet: the backend itself is untested on this release (`docs/storage-backends.md`), and the points below are what the code does and what is expected, not measured.
+
+- CloudX does not manage the NFS server, so there is nothing to revoke per node. `POST /internal/fence` answers `no-fence` for an NFS volume, the evacuation goes on, and the recovery's message says `no NFS fence for VOLUME; only the image lock and the watchdog stop an old guest`.
+- Three things stop an old guest from writing to the file the new guest uses. First, qemu locks a qcow2 for write; on NFSv4 the server holds that lock for as long as the client's lease lasts (about 90 seconds for the Linux server). Second, the lock cannot be taken by the new qemu while the old node still holds it, so a node that is only cut off from ha-api keeps its guest and the evacuation cannot start the new one. Third, `ha-watchdog`, as for every volume type.
+- Because of the lock, the first evacuation of a server with an NFS volume can end in `ERROR` (the file is still locked). ha-api evacuates it again every 10 seconds while it ends in `ERROR`, for `ha_nfs_lock_wait` seconds (default 240, in `ha-api.conf`), and records the recovery as `failed` with the reason when the window is used up. A server without an NFS volume is evacuated once.
+- The iSCSI initiator name is needed only for servers that have an LVM volume.
+- Not covered: a node that is cut off from the NFS server as well as from ha-api. Its lease runs out, the lock is released, and the old guest could write again when the link returns. Only `ha-watchdog` covers this case. A fence at the NFS server (cutting the node's client off there) would close it; it is not built, because it cuts off every guest of that node and works only when the NFS server is a CloudX storage node.
+
 ## Configuration
 
 - Controller: `ha_api_url` in `cloudx.conf`. Unit `cloudx-ha-api`, migration `cloudx-db-migrate ha`.
 - Every compute node: `ha_api_url = http://<controller>:8020` in `cloudx.conf`.
+- Optional, in `/etc/cloudx/ha-api/ha-api.conf`: `ha_nfs_lock_wait = 240`, the seconds a server with an NFS volume is evacuated again while it ends in `ERROR` (see "Servers on NFS").
 
 ## Lab results
 
