@@ -6,6 +6,15 @@ schema between releases, so read the upgrade steps before moving a running cloud
 
 ## Unreleased
 
+### Changed
+- New Ceph RBD images made by block-store (`ceph.create`, the data volumes) get the `exclusive-lock` feature next to
+  `layering`. With the lock, the Ceph client of an evacuated guest breaks the lock of an old owner that has lost its
+  watch and has that owner blocklisted, so a node that lost Ceph as well as ha-api can no longer write to the image
+  when it reconnects (instance HA's own fence finds no client to cut off in that case). Root volumes made from an image
+  already had the lock. A data volume made before this change keeps `layering` only until you run
+  `rbd feature enable POOL/IMAGE exclusive-lock` on it (done while attached on the lab); see `docs/ha.md`, "Servers on
+  Ceph". Run on the 8-node lab with a root volume that had the lock; a data volume under a writing guest was not tried.
+
 ### Added
 - Instance HA protects servers whose volumes are on Ceph. `cloudx ha protect` used to answer `422 server volumes could
   not be located` for any server with a Ceph RBD volume, because a Ceph volume has no host in CloudX. A Ceph volume now

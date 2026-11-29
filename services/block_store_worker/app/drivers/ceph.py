@@ -65,7 +65,7 @@ def create(image_name: str, size_gb: int) -> str:
     """Create an RBD image. Returns rbd://pool/image_name path identifier."""
     p = pool()
     _rbd("create", f"{p}/{image_name}", "--size", f"{size_gb * 1024}M",
-         "--image-feature", "layering")
+         "--image-feature", "layering,exclusive-lock")  # the lock lets a new guest break a dead one's hold
     return f"rbd:{p}/{image_name}"
 
 
@@ -138,9 +138,11 @@ def _info_exists(spec: str) -> bool:
 
 def fence(image_name: str) -> str:
     """Blocklist every client that has the image open, so a guest on a dead node cannot write to it any more.
-    Images are made with the layering feature only: there is no exclusive lock whose owner could be named, so the
-    watchers (`rbd status`) are the clients. "ok", or "no-watcher" when nobody has the image open (a powered-off node,
-    or a watch that has already expired). A refused blocklist (the cephx key needs `osd blocklist`) raises."""
+    The watchers (`rbd status`) are the clients: an image made before the exclusive-lock feature was added to `create`
+    may have no lock whose owner could be named. "ok", or "no-watcher" when nobody has the image open (a powered-off
+    node, or a watch that has already expired: an image with the exclusive lock is then protected by the lock, whose
+    dead owner the new guest's client breaks and blocklists). A refused blocklist (the cephx key needs `osd blocklist`)
+    raises."""
     status = json.loads(_rbd("status", f"{pool()}/{image_name}", "--format", "json") or "{}")
     addresses = [w["address"] for w in status.get("watchers", []) if w.get("address")]
     for address in addresses:
