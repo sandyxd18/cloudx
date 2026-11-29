@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "services"))
 
-from shared.ha_logic import SHARED_CEPH, is_stale, next_state, partition  # noqa: E402
+from shared.ha_logic import SHARED_CEPH, SHARED_NFS, is_stale, next_state, partition  # noqa: E402
 
 NOW = datetime(2026, 10, 19, 12, 0, 0)
 
@@ -46,6 +46,14 @@ def test_partition_a_ceph_volume_is_on_no_host_and_never_on_the_failed_one():
     vols = {"ceph": [SHARED_CEPH], "mixed": [SHARED_CEPH, "h3"], "mixed-bad": [SHARED_CEPH, "h1"], "unknown": [SHARED_CEPH, None]}
     ids, skipped = partition(servers, set(vols), "h1", vols)
     assert ids == ["ceph", "mixed"]
+    assert dict(skipped) == {"mixed-bad": "volume on failed host", "unknown": "volume host unknown"}
+
+
+def test_partition_an_nfs_volume_is_on_no_host_and_never_on_the_failed_one():
+    servers = [{"id": n, "host": "h1", "status": "ACTIVE"} for n in ("nfs", "mixed", "mixed-bad", "unknown")]
+    vols = {"nfs": [SHARED_NFS], "mixed": [SHARED_NFS, "h3"], "mixed-bad": [SHARED_NFS, "h1"], "unknown": [SHARED_NFS, None]}
+    ids, skipped = partition(servers, set(vols), "h1", vols)
+    assert ids == ["nfs", "mixed"]
     assert dict(skipped) == {"mixed-bad": "volume on failed host", "unknown": "volume host unknown"}
 
 

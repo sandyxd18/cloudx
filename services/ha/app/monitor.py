@@ -10,7 +10,7 @@ import requests
 from sqlalchemy import select
 
 from shared import catalog
-from shared.ha_logic import SHARED_CEPH, is_stale, next_state, partition
+from shared.ha_logic import SHARED, SHARED_CEPH, SHARED_NFS, is_stale, next_state, partition
 
 log = logging.getLogger("ha-api")
 SERVICES = {"compute": "compute", "block": "volume"}
@@ -41,10 +41,11 @@ class Api:
         return self.call("compute", "GET", f"/servers/{sid}")
 
     def server_volume_hosts(self, sid: str) -> list[str | None]:
-        """Host of every volume attached to the server (root included); [] means unknown. A Ceph volume has no host:
-        it is reported as SHARED_CEPH, an LVM volume without a host as None."""
+        """Host of every volume attached to the server (root included); [] means unknown. A Ceph or NFS volume has no
+        host: it is reported as SHARED_CEPH or SHARED_NFS, an LVM volume without a host as None."""
         items = self.call("block", "GET", "/volumes")["items"]
-        return [v.get("host") or (SHARED_CEPH if (v.get("backend") or "").lower() == "ceph" else None)
+        shared = {"ceph": SHARED_CEPH, "nfs": SHARED_NFS}
+        return [v.get("host") or shared.get((v.get("backend") or "").lower())
                 for v in items if v.get("attached_to_server_id") == sid]
 
     def force_down(self, host: str) -> None:
@@ -98,8 +99,8 @@ def recover(db, api, h) -> None:
     mine = [s for s in api.servers() if s["host"] == h.host and s["id"] in prot and s["status"] != "DELETED"]
     vol_hosts = {s["id"]: api.server_volume_hosts(s["id"]) for s in mine}
     ok, skipped = partition(mine, set(prot), h.host, vol_hosts)
-    if not h.initiator_iqn:  # only an iSCSI volume needs the node's initiator name; a Ceph one is fenced without it
-        needs = [sid for sid in ok if any(x != SHARED_CEPH for x in vol_hosts[sid])]
+    if not h.initiator_iqn:  # only an iSCSI volume needs the node's initiator name; a Ceph or NFS one is fenced without it
+        needs = [sid for sid in ok if any(x not in SHARED for x in vol_hosts[sid])]
         skipped += [(sid, "host never reported an initiator iqn; cannot fence") for sid in needs]
         ok = [sid for sid in ok if sid not in needs]
     want = {s["id"]: "SHUTOFF" if s["status"] == "SHUTOFF" else "ACTIVE" for s in mine}
