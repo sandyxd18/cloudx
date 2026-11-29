@@ -46,8 +46,6 @@ def test_calls_go_to_the_catalog_hosts(monkeypatch):
     w.tick()
     assert seen == [("GET", "http://k:8015/internal/k8s-engine/clusters"),
                     ("GET", "http://n:8001/security-groups/k8s-cls-1234567890ab"),
-                    ("GET", "http://n:8001/networks/net-1"),
-                    ("GET", "http://n:8001/subnets/sub-1"),
                     ("POST", "http://n:8001/security-groups"),
                     ("POST", "http://n:8001/security-groups/srv-1/rules"),
                     ("POST", "http://n:8001/security-groups/srv-1/rules"),

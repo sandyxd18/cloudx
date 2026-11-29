@@ -13,7 +13,7 @@ schema between releases, so read the upgrade steps before moving a running cloud
   when it reconnects (instance HA's own fence finds no client to cut off in that case). Root volumes made from an image
   already had the lock. A data volume made before this change keeps `layering` only until you run
   `rbd feature enable POOL/IMAGE exclusive-lock` on it (done while attached on the lab); see `docs/ha.md`, "Servers on
-  Ceph". Run on the 8-node lab with a root volume that had the lock; a data volume under a writing guest was not tried.
+  Ceph". Run on the 8-node lab: a root volume that had the lock under a writing guest, and a data volume made with the lock moved from the old guest's Ceph client to the new one's in an evacuation. A guest writing to that data disk during the cut was not checked.
 
 ### Added
 - Instance HA protects servers whose volumes are on Ceph. `cloudx ha protect` used to answer `422 server volumes could
@@ -30,6 +30,10 @@ schema between releases, so read the upgrade steps before moving a running cloud
   was not run.
 
 ### Fixed
+- Kubernetes clusters: the security group `k8s-<cluster id>` of a new cluster lets its own members in on every port with a rule that
+  names the group itself, instead of every port from the cluster network's IPv4 subnets. A server of the same network that is not a node of
+  the cluster no longer reaches the nodes on every port, and a network with no IPv4 subnet no longer fails the cluster. The rule that names a
+  group works between compute nodes since 1.0.15 (`remote_group_id` fix). A cluster made by 1.0.15 keeps its subnet rule until it is deleted.
 - Instance HA no longer records a successful recovery of a stopped (`SHUTOFF`) protected VM as `failed`. Evacuate gives
   such a VM back as `SHUTOFF`, but ha-api waited for `ACTIVE` for 300 seconds, then wrote `not ACTIVE within 300s`, and
   the next protected VMs of the same host waited those 300 seconds first. It now waits for the status the VM had
