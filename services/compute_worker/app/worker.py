@@ -1,4 +1,5 @@
 import logging
+import os
 import shutil
 from pathlib import Path
 
@@ -7,8 +8,8 @@ from shared import catalog
 from shared.internal import internal_headers
 
 from . import cloudinit, libvirt_driver, network_manager
-from .config import COMPUTE_HOST, INSTANCE_DIR, OVS_BRIDGE
-from shared.proc import succeeds
+from .config import COMPUTE_HOST, INSTANCE_DIR, NFS_MOUNT_TIMEOUT, OVS_BRIDGE, STORAGE_NFS_DIR
+from shared.proc import run, succeeds
 
 from .utils import tool_available
 
@@ -44,6 +45,20 @@ def ensure_host_ready() -> None:
         raise RuntimeError(f"OVS bridge {OVS_BRIDGE} was not found; run scripts/prepare-host-libvirt.sh --create-br-int")
 
 
+def share_not_mounted(path: Path) -> bool:
+    """True when `path` lies under the NFS directory of this node and that directory is not a mount point."""
+    return path.is_relative_to(STORAGE_NFS_DIR) and not os.path.ismount(STORAGE_NFS_DIR)
+
+
+def mount_share() -> None:
+    """Mount the NFS directory from fstab once. A node that boots while the NFS server is unreachable (fenced, or
+    down) gives up its mount after the boot timeout and nothing mounts it again; without this the first server
+    that lands there fails with a missing file. A failure here is only logged: the caller says what is missing."""
+    result = run(["mount", str(STORAGE_NFS_DIR)], check=False, timeout=NFS_MOUNT_TIMEOUT)
+    if result.returncode:
+        log.warning("could not mount the NFS share %s: exit %s", STORAGE_NFS_DIR, result.returncode)
+
+
 def spawn_server(server_id: str, payload: dict) -> dict:
     ensure_host_ready()
     flavor = payload.get("flavor_snapshot") or {
@@ -73,7 +88,11 @@ def spawn_server(server_id: str, payload: dict) -> dict:
         instance_dir.mkdir(parents=True, exist_ok=True)
         disk_path = Path(root_volume["path"])
         if not str(disk_path).startswith("rbd:") and not disk_path.exists():  # an RBD image is opened by qemu over the network
-            raise RuntimeError(f"root volume path does not exist: {disk_path}")
+            if share_not_mounted(disk_path):
+                mount_share()
+            if not disk_path.exists():
+                hint = f" (the NFS share {STORAGE_NFS_DIR} is not mounted on this node)" if share_not_mounted(disk_path) else ""
+                raise RuntimeError(f"root volume path does not exist: {disk_path}{hint}")
         seed_iso = cloudinit.create_config_drive(
             instance_dir,
             server_id,
