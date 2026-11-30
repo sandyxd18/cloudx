@@ -156,6 +156,8 @@ Restart RabbitMQ one node at a time (wait for three running nodes in `rabbitmqct
 
 Measured on the lab of section 9 on 2026-11-27, `qm stop` of the controller that held the VIP, counting with `rabbitmqctl list_connections peer_host` the connections still listed from its address (25-30 before): with the defaults (section 7, B11) the connections were still listed after at least five minutes and a volume create hung until they were closed by hand; with only the keepalive lines 26 of 30 were gone after 63 seconds, but 4 that had unsent data stayed for about 400 seconds and one for more than 550 seconds (the kernel gives up after about 15 minutes of retransmissions); with keepalive plus the user timeout all were gone after 49 seconds. One run each, so take the numbers as an order of magnitude.
 
+These settings only help for the sockets the broker itself owns. The compute nodes (and every service that uses `rabbitmq_url` with the VIP) reach RabbitMQ through HAProxy, so for them the broker's peer is HAProxy on the VIP holder, not the client: `rabbitmqctl list_connections peer_host` shows every one of those connections coming from the VIP holder's address. When a compute node loses power, HAProxy still holds its sessions, keeps the connection to the broker open, and the broker never learns that the consumer is gone. HAProxy needs its own keepalive and user timeout on that listener, see the `listen rabbitmq` block in section 3.5.
+
 Start `ctl01`, copy `/var/lib/rabbitmq/.erlang.cookie` to the others (mode 400, owner `rabbitmq`), then on `ctl02` and `ctl03`: `rabbitmqctl stop_app && rabbitmqctl join_cluster rabbit@ctl01-c && rabbitmqctl start_app`. Then:
 
 ```bash
@@ -274,7 +276,15 @@ listen postgres
     server ctl01 192.168.29.1:5432 check port 8008
     server ctl02 192.168.29.2:5432 check port 8008
     server ctl03 192.168.29.3:5432 check port 8008
-# listen rabbitmq: same shape on :5672 with `option tcp-check`, no httpchk
+listen rabbitmq
+    bind 172.20.0.151:5672 tcp-ut 30s
+    option tcp-check
+    option clitcpka
+    option srvtcpka
+    default-server inter 3s fall 3 rise 2
+    server ctl01 192.168.29.1:5672 check
+    server ctl02 192.168.29.2:5672 check
+    server ctl03 192.168.29.3:5672 check
 # --- /etc/haproxy/conf.d/api.cfg: one listen per API port (8001-8006, 8010, 8014, 8020, 8080, 8775):
 listen api_8005_auth
     bind 172.20.0.151:8005
@@ -292,6 +302,8 @@ listen api_8005_auth
 ```
 
 The `acl` lines matter: Patroni and RabbitMQ see every client as a cluster-ctl address, so `pg_hba.conf` cannot tell clients apart, and the database user is a superuser. Without them anything on the management network could reach `VIP:5432`. Use random passwords for the `cloudx` database user and the RabbitMQ user, not `cloudx/cloudx`. The dashboard frontend uses `balance source` because its sessions live in the memcached of the controller that served the login.
+
+The three extra lines of `listen rabbitmq` matter for a compute node that loses power: `tcp-ut 30s` closes a client connection with data the client never acknowledged after 30 seconds, `clitcpka` and `srvtcpka` turn on TCP keepalive on the client and the broker side (the timing comes from the kernel setting of section 3.2, so the drop-in must be on the controllers too, not only for RabbitMQ). Without them HAProxy kept the sessions of a powered-off compute node for at least three minutes (`timeout client 30m` is the upper bound) and a volume create whose message was already with that node's consumer stayed in `creating`. `systemctl reload haproxy` leaves the connections made before the reload in the old process with the old settings: restart the CloudX workers on the compute nodes afterwards (or `systemctl restart haproxy` in a quiet moment) so their sessions are made again. The `postgres` listener and the API listeners have no keepalive options in this file; whether a powered-off compute node leaves sessions there that matter was not tested.
 
 Write every service URL into `/etc/cloudx/auth-api/auth-api.conf` as `http://172.20.0.151:<port>` (`compute_api_url`, `image_api_url`, `networking_api_url`, `block_store_api_url`, `placement_api_url`, `metadata_api_url`, `telemetry_api_url`, `key_manager_api_url`, `ha_api_url`), then `cloudx-manage catalog sync --dry-run` and `catalog sync` as in [deb-install.md](../deb-install.md) section 4.1. On any machine that uses the CLI set `CLOUDX_AUTH_URL=http://172.20.0.151:8005`; the CLI takes the other URLs from the catalog.
 
@@ -362,6 +374,7 @@ Metadata (`169.254.169.254`) timed out from VMs on the compute nodes: it needs a
 - **Deleting a volume that has snapshots leaves orphans.** On 1.0.0 `cloudx volume delete` accepts a volume with snapshots, and deleting a Ceph snapshot never removed the RBD snapshot, so the image stays behind. Remove snapshots with `rbd snap rm`, or `rbd snap purge`, before `rbd rm`. Fixed in 1.0.1: the delete is refused (409) while snapshots exist, and deleting a Ceph snapshot runs `rbd snap rm`.
 - **A second gateway row does not give a working floating-IP failover here.** With one `gateway_chassis` row, losing the gateway's uplink or its chassis means losing the floating IPs until it comes back. Adding a second row by hand (`ovn-nbctl lrp-set-gateway-chassis <port> comp01 20` and `comp02 10`; the reconciler left it alone) moved the OVN port binding to `comp02` within 14 seconds, yet the floating IP stayed unreachable until `ovn-controller` returned on `comp01`. The cause was not found (a suspect is the provider switch keeping the old MAC location).
 - **A controller that loses power leaves zombie AMQP connections on the other brokers.** After `qm stop` of the VIP holder (section 9, B11), the connections that came from it (HAProxy and the local services) stayed in `rabbitmqctl list_connections` for at least five minutes, and a volume create whose message had been handed to a consumer behind one of them hung until they were closed by hand (`sudo rabbitmqctl close_connection '<pid>' 'dead host'` for each connection whose `peer_host` is the dead controller). The same stall appeared in B13. The `advanced.config` and the sysctl drop-in of section 3.2 remove it (measured there).
+- **A compute node that loses power leaves its AMQP sessions open in HAProxy, and the message it had taken stays unacknowledged.** The settings of section 3.2 do not help here, because the broker sees HAProxy as the peer. After `qm stop` of a compute node, four sessions of it were still established on the VIP holder 3 minutes 22 seconds later (two with a retransmission timer, two idle without any keepalive timer), and a volume create handed to that node's consumer stayed in `creating` until the node was started again. The `tcp-ut`, `clitcpka` and `srvtcpka` options of section 3.5 remove it (section 9, B15). Sessions made before such options were added to a running HAProxy stay until their own timeout, including those of a node that has rebooted since.
 - **Two of three controllers lost is an outage of the control plane**, as for any majority-based design (section 9, B5). Existing VMs and their floating IPs keep working.
 - **Volumes requested while the control plane or RabbitMQ was down stayed in `creating` for good** (six of them in the lab); delete them by hand. Later releases mark such a volume `error` once it has been `creating` for more than `VOLUME_CREATING_TIMEOUT_SECONDS` (default 3600) with nothing on the backend; then delete it and create it again. This was only unit-tested.
 
@@ -394,6 +407,7 @@ Before B10 the compute nodes still reached the catalog through `ctl01` (see sect
 | B12 | `ctl01` started again | read, write and network probes: no failure, gaps 4-6 s; RPC cycle no failure (longest gap 9 s); `ctl01` rejoined Patroni as replica |
 | B13 | `qm stop` of `ctl02` (the new VIP holder, a Patroni replica) | read gap 19 s, write 24 s, network write 29 s; a volume create stayed in `creating` until `ctl02` was started again |
 | B14 | `qm stop` of `ctl01` and `ctl02` together (two of three, as B5 but a power loss) | writes, reads and RPC failed; PostgreSQL read-only, etcd unhealthy, RabbitMQ paused (`pause_minority`), OVN NB without a leader; VIP stayed on `ctl03`; floating IP of a running VM longest gap 0.22 s over 10040 replies; reads and writes back 62-67 s and RPC 90 s after the two were started; RabbitMQ on `ctl01` crash-looped for about 40 minutes (`Feature flags: no connection to node`) until the `ctl01-03` lines were put back in `/etc/hosts`, which cloud-init had rewritten at boot on the two restarted VMs (add the lines to `/etc/cloud/templates/hosts.debian.tmpl` as well) |
+| B15 | `qm stop` of `comp02` with six volume creates sent right after, first without and then with `tcp-ut 30s`, `clitcpka` and `srvtcpka` on `listen rabbitmq` (2026-11-30, one run each) | without: one create stayed in `creating` until `comp02` was started again 3 min 22 s after the power-off, four sessions of it still established in HAProxy at 3 min; with: the sessions to `comp02` were gone 41 s after `qm stop` returned and all six volumes were `available` at that moment |
 
 Running every service on three controllers showed no duplicate work: ten VMs created in a burst were handled without duplicates (for the nine servers whose id the conductor logged, exactly one controller logged work), with no lock or duplicate-key errors in the journals of `conductor`, `reaper`, `compute-api`, `block-store-api`, `placement-api`, `networking-api` and `image-worker`. During the burst `server list` took 8-10 s per call.
 
