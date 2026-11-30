@@ -645,7 +645,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Create an allocation (consume resources) | `POST /allocations` | ✅ |
 | Get allocations per consumer (server) | `GET /allocations/{consumer_uuid}` | ✅ |
 | Delete an allocation | `DELETE /allocations/{consumer_uuid}` | ✅ |
-| Allocation candidates | `GET /allocation_candidates` | ✅ |
+| Allocation candidates (`required` and `forbidden` trait filters) | `GET /allocation_candidates` | ✅ |
 | Reshaper (atomic inventory + allocation move) | `POST /reshaper` | ✅ |
 | Select a destination host | `POST /scheduler/select_destination` | ✅ |
 
@@ -658,8 +658,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 ### ❌ Missing Features (vs. the real Placement service)
 | Feature | Notes |
 |---|---|
-| **Forbidden traits** | No negative trait filtering |
-| **Microversion** header | No API versioning |
+| **Microversion** negotiation | Every response carries `OpenStack-API-Version: placement 1.36` and `GET /` answers the version range, but a request's version header is not read: there is one behaviour, no negotiation |
 | **RBAC** at the placement level | Basic auth token only |
 
 **Estimated Placement similarity: ~82%**
