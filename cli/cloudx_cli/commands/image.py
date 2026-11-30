@@ -1,4 +1,5 @@
 import sys
+from urllib.parse import quote
 
 import click
 import requests
@@ -20,14 +21,21 @@ def image(ctx):
 @click.option("--visibility", type=click.Choice(["public", "private", "shared", "community"]))
 @click.option("--status")
 @click.option("--limit", type=int, default=50)
+@click.option("--marker", help="Id of the last image of the previous page; lists the page after it")
 @click.pass_context
-def image_list(ctx, visibility, status, limit):
+def image_list(ctx, visibility, status, limit, marker):
     params = f"?limit={limit}"
     if visibility: params += f"&visibility={visibility}"
     if status:     params += f"&status={status}"
+    if marker:     params += f"&marker={quote(marker)}"
     data = _api("get", f"{DEFAULT_URLS['image']}/images{params}", ctx.obj["profile"])
     _output(data.get("items", data), ctx.obj["fmt"],
             ["id", "name", "status", "visibility", "disk_format", "size"])
+    if isinstance(data, dict) and data.get("next_marker"):
+        again = ["cloudx image list", f"--limit {limit}", f"--marker {data['next_marker']}"]
+        if visibility: again.insert(1, f"--visibility {visibility}")
+        if status:     again.insert(1, f"--status {status}")
+        click.echo("More images: " + " ".join(again), err=True)
 
 
 @image.command("show")

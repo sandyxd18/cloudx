@@ -578,9 +578,11 @@ def list_images(
     min_disk: int | None = None,     # minimum min_disk_gb in GB
     sort: str | None = None,         # e.g. "name:asc", "created_at:desc"
     limit: int = 50,
+    marker: str | None = None,       # id of the last image of the previous page
 ):
+    limit = max(limit, 0)
     # Build a cache key from all filter params
-    cache_key = f"list:{current.get('role')}:{current.get('project_id')}:{visibility}:{status}:{name}:{disk_format}:{min_disk}:{sort}:{limit}"
+    cache_key = f"list:{current.get('role')}:{current.get('project_id')}:{visibility}:{status}:{name}:{disk_format}:{min_disk}:{sort}:{limit}:{marker}"
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached
@@ -613,8 +615,20 @@ def list_images(
             q = q.order_by(col.desc() if sort_dir == "desc" else col.asc())
     else:
         q = q.order_by(Image.created_at)
-    q = q.limit(limit)
-    result = {"items": [obj_to_dict(i) for i in db.scalars(q).all()]}
+    q = q.order_by(Image.id)  # a page boundary needs a total order: two images can share a created_at or a sort value
+    if marker is None:
+        rows = db.scalars(q.limit(limit + 1)).all()
+    else:
+        # The marker has to be in the list the caller would get without it (visibility and filters included), so an
+        # image the caller cannot see and an image that does not exist answer the same. A list is a few hundred rows.
+        everything = db.scalars(q).all()
+        position = next((n for n, i in enumerate(everything) if i.id == marker), None)
+        if position is None:
+            raise HTTPException(status_code=400, detail="marker not found")
+        rows = everything[position + 1:position + 2 + limit]
+    result = {"items": [obj_to_dict(i) for i in rows[:limit]]}
+    if len(rows) > limit and rows[:limit]:
+        result["next_marker"] = rows[limit - 1].id
     _cache_set(cache_key, result)
     return result
 

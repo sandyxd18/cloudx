@@ -60,7 +60,7 @@ cloudx auth appcred rotate alice ci --grace-seconds 300   # new secret, shown on
 ```bash
 cloudx flavor list
 cloudx keypair create my-key                    # writes the private key to my-key.pem
-cloudx image list
+cloudx image list                             # 50 a page; when there are more it prints the command for the next page (--limit N --marker ID)
 
 cloudx server create web-1 --image ubuntu --flavor small --network app-net --key-name my-key --security-group web-sg
 cloudx server create web-2 --image ubuntu --flavor small --network app-net --network db-net   # one NIC per --network, the first is the primary (multi-network.md)
