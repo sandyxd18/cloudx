@@ -10,7 +10,8 @@ from ..access import require_owned, scope
 from ..db import DB
 from ..ipam import AUTO_ADDRESS_MODES
 from ..quota import check_quota
-from ..models import Network, Port, RouterInterface, Subnet
+from ..models import Network, Port, RouterInterface, Subnet, SubnetPool
+from ..pools import allocate, pool_ip_version
 from ..ovn_cli import _ensure_dhcpv6_options, dhcp_options_args
 from ..schemas import SubnetIn
 from ..serializers import get_by_ref, network_mtu, obj_to_dict, subnet_to_os_dict
@@ -36,8 +37,19 @@ def create_subnet(payload: SubnetIn, current: CurrentUser, db: DB):
         raise HTTPException(status_code=409, detail="subnet already exists")
     check_quota(db, current.get("project_id"), Subnet, "subnets")
     network = require_owned(current, db, Network, payload.network, "network")
-    gateway = payload.gateway_ip or payload.gateway
     ip_version = payload.ip_version
+    pool = None
+    if payload.subnetpool_id:
+        pool = require_owned(current, db, SubnetPool, payload.subnetpool_id, "subnet pool")
+        ip_version = pool_ip_version(pool)
+        if "ip_version" in payload.model_fields_set and payload.ip_version != ip_version:
+            raise HTTPException(status_code=400, detail=f"the subnet pool is IPv{ip_version}")
+        payload = payload.model_copy(update={"cidr": allocate(db, pool, payload.cidr, payload.prefixlen), "ip_version": ip_version})
+    elif not payload.cidr:
+        raise HTTPException(status_code=400, detail="cidr or subnetpool_id is required")
+    gateway = payload.gateway_ip or payload.gateway
+    if pool and not gateway and ip_version == 4:
+        gateway = str(next(ipaddress.ip_network(payload.cidr).hosts()))  # a subnet cut from a pool gets its first host
 
     # Validate CIDR version matches requested ip_version
     try:
@@ -95,6 +107,7 @@ def create_subnet(payload: SubnetIn, current: CurrentUser, db: DB):
         ip_version=ip_version,
         ipv6_ra_mode=payload.ipv6_ra_mode,
         ipv6_address_mode=payload.ipv6_address_mode,
+        subnetpool_id=pool.id if pool else None,
         project_id=current.get("project_id"),
     )
     db.add(subnet)

@@ -293,7 +293,10 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | IPAM (automatic IP allocation) | Integrated in port | ✅ |
 | List / Show / Delete subnet | `GET\|DELETE /subnets` | ✅ |
 | `no-dhcp` option for provider subnets | Integrated | ✅ |
-| Subnet pools | `/subnetpools` | ✅ |
+| Subnet pools (prefixes, prefix lengths; a subnet takes a free block with `subnetpool_id` and `prefixlen`, or a `cidr` inside the pool) | `/subnetpools`, `POST /subnets` | ✅ |
+| Address scopes (pools of one scope never overlap; a network shows the scope of its subnets) | `/address-scopes`, `address_scope_id` on a pool | ✅ |
+| Network segments (flat and VLAN segments become OVN localnet ports, geneve is a record) | `/segments` (admin) | ✅ |
+| RBAC policies on networks (`access_as_shared`, `access_as_external`, per project or `*`) | `/rbac-policies` | ✅ |
 | IPv6 subnets (`ip_version: 6`, RA and address modes, optional gateway; the CLI takes the version from `--cidr`) | `POST /subnets` | ✅ |
 
 #### Router & L3
@@ -353,8 +356,11 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 #### QoS
 | Feature | Endpoint | Status |
 |---|---|:---:|
-| QoS policies with bandwidth limit rules | `/qos/policies`, `/qos/policies/{id}/bandwidth_limit_rules` | ✅ |
-| Per-port rate limit (`qos_max_kbps`, `qos_burst_kbps`) | `POST\|PUT /ports` | ✅ |
+| QoS policies with bandwidth limit rules (egress and ingress) | `/qos/policies`, `/qos/policies/{id}/bandwidth_limit_rules` | ✅ |
+| DSCP marking rule (one per policy) | `/qos/policies/{id}/dscp_marking_rules` | ✅ |
+| Policy on a port; a change to a rule reaches every port that uses it | `qos_policy_id` on `POST\|PUT /ports` | ✅ |
+| Per-port rate limit (`qos_max_kbps`, `qos_burst_kbps`, egress) | `POST\|PUT /ports` | ✅ |
+| Limits and markings enforced in OVN (`QoS` table rows per port and direction, kept after a restart) | [docs/networking-qos.md](networking-qos.md) | ✅ |
 
 #### VPN & BGP
 | Feature | Endpoint | Status |
@@ -383,12 +389,12 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **BGP Dynamic Routing** | Advertise and learn (BIRD, eBGP IPv4), not 1:1; see docs/bgp-dynamic-routing.md |
 | **VPN as a Service** | Site-to-site only (strongSwan), see docs/vpn-site-to-site.md |
 | **IPv6 router advertisements (SLAAC)** | A router port on an IPv6 subnet sends them: `ipv6_ra_configs` is set when the interface is added and again when networking-api starts. The mode is the subnet's `--ipv6-ra-mode`, else its `--ipv6-address-mode`, else `dhcpv6-stateful`; the advertisement carries the prefix, the router lifetime, the network's MTU and one DNS server (RDNSS: the first IPv6 address in the subnet's `--dns`, since OVN takes one). On a `slaac` or `dhcpv6-stateless` subnet a port gets the EUI-64 address the guest builds for itself. A VM also gets its address and prefix from the config drive (static, like IPv4), so cloud-init images work; a subnet with no router sends none, and a security group does not filter them |
-| **Network Segment** | No manual VLAN/VXLAN segments; the segment fields in responses are empty |
+| **Network Segment** | Admin API for flat, VLAN and geneve segments, see docs/networking-rbac-scopes-segments.md. A subnet cannot be bound to a segment (no routed provider networks), the physical network needs an `ovn-bridge-mappings` entry on the chassis, and a plain network's own overlay is not listed as a segment |
 | **DNS Integration (Designate)** | Per-port `dns_name` only; zones and recordsets are in the separate DNS service (docs/dns.md) |
-| **RBAC policies per network** | A `shared` flag per network, no per-project RBAC entries |
-| **Address scopes** | None (the fields in responses are empty) |
-| **QoS rule types** | Bandwidth limit only |
-| **QoS policy on a port** | A policy only stores its rules; no port refers to one and OVN is not changed by a rule. Limit a port with `qos_max_kbps` and `qos_burst_kbps` |
+| **RBAC policies per network** | Networks only (no QoS policies, security groups or address scopes), and the subnets of a network shared this way stay hidden from the other project as they are with the `shared` flag |
+| **Address scopes** | API and checks only: OVN routing does not change between subnets of one scope (no scope-based NAT exemption) |
+| **QoS rule types** | Bandwidth limit and DSCP marking. Minimum bandwidth and packet-rate limits are not offered: OVN's QoS table cannot guarantee a minimum or limit packets per second |
+| **QoS policy on a network, floating IP or router** | A policy attaches to a port only |
 
 **Estimated Networking similarity: ~80%**
 
@@ -712,8 +718,8 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Load balancers (create, detail) | ✅ |
 | DNS zones and records | ✅ |
 | Trunks (create with VLAN-tagged sub-ports, add and remove sub-ports, delete) | ✅ |
-| QoS policies (create, add a bandwidth rule, delete) | ✅ |
-| Subnet pools (create with prefixes and prefix lengths, delete) | ✅ |
+| QoS policies (create, add a bandwidth rule and a DSCP rule, attach to a port, delete) | ✅ |
+| Subnet pools (create with prefixes and prefix lengths, delete), address scopes, network segments, RBAC policies | ✅ |
 
 #### Platform Pages
 | Feature | Status |

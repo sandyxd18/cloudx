@@ -62,6 +62,7 @@ class Subnet(Base):
     ip_version: Mapped[int] = mapped_column(Integer, default=4)
     ipv6_ra_mode: Mapped[str | None] = mapped_column(String, nullable=True)      # slaac | dhcpv6-stateful | dhcpv6-stateless
     ipv6_address_mode: Mapped[str | None] = mapped_column(String, nullable=True) # slaac | dhcpv6-stateful | dhcpv6-stateless
+    subnetpool_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)  # pool the CIDR was taken from
     project_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
@@ -110,6 +111,7 @@ class Port(Base):
     port_security_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     qos_max_kbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
     qos_burst_kbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    qos_policy_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)  # rules of this policy apply to the port
     status: Mapped[str] = mapped_column(String, default="ACTIVE")
     project_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
@@ -316,6 +318,14 @@ class QosBandwidthLimitRule(Base):
     direction:         Mapped[str] = mapped_column(String, default="egress")  # egress | ingress
     created_at:        Mapped[datetime] = mapped_column(DateTime, default=now)
 
+class QosDscpRule(Base):
+    """DSCP marking rule of a QoS policy (at most one per policy)."""
+    __tablename__ = "networking_qos_dscp_rules"
+    id:            Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    qos_policy_id: Mapped[str] = mapped_column(String, ForeignKey("networking_qos_policies.id", ondelete="CASCADE"))
+    dscp_mark:     Mapped[int] = mapped_column(Integer)
+    created_at:    Mapped[datetime] = mapped_column(DateTime, default=now)
+
 class SubnetPool(Base):
     """Pre-defined CIDR pool from which subnets can be auto-allocated."""
     __tablename__ = "networking_subnet_pools"
@@ -327,8 +337,44 @@ class SubnetPool(Base):
     min_prefixlen:   Mapped[int] = mapped_column(Integer, default=8)
     max_prefixlen:   Mapped[int] = mapped_column(Integer, default=32)
     shared:          Mapped[bool] = mapped_column(Boolean, default=False)
+    address_scope_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     project_id:      Mapped[str | None] = mapped_column(String, nullable=True)
     created_at:      Mapped[datetime] = mapped_column(DateTime, default=now)
+
+class AddressScope(Base):
+    """Address scope: subnet pools in one scope never overlap, so their subnets can be routed without NAT."""
+    __tablename__ = "networking_address_scopes"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_networking_address_scopes_project_id_name"),)
+    id:         Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    name:       Mapped[str] = mapped_column(String, index=True)
+    ip_version: Mapped[int] = mapped_column(Integer, default=4)
+    shared:     Mapped[bool] = mapped_column(Boolean, default=False)
+    project_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+class NetworkSegment(Base):
+    """One way a network is carried: an OVN localnet port for flat and vlan segments, the overlay for geneve."""
+    __tablename__ = "networking_network_segments"
+    __table_args__ = (UniqueConstraint("network_type", "physical_network", "segmentation_id", name="uq_networking_segments_physical"),)
+    id:               Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    name:             Mapped[str | None] = mapped_column(String, nullable=True)
+    network_id:       Mapped[str] = mapped_column(String, ForeignKey("networking_networks.id", ondelete="CASCADE"), index=True)
+    network_type:     Mapped[str] = mapped_column(String)               # flat | vlan | geneve
+    physical_network: Mapped[str | None] = mapped_column(String, nullable=True)
+    segmentation_id:  Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at:       Mapped[datetime] = mapped_column(DateTime, default=now)
+
+class RbacPolicy(Base):
+    """Who besides the owner may use a network: a project, or "*" for all of them."""
+    __tablename__ = "networking_rbac_policies"
+    __table_args__ = (UniqueConstraint("object_type", "object_id", "action", "target_project", name="uq_networking_rbac_entry"),)
+    id:             Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    object_type:    Mapped[str] = mapped_column(String, default="network")
+    object_id:      Mapped[str] = mapped_column(String, index=True)
+    action:         Mapped[str] = mapped_column(String)                 # access_as_shared | access_as_external
+    target_project: Mapped[str] = mapped_column(String, index=True)     # project id or "*"
+    project_id:     Mapped[str | None] = mapped_column(String, nullable=True)  # owner of the object
+    created_at:     Mapped[datetime] = mapped_column(DateTime, default=now)
 
 class Trunk(Base):
     """Trunk port — a parent port that carries multiple VLANs via sub-ports."""

@@ -1,6 +1,7 @@
 import ipaddress
 import re
 from datetime import datetime
+from typing import Literal
 
 from pydantic import AliasChoices, BaseModel, Field, field_validator
 
@@ -13,7 +14,9 @@ class NetworkIn(BaseModel):
 class SubnetIn(BaseModel):
     name: str
     network: str
-    cidr: str
+    cidr: str | None = None            # may be left out when subnetpool_id is given
+    subnetpool_id: str | None = None   # id or name of a subnet pool the CIDR is taken from
+    prefixlen: int | None = Field(default=None, ge=1, le=128)  # with subnetpool_id and no cidr
     gateway: str | None = None
     gateway_ip: str | None = None
     allocation_start: str | None = None
@@ -69,6 +72,7 @@ class PortIn(BaseModel):
     dns_name: str | None = None    # optional DNS hostname registered in OVN
     qos_max_kbps: int | None = None
     qos_burst_kbps: int | None = None
+    qos_policy_id: str | None = None  # id or name of a QoS policy the caller can see
     allowed_address_pairs: list[AddressPair] = Field(default_factory=list)
 
 class PortUpdate(BaseModel):
@@ -76,6 +80,7 @@ class PortUpdate(BaseModel):
     allowed_address_pairs: list[AddressPair] | None = None
     qos_max_kbps: int | None = None
     qos_burst_kbps: int | None = None
+    qos_policy_id: str | None = None  # null detaches the policy; leaving the field out changes nothing
 
 class TrunkIn(BaseModel):
     name: str
@@ -299,9 +304,20 @@ class QosPolicyIn(BaseModel):
     shared: bool = False
 
 class QosBwLimitRuleIn(BaseModel):
-    max_kbps: int
-    max_burst_kbps: int = 0
-    direction: str = "egress"  # egress | ingress
+    max_kbps: int = Field(gt=0)
+    max_burst_kbps: int = Field(default=0, ge=0)
+    direction: Literal["egress", "ingress"] = "egress"
+
+class QosDscpRuleIn(BaseModel):
+    dscp_mark: int
+
+    @field_validator("dscp_mark")
+    @classmethod
+    def known_value(cls, value: int) -> int:
+        from .qos_ovn import DSCP_VALUES
+        if value not in DSCP_VALUES:
+            raise ValueError(f"dscp_mark must be one of {sorted(DSCP_VALUES)}")
+        return value
 
 # ── Subnet Pools ────────────────────────────────────────────────────────────────────────────
 
@@ -312,6 +328,22 @@ class SubnetPoolIn(BaseModel):
     min_prefixlen: int = 8
     max_prefixlen: int = 32
     shared: bool = False
+    address_scope_id: str | None = None   # id or name of an address scope
+
+
+class SubnetPoolUpdate(BaseModel):
+    address_scope_id: str | None = None   # null takes the pool out of its scope
+
+
+class AddressScopeIn(BaseModel):
+    name: str
+    ip_version: Literal[4, 6] = 4
+    shared: bool = False
+
+
+class AddressScopeUpdate(BaseModel):
+    name: str | None = None
+    shared: bool | None = None
 
 # ── Port Forwarding (DNAT per-port) ─────────────────────────────────────────────────────────
 
@@ -322,3 +354,26 @@ class PortForwardingIn(BaseModel):
     internal_port: int
     internal_ip_address: str
     description: str | None = None
+
+
+class SegmentIn(BaseModel):
+    network: str
+    network_type: Literal["flat", "vlan", "geneve"]
+    physical_network: str | None = None
+    segmentation_id: int | None = None
+    name: str | None = None
+
+
+class SegmentUpdate(BaseModel):
+    name: str | None = None
+
+
+class RbacPolicyIn(BaseModel):
+    object_type: Literal["network"] = "network"
+    object_id: str                                  # network id or name
+    action: Literal["access_as_shared", "access_as_external"]
+    target_project: str = Field(min_length=1)       # a project id, or "*" for every project
+
+
+class RbacPolicyUpdate(BaseModel):
+    target_project: str = Field(min_length=1)

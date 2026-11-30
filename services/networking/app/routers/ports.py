@@ -12,7 +12,8 @@ from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
 from ..ipam import allocate_eui64_address, allocate_fixed_ip, format_id_list, parse_id_list, uses_eui64
-from ..models import FloatingIP, Network, Port, Router, SecurityGroup, Subnet, mac
+from ..models import FloatingIP, Network, Port, QosPolicy, Router, SecurityGroup, Subnet, mac
+from .. import qos_ovn
 from ..ovn_cli import _ovn_register_dns, apply_security_groups, port_group_name
 from ..schemas import PortIn, PortSecurityGroupsIn, PortUpdate
 from ..serializers import get_by_ref, port_to_dict, require_by_ref
@@ -77,6 +78,7 @@ def create_port(payload: PortIn, current: UserOrInternal, db: DB):
                     requested_ip = requested_ip or entry_ip
                     subnet = entry_subnet
 
+    qos_policy = require_owned(current, db, QosPolicy, payload.qos_policy_id, "qos-policy") if payload.qos_policy_id else None
     fixed_ip = allocate_fixed_ip(db, subnet, requested_ip) if subnet else requested_ip
     port_mac = mac()
     logical_switch_name = network.name
@@ -121,6 +123,7 @@ def create_port(payload: PortIn, current: UserOrInternal, db: DB):
         port_security_enabled=payload.port_security_enabled,
         qos_max_kbps=payload.qos_max_kbps,
         qos_burst_kbps=payload.qos_burst_kbps,
+        qos_policy_id=qos_policy.id if qos_policy else None,
         allowed_address_pairs=_pairs_json(payload.allowed_address_pairs),
         project_id=current.get("project_id"),
     )
@@ -147,6 +150,9 @@ def create_port(payload: PortIn, current: UserOrInternal, db: DB):
         _ovn_register_dns(network.name, payload.dns_name, fixed_ip)
 
     db.add(port)
+    if qos_ovn.has_qos(port):
+        db.flush()  # the rows carry the port id; an OVN failure here leaves nothing stored
+        qos_ovn.apply_port_qos(db, port)
     db.commit()
     db.refresh(port)
     apply_security_groups(db, port)
@@ -217,13 +223,19 @@ def update_port(ref: str, payload: PortUpdate, current: CurrentUser, db: DB):
     port = require_owned(current, db, Port, ref, "port")
     if payload.name is not None:
         port.name = payload.name
+    qos_changed = False
     if payload.qos_max_kbps is not None:
-        port.qos_max_kbps = payload.qos_max_kbps
+        port.qos_max_kbps, qos_changed = payload.qos_max_kbps, True
     if payload.qos_burst_kbps is not None:
-        port.qos_burst_kbps = payload.qos_burst_kbps
+        port.qos_burst_kbps, qos_changed = payload.qos_burst_kbps, True
+    if "qos_policy_id" in payload.model_fields_set:  # null detaches, a missing field leaves it as it is
+        policy = require_owned(current, db, QosPolicy, payload.qos_policy_id, "qos-policy") if payload.qos_policy_id else None
+        port.qos_policy_id, qos_changed = (policy.id if policy else None), True
     if payload.allowed_address_pairs is not None:
         port.allowed_address_pairs = _pairs_json(payload.allowed_address_pairs)
         ovn_cli.ovn("lsp-set-addresses", port.name, *_lsp_addresses(port))
+    if qos_changed:
+        qos_ovn.apply_port_qos(db, port)  # before the commit: when OVN refuses, the new limit is not stored either
     db.commit()
     db.refresh(port)
     return port_to_dict(db, port)
@@ -250,6 +262,8 @@ def delete_port(ref: str, current: UserOrInternal, db: DB):
         raise HTTPException(status_code=409, detail="port is in use by a server")
     port.security_group_ids = None
     apply_security_groups(db, port)
+    if qos_ovn.has_qos(port):
+        qos_ovn.clear_port_qos(port)
     ovn_cli.ovn("--if-exists", "lsp-del", port.name)
     db.delete(port)
     db.commit()
@@ -292,6 +306,8 @@ def _delete_port_record(db: Session, port: Port) -> dict:
     _disassociate_floating_ips_for_port(db, port)
     port.security_group_ids = None
     apply_security_groups(db, port)
+    if qos_ovn.has_qos(port):
+        qos_ovn.clear_port_qos(port)
     ovn_cli.ovn("--if-exists", "lsp-del", port.name)
     db.delete(port)
     db.commit()

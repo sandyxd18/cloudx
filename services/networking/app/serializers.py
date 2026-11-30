@@ -9,12 +9,15 @@ from sqlalchemy.orm import Session
 from .models import (
     FloatingIP,
     Network,
+    NetworkSegment,
     Port,
+    RbacPolicy,
     Router,
     RouterInterface,
     SecurityGroup,
     SecurityGroupRule,
     Subnet,
+    SubnetPool,
 )
 
 
@@ -37,6 +40,33 @@ def _ip_version(cidr: str) -> int:
 
 # ── OpenStack-compatible serializers ───────────────────────────────────────────
 
+def _network_address_scopes(db: Session, network: Network) -> dict:
+    """The address scope of a network, per IP version: the one scope its subnets' pools share; None when a subnet has
+    no pool, no scope, or another one."""
+    found = {4: None, 6: None}
+    subnets = db.scalars(select(Subnet).where(Subnet.network_id == network.id)).all()
+    for version in (4, 6):
+        scopes = set()
+        for subnet in (s for s in subnets if s.ip_version == version):
+            pool = db.get(SubnetPool, subnet.subnetpool_id) if subnet.subnetpool_id else None
+            scopes.add(pool.address_scope_id if pool else None)
+        if len(scopes) == 1:
+            found[version] = next(iter(scopes))
+    return found
+
+def _shared_with_everyone(db: Session, network: Network) -> bool:
+    return bool(db.scalar(select(RbacPolicy.id).where(
+        RbacPolicy.object_type == "network", RbacPolicy.object_id == network.id,
+        RbacPolicy.action == "access_as_shared", RbacPolicy.target_project == "*").limit(1)))
+
+def _network_segments(db: Session, network: Network, current: dict | None) -> list | None:
+    """The extra segments of a network, for an admin (they name physical networks); None when there are none."""
+    if not current or current.get("role") != "admin":
+        return None
+    rows = db.scalars(select(NetworkSegment).where(NetworkSegment.network_id == network.id).order_by(NetworkSegment.created_at)).all()
+    return [{"id": s.id, "name": s.name, "network_type": s.network_type, "physical_network": s.physical_network,
+             "segmentation_id": s.segmentation_id} for s in rows] or None
+
 def network_to_os_dict(db: Session, network: Network, current: dict | None = None) -> dict:
     """Serialize a Network to an OpenStack-compatible dict."""
     # Collect subnet IDs for this network
@@ -45,6 +75,7 @@ def network_to_os_dict(db: Session, network: Network, current: dict | None = Non
     ).all()]
 
     router_external_str = "External" if network.external else "Internal"
+    scopes = _network_address_scopes(db, network)
 
     return {
         "admin_state_up": "UP",
@@ -54,8 +85,8 @@ def network_to_os_dict(db: Session, network: Network, current: dict | None = Non
         "description": "",
         "dns_domain": None,
         "id": network.id,
-        "ipv4_address_scope": None,
-        "ipv6_address_scope": None,
+        "ipv4_address_scope": scopes[4],
+        "ipv6_address_scope": scopes[6],
         "is_default": True if network.external else None,
         "is_vlan_transparent": False,
         "mtu": network_mtu(network),
@@ -68,8 +99,8 @@ def network_to_os_dict(db: Session, network: Network, current: dict | None = Non
         "qos_policy_id": None,
         "revision_number": 3,
         "router:external": router_external_str,
-        "segments": None,
-        "shared": bool(network.shared),
+        "segments": _network_segments(db, network, current),
+        "shared": bool(network.shared) or _shared_with_everyone(db, network),
         "status": "ACTIVE",
         "subnets": subnet_ids,
         "tags": [],
@@ -107,7 +138,7 @@ def subnet_to_os_dict(db: Session, subnet: Subnet, current: dict | None = None) 
         "router:external": bool(network.external) if network else False,
         "segment_id": None,
         "service_types": [],
-        "subnetpool_id": None,
+        "subnetpool_id": subnet.subnetpool_id,
         "tags": [],
         "updated_at": _fmt_ts(subnet.created_at),
     }
@@ -234,12 +265,12 @@ def port_to_os_dict(db: Session, port: Port, current: dict | None = None) -> dic
         "numa_affinity_policy": None,
         "port_security_enabled": port.port_security_enabled,
         "qos_policy": {"max_kbps": port.qos_max_kbps, "burst_kbps": port.qos_burst_kbps} if (port.qos_max_kbps or port.qos_burst_kbps) else None,
+        "qos_policy_id": port.qos_policy_id,
         "project_id": port.project_id,
         "propagate_uplink_status": None,
         "resource_request": None,
         "revision_number": 2,
         "qos_network_policy_id": None,
-        "qos_policy_id": None,
         "security_group_ids": sg_ids,
         "status": port.status,
         "tags": [],
