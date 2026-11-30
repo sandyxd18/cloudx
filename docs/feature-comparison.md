@@ -35,7 +35,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Area | Feature | Status |
 |---|---|:---:|
 | Infrastructure | Adaptive multi-node deployment (Control Plane / Compute / Storage) | ✅ |
-| Infrastructure | Instance HA: host monitor, evacuation, self-fencing watchdog, second `ha-api` (see docs/ha.md) | ✅ |
+| Infrastructure | Instance HA: host monitor, evacuation, self-fencing watchdog, second `ha-api`; servers on LVM, Ceph and NFS volumes (see docs/ha.md) | ✅ |
 | Infrastructure | HA for the control plane's own RabbitMQ and PostgreSQL (not provided; use your distro's tooling) | ✗ |
 | Infrastructure | HAProxy multi-backend round-robin + Keepalived VIP in front of the APIs (not provided) | ✗ |
 | Backup | PostgreSQL backup job for CloudX's own databases (not provided; schedule `pg_dump` yourself) | ✗ |
@@ -645,7 +645,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Create an allocation (consume resources) | `POST /allocations` | ✅ |
 | Get allocations per consumer (server) | `GET /allocations/{consumer_uuid}` | ✅ |
 | Delete an allocation | `DELETE /allocations/{consumer_uuid}` | ✅ |
-| Allocation candidates | `GET /allocation_candidates` | ✅ |
+| Allocation candidates (`required` and `forbidden` trait filters) | `GET /allocation_candidates` | ✅ |
 | Reshaper (atomic inventory + allocation move) | `POST /reshaper` | ✅ |
 | Select a destination host | `POST /scheduler/select_destination` | ✅ |
 
@@ -658,8 +658,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 ### ❌ Missing Features (vs. the real Placement service)
 | Feature | Notes |
 |---|---|
-| **Forbidden traits** | No negative trait filtering |
-| **Microversion** header | No API versioning |
+| **Microversion** negotiation | Every response carries `OpenStack-API-Version: placement 1.36` and `GET /` answers the version range, but a request's version header is not read: there is one behaviour, no negotiation |
 | **RBAC** at the placement level | Basic auth token only |
 
 **Estimated Placement similarity: ~82%**
@@ -762,7 +761,7 @@ The linked page for each says what is and is not covered.
 | **Designate** | `dns-api`, `dns-worker` | BIND9 zones, recordsets, secondaries and automatic names, not 1:1; see docs/dns.md | |
 | **Manila** | `file-store-api` | NFSv4 shares via NFS-Ganesha, access rules, extend; no snapshots, quotas or CIFS, not 1:1; see docs/file-store.md | |
 | **Zun** | `container-api` | Single containers with local storage, hardened by default; no block volumes or exec, not 1:1; see docs/container.md | |
-| **Masakari** | `ha-api`, `ha-watchdog` | Heartbeat host monitor, iSCSI fencing, evacuate and a self-fencing watchdog; no IPMI/STONITH, ha-api is a single point of failure unless you run the second instance, not 1:1; see docs/ha.md | |
+| **Masakari** | `ha-api`, `ha-watchdog` | Heartbeat host monitor, evacuate and a self-fencing watchdog; protects servers with LVM volumes (iSCSI ACL revoked), Ceph volumes (the old client is blocklisted; new images carry `exclusive-lock`) and NFS volumes (no fence at the NFS server: the qcow2 image lock and the watchdog stop an old guest), alone or mixed; a protected server that is `SHUTOFF` stays `SHUTOFF`; a server in live migration is skipped; no IPMI/STONITH, ha-api is a single point of failure unless you run the second instance, not 1:1; see docs/ha.md | |
 | **Trove** | `database-api` | PostgreSQL and MariaDB on a VM or container, crash-consistent volume backup and restore; no guest agent, replication or PITR, not 1:1; see docs/database.md | |
 | **Blazar** | `reservation-api` | Time-boxed flavor leases admitted against Placement VCPU / RAM; a ledger only, not enforced against compute, not 1:1; see docs/reservation.md | |
 | **Zaqar** | `messaging-api` | Queues with post, claim and delete (at-least-once) in PostgreSQL; no topics, subscriptions or webhooks, not 1:1; see docs/messaging.md | |
