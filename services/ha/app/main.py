@@ -190,6 +190,11 @@ def reset_host(host: str, _: Annotated[dict, Depends(policy.require("ha:host:res
     h = db.get(Host, host)
     if not h:
         raise HTTPException(404, "Host not found")
+    if h.address:  # the node may be blocked at the NFS server; only when that is undone is it safe to call it up again
+        try:
+            make_api().unfence(h.address)
+        except Exception as exc:
+            raise HTTPException(502, f"could not unfence {h.address} at the NFS server: {exc}"[:300])
     h.state, h.fails, h.suspect_at, h.last_seen = "up", 0, None, datetime.utcnow()
     db.commit()
     return {"host": h.host, "state": h.state}

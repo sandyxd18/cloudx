@@ -51,15 +51,22 @@ class Api:
     def force_down(self, host: str) -> None:
         self.call("compute", "PUT", f"/os-services/{host}", {"forced_down": True})
 
-    def fence(self, iqn: str, volume_ids: list[str]) -> dict[str, str]:
+    def fence(self, iqn: str, volume_ids: list[str], address: str | None = None) -> dict[str, str]:
         """Cut the dead node off the volumes. Raises when any of them could not be fenced; returns {volume id: result}
         for the volumes where nothing was cut: `no-watcher` (a Ceph image no client had open: a powered-off node, or a
-        watch that has expired) and `no-fence` (an NFS volume: only the image lock and the watchdog guard it)."""
-        res = self.call("block", "POST", "/internal/fence", {"initiator_iqn": iqn, "volume_ids": volume_ids})["results"]
-        bad = {k: v for k, v in res.items() if v not in ("ok", "no-watcher", "no-fence")}
+        watch that has expired), `no-client` (an NFS volume: the node is blocked at the NFS server but had no client
+        there) and `no-fence` (an NFS volume with no NFS fence worker or no node address: only the image lock and the
+        watchdog guard it). `address` is the node's IP, which the NFS fence needs."""
+        body = {"initiator_iqn": iqn, "volume_ids": volume_ids} | ({"node_address": address} if address else {})
+        res = self.call("block", "POST", "/internal/fence", body)["results"]
+        bad = {k: v for k, v in res.items() if v not in ("ok", "no-watcher", "no-client", "no-fence")}
         if bad:
             raise Failure(f"fence failed: {bad}")
         return {k: v for k, v in res.items() if v != "ok"}
+
+    def unfence(self, address: str) -> str:
+        """Let a node that was blocked at the NFS server reach it again. Raises Failure when that did not work."""
+        return self.call("block", "POST", "/internal/unfence", {"address": address}).get("result", "ok")
 
     def evacuate(self, sid: str) -> None:
         self.call("compute", "POST", f"/servers/{sid}/evacuate")
@@ -110,7 +117,7 @@ def recover(db, api, h) -> None:
     try:
         api.force_down(h.host)
         if ok:
-            unfenced = api.fence(h.initiator_iqn or "", [v for sid in ok for v in volumes[sid]])
+            unfenced = api.fence(h.initiator_iqn or "", [v for sid in ok for v in volumes[sid]], h.address)
     except Exception as exc:  # best-effort: any failure here must leave the host suspect and block evacuate
         h.fails += 1
         _rec(db, h.host, None, None, "failed", f"fencing attempt {h.fails} failed: {exc}")
