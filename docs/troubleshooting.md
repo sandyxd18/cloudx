@@ -176,6 +176,31 @@ Pick a provider CIDR outside `172.17.0.0/16`. If you must keep it, move Docker's
 (`{"bip": "10.200.0.1/24"}`, or `{"bridge": "none"}` as the container service already requires) and restart Docker. As a
 workaround on one host, ping with `ping -I br-ex <ip>` and add a more specific route: `sudo ip route add <ip>/32 dev br-ex`.
 
+A second Docker effect shows up on a host that NATs the provider network (for example a Proxmox node with a `vmbr` bridge
+as the provider bridge and another as the uplink). Docker sets the `FORWARD` policy to `DROP` and accepts only traffic from
+`docker0`, so traffic that the host routes between the provider bridge and the uplink is dropped even when the CIDR does not
+overlap: `router set-gateway` succeeds and the router's external port answers ARP, but instances have no outbound access.
+`iptables -L FORWARD -v -n` shows the drop counter rising while you ping from an instance. Allow the forwarding in
+`DOCKER-USER`, which Docker never overwrites. Example for `vmbr2` as the provider bridge, `vmbr0` as the uplink and
+`172.20.0.0/16` as the network that may reach floating IPs, written in the bridge stanza with `-C ... || -I ...` so
+`ifreload` does not stack duplicates:
+
+```
+post-up iptables -N DOCKER-USER 2>/dev/null || true
+post-up iptables -C DOCKER-USER -i vmbr2 -o vmbr0 -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER -i vmbr2 -o vmbr0 -j ACCEPT
+post-up iptables -C DOCKER-USER -i vmbr0 -o vmbr2 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER -i vmbr0 -o vmbr2 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+post-up iptables -C DOCKER-USER -i vmbr0 -o vmbr2 -s 172.20.0.0/16 -m conntrack --ctstate NEW -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER -i vmbr0 -o vmbr2 -s 172.20.0.0/16 -m conntrack --ctstate NEW -j ACCEPT
+```
+
+If you change the provider CIDR to get out of the overlap (the lab uses `172.22.0.0/16` with the host at `172.22.0.1`), change
+the bridge address and the `MASQUERADE` source in the same stanza, and update `provider_cidr`, `provider_gateway`,
+`provider_allocation_start` and `provider_allocation_end` in `/etc/cloudx/networking-api/networking-api.conf` on every node
+that has the file. The `public-net` and `public-subnet` rows keep the old values and there is no API to edit an external
+subnet: when no router, port or floating IP uses the network, update `networking_networks` and `networking_subnets` in one SQL
+transaction, otherwise delete and recreate `public-net`; then restart `cloudx-networking-api`. The router's own external
+address is the one just below the allocation pool (`.99` for a pool starting at `.100`), not `provider_gateway`, which is
+only the next hop.
+
 ### VM has no outbound access (floating IP or router SNAT)
 
 First find where the packet stops. `ovn-trace` shows the logical path; capture on the **physical uplink** of the gateway chassis, not
