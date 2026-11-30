@@ -21,9 +21,12 @@ from .routers import (
     port_forwarding,
     ports,
     qos,
+    rbac,
     routing,
+    segments,
     security_groups,
     subnet_pools,
+    address_scopes,
     subnets,
     trunks,
     vpn,
@@ -101,6 +104,9 @@ app.include_router(floating_ips.router)
 app.include_router(security_groups.router)
 app.include_router(qos.router)
 app.include_router(subnet_pools.router)
+app.include_router(address_scopes.router)
+app.include_router(segments.router)
+app.include_router(rbac.router)
 app.include_router(port_forwarding.router)
 app.include_router(discovery.router)
 app.include_router(trunks.router)

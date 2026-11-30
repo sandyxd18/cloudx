@@ -14,7 +14,9 @@ class NetworkIn(BaseModel):
 class SubnetIn(BaseModel):
     name: str
     network: str
-    cidr: str
+    cidr: str | None = None            # may be left out when subnetpool_id is given
+    subnetpool_id: str | None = None   # id or name of a subnet pool the CIDR is taken from
+    prefixlen: int | None = Field(default=None, ge=1, le=128)  # with subnetpool_id and no cidr
     gateway: str | None = None
     gateway_ip: str | None = None
     allocation_start: str | None = None
@@ -326,6 +328,22 @@ class SubnetPoolIn(BaseModel):
     min_prefixlen: int = 8
     max_prefixlen: int = 32
     shared: bool = False
+    address_scope_id: str | None = None   # id or name of an address scope
+
+
+class SubnetPoolUpdate(BaseModel):
+    address_scope_id: str | None = None   # null takes the pool out of its scope
+
+
+class AddressScopeIn(BaseModel):
+    name: str
+    ip_version: Literal[4, 6] = 4
+    shared: bool = False
+
+
+class AddressScopeUpdate(BaseModel):
+    name: str | None = None
+    shared: bool | None = None
 
 # ── Port Forwarding (DNAT per-port) ─────────────────────────────────────────────────────────
 
@@ -336,3 +354,26 @@ class PortForwardingIn(BaseModel):
     internal_port: int
     internal_ip_address: str
     description: str | None = None
+
+
+class SegmentIn(BaseModel):
+    network: str
+    network_type: Literal["flat", "vlan", "geneve"]
+    physical_network: str | None = None
+    segmentation_id: int | None = None
+    name: str | None = None
+
+
+class SegmentUpdate(BaseModel):
+    name: str | None = None
+
+
+class RbacPolicyIn(BaseModel):
+    object_type: Literal["network"] = "network"
+    object_id: str                                  # network id or name
+    action: Literal["access_as_shared", "access_as_external"]
+    target_project: str = Field(min_length=1)       # a project id, or "*" for every project
+
+
+class RbacPolicyUpdate(BaseModel):
+    target_project: str = Field(min_length=1)

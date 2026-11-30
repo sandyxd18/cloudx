@@ -8,7 +8,7 @@ from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
 from ..ipam import allocation_bounds_for_network
-from ..models import Network, Port, Subnet
+from ..models import Network, NetworkSegment, Port, RbacPolicy, Subnet
 from ..ovn_cli import ensure_provider_ovn, external_network_defaults
 from ..schemas import NetworkIn
 from ..serializers import get_by_ref, network_to_os_dict, obj_to_dict
@@ -77,6 +77,10 @@ def delete_network(ref: str, current: CurrentUser, db: DB):
     if db.scalar(select(Port.id).where(Port.network_id == network.id).limit(1)):
         raise HTTPException(status_code=409, detail="network still has ports; delete them first")
     ovn_cli.ovn("--if-exists", "ls-del", network.name)
+    for segment in db.scalars(select(NetworkSegment).where(NetworkSegment.network_id == network.id)):
+        db.delete(segment)  # SQLite does not cascade without foreign keys on; the localnet ports went with the switch
+    for entry in db.scalars(select(RbacPolicy).where(RbacPolicy.object_type == "network", RbacPolicy.object_id == network.id)):
+        db.delete(entry)
     db.delete(network)
     db.commit()
     return {"status": "deleted", "id": network.id, "name": network.name}

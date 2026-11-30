@@ -48,7 +48,7 @@ Kept as history. New installs use the packages above.
 ## Networking
 `ovn.md`, `ovn-dhcp.md`, `ovn-localnet.md`, `ovn-acl.md`, `ovs-ovn-vm-binding.md`, `br-ex.md`, `provider-network.md`,
 `multi-network.md`, `ipam.md`, `floating-ip.md`, `security-group.md`, `security-group-ovn-acl.md`,
-`metadata-service.md`, `metadata-proxy.md`, `vpn-site-to-site.md`, `bgp-dynamic-routing.md`, `dns.md`
+`metadata-service.md`, `metadata-proxy.md`, `vpn-site-to-site.md`, `bgp-dynamic-routing.md`, `dns.md`, `networking-qos.md` (limits and DSCP marking in OVN), `networking-rbac-scopes-segments.md` (subnets from pools, address scopes, segments, RBAC policies)
 
 ## Storage and data
 `storage-backends.md` (all backends), `image-storage.md` (images), `snapshot.md` (volumes and backups), `file-store.md` (NFS shares), `database.md` (database
