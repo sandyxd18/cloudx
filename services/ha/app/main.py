@@ -42,6 +42,7 @@ class Host(Base):
     __tablename__ = "ha_hosts"
     host: Mapped[str] = mapped_column(String, primary_key=True)
     initiator_iqn: Mapped[str | None] = mapped_column(String, nullable=True)
+    address: Mapped[str | None] = mapped_column(String, nullable=True)  # the node's IPv4 as the NFS server sees it
     last_seen: Mapped[datetime] = mapped_column(DateTime)
     state: Mapped[str] = mapped_column(String, default="up")  # up | suspect | recovering | fenced
     fails: Mapped[int] = mapped_column(Integer, default=0)
@@ -152,6 +153,8 @@ def heartbeat(host: str, body: dict, db: DB):
     h.last_seen = datetime.utcnow()
     if iqn:
         h.initiator_iqn = iqn
+    if body.get("address"):
+        h.address = body["address"]
     db.commit()
     return {"ok": True}
 
@@ -180,13 +183,18 @@ def watchdog_seen(host: str, db: DB):
 @app.get("/hosts")
 def list_hosts(current: CurrentUser, db: DB):
     return {"items": [{"host": h.host, "state": h.state, "last_seen": _iso(h.last_seen), "fails": h.fails,
-                       "has_iqn": bool(h.initiator_iqn)} for h in db.scalars(select(Host).order_by(Host.host))]}
+                       "has_iqn": bool(h.initiator_iqn), "address": h.address} for h in db.scalars(select(Host).order_by(Host.host))]}
 
 @app.post("/hosts/{host}/reset")
 def reset_host(host: str, _: Annotated[dict, Depends(policy.require("ha:host:reset"))], db: DB):
     h = db.get(Host, host)
     if not h:
         raise HTTPException(404, "Host not found")
+    if h.address:  # the node may be blocked at the NFS server; only when that is undone is it safe to call it up again
+        try:
+            make_api().unfence(h.address)
+        except Exception as exc:
+            raise HTTPException(502, f"could not unfence {h.address} at the NFS server: {exc}"[:300])
     h.state, h.fails, h.suspect_at, h.last_seen = "up", 0, None, datetime.utcnow()
     db.commit()
     return {"host": h.host, "state": h.state}

@@ -65,12 +65,44 @@ A server whose volumes are Ceph RBD images (alone, or next to LVM volumes on oth
 
 A server whose volumes are on the NFS backend of block-store (qcow2 files on an export every node mounts) can be protected, alone or next to Ceph and LVM volumes.
 
-- CloudX does not manage the NFS server, so there is nothing to revoke per node. `POST /internal/fence` answers `no-fence` for an NFS volume, the evacuation goes on, and the recovery's message says `no NFS fence for VOLUME; only the image lock and the watchdog stop an old guest`.
+- CloudX does not manage the NFS server, so by default there is nothing to revoke per node. `POST /internal/fence` answers `no-fence` for an NFS volume, the evacuation goes on, and the recovery's message says `no NFS fence for VOLUME; only the image lock and the watchdog stop an old guest`. When the NFS server is a CloudX storage node, the node can be cut off there as well: see "Fence at the NFS server" below.
 - Three things stop an old guest from writing to the file the new guest uses. First, qemu locks a qcow2 for write; on NFSv4 the server holds that lock for as long as the client's lease lasts (90 seconds for the Linux server). Second, the new qemu cannot take the lock while the old node holds it. Third, `ha-watchdog`, as for every volume type.
 - Because of the lock, the first start of the evacuated guest can meet a file that is still locked (libvirt: `Is another process using the image`). `cloudx-compute-worker` on the new node then starts the domain again every 5 seconds, for `COMPUTE_START_LOCK_WAIT` seconds (default 150, in the systemd drop-in or `compute-worker.conf` of the node), and fails the build with the libvirt error when the window is used up. ha-api waits up to 300 seconds for the server to turn `ACTIVE`, so the window fits inside that. Only a lock error is retried; any other start error fails at once.
 - The iSCSI initiator name is needed only for servers that have an LVM volume.
 - Needs on the NFS side: the export must allow root on the nodes (`no_root_squash`), because libvirt changes the owner of the file to `64055:kvm`, and every node that runs `cloudx-block-store-worker` or `cloudx-compute-worker` mounts it at `STORAGE_NFS_DIR` (default `/var/lib/cloudx/volumes`). Use a hard mount (the default) with NFSv4.
-- Not covered: a node that is cut off from the NFS server as well as from ha-api. Its lease runs out and the lock is released, so the lock no longer protects the file. In the lab the old guest did not write again (see the lab results below), but that is how this kernel and qemu behaved, not something CloudX enforces. `ha-watchdog` is the guard for this case. A fence at the NFS server (cutting the node's client off there) would close it for good; it is not built, because it cuts off every guest of that node and works only when the NFS server is a CloudX storage node.
+- Not covered: a node that is cut off from the NFS server as well as from ha-api. Its lease runs out and the lock is released, so the lock no longer protects the file. In the lab the old guest did not write again (see the lab results below), but that is how this kernel and qemu behaved, not something CloudX enforces. `ha-watchdog` is the guard for this case. The fence at the NFS server below closes it, when it is set up.
+
+### Fence at the NFS server
+
+Optional, and only when the NFS server is a machine that runs `cloudx-block-store-worker` with every driver the deployment uses, because that worker also takes jobs from the shared block-store queue (a worker on a machine without the Ceph or LVM drivers would fail the jobs it picks up). In the lab it is a controller. Before the evacuation, that worker cuts the failed node off the server, in this order:
+
+1. The node's IPv4 address goes into an nftables set (`inet cloudx_ha_fence`, `blocked`) whose rule drops `tcp dport 2049` from it. The node keeps its mount, but every request stalls, as on a hard mount with the link down, and it cannot take a lock back.
+2. Only then are the node's NFSv4 clients expired (`expire` written to `/proc/fs/nfsd/clients/<id>/ctl`, kernel 5.3 or later), which releases the image locks at once instead of after the lease of about 90 seconds. Expiring first would release the lock of a node that is alive and writing; that is why the order is fixed, and why a failed block means nothing is expired.
+
+`cloudx ha reset HOST` removes the address from the set before it marks the host `up`. When that fails, the answer is 502 and the host stays `fenced`; run the reset again. Reset a host only after its old guests are gone (the node was rebooted, or `ha-watchdog` or its worker destroyed them).
+
+Settings (keys of `/etc/cloudx/cloudx.conf`; restart the service after changing them):
+
+| Where | Key | Meaning |
+|---|---|---|
+| The NFS server's `block-store-worker` | `storage_nfs_fence = true` | This worker may cut nodes off; it needs root and `nft` (nftables) |
+| `block-store-api` | `storage_nfs_fence_host = HOST` | The block-store host of that worker (its `block_store_host`, by default the machine's host name), the one the fence request is sent to |
+| A compute node (optional) | `compute_nfs_address = IP` | The address the NFS server sees for this node. Default: the local address of the route to ha-api |
+
+With any of these missing, nothing changes: the NFS volumes answer `no-fence`, as before. A node's address comes from its heartbeat (`cloudx ha hosts` shows it); a node that never reported one is not fenced at the NFS server. The migration `ha_0003` adds the column, so run `cloudx-db-migrate ha` after the upgrade.
+
+Limits. The block cuts off every guest of the node from that server, not only the protected ones. The set lives in the kernel of the NFS server: after a reboot of the server it is gone until the next fence, and the grace period of a restarted knfsd lets old clients reclaim their locks. An NFS server that CloudX does not run (a NAS) cannot be fenced this way. A fence error for an NFS volume stops the evacuation, as for LVM and Ceph, and ha-api then lifts the block again (best effort), so that a node that answers again is not left cut off. The reset needs block-store to be reachable for a host that has an address, because it cannot know otherwise whether the host is blocked. IPv4 only: a node that mounts over IPv6 is not matched.
+
+Lab, 2026-11-30 (the 8-VM lab; the NFS server moved to `ctl03`, a controller that runs `cloudx-block-store-worker`, with `storage_nfs_fence = true` there and `storage_nfs_fence_host = ctl03` on the controllers; CloudX 1.0.16-1 with the files of this change copied in; the same CirrOS guest with the 2-second writer). One run each.
+
+- The heartbeat carried the right address (`comp01` 172.20.0.177, `comp02` 172.20.0.178, from the route to ha-api, no setting).
+- Two commands by hand first (block, then `expire`): a second qemu could open the image 2.9 seconds after the start; with the block lifted while it held the lock, the file did not change for 120 seconds.
+- Node powered off: `suspect` after 79 seconds, the fence and the evacuation at about 96 seconds, the server `ACTIVE` on the other node at 100 seconds. The address was in the nftables set.
+- Node alive, cut off from ha-api only, guest writing: the old guest's write counter (`virsh domblkstat`) rose by about 12 requests per second until the fence, 91 seconds after the cut, then stopped at 659, and libvirt on that node stopped answering (the domain showed `in shutdown`, stuck in I/O on the blocked hard mount, as in the lab of 2026-11-29). The new guest started 4 seconds after the fence with no lock retry (before: five retries and 31 seconds). `cloudx ha reset` lifted the block; the old domain was gone within seconds and `qemu-img check -U` of the image found no errors. In another run the evacuation was done 105 seconds after the cut.
+- `ha reset` with the NFS server's worker stopped: 502 after 10 seconds and the host stayed `fenced`; with the worker back it answered 200 and the set was empty.
+- The worker stopped and the node cut off from ha-api: three fence attempts failed 30 seconds apart (`fencing attempt N failed: ... Read timed out`), the server stayed `ACTIVE` on its node, and the host stayed `suspect` with `fails` 3, where the monitor stops. With the worker back and `ha reset`, the next attempt fenced the node and the server was evacuated 97 seconds after the reset.
+- A node that reboots while it is blocked cannot mount the export: the boot-time mount timed out after 90 seconds and was not tried again. When that node received an evacuated server, the build failed with `root volume path does not exist` (server `ERROR`). After a reboot, reset the host and then make sure the mount is up (`systemctl start var-lib-cloudx-volumes.mount`) before it takes guests. Nothing in CloudX checks this.
+- Not run: a node cut off from both ha-api and the NFS server (the fence acts at the server, so the node's own link should not matter), and an NFS-server reboot while a node is blocked.
 
 Lab, 2026-11-29 (the 8-VM lab, `nfs-kernel-server` on `ceph01` exporting to `172.20.0.0/24`, mounted on the three controllers and both compute nodes, NFSv4.2 hard mounts, kernel 6.8; CloudX 1.0.15 with the files of this change copied in). The test guest is CirrOS with an NFS root that appends a line to a file on its root disk every 2 seconds (the first runs wrote to `/tmp`, a tmpfs, so they showed boot activity only and are not counted below). `ha-watchdog` was off unless a result says otherwise.
 
@@ -86,6 +118,7 @@ Lab, 2026-11-29 (the 8-VM lab, `nfs-kernel-server` on `ceph01` exporting to `172
 
 - Controller: `ha_api_url` in `cloudx.conf`. Unit `cloudx-ha-api`, migration `cloudx-db-migrate ha`.
 - Every compute node: `ha_api_url = http://<controller>:8020` in `cloudx.conf`.
+- NFS fence (optional): `storage_nfs_fence`, `storage_nfs_fence_host`, `compute_nfs_address`, see "Fence at the NFS server".
 
 ## Lab results
 

@@ -13,6 +13,14 @@ class FakeApi:
         self.host = "h1"
         self.vols = ["h2"]
         self.project = "p1"
+        self.unfenced = []  # addresses unfenced at the NFS server
+        self.unfence_error = None
+
+    def unfence(self, address):
+        if self.unfence_error:
+            raise RuntimeError(self.unfence_error)
+        self.unfenced.append(address)
+        return "ok"
 
     names = {"web": "s9"}  # compute-api resolves a server name as well as an id
 
@@ -55,6 +63,20 @@ def test_heartbeat_upserts_and_requires_token(ha):
     ha.post("/internal/heartbeat/h1", json={}, headers=HB)
     h = ha.get("/hosts").json()["items"][0]
     assert h["host"] == "h1" and h["state"] == "up" and h["has_iqn"]
+
+
+def test_heartbeat_stores_the_address_and_keeps_it_when_a_later_beat_has_none(ha):
+    ha.post("/internal/heartbeat/h1", json={"address": "172.20.0.178"}, headers=HB)
+    ha.post("/internal/heartbeat/h1", json={"initiator_iqn": "iqn.a"}, headers=HB)
+    with ha.m.SessionLocal() as db:
+        assert db.get(ha.m.Host, "h1").address == "172.20.0.178"
+
+
+def test_hosts_listing_shows_the_address(ha):
+    ha.post("/internal/heartbeat/h1", json={"address": "172.20.0.178"}, headers=HB)
+    ha.post("/internal/heartbeat/h2", json={}, headers=HB)
+    items = {h["host"]: h for h in ha.get("/hosts").json()["items"]}
+    assert items["h1"]["address"] == "172.20.0.178" and items["h2"]["address"] is None
 
 
 def test_heartbeat_does_not_unfence(ha):
@@ -126,6 +148,48 @@ def test_reset_admin_only(ha):
     ha.who["role"] = "admin"
     assert ha.post("/hosts/h1/reset").json()["state"] == "up"
     assert ha.post("/hosts/nope/reset").status_code == 404
+
+
+def fenced_host(ha, address=None):
+    body = {"address": address} if address else {}
+    ha.post("/internal/heartbeat/h1", json=body, headers=HB)
+    with ha.m.SessionLocal() as db:
+        h = db.get(ha.m.Host, "h1")
+        h.state, h.fails = "fenced", 3
+        db.commit()
+    ha.who["role"] = "admin"
+
+
+def test_reset_unfences_the_address(ha):
+    fenced_host(ha, "172.20.0.178")
+
+    r = ha.post("/hosts/h1/reset")
+
+    assert r.status_code == 200 and r.json()["state"] == "up"
+    assert ha.fake.unfenced == ["172.20.0.178"]
+
+
+def test_reset_without_an_address_skips_the_unfence(ha):
+    fenced_host(ha)
+
+    assert ha.post("/hosts/h1/reset").json()["state"] == "up"
+    assert ha.fake.unfenced == []
+
+
+def test_reset_whose_unfence_fails_is_502_and_the_host_stays_fenced_until_a_retry_works(ha):
+    fenced_host(ha, "172.20.0.178")
+    ha.fake.unfence_error = "worker timed out"
+
+    r = ha.post("/hosts/h1/reset")
+
+    assert r.status_code == 502 and "worker timed out" in r.text
+    with ha.m.SessionLocal() as db:
+        h = db.get(ha.m.Host, "h1")
+        assert (h.state, h.fails) == ("fenced", 3)
+
+    ha.fake.unfence_error = None
+    assert ha.post("/hosts/h1/reset").json()["state"] == "up"
+    assert ha.fake.unfenced == ["172.20.0.178"]
 
 
 def test_taking_the_leader_lock_refreshes_last_seen_and_a_follower_does_not(ha):

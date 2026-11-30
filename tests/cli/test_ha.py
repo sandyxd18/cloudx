@@ -25,3 +25,12 @@ def test_calls(monkeypatch):
     assert run(monkeypatch, ["hosts"]) == [("get", "/hosts")]
     assert run(monkeypatch, ["reset", "h1"]) == [("post", "/hosts/h1/reset")]
     assert run(monkeypatch, ["recoveries"]) == [("get", "/recoveries")]
+
+def test_hosts_table_shows_the_node_address(monkeypatch):
+    item = {"host": "comp02", "state": "up", "last_seen": "t", "fails": 0, "has_iqn": True, "address": "172.20.0.178"}
+    monkeypatch.setattr(ha, "_api", lambda *a, **k: {"items": [item]})
+
+    res = CliRunner().invoke(cli, ["ha", "hosts"])
+
+    assert res.exit_code == 0, res.output
+    assert "address" in res.output and "172.20.0.178" in res.output

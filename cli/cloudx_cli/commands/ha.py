@@ -13,7 +13,7 @@ def ha():
 @ha.command("hosts")
 @click.pass_context
 def ha_hosts(ctx):
-    _output(_api("get", _u("/hosts"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["host", "state", "last_seen", "fails", "has_iqn"])
+    _output(_api("get", _u("/hosts"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["host", "state", "last_seen", "fails", "has_iqn", "address"])
 
 @ha.command("reset")
 @click.argument("host")
