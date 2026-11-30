@@ -15,6 +15,7 @@ from shared.ha_logic import SHARED, SHARED_CEPH, SHARED_NFS, is_stale, next_stat
 log = logging.getLogger("ha-api")
 SERVICES = {"compute": "compute", "block": "volume"}
 POLL = 10     # seconds between cycles
+REFENCE = 30  # seconds between two times the block of a host fenced at the NFS server is put back
 CONFIRM = 30  # a suspect host must still be silent this long after it was first flagged
 VERIFY = 300  # seconds an evacuated server gets to turn ACTIVE
 WAIT = 5
@@ -68,6 +69,11 @@ class Api:
         """Let a node that was blocked at the NFS server reach it again. Raises Failure when that did not work."""
         return self.call("block", "POST", "/internal/unfence", {"address": address}).get("result", "ok")
 
+    def refence(self, address: str) -> str:
+        """Put the block of a node that stays fenced at the NFS server back (the server may have lost it by rebooting).
+        Raises Failure when that did not work."""
+        return self.call("block", "POST", "/internal/refence", {"address": address}).get("result", "ok")
+
     def evacuate(self, sid: str) -> None:
         self.call("compute", "POST", f"/servers/{sid}/evacuate")
 
@@ -100,6 +106,23 @@ def _wait_for(api, sid, want: str) -> bool:
         time.sleep(WAIT)
 
 
+_refenced: dict[str, datetime] = {}  # host -> when its block was last put back
+
+
+def keep_blocked(api, h, now: datetime) -> None:
+    """A host that stays fenced at the NFS server is cut off there for as long as it is fenced. The block lives in the
+    kernel of the NFS server and is gone after its reboot, so it is put back every REFENCE seconds. A failure is only
+    logged: the next round tries again, and nothing about the host changes."""
+    last = _refenced.get(h.host)
+    if last and (now - last).total_seconds() < REFENCE:
+        return
+    _refenced[h.host] = now
+    try:
+        api.refence(h.address)
+    except Exception as exc:  # best-effort: the NFS server's worker may be down for a while; retried in REFENCE seconds
+        log.warning("could not put the NFS block of %s (%s) back: %s", h.host, h.address, exc)
+
+
 def recover(db, api, h) -> None:
     """Order is fixed: forced_down, fence (iSCSI ACL, Ceph blocklist), evacuate. A fence failure means no evacuate at all."""
     from .main import Protected
@@ -125,10 +148,13 @@ def recover(db, api, h) -> None:
             except Exception:  # best-effort: the failure that matters is the one recorded below
                 pass
         h.fails += 1
+        h.nfs_blocked = False
         _rec(db, h.host, None, None, "failed", f"fencing attempt {h.fails} failed: {exc}")
         h.state = "suspect"
         db.commit()
         return
+    nfs = [v for sid in ok for v, where in zip(volumes[sid], vol_hosts[sid]) if where == SHARED_NFS]
+    h.nfs_blocked = bool(h.address) and any(unfenced.get(v) != "no-fence" for v in nfs)  # blocked there, so keep it so
     for sid, why in skipped:
         _rec(db, h.host, sid, prot[sid], "skipped", why)
     nowd = "" if h.watchdog_at and (datetime.utcnow() - h.watchdog_at).total_seconds() <= 120 else \
@@ -156,6 +182,8 @@ def recover(db, api, h) -> None:
 def cycle(db, api, now: datetime) -> None:
     from .main import Host
     for h in db.scalars(select(Host)).all():
+        if h.state == "fenced" and h.nfs_blocked and h.address:
+            keep_blocked(api, h, now)
         if h.state in ("fenced", "recovering"):
             continue
         stale = is_stale(h.last_seen, now)

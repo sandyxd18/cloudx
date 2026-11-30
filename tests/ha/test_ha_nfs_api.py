@@ -73,3 +73,11 @@ def test_unfence_posts_the_address(sent):
     assert sent.unfence("172.20.0.178") == "ok"
 
     assert sent.log == [("POST", "/internal/unfence", {"address": "172.20.0.178"})]
+
+
+def test_refence_sends_the_address_and_returns_the_result(sent):
+    sent.answers[("POST", "/internal/refence")] = {"result": "no-client"}
+
+    assert sent.refence("172.20.0.178") == "no-client"
+
+    assert sent.log == [("POST", "/internal/refence", {"address": "172.20.0.178"})]
