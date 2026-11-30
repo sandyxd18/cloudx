@@ -110,6 +110,7 @@ class Port(Base):
     port_security_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     qos_max_kbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
     qos_burst_kbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    qos_policy_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)  # rules of this policy apply to the port
     status: Mapped[str] = mapped_column(String, default="ACTIVE")
     project_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
@@ -315,6 +316,14 @@ class QosBandwidthLimitRule(Base):
     max_burst_kbps:    Mapped[int] = mapped_column(Integer, default=0)
     direction:         Mapped[str] = mapped_column(String, default="egress")  # egress | ingress
     created_at:        Mapped[datetime] = mapped_column(DateTime, default=now)
+
+class QosDscpRule(Base):
+    """DSCP marking rule of a QoS policy (at most one per policy)."""
+    __tablename__ = "networking_qos_dscp_rules"
+    id:            Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    qos_policy_id: Mapped[str] = mapped_column(String, ForeignKey("networking_qos_policies.id", ondelete="CASCADE"))
+    dscp_mark:     Mapped[int] = mapped_column(Integer)
+    created_at:    Mapped[datetime] = mapped_column(DateTime, default=now)
 
 class SubnetPool(Base):
     """Pre-defined CIDR pool from which subnets can be auto-allocated."""

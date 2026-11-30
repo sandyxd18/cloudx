@@ -1,6 +1,7 @@
 import ipaddress
 import re
 from datetime import datetime
+from typing import Literal
 
 from pydantic import AliasChoices, BaseModel, Field, field_validator
 
@@ -69,6 +70,7 @@ class PortIn(BaseModel):
     dns_name: str | None = None    # optional DNS hostname registered in OVN
     qos_max_kbps: int | None = None
     qos_burst_kbps: int | None = None
+    qos_policy_id: str | None = None  # id or name of a QoS policy the caller can see
     allowed_address_pairs: list[AddressPair] = Field(default_factory=list)
 
 class PortUpdate(BaseModel):
@@ -76,6 +78,7 @@ class PortUpdate(BaseModel):
     allowed_address_pairs: list[AddressPair] | None = None
     qos_max_kbps: int | None = None
     qos_burst_kbps: int | None = None
+    qos_policy_id: str | None = None  # null detaches the policy; leaving the field out changes nothing
 
 class TrunkIn(BaseModel):
     name: str
@@ -299,9 +302,20 @@ class QosPolicyIn(BaseModel):
     shared: bool = False
 
 class QosBwLimitRuleIn(BaseModel):
-    max_kbps: int
-    max_burst_kbps: int = 0
-    direction: str = "egress"  # egress | ingress
+    max_kbps: int = Field(gt=0)
+    max_burst_kbps: int = Field(default=0, ge=0)
+    direction: Literal["egress", "ingress"] = "egress"
+
+class QosDscpRuleIn(BaseModel):
+    dscp_mark: int
+
+    @field_validator("dscp_mark")
+    @classmethod
+    def known_value(cls, value: int) -> int:
+        from .qos_ovn import DSCP_VALUES
+        if value not in DSCP_VALUES:
+            raise ValueError(f"dscp_mark must be one of {sorted(DSCP_VALUES)}")
+        return value
 
 # ── Subnet Pools ────────────────────────────────────────────────────────────────────────────
 

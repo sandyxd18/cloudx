@@ -9,9 +9,10 @@ from shared.cors import cors_origins
 from shared.schema import require_schema
 from sqlalchemy import text
 
+from . import qos_ovn
 from .bootstrap import bootstrap_default_security_group, bootstrap_metadata_nat_exemption, bootstrap_router_advertisements
 from .config import log
-from .db import DB, engine
+from .db import DB, SessionLocal, engine
 from .routers import (
     discovery,
     floating_ips,
@@ -62,6 +63,11 @@ def startup():
         bootstrap_metadata_nat_exemption()
     except Exception as exc:
         print(f"metadata NAT exemption bootstrap skipped: {exc}", flush=True)
+    try:
+        with SessionLocal() as db:
+            qos_ovn.restore_all(db)
+    except Exception as exc:
+        print(f"port QoS restore skipped: {exc}", flush=True)
 
 @app.get("/health")
 def health():

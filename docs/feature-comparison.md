@@ -353,8 +353,11 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 #### QoS
 | Feature | Endpoint | Status |
 |---|---|:---:|
-| QoS policies with bandwidth limit rules | `/qos/policies`, `/qos/policies/{id}/bandwidth_limit_rules` | ✅ |
-| Per-port rate limit (`qos_max_kbps`, `qos_burst_kbps`) | `POST\|PUT /ports` | ✅ |
+| QoS policies with bandwidth limit rules (egress and ingress) | `/qos/policies`, `/qos/policies/{id}/bandwidth_limit_rules` | ✅ |
+| DSCP marking rule (one per policy) | `/qos/policies/{id}/dscp_marking_rules` | ✅ |
+| Policy on a port; a change to a rule reaches every port that uses it | `qos_policy_id` on `POST\|PUT /ports` | ✅ |
+| Per-port rate limit (`qos_max_kbps`, `qos_burst_kbps`, egress) | `POST\|PUT /ports` | ✅ |
+| Limits and markings enforced in OVN (`QoS` table rows per port and direction, kept after a restart) | [docs/networking-qos.md](networking-qos.md) | ✅ |
 
 #### VPN & BGP
 | Feature | Endpoint | Status |
@@ -387,8 +390,8 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **DNS Integration (Designate)** | Per-port `dns_name` only; zones and recordsets are in the separate DNS service (docs/dns.md) |
 | **RBAC policies per network** | A `shared` flag per network, no per-project RBAC entries |
 | **Address scopes** | None (the fields in responses are empty) |
-| **QoS rule types** | Bandwidth limit only |
-| **QoS policy on a port** | A policy only stores its rules; no port refers to one and OVN is not changed by a rule. Limit a port with `qos_max_kbps` and `qos_burst_kbps` |
+| **QoS rule types** | Bandwidth limit and DSCP marking. Minimum bandwidth and packet-rate limits are not offered: OVN's QoS table cannot guarantee a minimum or limit packets per second |
+| **QoS policy on a network, floating IP or router** | A policy attaches to a port only |
 
 **Estimated Networking similarity: ~80%**
 
@@ -712,7 +715,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Load balancers (create, detail) | ✅ |
 | DNS zones and records | ✅ |
 | Trunks (create with VLAN-tagged sub-ports, add and remove sub-ports, delete) | ✅ |
-| QoS policies (create, add a bandwidth rule, delete) | ✅ |
+| QoS policies (create, add a bandwidth rule and a DSCP rule, attach to a port, delete) | ✅ |
 | Subnet pools (create with prefixes and prefix lengths, delete) | ✅ |
 
 #### Platform Pages
