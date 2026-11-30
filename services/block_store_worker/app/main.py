@@ -36,7 +36,7 @@ from shared.internal import internal_headers  # noqa: E402
 from shared.proc import run  # noqa: E402
 from shared.rpc import RPCClient, RPCConsumer, host_queue  # noqa: E402
 
-from .drivers import lvm, ceph, nfs, iscsi  # noqa: E402
+from .drivers import lvm, ceph, nfs, nfs_fence, iscsi  # noqa: E402
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
@@ -46,6 +46,7 @@ LOG_LEVEL     = os.getenv("LOG_LEVEL", "INFO")
 STORAGE_LVM_DRIVER      = os.getenv("STORAGE_LVM_DRIVER", "false").lower() == "true"
 STORAGE_CEPH_RBD_DRIVER = os.getenv("STORAGE_CEPH_RBD_DRIVER", "false").lower() == "true"
 STORAGE_NFS_DRIVER      = os.getenv("STORAGE_NFS_DRIVER", "true").lower() == "true"
+STORAGE_NFS_FENCE       = os.getenv("STORAGE_NFS_FENCE", "false").lower() == "true"  # this worker runs on the NFS server and may cut nodes off it
 LVM_VG_NAME  = os.getenv("LVM_VG_NAME", "")
 LVM_PV_NAME  = os.getenv("LVM_PV_NAME", "")
 CEPH_POOL    = os.getenv("CEPH_POOL", "")
@@ -774,6 +775,24 @@ def handle_fence_volume(args: dict) -> dict:
     return {"result": result}
 
 
+def _require_nfs_fence() -> None:
+    if not STORAGE_NFS_FENCE:
+        raise RuntimeError("this worker is not the NFS fence worker (STORAGE_NFS_FENCE is not true)")
+
+
+def handle_fence_nfs_client(args: dict) -> dict:
+    """RPC call from block-store for NFS volumes of a dead compute node: block its address, expire its NFS clients."""
+    _require_nfs_fence()
+    return {"result": nfs_fence.fence(args["address"])}
+
+
+def handle_unfence_nfs_client(args: dict) -> dict:
+    """RPC call from block-store when `cloudx ha reset` brings a fenced node back."""
+    _require_nfs_fence()
+    nfs_fence.unfence(args["address"])
+    return {}
+
+
 def handle_delete_backup(args: dict) -> None:
     """Remove a backup object from MinIO and delete its DB record."""
     backup_id  = args["backup_id"]
@@ -950,6 +969,8 @@ HANDLERS = {
     "export_volume":    handle_export_volume,
     "unexport_volume":  handle_unexport_volume,
     "fence_volume":     handle_fence_volume,
+    "fence_nfs_client": handle_fence_nfs_client,
+    "unfence_nfs_client": handle_unfence_nfs_client,
     "create_volume":    handle_create_volume,
     "delete_volume":    handle_delete_volume,
     "extend_volume":    handle_extend_volume,
