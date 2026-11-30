@@ -5,6 +5,7 @@ from shared import policy
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
 
+from .. import limits_follow
 from ..db import DB
 from ..models import DISK_TYPES, Volume, VolumeType
 from ..schemas import VolumeTypeIn, VolumeTypeUpdateIn
@@ -63,10 +64,13 @@ def update_volume_type(
     vt = db.get(VolumeType, ref) or db.scalar(select(VolumeType).where(VolumeType.name == ref))
     if not vt:
         raise HTTPException(status_code=404, detail=f"volume type '{ref}' not found")
+    before = {k: getattr(vt, k) for k in limits_follow.LIMITS}
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(vt, field, value)
     db.commit()
     db.refresh(vt)
+    if any(getattr(vt, k) != before[k] for k in limits_follow.LIMITS):
+        limits_follow.propagate(db, vt)  # volumes attached now follow the type; the rest take it at their next attach
     return _vt_to_dict(vt)
 
 

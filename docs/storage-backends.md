@@ -32,6 +32,8 @@ cloudx volume-type create gp2 --backend lvm --disk-type sata_ssd --max-iops 3000
 cloudx volume-type create ceph-rbd --backend ceph --disk-type sata_hdd
 ```
 
+`cloudx volume-type set TYPE --max-iops N --max-throughput MB` changes the limits of a type. A volume of that type that is attached now follows at once: an LVM or NFS disk (the root disk too) is re-throttled by libvirt on the node that runs the server, live and in the saved definition, and a Ceph volume has the limits on its image replaced. A volume that is not attached takes them at its next attach, and so does one whose server is not on a node yet or when the message broker is down.
+
 The API refuses a volume type whose driver is switched off (`LVM driver is disabled (STORAGE_LVM_DRIVER=false)`, and the same for Ceph and NFS).
 
 | | LVM | Ceph RBD |

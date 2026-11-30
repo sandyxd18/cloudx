@@ -8,6 +8,7 @@ from .db import SessionLocal
 
 # ── RPC Client (initialized on startup) ───────────────────────────────────────
 _rpc: RPCClient | None = None
+LEGACY_COMPUTE_HOST = "single-node"  # what compute workers recorded as server.host before multi-node: the shared queue
 # ── HTTP helpers ───────────────────────────────────────────────────────────────
 
 def _response_detail(response: requests.Response) -> str:
@@ -72,6 +73,16 @@ def cast_to_worker(method: str, payload: dict) -> None:
         _rpc.cast(host_queue("block-store", host), method, payload)
     log.info("CAST block-store.%s for %s (host=%s)", method,
              payload.get("volume_id") or payload.get("snapshot_id", "?"), host or "any")
+
+
+def cast_to_compute(host: str, method: str, payload: dict) -> None:
+    """Fire-and-forget to the compute worker of `host` (the node that runs the server a volume is attached to)."""
+    global _rpc
+    if _rpc is None:
+        from .config import RABBITMQ_URL
+        _rpc = RPCClient(RABBITMQ_URL)
+    _rpc.cast(host_queue("compute", None if host == LEGACY_COMPUTE_HOST else host), method, payload)
+    log.info("CAST compute.%s for server %s (host=%s)", method, payload.get("id", "?"), host)
 
 
 def call_worker(host: str | None, method: str, payload: dict, timeout: int = 30) -> dict:
