@@ -1,3 +1,4 @@
+import os
 from typing import Annotated
 
 import requests
@@ -80,10 +81,15 @@ def create_volume_internal(payload: VolumeInternalIn, db: DB):
 @router.post("/internal/fence", dependencies=[InternalAuth])
 def fence(payload: dict, db: DB):
     """Cut a dead compute node off the given volumes: revoke its iSCSI ACL (LVM) or blocklist the Ceph clients that have
-    the image open (Ceph, which has no host: any worker does it). An NFS volume has nothing to revoke: "no-fence", and no
-    worker is asked. 200 even when some fail; the caller must read results: "ok", "no-watcher" (a Ceph image nobody has
-    open), "no-fence" (NFS) or "error: ...". An LVM volume needs `initiator_iqn`."""
+    the image open (Ceph, which has no host: any worker does it). An NFS volume is cut off at the NFS server: the worker
+    named by STORAGE_NFS_FENCE_HOST blocks `node_address` and expires its NFS clients, once per request however many NFS
+    volumes there are ("ok", or "no-client" when it had none). Without that setting or without the address there is
+    nothing to cut: "no-fence", and no worker is asked. 200 even when some fail; the caller must read results: "ok",
+    "no-watcher" (a Ceph image nobody has open), "no-client" (NFS), "no-fence" (NFS, not configured) or "error: ...".
+    An LVM volume needs `initiator_iqn`."""
     results = {}
+    nfs_host, address = os.getenv("STORAGE_NFS_FENCE_HOST", "").strip(), (payload.get("node_address") or "").strip()
+    nfs_outcome = None  # the one worker call for every NFS volume of the request: its result, or its error
     for vid in payload.get("volume_ids", []):
         try:
             volume = require_volume(db, vid)
@@ -91,8 +97,16 @@ def fence(payload: dict, db: DB):
                 reply = clients.call_worker(None, "fence_volume", {"volume_id": vid})
                 results[vid] = reply.get("result") or "ok"
                 continue
-            if (volume.backend or "").lower() == "nfs":  # a file on a shared export: no ACL per node to revoke
-                results[vid] = "no-fence"
+            if (volume.backend or "").lower() == "nfs":  # a file on a shared export: cut at the NFS server, or nothing
+                if not (nfs_host and address):
+                    results[vid] = "no-fence"
+                    continue
+                if nfs_outcome is None:
+                    try:
+                        nfs_outcome = clients.call_worker(nfs_host, "fence_nfs_client", {"address": address}).get("result") or "ok"
+                    except Exception as exc:  # one dead worker costs one timeout, and every NFS volume says so
+                        nfs_outcome = f"error: {exc}"[:200]
+                results[vid] = nfs_outcome
                 continue
             if not payload.get("initiator_iqn"):
                 raise RuntimeError("no initiator iqn to revoke")
@@ -101,6 +115,19 @@ def fence(payload: dict, db: DB):
         except Exception as exc:  # best-effort: per-volume failure is reported to the caller, not raised
             results[vid] = f"error: {exc}"[:200]
     return {"results": results}
+
+@router.post("/internal/unfence", dependencies=[InternalAuth])
+def unfence(payload: dict):
+    """Let a node that was fenced at the NFS server reach it again (`cloudx ha reset`). "no-fence" when there is no NFS
+    fence worker configured or no address; 502 when the worker cannot do it, so the caller keeps the host fenced."""
+    host, address = os.getenv("STORAGE_NFS_FENCE_HOST", "").strip(), (payload.get("address") or "").strip()
+    if not (host and address):
+        return {"result": "no-fence"}
+    try:
+        clients.call_worker(host, "unfence_nfs_client", {"address": address})
+    except Exception as exc:
+        raise HTTPException(502, f"unfence failed: {exc}"[:300])
+    return {"result": "ok"}
 
 @router.get("/internal/volumes/{ref}", dependencies=[InternalAuth])
 def get_volume_internal(ref: str, db: DB):
