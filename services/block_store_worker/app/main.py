@@ -434,6 +434,9 @@ def handle_delete_snapshot(args: dict) -> None:
     snapshot_id = args["snapshot_id"]
     backend     = args.get("backend", "lvm")
     snap_lv     = _snap_lv_name(snapshot_id)
+    if backend in ("lvm", "nfs") and args.get("path"):
+        # the stored path names the object; a consistency group snapshot named its members after the group and volume ids
+        snap_lv = args["path"].rstrip("/").split("/")[-1].removesuffix(".qcow2") or snap_lv
 
     log.info("Deleting snapshot %s (%s)", snapshot_id, backend)
     try:

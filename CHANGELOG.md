@@ -54,6 +54,10 @@ schema between releases, so read the upgrade steps before moving a running cloud
 - `ha-watchdog` no longer destroys a protected VM while a live-migration job runs on it. On an isolated source node it used to kill the guest in the middle of the move: the migration failed, no copy of the guest ran, and the server stayed `MIGRATING` until an operator settled it. The watchdog now looks again every 5 seconds and destroys the VM on the first pass after the job has ended, or after `ha_watchdog_migration_grace` seconds (default 1800). Run on the 8-node lab: the watchdog waited while the migration job ran, the migration completed after the speed limit was lifted, and the server was `ACTIVE` on the target (`docs/ha.md`).
 - A consistency group snapshot of a group with NFS volumes failed with `Unknown backend: nfs`. The worker now takes a
   snapshot of each NFS volume, as it does for LVM and Ceph.
+- Deleting a snapshot that a consistency group snapshot made left its LVM logical volume or NFS file behind, because the
+  worker looked for a name made from the snapshot id, not the name the group snapshot had used. It now removes the object
+  its stored path names (Ceph already did). Snapshots from before this change that were deleted left their object; remove
+  a leftover `snap-*` logical volume or `snap-*.qcow2` file by hand.
 
 ## 1.0.15 (2026-11-27)
 
