@@ -249,3 +249,28 @@ def test_protect_and_unprotect_accept_a_server_name(ha):
     assert ha.delete("/protected/web").status_code == 204
     assert ha.get("/protected").json()["items"] == []
     assert ha.delete("/protected/web").status_code == 404
+
+
+def test_reset_forgets_that_the_host_was_blocked_at_the_nfs_server(ha):
+    fenced_host(ha, "172.20.0.178")
+    with ha.m.SessionLocal() as db:
+        db.get(ha.m.Host, "h1").nfs_blocked = True
+        db.commit()
+
+    assert ha.post("/hosts/h1/reset").json()["state"] == "up"
+
+    with ha.m.SessionLocal() as db:
+        assert db.get(ha.m.Host, "h1").nfs_blocked is False
+
+
+def test_reset_whose_unfence_fails_keeps_the_host_marked_as_blocked(ha):
+    fenced_host(ha, "172.20.0.178")
+    with ha.m.SessionLocal() as db:
+        db.get(ha.m.Host, "h1").nfs_blocked = True
+        db.commit()
+    ha.fake.unfence_error = "worker timed out"
+
+    assert ha.post("/hosts/h1/reset").status_code == 502
+
+    with ha.m.SessionLocal() as db:
+        assert db.get(ha.m.Host, "h1").nfs_blocked is True

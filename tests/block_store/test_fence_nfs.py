@@ -161,3 +161,32 @@ def test_a_failing_unfence_is_a_502(block, fence_host):
         svc.unfence({"address": NODE})
 
     assert err.value.status_code == 502 and "worker timed out" in err.value.detail
+
+
+def test_refence_asks_the_worker_to_block_and_expire_again(block, fence_host):
+    svc, db, calls, reply, lvm, ceph, nfs = block
+    reply["result"] = "no-client"
+
+    assert svc.refence({"address": NODE}) == {"result": "no-client"}
+    assert calls == [("block-store.ceph01", "fence_nfs_client", {"address": NODE})]
+
+
+def test_refence_without_a_fence_host_or_an_address_is_no_fence(block, monkeypatch):
+    svc, db, calls, reply, lvm, ceph, nfs = block
+    monkeypatch.delenv("STORAGE_NFS_FENCE_HOST", raising=False)
+    assert svc.refence({"address": NODE}) == {"result": "no-fence"}
+
+    monkeypatch.setenv("STORAGE_NFS_FENCE_HOST", "ceph01")
+    assert svc.refence({}) == {"result": "no-fence"}
+    assert calls == []
+
+
+def test_a_failing_refence_is_a_502(block, fence_host):
+    from fastapi import HTTPException
+    svc, db, calls, reply, lvm, ceph, nfs = block
+    reply["_raise"] = "worker timed out"
+
+    with pytest.raises(HTTPException) as err:
+        svc.refence({"address": NODE})
+
+    assert err.value.status_code == 502 and "worker timed out" in err.value.detail

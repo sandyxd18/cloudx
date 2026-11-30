@@ -14,7 +14,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import DateTime, Integer, String, create_engine, select, text
+from sqlalchemy import Boolean, DateTime, Integer, String, create_engine, false, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from shared import policy
@@ -43,6 +43,7 @@ class Host(Base):
     host: Mapped[str] = mapped_column(String, primary_key=True)
     initiator_iqn: Mapped[str | None] = mapped_column(String, nullable=True)
     address: Mapped[str | None] = mapped_column(String, nullable=True)  # the node's IPv4 as the NFS server sees it
+    nfs_blocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # fenced at the NFS server: its block is kept in place until `ha reset`
     last_seen: Mapped[datetime] = mapped_column(DateTime)
     state: Mapped[str] = mapped_column(String, default="up")  # up | suspect | recovering | fenced
     fails: Mapped[int] = mapped_column(Integer, default=0)
@@ -195,7 +196,7 @@ def reset_host(host: str, _: Annotated[dict, Depends(policy.require("ha:host:res
             make_api().unfence(h.address)
         except Exception as exc:
             raise HTTPException(502, f"could not unfence {h.address} at the NFS server: {exc}"[:300])
-    h.state, h.fails, h.suspect_at, h.last_seen = "up", 0, None, datetime.utcnow()
+    h.state, h.fails, h.suspect_at, h.last_seen, h.nfs_blocked = "up", 0, None, datetime.utcnow(), False
     db.commit()
     return {"host": h.host, "state": h.state}
 

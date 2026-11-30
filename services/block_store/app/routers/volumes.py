@@ -129,6 +129,21 @@ def unfence(payload: dict):
         raise HTTPException(502, f"unfence failed: {exc}"[:300])
     return {"result": "ok"}
 
+@router.post("/internal/refence", dependencies=[InternalAuth])
+def refence(payload: dict):
+    """Put the block of a node that is still fenced back, for instance after the NFS server rebooted and lost its nft set:
+    the worker blocks the address again and expires any client the node set up in the meantime. ha-api calls this for
+    every host it keeps fenced at the NFS server. "no-fence" when no NFS fence worker is configured or there is no
+    address; otherwise the worker's result ("ok", or "no-client"); 502 when the worker cannot do it."""
+    host, address = os.getenv("STORAGE_NFS_FENCE_HOST", "").strip(), (payload.get("address") or "").strip()
+    if not (host and address):
+        return {"result": "no-fence"}
+    try:
+        reply = clients.call_worker(host, "fence_nfs_client", {"address": address})
+    except Exception as exc:
+        raise HTTPException(502, f"refence failed: {exc}"[:300])
+    return {"result": reply.get("result") or "ok"}
+
 @router.get("/internal/volumes/{ref}", dependencies=[InternalAuth])
 def get_volume_internal(ref: str, db: DB):
     """No-auth endpoint for internal services (e.g. compute-worker) to poll volume status."""

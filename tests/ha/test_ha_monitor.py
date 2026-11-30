@@ -18,6 +18,7 @@ class Fake:
         self.noclient = []  # NFS volumes: blocked at the server, the node had no client
         self.addresses = []  # the node address recover passed to fence
         self.unfence_fails = False
+        self.refence_fails = False
         self.status = "ACTIVE"
 
     def servers(self):
@@ -44,6 +45,12 @@ class Fake:
         self.calls.append(("unfence", address))
         if self.unfence_fails:
             raise RuntimeError("unfence boom")
+        return "ok"
+
+    def refence(self, address):
+        self.calls.append(("refence", address))
+        if self.refence_fails:
+            raise RuntimeError("refence boom")
         return "ok"
 
     def evacuate(self, sid):
@@ -379,3 +386,105 @@ def test_an_errored_server_is_expected_to_come_back_active(env):
     mon.recover(db, api, db.get(m.Host, "h1"))
     r = db.scalars(m.select(m.Recovery).where(m.Recovery.server_id == "ok")).one()
     assert r.status == "done"
+
+
+def blocked(m, db):
+    db.expire_all()
+    return db.get(m.Host, "h1").nfs_blocked
+
+
+def test_a_host_cut_off_at_the_nfs_server_is_marked_blocked(env):
+    m, mon, db, api = env
+    api.vh["ok"] = [SHARED_NFS]
+    db.get(m.Host, "h1").address = "172.20.0.178"
+    db.commit()
+    mon.recover(db, api, db.get(m.Host, "h1"))
+    assert blocked(m, db) is True
+
+
+def test_a_host_whose_nfs_volume_had_no_client_is_still_marked_blocked(env):
+    m, mon, db, api = env
+    api.vh["ok"] = [SHARED_NFS]
+    api.noclient = ["vol-ok"]
+    db.get(m.Host, "h1").address = "172.20.0.178"
+    db.commit()
+    mon.recover(db, api, db.get(m.Host, "h1"))
+    assert blocked(m, db) is True
+
+
+def test_an_nfs_volume_with_no_fence_leaves_the_host_unmarked(env):
+    m, mon, db, api = env
+    api.vh["ok"] = [SHARED_NFS]
+    api.nofence = ["vol-ok"]
+    db.get(m.Host, "h1").address = "172.20.0.178"
+    db.commit()
+    mon.recover(db, api, db.get(m.Host, "h1"))
+    assert blocked(m, db) is False
+
+
+def test_a_host_with_no_nfs_volume_to_fence_is_never_marked(env):
+    m, mon, db, api = env
+    api.vh["ok"] = [SHARED_CEPH]
+    db.get(m.Host, "h1").address = "172.20.0.178"
+    db.commit()
+    mon.recover(db, api, db.get(m.Host, "h1"))
+    assert blocked(m, db) is False
+
+
+def test_a_failed_fence_leaves_the_host_unmarked(env):
+    m, mon, db, api = env
+    api.vh["ok"] = [SHARED_NFS]
+    api.fence_fails = True
+    db.get(m.Host, "h1").address = "172.20.0.178"
+    db.commit()
+    mon.recover(db, api, db.get(m.Host, "h1"))
+    assert blocked(m, db) is False
+
+
+def fenced_host(m, db, nfs_blocked=True):
+    h = db.get(m.Host, "h1")
+    h.state, h.address, h.nfs_blocked, h.last_seen = "fenced", "172.20.0.178", nfs_blocked, T0
+    db.commit()
+
+
+def test_a_host_blocked_at_the_nfs_server_gets_its_block_put_back_every_30_seconds(env):
+    m, mon, db, api = env
+    fenced_host(m, db)
+    mon.cycle(db, api, T0)
+    mon.cycle(db, api, T0 + timedelta(seconds=10))
+    mon.cycle(db, api, T0 + timedelta(seconds=29))
+    assert api.calls == [("refence", "172.20.0.178")]
+    mon.cycle(db, api, T0 + timedelta(seconds=31))
+    assert api.calls == [("refence", "172.20.0.178")] * 2
+    assert state(m, db) == "fenced"
+
+
+def test_a_fenced_host_that_was_not_blocked_at_the_nfs_server_is_left_alone(env):
+    m, mon, db, api = env
+    fenced_host(m, db, nfs_blocked=False)
+    mon.cycle(db, api, T0)
+    mon.cycle(db, api, T0 + timedelta(seconds=40))
+    assert api.calls == []
+
+
+def test_a_host_that_is_up_is_never_refenced_even_if_marked(env):
+    m, mon, db, api = env
+    fenced_host(m, db)
+    h = db.get(m.Host, "h1")
+    h.state = "up"
+    db.commit()
+    mon.cycle(db, api, T0)
+    assert api.calls == []
+
+
+def test_a_failing_refence_changes_nothing_and_is_tried_again_after_30_seconds(env):
+    m, mon, db, api = env
+    fenced_host(m, db)
+    api.refence_fails = True
+    mon.cycle(db, api, T0)
+    mon.cycle(db, api, T0 + timedelta(seconds=10))
+    assert api.calls == [("refence", "172.20.0.178")]
+    assert state(m, db) == "fenced" and blocked(m, db) is True
+    api.refence_fails = False
+    mon.cycle(db, api, T0 + timedelta(seconds=31))
+    assert api.calls == [("refence", "172.20.0.178")] * 2
