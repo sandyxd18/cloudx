@@ -420,13 +420,13 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Backend: **MinIO** (S3-compatible) | `IMAGE_STORAGE_BACKEND=minio` | ✅ |
 | Image metadata (name, disk_format, size, checksum) | Integrated | ✅ |
 | Project scoping (private image per project) | Integrated | ✅ |
+| Pagination | `GET /images?limit=&marker=<id>`; the response has `next_marker` while another page follows | ✅ |
 
 ### ❌ Missing Features (vs. the real Image service)
 | Feature | Notes |
 |---|---|
 | **Multi-store backend** (Ceph, Swift, HTTP) | File + MinIO only (deliberately limited) |
 | **Image encryption** | None |
-| **Pagination** | `limit` only, no `marker` |
 | **Dedicated image cache service** | Prefetch to compute nodes only |
 | **Image conversion** (automatic format conversion) | None |
 
