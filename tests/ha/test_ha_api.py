@@ -57,6 +57,20 @@ def test_heartbeat_upserts_and_requires_token(ha):
     assert h["host"] == "h1" and h["state"] == "up" and h["has_iqn"]
 
 
+def test_heartbeat_stores_the_address_and_keeps_it_when_a_later_beat_has_none(ha):
+    ha.post("/internal/heartbeat/h1", json={"address": "172.20.0.178"}, headers=HB)
+    ha.post("/internal/heartbeat/h1", json={"initiator_iqn": "iqn.a"}, headers=HB)
+    with ha.m.SessionLocal() as db:
+        assert db.get(ha.m.Host, "h1").address == "172.20.0.178"
+
+
+def test_hosts_listing_shows_the_address(ha):
+    ha.post("/internal/heartbeat/h1", json={"address": "172.20.0.178"}, headers=HB)
+    ha.post("/internal/heartbeat/h2", json={}, headers=HB)
+    items = {h["host"]: h for h in ha.get("/hosts").json()["items"]}
+    assert items["h1"]["address"] == "172.20.0.178" and items["h2"]["address"] is None
+
+
 def test_heartbeat_does_not_unfence(ha):
     ha.post("/internal/heartbeat/h1", json={}, headers=HB)
     with ha.m.SessionLocal() as db:

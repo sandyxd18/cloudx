@@ -24,6 +24,7 @@ RPC handlers (crash, OOM, host reboot, `virsh destroy`, ...). See
 
 import logging
 import os
+import socket
 import sys
 import threading
 import time
@@ -373,12 +374,34 @@ def sync_power_states() -> None:
             conductor_update_server(server["id"], {"status": expected_status})
 
 
+def node_address(toward: str = "") -> str | None:
+    """This node's address as the NFS server sees it: COMPUTE_NFS_ADDRESS, else the local address of the route to the
+    ha-api URL `toward` (a UDP socket is connected, no packet is sent). None when neither is known."""
+    configured = os.getenv("COMPUTE_NFS_ADDRESS", "").strip()
+    if configured:
+        return configured
+    try:
+        from urllib.parse import urlparse
+        target = urlparse(toward)
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.connect((target.hostname, target.port or 80))
+            return probe.getsockname()[0]
+        finally:
+            probe.close()
+    except Exception:  # unresolvable host, no route, empty URL
+        return None
+
+
 def send_heartbeat() -> None:
-    """Tell ha-api this node is alive (and which iSCSI initiator to fence if it is not). Never raises."""
+    """Tell ha-api this node is alive (and which iSCSI initiator and NFS address to fence if it is not). Never raises."""
     try:
         from . import iscsi
         body, last = {"initiator_iqn": iscsi.initiator_iqn()}, None
         for base in (u.strip().rstrip("/") for u in catalog.url("ha").split(",") if u.strip()):  # the override may list several instances
+            address = node_address(base)
+            if address:
+                body["address"] = address
             try:
                 requests.post(f"{base}/internal/heartbeat/{COMPUTE_HOST}", json=body, headers=internal_headers(), timeout=5)
                 return  # state lives in the shared DB, one instance is enough
