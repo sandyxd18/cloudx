@@ -221,7 +221,19 @@ export const api = {
   },
 
   // Images
-  getImages: () => request('GET', '/image/images'),
+  // The image list comes in pages (50 by default, then `next_marker`): read them all so a page of images or a select
+  // does not stop at the first 50. An API that sends no next_marker is read once; the bound stops a marker that never ends.
+  getImages: async () => {
+    const items = []
+    let marker = null
+    for (let page = 0; page < 50; page++) {
+      const data = await request('GET', `/image/images?limit=100${marker ? `&marker=${encodeURIComponent(marker)}` : ''}`)
+      items.push(...(data?.items || []))
+      marker = data?.next_marker
+      if (!marker) break
+    }
+    return { items }
+  },
   getImage: (id) => request('GET', `/image/images/${id}`),
   deleteImage: (id) => request('DELETE', `/image/images/${id}`),
   deactivateImage: (id) => request('POST', `/image/images/${id}/deactivate`, {}),
