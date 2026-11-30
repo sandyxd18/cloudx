@@ -389,7 +389,7 @@ def node_address(toward: str = "") -> str | None:
             return probe.getsockname()[0]
         finally:
             probe.close()
-    except Exception:  # unresolvable host, no route, empty URL
+    except Exception:  # best-effort: an unresolvable host, no route or an empty URL just means "address unknown"
         return None
 
 
