@@ -119,6 +119,11 @@ def recover(db, api, h) -> None:
         if ok:
             unfenced = api.fence(h.initiator_iqn or "", [v for sid in ok for v in volumes[sid]], h.address)
     except Exception as exc:  # best-effort: any failure here must leave the host suspect and block evacuate
+        if h.address:  # the NFS block may be in place; a node that answers again would otherwise stay cut off from it
+            try:
+                api.unfence(h.address)
+            except Exception:  # best-effort: the failure that matters is the one recorded below
+                pass
         h.fails += 1
         _rec(db, h.host, None, None, "failed", f"fencing attempt {h.fails} failed: {exc}")
         h.state = "suspect"

@@ -17,6 +17,7 @@ class Fake:
         self.nofence = []  # NFS volumes: nothing to cut off
         self.noclient = []  # NFS volumes: blocked at the server, the node had no client
         self.addresses = []  # the node address recover passed to fence
+        self.unfence_fails = False
         self.status = "ACTIVE"
 
     def servers(self):
@@ -38,6 +39,12 @@ class Fake:
             raise RuntimeError("fence boom")
         return ({i: "no-watcher" for i in self.unfenced} | {i: "no-fence" for i in self.nofence}
                 | {i: "no-client" for i in self.noclient})
+
+    def unfence(self, address):
+        self.calls.append(("unfence", address))
+        if self.unfence_fails:
+            raise RuntimeError("unfence boom")
+        return "ok"
 
     def evacuate(self, sid):
         self.calls.append(("evacuate", sid))
@@ -292,6 +299,37 @@ def test_a_fence_error_for_an_nfs_volume_means_no_evacuation(env):
     assert "evacuate" not in kinds(api)
     assert state(m, db) == "suspect"
     assert "fencing attempt 1 failed" in db.scalars(m.select(m.Recovery)).one().message
+
+
+def test_a_failed_fence_lifts_the_nfs_block_so_a_returning_node_is_not_left_frozen(env):
+    # the block at the NFS server may be in place although another volume's fence failed; the host goes back to
+    # `suspect`, and a node that answers again becomes `up` without any reset
+    m, mon, db, api = env
+    api.vh["ok"] = [SHARED_NFS]
+    db.get(m.Host, "h1").address = "172.20.0.178"
+    db.commit()
+    api.fence_fails = True
+    mon.recover(db, api, db.get(m.Host, "h1"))
+    assert kinds(api) == ["force_down", "fence", "unfence"] and api.calls[-1] == ("unfence", "172.20.0.178")
+    assert state(m, db) == "suspect"
+
+
+def test_a_failing_unfence_after_a_failed_fence_changes_nothing_else(env):
+    m, mon, db, api = env
+    api.vh["ok"] = [SHARED_NFS]
+    db.get(m.Host, "h1").address = "172.20.0.178"
+    db.commit()
+    api.fence_fails = api.unfence_fails = True
+    mon.recover(db, api, db.get(m.Host, "h1"))
+    assert state(m, db) == "suspect"
+    assert "fencing attempt 1 failed: fence boom" in db.scalars(m.select(m.Recovery)).one().message
+
+
+def test_a_failed_fence_of_a_host_without_an_address_asks_for_no_unfence(env):
+    m, mon, db, api = env
+    api.fence_fails = True
+    mon.recover(db, api, db.get(m.Host, "h1"))
+    assert "unfence" not in kinds(api)
 
 
 def test_a_server_with_nfs_and_lvm_volumes_still_needs_the_iqn(env):
