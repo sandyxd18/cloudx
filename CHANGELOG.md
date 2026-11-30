@@ -4,7 +4,7 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
-## Unreleased
+## 1.0.16 (2026-11-30)
 
 ### Changed
 - New Ceph RBD images made by block-store (`ceph.create`, the data volumes) get the `exclusive-lock` feature next to
