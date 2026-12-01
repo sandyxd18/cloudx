@@ -41,6 +41,25 @@ def network_show(ctx, ref):
     _output(data, ctx.obj["fmt"])
 
 
+@network.command("set-qos-policy")
+@click.argument("ref")
+@click.argument("policy")
+@click.pass_context
+def network_set_qos_policy(ctx, ref, policy):
+    """Apply a QoS policy (id or name) to a network: every port of it without a policy of its own takes it (not the ports of the network service)."""
+    _api("patch", f"{DEFAULT_URLS['network']}/networks/{ref}", ctx.obj["profile"], json={"qos_policy_id": policy})
+    click.echo(f"✓ QoS policy {policy} applied to a network {ref}")
+
+
+@network.command("clear-qos-policy")
+@click.argument("ref")
+@click.pass_context
+def network_clear_qos_policy(ctx, ref):
+    """Detach the QoS policy of a network."""
+    _api("patch", f"{DEFAULT_URLS['network']}/networks/{ref}", ctx.obj["profile"], json={"qos_policy_id": None})
+    click.echo(f"✓ QoS policy removed from a network {ref}")
+
+
 @network.command("delete")
 @click.argument("ref")
 @click.pass_context
@@ -160,6 +179,25 @@ def router_set_gateway(ctx, ref, network):
     _api("post", f"{DEFAULT_URLS['network']}/routers/{ref}/gateway",
          ctx.obj["profile"], json={"external_network": network})
     click.echo(f"✓ Gateway set on router {ref}")
+
+
+@router.command("set-qos-policy")
+@click.argument("ref")
+@click.argument("policy")
+@click.pass_context
+def router_set_qos_policy(ctx, ref, policy):
+    """Apply a QoS policy (id or name) to a router: it limits the traffic of the gateway address, the one the instances without a floating IP leave from."""
+    _api("patch", f"{DEFAULT_URLS['network']}/routers/{ref}", ctx.obj["profile"], json={"qos_policy_id": policy})
+    click.echo(f"✓ QoS policy {policy} applied to a router {ref}")
+
+
+@router.command("clear-qos-policy")
+@click.argument("ref")
+@click.pass_context
+def router_clear_qos_policy(ctx, ref):
+    """Detach the QoS policy of a router."""
+    _api("patch", f"{DEFAULT_URLS['network']}/routers/{ref}", ctx.obj["profile"], json={"qos_policy_id": None})
+    click.echo(f"✓ QoS policy removed from a router {ref}")
 
 
 @router.command("add-interface")
@@ -585,6 +623,25 @@ def fip_disassociate(ctx, ip):
 def fip_show(ctx, ip):
     data = _api("get", f"{DEFAULT_URLS['network']}/floating-ips/{ip}", ctx.obj["profile"])
     _output(data, ctx.obj["fmt"])
+
+
+@floating_ip.command("set-qos-policy")
+@click.argument("ref")
+@click.argument("policy")
+@click.pass_context
+def fip_set_qos_policy(ctx, ref, policy):
+    """Apply a QoS policy (id or name) to a floating IP: it limits the traffic of the address while it is associated."""
+    _api("patch", f"{DEFAULT_URLS['network']}/floating-ips/{ref}", ctx.obj["profile"], json={"qos_policy_id": policy})
+    click.echo(f"✓ QoS policy {policy} applied to a floating IP {ref}")
+
+
+@floating_ip.command("clear-qos-policy")
+@click.argument("ref")
+@click.pass_context
+def fip_clear_qos_policy(ctx, ref):
+    """Detach the QoS policy of a floating IP."""
+    _api("patch", f"{DEFAULT_URLS['network']}/floating-ips/{ref}", ctx.obj["profile"], json={"qos_policy_id": None})
+    click.echo(f"✓ QoS policy removed from a floating IP {ref}")
 
 
 @floating_ip.command("delete")
