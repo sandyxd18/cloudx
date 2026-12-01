@@ -7,7 +7,7 @@ pytest.importorskip("fastapi")
 from services.compute_worker.app import libvirt_driver  # noqa: E402
 
 LIVE, CONFIG = 1, 2
-REUSE_EXT, PIVOT = 1, 2
+REUSE_EXT, PIVOT, TRANSIENT_JOB = 1, 2, 8
 
 
 class FakeDomain:
@@ -77,7 +77,8 @@ def test_it_copies_to_the_existing_volume_waits_until_it_is_in_sync_then_pivots_
 
     assert names(dom) == ["blockCopy", "blockJobAbort", "updateDeviceFlags"]
     _, disk, dest_xml, params, flags = dom.calls[0]
-    assert disk == "sdb" and flags == REUSE_EXT and params == {}
+    assert disk == "sdb" and flags == REUSE_EXT | TRANSIENT_JOB and params == {}
+    assert TRANSIENT_JOB == 8   # libvirt >= 8.2 refuses blockCopy on a persistent domain ('domain is not transient') without it
     assert "dev='/dev/vg/new'" in dest_xml or 'dev="/dev/vg/new"' in dest_xml
     assert dom.calls[1] == ("blockJobAbort", "sdb", PIVOT)
     assert dom.calls[2][2] == CONFIG | LIVE or dom.calls[2][2] == CONFIG   # the saved definition (and the live one is already pivoted)

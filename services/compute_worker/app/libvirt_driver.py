@@ -830,6 +830,7 @@ class AfterPivotError(MigrationError):
 
 PIVOT_WAIT_SECONDS = 120
 BLOCK_COPY_REUSE_EXT = 1   # VIR_DOMAIN_BLOCK_COPY_REUSE_EXT: the destination exists (block-store made it)
+BLOCK_COPY_TRANSIENT_JOB = 8  # VIR_DOMAIN_BLOCK_COPY_TRANSIENT_JOB (libvirt >= 8.2): without it a persistent domain is refused ("domain is not transient")
 BLOCK_JOB_ABORT_PIVOT = 2  # VIR_DOMAIN_BLOCK_JOB_ABORT_PIVOT: switch the guest to the copy
 
 
@@ -862,7 +863,7 @@ def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float
     try:
         if not domain.isActive():
             raise MigrationError(f"domain {name} is not running: a stopped guest has no disk to mirror")
-        domain.blockCopy(target_dev, copy_destination_xml(dest_path), {}, BLOCK_COPY_REUSE_EXT)
+        domain.blockCopy(target_dev, copy_destination_xml(dest_path), {}, BLOCK_COPY_REUSE_EXT | BLOCK_COPY_TRANSIENT_JOB)
         deadline = None if timeout is None else time.monotonic() + timeout
         try:
             while True:
