@@ -20,6 +20,7 @@ Handlers:
 
 import logging
 import os
+import shutil
 import socket
 import sys
 import tempfile
@@ -611,8 +612,9 @@ def handle_migrate_volume(args: dict) -> None:
         # ── Cross-backend: export to temp file, import on destination ─────
         else:
             log.info("Cross-backend migration %s → %s via temp file", backend, target_backend)
-            with tempfile.NamedTemporaryFile(suffix=".raw", delete=False) as tmp:
-                tmp_path = tmp.name
+            # a directory of its own, not a file made beforehand: `rbd export` refuses to write to a path that exists
+            tmp_dir = tempfile.mkdtemp(prefix="cloudx-migrate-")
+            tmp_path = os.path.join(tmp_dir, "volume.raw")
             try:
                 # Export from source
                 if backend == "lvm":
@@ -633,7 +635,7 @@ def handle_migrate_volume(args: dict) -> None:
                     run(["rbd", "import", "--pool", CEPH_POOL, tmp_path, dest_rbd_name], timeout=3600)
                     new_path = f"rbd:{CEPH_POOL}/{dest_rbd_name}"
             finally:
-                Path(tmp_path).unlink(missing_ok=True)
+                shutil.rmtree(tmp_dir, ignore_errors=True)
 
         # Update DB: new path, new backend, status = available
         conductor_update_volume(volume_id, {
