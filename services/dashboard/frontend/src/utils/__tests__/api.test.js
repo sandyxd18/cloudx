@@ -25,6 +25,11 @@ const cases = [
   [() => api.deleteSecondary('z1', 's1'), 'DELETE', '/api/dns/zones/z1/secondaries/s1'],
   [() => api.getDomains(), 'GET', '/api/auth/v3/domains'],
   [() => api.createProject({ name: 'p', domain_id: 'd1' }), 'POST', '/api/auth/projects'],
+  [() => api.liveMigrateServer('s1', 'comp02'), 'POST', '/api/compute/servers/s1/live-migrate'],
+  [() => api.migrateServer('s1'), 'POST', '/api/compute/servers/s1/migrate'],
+  [() => api.getComputeServices(), 'GET', '/api/compute/os-services'],
+  [() => api.setComputeService('comp01', { disabled: true }), 'PUT', '/api/compute/os-services/comp01'],
+  [() => api.getAllServers(), 'GET', '/api/compute/servers?limit=1000'],
 ]
 
 for (const [fn, method, url] of cases) {

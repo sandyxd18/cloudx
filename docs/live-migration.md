@@ -186,7 +186,7 @@ If compute-api logged that the claim could not be put back (`... its placement c
 
 ### Other limits
 
-- No block migration, no TLS for the libvirt connection (the ssh connection is encrypted, the memory stream on 49152-49215 is not), no multi-chassis binding, no dashboard button, and `ha-api` never evacuates a `MIGRATING` server on its own (it records it as skipped, with the reason); that case is for an operator.
+- No block migration, no TLS for the libvirt connection (the ssh connection is encrypted, the memory stream on 49152-49215 is not), no multi-chassis binding, and `ha-api` never evacuates a `MIGRATING` server on its own (it records it as skipped, with the reason); that case is for an operator.
 - `host drain` migrates one server at a time; a node with many large servers takes long.
 - The worker's report names the `live_migrate` action it belongs to. compute-api records that action as soon as the server is `MIGRATING`, before it picks a target. A late report of an earlier migration of the same server, which arrives after a newer request has set the server `MIGRATING`, does not change the status or the placement claim of the newer migration. A request that is refused after that point (no valid host, a volume that is not `in-use`, ...) keeps its `live_migrate` action, closed as an error with the reason. The operator finish call above, which gives no action id, closes the newest open `live_migrate` action as before.
 - Servers with a local LV on the drained node are always left behind.
@@ -231,3 +231,11 @@ Run on 2026-11-27 on the 8-node lab (three controllers, three Ceph nodes, comput
 | A k3s cluster (one master, two workers) | Master moved in 10 s with 1 of 144 API probes failed; both workers moved with none failed out of 140; all nodes `Ready`, the pods with no restart. `cloudx cluster delete` right after a migration removed the VMs in about 13 s. |
 
 What the lab did not cover: more than two compute nodes, a locked server in a drain, and traffic from outside the cloud to a floating IP during a move. The guest memory in the test was small; a large, busy guest needs `live_migration_timeout` and the bandwidth settings tuned for it.
+
+## Dashboard
+
+- The instance page has **Actions > Live migrate…** (running servers): the target node is chosen from the enabled nodes, or left to the scheduler.
+- The **Hypervisors** page shows whether each node is enabled for scheduling, has **Disable** / **Enable**, and **Drain…**. The drain dialog shows
+  the plan first (the same rules as `cloudx host drain`: running servers move live, stopped ones cold, a server with a local LVM volume on the
+  node or in another state is skipped), disables the node, and moves the servers one at a time while the dialog stays open. The node stays
+  disabled afterwards. Unlike the CLI, closing the dialog while it runs stops after the move in progress; run the drain again to continue.

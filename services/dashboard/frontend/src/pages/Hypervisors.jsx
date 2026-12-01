@@ -11,12 +11,15 @@ import TextFilter from '@cloudscape-design/components/text-filter'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { ResourceStatus, TableEmpty, TableNoMatch, counterText } from '../components/common.jsx'
+import DrainModal from '../components/DrainModal.jsx'
 
 export default function HypervisorsPage() {
   const toast = useToast()
   const [nodes, setNodes] = useState([])
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState('')
+  const [services, setServices] = useState({})   // host -> os-service row (enabled or disabled)
+  const [drainNode, setDrainNode] = useState(null)
 
   const loadNodes = useCallback(() => {
     setLoading(true)
@@ -24,9 +27,20 @@ export default function HypervisorsPage() {
       .then(r => setNodes(r?.compute_nodes || []))
       .catch(e => toast(e.message, 'error'))
       .finally(() => setLoading(false))
+    api.getComputeServices()
+      .then(r => setServices(Object.fromEntries((r?.services || []).map(s => [s.host, s]))))
+      .catch(() => setServices({}))
   }, [toast])
 
   useEffect(() => { loadNodes() }, [loadNodes])
+
+  const setDisabled = async (host, disabled) => {
+    try {
+      await api.setComputeService(host, disabled ? { disabled: true, disabled_reason: 'disabled in the dashboard' } : { disabled: false })
+      toast(`${host} ${disabled ? 'disabled: the scheduler places no new servers on it' : 'enabled'}`, 'success')
+      loadNodes()
+    } catch (e) { toast(e.message, 'error') }
+  }
 
   const totalVms = nodes.reduce((acc, n) => acc + (n.running_vms || 0), 0)
   const totalRamMb = nodes.reduce((acc, n) => acc + (n.memory_mb_total || 0), 0)
@@ -92,6 +106,14 @@ export default function HypervisorsPage() {
           columnDefinitions={[
             { id: 'host', header: 'Hostname', cell: item => <Box fontWeight="bold">{item.host || item.name}</Box>, sortingField: 'host' },
             { id: 'status', header: 'State', cell: item => <ResourceStatus status={item.status || 'UP'} /> },
+            {
+              id: 'service',
+              header: 'Scheduling',
+              cell: item => {
+                const s = services[item.host || item.name]
+                return s?.status === 'disabled' ? `Disabled${s.disabled_reason ? ` (${s.disabled_reason})` : ''}` : 'Enabled'
+              },
+            },
             { id: 'vms', header: 'Running VMs', cell: item => item.running_vms ?? 0 },
             { id: 'cpu', header: 'CPU Usage', cell: item => `${item.cpu_percent_used ?? 0}%` },
             {
@@ -105,6 +127,20 @@ export default function HypervisorsPage() {
             },
             { id: 'rp', header: 'Placement RP UUID', cell: item => item.resource_provider_uuid || '—' },
             { id: 'seen', header: 'Last Heartbeat', cell: item => item.last_seen || '—' },
+            {
+              id: 'actions',
+              header: 'Actions',
+              cell: item => {
+                const host = item.host || item.name
+                const off = services[host]?.status === 'disabled'
+                return (
+                  <SpaceBetween direction="horizontal" size="xs">
+                    <Button variant="inline-link" onClick={() => setDisabled(host, !off)} data-testid={`toggle-${host}`}>{off ? 'Enable' : 'Disable'}</Button>
+                    <Button variant="inline-link" onClick={() => setDrainNode(host)} data-testid={`drain-${host}`}>Drain…</Button>
+                  </SpaceBetween>
+                )
+              },
+            },
           ]}
           items={filtered}
           loading={loading}
@@ -125,6 +161,7 @@ export default function HypervisorsPage() {
           }
         />
       </SpaceBetween>
+      {drainNode && <DrainModal node={drainNode} onDismiss={() => setDrainNode(null)} onDone={loadNodes} />}
     </ContentLayout>
   )
 }

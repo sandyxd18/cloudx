@@ -271,7 +271,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **vfat config drive format** | ISO9660 only |
 | **Trusted image certificates** | None |
 | **Trigger crash dump** | None |
-| **Live migration beyond the basics** | No block migration (a local LVM volume is never copied), no TLS on the libvirt connection (ssh is used), no zero-loss network handover (OVN multi-chassis is not used), no dashboard button, no automatic evacuation by `ha-api` |
+| **Live migration beyond the basics** | No block migration (a local LVM volume is never copied), no TLS on the libvirt connection (ssh is used), no zero-loss network handover (OVN multi-chassis is not used), no automatic evacuation by `ha-api` |
 
 **Estimated Compute similarity: ~85%**
 
