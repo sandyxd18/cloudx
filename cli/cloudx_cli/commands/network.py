@@ -547,17 +547,29 @@ def network_segment_delete(ctx, segment_id):
 @cli.group("rbac")
 @click.pass_context
 def rbac(ctx):
-    """Share a network with other projects (access_as_shared) or narrow who may use an external one (access_as_external)"""
+    """Share a network, a QoS policy, a subnet pool or an address scope with other projects (access_as_shared), or narrow who may use an external network (access_as_external)"""
 
 
 @rbac.command("create")
-@click.option("--network", required=True, help="Network (id or name)")
-@click.option("--action", type=click.Choice(["access_as_shared", "access_as_external"]), required=True)
+@click.option("--network", help="Network (id or name)")
+@click.option("--qos-policy", help="QoS policy (id or name)")
+@click.option("--subnet-pool", help="Subnet pool (id or name)")
+@click.option("--address-scope", help="Address scope (id or name)")
+@click.option("--action", type=click.Choice(["access_as_shared", "access_as_external"]), default="access_as_shared", show_default=True,
+              help="access_as_external is for an external network only")
 @click.option("--target-project", required=True, help="A project id, or * for every project")
 @click.pass_context
-def rbac_create(ctx, network, action, target_project):
+def rbac_create(ctx, network, qos_policy, subnet_pool, address_scope, action, target_project):
+    """Name exactly one object: --network, --qos-policy, --subnet-pool or --address-scope."""
+    named = [(kind, ref) for kind, ref in (("network", network), ("qos_policy", qos_policy), ("subnetpool", subnet_pool),
+                                           ("address_scope", address_scope)) if ref]
+    if len(named) != 1:
+        raise click.UsageError("name exactly one of --network, --qos-policy, --subnet-pool, --address-scope")
+    kind, ref = named[0]
+    if action == "access_as_external" and kind != "network":
+        raise click.UsageError("access_as_external is for a network")
     data = _api("post", f"{DEFAULT_URLS['network']}/rbac-policies", ctx.obj["profile"],
-                json={"object_type": "network", "object_id": network, "action": action, "target_project": target_project})
+                json={"object_type": kind, "object_id": ref, "action": action, "target_project": target_project})
     _output(data, ctx.obj["fmt"])
 
 
@@ -565,7 +577,7 @@ def rbac_create(ctx, network, action, target_project):
 @click.pass_context
 def rbac_list(ctx):
     data = _api("get", f"{DEFAULT_URLS['network']}/rbac-policies", ctx.obj["profile"])
-    _output(data.get("rbac_policies", []), ctx.obj["fmt"], ["id", "object_id", "action", "target_project", "project_id"])
+    _output(data.get("rbac_policies", []), ctx.obj["fmt"], ["id", "object_type", "object_id", "action", "target_project", "project_id"])
 
 
 @rbac.command("delete")

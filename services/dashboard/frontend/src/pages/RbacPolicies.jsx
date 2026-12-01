@@ -19,12 +19,22 @@ import { TableEmpty, TableNoMatch, shortId, counterText } from '../components/co
 import DeleteModal from '../components/DeleteModal.jsx'
 
 const ACTIONS = [
-  { value: 'access_as_shared', label: 'Share the network', description: 'The target project can see the network and create ports on it' },
+  { value: 'access_as_shared', label: 'Share the object', description: 'The target project can see and use it (a network: create ports on it)' },
   { value: 'access_as_external', label: 'Allow as external network', description: 'Narrows who can use an external network' },
 ]
 
-function CreateRbacModal({ networks, onDismiss, onDone }) {
+// What an entry can be about: the type the API takes, how it reads in the table, and the key of its list in the API reply
+const KINDS = [
+  { value: 'network', label: 'Network' },
+  { value: 'qos_policy', label: 'QoS policy' },
+  { value: 'subnetpool', label: 'Subnet pool' },
+  { value: 'address_scope', label: 'Address scope' },
+]
+const kindLabel = (type) => KINDS.find(k => k.value === type)?.label || type
+
+function CreateRbacModal({ objects, onDismiss, onDone }) {
   const toast = useToast()
+  const [kind, setKind] = useState(KINDS[0])
   const [network, setNetwork] = useState(null)
   const [action, setAction] = useState(ACTIONS[0])
   const [everyone, setEveryone] = useState(false)
@@ -33,12 +43,12 @@ function CreateRbacModal({ networks, onDismiss, onDone }) {
   const [error, setError] = useState('')
 
   const submit = async () => {
-    if (!network) { setError('Choose a network.'); return }
+    if (!network) { setError(`Choose a ${kind.label.toLowerCase()}.`); return }
     const target = everyone ? '*' : project.trim()
     if (!target) { setError('Enter the target project id, or choose every project.'); return }
     setLoading(true); setError('')
     try {
-      await api.createRbacPolicy({ object_type: 'network', object_id: network.value, action: action.value, target_project: target })
+      await api.createRbacPolicy({ object_type: kind.value, object_id: network.value, action: action.value, target_project: target })
       toast('RBAC policy created', 'success')
       onDone(); onDismiss()
     } catch (e) { setError(e.message) } finally { setLoading(false) }
@@ -61,18 +71,34 @@ function CreateRbacModal({ networks, onDismiss, onDone }) {
       <Form>
         <SpaceBetween size="m">
           {error && <Alert type="error" statusIconAriaLabel="Error">{error}</Alert>}
-          <FormField label="Network">
+          <FormField label="Object type">
+            <Select
+              selectedOption={kind}
+              onChange={({ detail }) => {
+                setKind(detail.selectedOption); setNetwork(null)
+                if (detail.selectedOption.value !== 'network') setAction(ACTIONS[0])  // access_as_external is for networks only
+              }}
+              options={KINDS}
+              controlId="rbac-kind"
+            />
+          </FormField>
+          <FormField label={kind.label}>
             <Select
               selectedOption={network}
               onChange={({ detail }) => setNetwork(detail.selectedOption)}
-              options={networks.map(n => ({ value: n.id, label: n.name, description: shortId(n.id, 16) }))}
-              placeholder="Choose a network"
-              empty="No networks"
+              options={(objects[kind.value] || []).map(n => ({ value: n.id, label: n.name, description: shortId(n.id, 16) }))}
+              placeholder={`Choose a ${kind.label.toLowerCase()}`}
+              empty={`No ${kind.label.toLowerCase()}s`}
               controlId="rbac-network"
             />
           </FormField>
           <FormField label="Action">
-            <Select selectedOption={action} onChange={({ detail }) => setAction(detail.selectedOption)} options={ACTIONS} controlId="rbac-action" />
+            <Select
+              selectedOption={action}
+              onChange={({ detail }) => setAction(detail.selectedOption)}
+              options={kind.value === 'network' ? ACTIONS : ACTIONS.slice(0, 1)}
+              controlId="rbac-action"
+            />
           </FormField>
           <Checkbox checked={everyone} onChange={({ detail }) => setEveryone(detail.checked)}>Every project (*)</Checkbox>
           {!everyone && (
@@ -89,7 +115,7 @@ function CreateRbacModal({ networks, onDismiss, onDone }) {
 export default function RbacPoliciesPage() {
   const toast = useToast()
   const [entries, setEntries]   = useState([])
-  const [networks, setNetworks] = useState([])
+  const [objects, setObjects] = useState({})
   const [loading, setLoading]   = useState(true)
   const [filter, setFilter]     = useState('')
   const [selected, setSelected] = useState([])
@@ -99,17 +125,22 @@ export default function RbacPoliciesPage() {
 
   const load = useCallback(() => {
     setLoading(true)
-    Promise.allSettled([api.getRbacPolicies(), api.getNetworks()]).then(([rbac, nets]) => {
-      if (rbac.status === 'fulfilled') setEntries(rbac.value?.rbac_policies || [])
-      else toast(`Could not load RBAC policies: ${rbac.reason?.message}`, 'error')
-      if (nets.status === 'fulfilled') setNetworks(nets.value?.items || [])
-      setLoading(false)
-    })
+    Promise.allSettled([api.getRbacPolicies(), api.getNetworks(), api.getQosPolicies(), api.getSubnetPools(), api.getAddressScopes()])
+      .then(([rbac, nets, qos, pools, scopes]) => {
+        if (rbac.status === 'fulfilled') setEntries(rbac.value?.rbac_policies || [])
+        else toast(`Could not load RBAC policies: ${rbac.reason?.message}`, 'error')
+        const list = (r, key) => (r.status === 'fulfilled' ? (r.value?.[key] || []) : [])
+        setObjects({
+          network: list(nets, 'items'), qos_policy: list(qos, 'policies'),
+          subnetpool: list(pools, 'subnet_pools'), address_scope: list(scopes, 'address_scopes'),
+        })
+        setLoading(false)
+      })
   }, [toast])
 
   useEffect(() => { load() }, [load])
 
-  const networkName = (id) => networks.find(n => n.id === id)?.name || shortId(id, 12)
+  const objectName = (e) => (objects[e.object_type] || []).find(n => n.id === e.object_id)?.name || shortId(e.object_id, 12)
 
   const deleteSelected = async () => {
     if (!selected.length) return
@@ -125,7 +156,7 @@ export default function RbacPoliciesPage() {
 
   const q = filter.trim().toLowerCase()
   const filtered = q
-    ? entries.filter(e => [networkName(e.object_id), e.action, e.target_project].some(v => String(v || '').toLowerCase().includes(q)))
+    ? entries.filter(e => [kindLabel(e.object_type), objectName(e), e.action, e.target_project].some(v => String(v || '').toLowerCase().includes(q)))
     : entries
 
   return (
@@ -134,7 +165,7 @@ export default function RbacPoliciesPage() {
         <Header
           variant="h1"
           counter={counterText(entries.length, selected.length)}
-          description="Who may see and use a network besides its owner"
+          description="Who may see and use a network, QoS policy, subnet pool or address scope besides its owner"
           actions={
             <SpaceBetween direction="horizontal" size="xs">
               <Button iconName="refresh" onClick={load} ariaLabel="Refresh RBAC policies" />
@@ -158,7 +189,8 @@ export default function RbacPoliciesPage() {
         items={filtered}
         trackBy="id"
         columnDefinitions={[
-          { id: 'network', header: 'Network', cell: item => networkName(item.object_id), isRowHeader: true },
+          { id: 'type', header: 'Type', cell: item => kindLabel(item.object_type) },
+          { id: 'object', header: 'Object', cell: item => objectName(item), isRowHeader: true },
           { id: 'action', header: 'Action', cell: item => ACTIONS.find(a => a.value === item.action)?.label || item.action },
           { id: 'target', header: 'Target project', cell: item => item.target_project === '*' ? 'Every project' : shortId(item.target_project, 16) },
           { id: 'owner', header: 'Owner project', cell: item => shortId(item.project_id, 16) || '—' },
@@ -178,13 +210,13 @@ export default function RbacPoliciesPage() {
             ? <TableNoMatch onClear={() => setFilter('')} />
             : <TableEmpty
                 title="No RBAC policies"
-                description="Create a policy to share a network with another project."
+                description="Create a policy to share a network, QoS policy, subnet pool or address scope with another project."
                 action={<Button variant="primary" onClick={() => setCreateOpen(true)}>Create RBAC policy</Button>}
               />
         }
       />
 
-      {createOpen && <CreateRbacModal networks={networks} onDismiss={() => setCreateOpen(false)} onDone={load} />}
+      {createOpen && <CreateRbacModal objects={objects} onDismiss={() => setCreateOpen(false)} onDone={load} />}
       {deleteModal && (
         <DeleteModal
           visible
