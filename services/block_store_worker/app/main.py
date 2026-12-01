@@ -690,7 +690,7 @@ def _import_file_to_volume(src_file: str, backend: str, volume_id: str, size_gb:
     Ceph image already holds in full: it is not resized."""
     if backend == "ceph":
         rbd_name = _lv_name(volume_id)
-        ceph.create_from_source(rbd_name, src_file, size_gb, keep_size=encrypted)
+        ceph.create_from_source(rbd_name, src_file, size_gb, keep_size=encrypted, source_raw=True)
         return f"rbd:{CEPH_POOL}/{rbd_name}"
     else:
         lv = _lv_name(volume_id)
