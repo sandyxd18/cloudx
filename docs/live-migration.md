@@ -230,7 +230,7 @@ Run on 2026-11-27 on the 8-node lab (three controllers, three Ceph nodes, comput
 | `live_migration_host` set to an IPv6 address | Worked in both directions; the packet counters showed the memory stream on IPv6 only. |
 | A k3s cluster (one master, two workers) | Master moved in 10 s with 1 of 144 API probes failed; both workers moved with none failed out of 140; all nodes `Ready`, the pods with no restart. `cloudx cluster delete` right after a migration removed the VMs in about 13 s. |
 
-What the lab did not cover: more than two compute nodes, a locked server in a drain, and traffic from outside the cloud to a floating IP during a move. The guest memory in the test was small; a large, busy guest needs `live_migration_timeout` and the bandwidth settings tuned for it.
+A drain started from the dashboard (Hypervisors page, 2026-12-01) was run on a node with two servers: the server on Ceph was live-migrated to the other node and shown as `migrated`, the one with a local LVM volume was shown as `skipped` with its reason, the node stayed disabled, and the dialog's summary matched the real state. What the lab did not cover: more than two compute nodes, a locked server in a drain, and traffic from outside the cloud to a floating IP during a move. The guest memory in the test was small; a large, busy guest needs `live_migration_timeout` and the bandwidth settings tuned for it.
 
 ## Dashboard
 
