@@ -19,6 +19,7 @@ from .routers import (
     discovery,
     domains,
     groups,
+    mfa,
     policy,
     projects,
     role_assignments,
@@ -74,6 +75,7 @@ def healthcheck(db: DB):
 
 
 app.include_router(tokens.router)
+app.include_router(mfa.router)
 app.include_router(projects.router)
 app.include_router(users.router)
 app.include_router(role_assignments.router)

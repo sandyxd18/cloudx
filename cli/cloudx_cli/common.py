@@ -194,15 +194,15 @@ def _get_token(profile: str = "default") -> str | None:
     password = os.getenv("CLOUDX_PASSWORD")
     if username and password:
         try:
-            r = requests.post(
-                f"{DEFAULT_URLS['auth']}/auth/tokens",
-                json={"username": username, "password": password},
-                timeout=5,
-            )
+            body = {"username": username, "password": password}
+            if os.getenv("CLOUDX_TOTP"):
+                body["totp"] = os.environ["CLOUDX_TOTP"]   # the second factor of a user with MFA
+            r = requests.post(f"{DEFAULT_URLS['auth']}/auth/tokens", json=body, timeout=5)
             if r.status_code == 201:
                 _remember_login_catalog(r)
                 return r.json()["token"]
-            click.echo(f"❌ Username/password authentication failed (HTTP {r.status_code})", err=True)
+            hint = " (this user has MFA: set CLOUDX_TOTP, or use `cloudx auth login`)" if r.status_code == 401 and "mfa_required" in r.text else ""
+            click.echo(f"❌ Username/password authentication failed (HTTP {r.status_code}){hint}", err=True)
             sys.exit(1)
         except requests.ConnectionError:
             click.echo(f"❌ Cannot connect to auth-api at {DEFAULT_URLS['auth']}", err=True)

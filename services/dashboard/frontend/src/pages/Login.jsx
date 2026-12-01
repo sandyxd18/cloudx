@@ -11,9 +11,11 @@ import Alert from '@cloudscape-design/components/alert'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import { api } from '../api.js'
 import { useAuth, useToast } from '../context.jsx'
+import { asksForCode, loginBody } from '../utils/login.js'
 
 export default function LoginPage() {
-  const [form, setForm] = useState({ username: '', password: '', project: '' })
+  const [form, setForm] = useState({ username: '', password: '', project: '', totp: '' })
+  const [needsCode, setNeedsCode] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const { checkSession } = useAuth()
@@ -30,16 +32,17 @@ export default function LoginPage() {
     toast.clear?.()
     setLoading(true)
     try {
-      await api.login({
-        username: form.username,
-        password: form.password,
-        project: form.project?.trim() || undefined,
-      })
+      await api.login(loginBody(form))
       await checkSession()
       toast('Signed in successfully', 'success')
       navigate('/')
     } catch (err) {
-      setError(err.message || 'Sign-in failed')
+      if (asksForCode(err)) {
+        setNeedsCode(true)
+        setForm(f => ({ ...f, totp: '' }))
+      } else {
+        setError(err.message || 'Sign-in failed')
+      }
     } finally {
       setLoading(false)
     }
@@ -86,6 +89,19 @@ export default function LoginPage() {
                         controlId="login-password"
                       />
                     </FormField>
+
+                    {needsCode && (
+                      <FormField label="Authentication code" description="From your authenticator app, or one of your recovery codes">
+                        <Input
+                          value={form.totp}
+                          onChange={({ detail }) => setForm(f => ({ ...f, totp: detail.value }))}
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          autoFocus
+                          controlId="login-totp"
+                        />
+                      </FormField>
+                    )}
 
                     <FormField label="Project" description="Optional — defaults to your primary project scope">
                       <Input

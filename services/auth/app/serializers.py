@@ -12,7 +12,7 @@ def _user_to_dict(u: User) -> dict:
     return {
         "id": u.id, "username": u.username, "email": u.email,
         "project_id": u.project_id, "role": u.role,
-        "domain_id": u.domain_id, "is_domain_admin": u.is_domain_admin, "enabled": u.enabled, "created_at": u.created_at.isoformat(),
+        "domain_id": u.domain_id, "is_domain_admin": u.is_domain_admin, "enabled": u.enabled, "mfa_enabled": bool(u.mfa_enabled), "created_at": u.created_at.isoformat(),
     }
 
 

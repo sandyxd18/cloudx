@@ -1,4 +1,5 @@
 import logging
+import os
 from pathlib import Path
 
 from shared.rpc import host_queue
@@ -121,3 +122,65 @@ def detach_volume(payload: dict, rpc) -> dict:
     except Exception as exc:
         log.warning("could not drop the secret of volume %s: %s", volume.get("volume_id"), exc)
     return {"target_dev": target, "path": str(path)}
+
+
+MIGRATION_TIMEOUT = float(os.getenv("VOLUME_MIGRATION_TIMEOUT", "21600"))   # seconds a copy may take to catch up with the guest's writes
+
+
+def migrate_attached_volume(payload: dict, rpc) -> None:
+    """Move the disk of an attached data volume to its new volume while the guest runs, then tell block-store's workers how it went.
+
+    block-store made the new volume on the other backend (`new_volume`) and cast this. The copy is libvirt's blockCopy plus a
+    pivot (libvirt_driver.block_copy). On success the worker that owns the old volume deletes it and updates the record
+    (`finish_online_migration`); on failure the worker that owns the new volume deletes that and the old one stays
+    (`abort_online_migration`). A failure after the pivot keeps both and is reported as a warning: the guest may already
+    write to the new one while its saved definition still names the old.
+    """
+    domain = payload.get("libvirt_domain_name")
+    if not domain:
+        raise RuntimeError("server has no libvirt domain name")
+    old, new = payload["volume"], payload["new_volume"]
+    volume_id = old["volume_id"]
+    target = old.get("target_dev") or _target_dev(volume_id)
+    old_queue = host_queue("block-store", old.get("host") if not _is_rbd(old.get("path")) else None)
+    new_info = {"path": new["path"], "backend": new["backend"], "host": new.get("host")}
+
+    try:
+        dest = connect(new, rpc)
+    except Exception as exc:
+        log.error("could not reach the new volume of %s: %s", volume_id, exc)
+        report_migration_failure(payload, rpc, f"new volume unreachable: {exc}")
+        return
+    try:
+        libvirt_driver.block_copy(domain, target, dest, timeout=MIGRATION_TIMEOUT, **qos_limits(old))
+    except libvirt_driver.AfterPivotError as exc:
+        log.error("volume %s: failure after the pivot, keeping both volumes: %s", volume_id, exc)
+        rpc.cast(old_queue, "finish_online_migration", {"volume_id": volume_id, "old": old, "new": new_info, "keep_source": True,
+                                                       "warning": f"the guest was switched to the new volume but: {exc}"})
+        return
+    except Exception as exc:
+        log.error("online migration of volume %s failed, the guest stays on the old volume: %s", volume_id, exc)
+        if _is_remote(new):
+            try:
+                disconnect(volume_id, new.get("host"), rpc)
+            except Exception as cleanup:
+                log.warning("could not close the session to the new volume of %s: %s", volume_id, cleanup)
+        report_migration_failure(payload, rpc, str(exc))
+        return
+    if _is_remote(old):
+        try:
+            disconnect(volume_id, old.get("host"), rpc)
+        except Exception as exc:
+            log.warning("could not close the session to the old volume of %s: %s", volume_id, exc)
+    rpc.cast(old_queue, "finish_online_migration", {"volume_id": volume_id, "old": old, "new": new_info})
+    log.info("volume %s of %s moved to %s", volume_id, domain, new["path"])
+
+
+def report_migration_failure(payload: dict, rpc, error: str) -> None:
+    """Tell the block-store worker that owns the new volume to delete it and put the record back (the old volume was never touched)."""
+    old, new = payload.get("volume") or {}, payload.get("new_volume") or {}
+    queue = host_queue("block-store", new.get("host") if not _is_rbd(new.get("path")) else None)
+    rpc.cast(queue, "abort_online_migration", {
+        "volume_id": old.get("volume_id") or new.get("volume_id"), "old": old,
+        "new": {"path": new.get("path"), "backend": new.get("backend"), "host": new.get("host")}, "error": error,
+    })

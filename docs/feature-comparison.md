@@ -138,7 +138,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **Domain scope outside auth-api and billing** | Domain-scoped tokens are refused (403) by every other service |
 | **Trust revocation of issued tokens** | Revoking a trust stops new exchanges; tokens already issued from it stay valid until they expire (`AUTH_TOKEN_EXPIRE_HOURS`) |
 | **Federation / SAML / OAuth2** | No SSO |
-| **Multi-factor authentication** | None |
+| **Multi-factor authentication** | Partly: opt-in TOTP per user (`cloudx auth mfa enable`), secret in key-manager, 10 recovery codes, replay protection and lockout, admin reset; the dashboard login asks for the code. Not run on the lab yet. Not done: MFA required per domain or project, WebAuthn, MFA for access keys and application credentials (as in OpenStack) |
 | **Fernet token** | JWT only |
 | **Policy files (oslo.policy)** | Partly: `/etc/cloudx/policy.yaml` (its own rule language, not oslo.policy syntax) overrides the rule of 58 actions (22 of `auth-api` and the 36 admin-only actions of compute, block-store, placement, billing, telemetry, networking, object-store and ha), reloads without a restart and is checked with `cloudx-manage policy check` (`docs/policy.md`). The file has to be the same on every node that runs an API service. Ownership, visibility and state checks, internal routes and the bulk billing and telemetry routes stay in code; there is no per-project policy |
 
@@ -437,7 +437,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **Multi-store backend** (Ceph, Swift, HTTP) | File + MinIO only (deliberately limited) |
 | **Image encryption** | None |
 | **Dedicated image cache service** | Prefetch to compute nodes only |
-| **Image conversion** (automatic format conversion) | None |
+| **Image conversion** (automatic format conversion) | Partly: `convert_to=raw` at upload (`cloudx image upload --convert-to raw`), file backend only; not run on the lab yet. Boot volumes on Ceph and LVM were always converted to raw at creation. Not done: other formats, background conversion, an image that is already stored, the dashboard |
 
 **Estimated Image similarity: ~78%**
 
@@ -538,7 +538,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Notes |
 |---|---|
 | **Volume encryption** | Partly: blank data volumes (and clones, snapshots and restores of them) are LUKS-encrypted with a key in key-manager, see docs/storage-backends.md. Extend (detached) and backup (LVM and Ceph) work. Not for volumes from an image, boot disks, backup of NFS volumes, replication or retype |
-| **Online volume migration** | Cold only, the volume must be `available` |
+| **Online volume migration** | Partly: a data volume of a running server moves LVM <-> Ceph with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; lab-tested on a running guest in both directions, local and over iSCSI. Not done: root volumes, NFS, encrypted volumes, volumes with snapshots or replication, cancelling a running migration |
 | **Volume replication** | Cross-host replica, promote/failover (full copy, not 1:1) |
 | **Generic volume groups** | Consistency groups only |
 | **FC backend** | LVM (with iSCSI), Ceph and NFS only |

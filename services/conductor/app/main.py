@@ -281,7 +281,7 @@ def handle_mark_server_error(args: dict) -> dict:
 
 # Allowed fields for volume updates from worker
 ALLOWED_VOLUME_FIELDS = {
-    "status", "path", "size_gb", "error_message",
+    "status", "path", "size_gb", "error_message", "backend",
     "attached_to_server_id", "target_device",
     "replication_status", "replication_target", "replication_mode", "last_replicated_at", "host",
 }

@@ -322,6 +322,7 @@ class ImageImportIn(BaseModel):
     disk_format: str = "qcow2"
     container_format: str = "bare"
     visibility: str = "private"
+    convert_to: str | None = None   # "raw": store the image converted, see _convert_to_raw
 
 
 @app.on_event("startup")
@@ -371,6 +372,48 @@ def _inspect(path: Path, disk_format: str) -> int | None:
     if disk_format in ("qcow2", "raw", "vdi", "vmdk", "vhd") and info.get("format") != {"vhd": "vpc"}.get(disk_format, disk_format):
         raise HTTPException(status_code=400, detail=f"disk_format is '{disk_format}' but the file is '{info.get('format')}'")
     return info.get("virtual-size")
+
+
+def _check_convert_to(convert_to: str | None, backend: "StorageBackend") -> bool:
+    """Whether the image is to be converted (only to raw, only on the file backend, where qemu-img can read the stored file)."""
+    if not convert_to:
+        return False
+    if convert_to != "raw":
+        raise HTTPException(status_code=400, detail="convert_to must be 'raw'")
+    if backend.name != "file":
+        raise HTTPException(status_code=400, detail="convert_to needs the file backend; the image is not inspectable in object storage")
+    return True
+
+
+def _convert_to_raw(path: Path, disk_format: str) -> tuple[int, str, str]:
+    """Replace the file at `path` by its raw conversion (qemu-img writes a temporary file that is renamed over it).
+
+    Returns the new size and the sha256 and sha512 of the new file. A failure raises 502 and leaves the original file.
+    """
+    tmp = path.with_name(path.name + ".convert.tmp")
+    out = proc.run(["qemu-img", "convert", "-f", disk_format, "-O", "raw", str(path), str(tmp)], check=False, timeout=None)
+    if out.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        reason = "qemu-img is not installed" if out.returncode == proc.NOT_FOUND else (out.stderr or "").strip()[:200]
+        raise HTTPException(status_code=502, detail=f"image conversion failed: {reason}")
+    tmp.replace(path)
+    sha256, sha512, size = hashlib.sha256(), hashlib.sha512(), 0
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            size += len(chunk)
+            sha256.update(chunk)
+            sha512.update(chunk)
+    return size, sha256.hexdigest(), sha512.hexdigest()
+
+
+def _apply_conversion(image, backend: "StorageBackend") -> None:
+    """Convert the stored file of `image` to raw (nothing to do when it already is) and update its row fields."""
+    if image.disk_format == "raw":
+        return
+    path = backend.path_for(image.object_name)
+    image.size, image.checksum, image.os_hash_value = _convert_to_raw(path, image.disk_format)
+    image.os_hash_algo, image.disk_format = "sha512", "raw"
+    image.virtual_size = image.size
 
 
 def get_image(db: Session, ref: str):
@@ -478,9 +521,11 @@ def upload_image(
     container_format: str = Form("bare"),
     visibility: str = Form("public"),
     project_id: str | None = Form(None),   # only a service may name the owner: it uploads on a user's behalf
+    convert_to: str | None = Form(None),   # "raw": store the image converted
 ):
     if get_image(db, name):
         raise HTTPException(status_code=409, detail="image already exists")
+    convert = _check_convert_to(convert_to, storage_backend())
     owner = project_id if project_id and current.get("sub") == "internal" else current["project_id"]
     image_id = new_id()
     object_name = f"{image_id}-{Path(file.filename or name).name}"
@@ -507,6 +552,8 @@ def upload_image(
         image.os_hash_algo, image.os_hash_value = "sha512", stream.sha512.hexdigest()
         if backend.name == "file":
             image.virtual_size = _inspect(IMAGE_STORE_PATH / object_name, disk_format)
+            if convert:
+                _apply_conversion(image, backend)
         image.status = "ACTIVE"
         db.commit()
     except Exception as exc:
@@ -543,6 +590,7 @@ def import_image_from_path(payload: ImageImportIn, db: DB):
     image_id = new_id()
     object_name = f"{image_id}-{source.name}"
     backend = storage_backend()
+    convert = _check_convert_to(payload.convert_to, backend)
     try:
         with source.open("rb") as handle:
             size, checksum = backend.save_image(handle, object_name)
@@ -561,6 +609,12 @@ def import_image_from_path(payload: ImageImportIn, db: DB):
         status="ACTIVE",
         visibility=payload.visibility,
     )
+    if convert:
+        try:
+            _apply_conversion(image, backend)   # converts the copy in the store, never the file the operator named
+        except HTTPException:
+            backend.delete_image(object_name)
+            raise
     db.add(image)
     db.commit()
     db.refresh(image)

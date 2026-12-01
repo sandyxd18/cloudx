@@ -1,6 +1,8 @@
 import ipaddress
 import logging
+import grp
 import os
+import pwd
 import re
 import threading
 import time
@@ -819,6 +821,129 @@ def attach_disk(name: str, path: str | Path, target_dev: str = "sdb", disk_forma
         if domain.isActive():
             flags |= getattr(libvirt, "VIR_DOMAIN_AFFECT_LIVE", 1)
         domain.attachDeviceFlags(xml, flags)
+    finally:
+        conn.close()
+
+
+class AfterPivotError(MigrationError):
+    """Something failed after the pivot was asked for: the guest may already be writing to the new volume, so the caller must
+    not delete it (and must not delete the old one either, the saved definition may still name it)."""
+
+
+PIVOT_WAIT_SECONDS = 120
+BLOCK_COPY_REUSE_EXT = 2   # VIR_DOMAIN_BLOCK_COPY_REUSE_EXT (1 << 1; 1 is SHALLOW): the destination exists (block-store made it)
+BLOCK_COPY_TRANSIENT_JOB = 4  # VIR_DOMAIN_BLOCK_COPY_TRANSIENT_JOB (1 << 2, libvirt >= 8.2; 8 is SYNCHRONOUS_WRITES): without it a persistent domain is refused ("domain is not transient")
+BLOCK_JOB_ABORT_PIVOT = 2  # VIR_DOMAIN_BLOCK_JOB_ABORT_PIVOT: switch the guest to the copy
+
+
+def copy_destination_xml(path: str | Path) -> str:
+    """The <disk> blockCopy takes for its destination: the new volume as a block device or an RBD image, with no <target>."""
+    path_type = _disk_path_type(path)
+    if path_type == "block":
+        disk = ET.Element("disk", type="block")
+        ET.SubElement(disk, "driver", name="qemu", type="raw", cache="none", io="native")
+        ET.SubElement(disk, "source", dev=str(path))
+    elif path_type == "rbd":
+        disk = _rbd_disk_element(None, path, "sdz", "scsi")
+        disk.remove(disk.find("target"))
+        disk.attrib.pop("device", None)
+    else:
+        raise MigrationError(f"cannot copy a disk to {path}: only block devices and RBD images are supported")
+    return ET.tostring(disk, encoding="unicode")
+
+
+def _dac_image_ids(domain_xml: str) -> tuple[int, int] | None:
+    """(uid, gid) of the domain's DAC image label (`<seclabel model='dac'><imagelabel>+64055:+993`, names also accepted), or None."""
+    for seclabel in ET.fromstring(domain_xml).findall("seclabel"):
+        if seclabel.get("model") != "dac":
+            continue
+        label = (seclabel.findtext("imagelabel") or "").strip()
+        user, _, group = label.partition(":")
+        if not user or not group:
+            return None
+        try:
+            return (int(user.lstrip("+")) if user.startswith("+") else pwd.getpwnam(user).pw_uid,
+                    int(group.lstrip("+")) if group.startswith("+") else grp.getgrnam(group).gr_gid)
+        except (KeyError, ValueError):
+            return None
+    return None
+
+
+def _give_to_domain(domain, path: str | Path) -> None:
+    """Hand a block device over to the domain's DAC user before it becomes the target of a copy. On the lab, libvirt 10 refused a
+    fresh iSCSI device that was still root:disk ("Setting different DAC user or group on ... which is already in use") and
+    accepted it once it already carried the domain's image label. Why it objects is not known; this is the workaround."""
+    ids = _dac_image_ids(domain.XMLDesc(0))
+    if ids is None:
+        return
+    device = os.path.realpath(path)
+    try:
+        os.chown(device, *ids)
+    except OSError as exc:
+        raise MigrationError(f"cannot give {path} to the guest's user {ids[0]}:{ids[1]}: {exc}") from exc
+
+
+BLOCK_JOB_TYPE_COPY = 2   # virDomainBlockJobType: PULL 1, COPY 2, COMMIT 3, ACTIVE_COMMIT 4
+
+
+def _clear_stale_copy(domain, target_dev: str, name: str) -> None:
+    """A worker that died mid-copy leaves its mirror job running (the message is delivered again when the worker is back, and
+    blockCopy refuses a disk that has a job). A copy job is ours to cancel and the guest keeps its disk; any other job is not."""
+    info = domain.blockJobInfo(target_dev, 0)
+    if not info:
+        return
+    if info.get("type") != BLOCK_JOB_TYPE_COPY:
+        raise MigrationError(f"{target_dev} of {name} has a block job of another kind running (type {info.get('type')}); not touching it")
+    log.warning("cancelling a copy of %s on %s that an earlier run left behind", target_dev, name)
+    domain.blockJobAbort(target_dev, 0)
+
+
+def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float = 2.0, timeout: float | None = None,
+               max_iops: int | None = None, max_throughput: int | None = None) -> None:
+    """Move the running guest's disk `target_dev` to the volume at `dest_path` without stopping it.
+
+    libvirt's blockCopy mirrors the disk to the (existing) destination while the guest keeps writing; once the copy is in
+    sync (`cur == end`) the job is pivoted, which makes the guest use the destination, and the saved definition of the domain
+    is pointed at it too. A copy that does not catch up in `timeout` seconds, or whose job ends by itself, is an error and the
+    guest stays on the old disk (the job is aborted without a pivot).
+    """
+    conn, domain = lookup(name)
+    try:
+        if not domain.isActive():
+            raise MigrationError(f"domain {name} is not running: a stopped guest has no disk to mirror")
+        _clear_stale_copy(domain, target_dev, name)
+        destination_xml = copy_destination_xml(dest_path)
+        if _disk_path_type(dest_path) == "block":
+            _give_to_domain(domain, dest_path)
+        domain.blockCopy(target_dev, destination_xml, {}, BLOCK_COPY_REUSE_EXT | BLOCK_COPY_TRANSIENT_JOB)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        try:
+            while True:
+                info = domain.blockJobInfo(target_dev, 0)
+                if not info:
+                    raise MigrationError(f"the copy of {target_dev} of {name} ended before it was in sync")
+                if info.get("end") and info.get("cur") == info.get("end"):
+                    break
+                if deadline is not None and time.monotonic() > deadline:
+                    raise MigrationError(f"the copy of {target_dev} of {name} did not catch up in {timeout:.0f}s")
+                time.sleep(poll)
+        except BaseException:
+            try:
+                domain.blockJobAbort(target_dev, 0)   # keep the old disk; the half-written destination is the caller's to delete
+            except Exception as exc:
+                log.warning("could not abort the copy of %s on %s: %s", target_dev, name, exc)
+            raise
+        domain.blockJobAbort(target_dev, BLOCK_JOB_ABORT_PIVOT)
+        try:
+            pivot_deadline = time.monotonic() + PIVOT_WAIT_SECONDS
+            while domain.blockJobInfo(target_dev, 0):   # the pivot finishes a moment after the call returns
+                if time.monotonic() > pivot_deadline:
+                    raise MigrationError(f"the pivot of {target_dev} of {name} did not finish")
+                time.sleep(min(poll, 1.0))
+            flags = getattr(libvirt, "VIR_DOMAIN_AFFECT_CONFIG", 2)
+            domain.updateDeviceFlags(disk_device_xml(dest_path, target_dev, "raw", "scsi", max_iops, max_throughput), flags)
+        except Exception as exc:
+            raise AfterPivotError(str(exc)) from exc
     finally:
         conn.close()
 

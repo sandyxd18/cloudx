@@ -105,8 +105,9 @@ def auth_configure(ctx):
 @click.option("--password", "-p", default=None, help="Password")
 @click.option("--project", default="admin", help="Default project scope")
 @click.option("--auth-url", default=None, help="Auth API endpoint URL")
+@click.option("--totp", default=None, help="Code of the authenticator app (or a recovery code) for a user with MFA; asked for when needed")
 @click.pass_context
-def auth_login(ctx, username, password, project, auth_url):
+def auth_login(ctx, username, password, project, auth_url, totp):
     """Authenticate with username + password and configure CLI credentials"""
     click.echo("☁  cloudx auth login\n")
     target_auth_url = auth_url or DEFAULT_URLS["auth"]
@@ -118,13 +119,15 @@ def auth_login(ctx, username, password, project, auth_url):
 
     click.echo("Authenticating...", nl=False)
     try:
-        r = requests.post(
-            f"{target_auth_url}/auth/tokens",
-            json={"username": username, "password": password},
-            timeout=5,
-        )
+        body = {"username": username, "password": password, **({"totp": totp} if totp else {})}
+        r = requests.post(f"{target_auth_url}/auth/tokens", json=body, timeout=5)
+        if r.status_code == 401 and _detail(r) == "mfa_required" and not totp:
+            click.echo(" MFA")
+            code = click.prompt("Code from your authenticator app (or a recovery code)")
+            r = requests.post(f"{target_auth_url}/auth/tokens", json={**body, "totp": code}, timeout=5)
         if r.status_code != 201:
-            click.echo(f" ✗\n❌ Login failed: invalid credentials (HTTP {r.status_code})", err=True)
+            reason = _detail(r)
+            click.echo(f" ✗\n❌ Login failed: {reason if reason in ('invalid mfa code', 'mfa_required') or r.status_code == 429 else 'invalid credentials'} (HTTP {r.status_code})", err=True)
             sys.exit(1)
         click.echo(" ✓")
         token_data = r.json()
@@ -176,6 +179,60 @@ def auth_login(ctx, username, password, project, auth_url):
     except Exception as e:
         click.echo(f"\n❌ Login error: {e}", err=True)
         sys.exit(1)
+
+
+def _detail(response) -> str:
+    try:
+        return str(response.json().get("detail", ""))
+    except (ValueError, AttributeError):
+        return ""
+
+
+# Second factor (TOTP)
+@auth.group("mfa")
+def auth_mfa():
+    """TOTP second factor for your login"""
+
+
+@auth_mfa.command("enable")
+@click.pass_context
+def auth_mfa_enable(ctx):
+    """Make a secret, add it to an authenticator app, confirm with one code"""
+    enrolment = _api("post", f"{DEFAULT_URLS['auth']}/auth/mfa/totp", ctx.obj["profile"])
+    click.echo("Add this to your authenticator app (as a QR code from the URI, or type the secret):")
+    click.echo(f"  secret: {enrolment['secret']}")
+    click.echo(f"  uri:    {enrolment['uri']}")
+    code = click.prompt("Code shown by the app")
+    done = _api("post", f"{DEFAULT_URLS['auth']}/auth/mfa/totp/confirm", ctx.obj["profile"], json={"code": code})
+    click.echo("\n✓ MFA is on. Recovery codes (each works once; they are not shown again, keep them somewhere safe):")
+    for recovery in done["recovery_codes"]:
+        click.echo(f"  {recovery}")
+
+
+@auth_mfa.command("disable")
+@click.pass_context
+def auth_mfa_disable(ctx):
+    """Switch MFA off, with a code from the app or a recovery code"""
+    code = click.prompt("Code from your authenticator app (or a recovery code)")
+    _api("post", f"{DEFAULT_URLS['auth']}/auth/mfa/totp/disable", ctx.obj["profile"], json={"code": code})
+    click.echo("✓ MFA is off")
+
+
+@auth_mfa.command("status")
+@click.pass_context
+def auth_mfa_status(ctx):
+    """Whether MFA is on for you and how many recovery codes are left"""
+    state = _api("get", f"{DEFAULT_URLS['auth']}/auth/mfa", ctx.obj["profile"])
+    click.echo(f"MFA is {'on' if state['enabled'] else 'off'}" + (f", {state['recovery_codes_left']} recovery codes left" if state["enabled"] else ""))
+
+
+@auth_mfa.command("reset")
+@click.argument("user")
+@click.pass_context
+def auth_mfa_reset(ctx, user):
+    """Admin: switch MFA off for a user who lost the app and the recovery codes"""
+    _api("delete", f"{DEFAULT_URLS['auth']}/users/{user}/mfa", ctx.obj["profile"])
+    click.echo(f"✓ MFA of {user} is off")
 
 
 # Project subcommands

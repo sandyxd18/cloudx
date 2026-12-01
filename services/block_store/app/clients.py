@@ -36,6 +36,18 @@ def get_server(ref: str) -> dict:
     return dict(row)
 
 
+def server_placement(server_id: str) -> dict | None:
+    """What an online volume migration needs to know about a server: its status, the compute host and libvirt domain it runs
+    as, which volume is its root, and whether it is locked. None when the server is gone."""
+    with SessionLocal() as db:
+        row = db.execute(
+            text("SELECT id, status, host, libvirt_domain_name, root_volume_id, locked FROM compute_servers"
+                 " WHERE id = :id AND status != 'DELETED'"),
+            {"id": server_id},
+        ).mappings().first()
+    return dict(row) if row else None
+
+
 def server_locked(server_id: str) -> bool:
     """True when the server is locked (compute_servers.locked). A server that is gone is not locked."""
     with SessionLocal() as db:
