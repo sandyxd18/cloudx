@@ -89,7 +89,8 @@ rebuilt OVN database come back with the next restart.
   9.3 s in (about 880 and 530 kbps), against 0.1 s without the policy; the same 800 kbps on the router took 5.6 s for an
   instance that has no floating IP. OVN meters drop the packets above the rate, so a TCP transfer settles close to the limit.
 - IPv4 only for floating IPs and routers (the gateway address and floating IPs are IPv4 here).
-- Clearing a router gateway is not offered by the API, so there is no case where a router keeps rows after losing its gateway.
+- Clearing the gateway of a router removes its rows; the policy stays on the router and its rows come back with the next gateway.
+- The rules of a policy can be addressed by the policy's id or name (`/qos/policies/gold/bandwidth_limit_rules`).
 - The dashboard: the QoS policies page lists and edits the rules; the pages of a port, a network, a router and the floating IPs
   list attach a policy.
 

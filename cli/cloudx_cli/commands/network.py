@@ -181,6 +181,15 @@ def router_set_gateway(ctx, ref, network):
     click.echo(f"✓ Gateway set on router {ref}")
 
 
+@router.command("clear-gateway")
+@click.argument("ref")
+@click.pass_context
+def router_clear_gateway(ctx, ref):
+    """Remove the external gateway of a router (refused while floating IPs go through it)."""
+    _api("delete", f"{DEFAULT_URLS['network']}/routers/{ref}/gateway", ctx.obj["profile"])
+    click.echo(f"✓ Gateway cleared on router {ref}")
+
+
 @router.command("set-qos-policy")
 @click.argument("ref")
 @click.argument("policy")

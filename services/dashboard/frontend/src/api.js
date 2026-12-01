@@ -200,6 +200,7 @@ export const api = {
   updatePort: (id, b) => request('PATCH', `/networking/ports/${id}`, b),
   updateNetwork: (id, b) => request('PATCH', `/networking/networks/${id}`, b),
   updateRouter: (id, b) => request('PATCH', `/networking/routers/${id}`, b),
+  clearRouterGateway: (id) => request('DELETE', `/networking/routers/${id}/gateway`),
   updateFloatingIP: (id, b) => request('PATCH', `/networking/floating-ips/${id}`, b),
 
   // Networking — Address scopes, segments, RBAC policies

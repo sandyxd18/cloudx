@@ -47,6 +47,7 @@ def _run(*args):
     (["port", "clear-qos-policy", "port1"], ("patch", f"{NET}/ports/port1", {"qos_policy_id": None})),
     (["network", "set-qos-policy", "net1", "gold"], ("patch", f"{NET}/networks/net1", {"qos_policy_id": "gold"})),
     (["network", "clear-qos-policy", "net1"], ("patch", f"{NET}/networks/net1", {"qos_policy_id": None})),
+    (["router", "clear-gateway", "r1"], ("delete", f"{NET}/routers/r1/gateway", None)),
     (["router", "set-qos-policy", "r1", "gold"], ("patch", f"{NET}/routers/r1", {"qos_policy_id": "gold"})),
     (["router", "clear-qos-policy", "r1"], ("patch", f"{NET}/routers/r1", {"qos_policy_id": None})),
     (["floating-ip", "set-qos-policy", "203.0.113.10", "gold"],

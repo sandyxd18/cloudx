@@ -305,6 +305,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Create router | `POST /routers` | ✅ |
 | Update router | `PUT\|PATCH /routers/{ref}` | ✅ |
 | Set gateway (external network) | `POST /routers/{ref}/gateway` | ✅ |
+| Clear gateway (removes the gateway port, SNAT and default route; refused with 409 while a floating IP goes through the router) | `DELETE /routers/{ref}/gateway` | ✅ |
 | Add interface (subnet) | `POST /routers/{ref}/interfaces` | ✅ |
 | Remove interface | `DELETE /routers/{ref}/interfaces/{subnet}` | ✅ |
 | List / Show / Delete router | `GET\|DELETE /routers` | ✅ |

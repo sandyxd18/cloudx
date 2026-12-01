@@ -12,7 +12,7 @@ from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
 from ..ipam import subnet_ip_with_prefix
-from ..models import Network, QosPolicy, Router, RouterInterface, Subnet, mac
+from ..models import FloatingIP, Network, QosPolicy, Router, RouterInterface, Subnet, mac
 from ..ovn_cli import ensure_router_gateway_ovn
 from ..schemas import RouterGatewayIn, RouterIn, RouterInterfaceIn, RouterUpdate
 from ..serializers import get_by_ref, network_mtu, obj_to_dict, router_to_os_dict
@@ -131,6 +131,26 @@ def set_router_gateway(ref: str, payload: RouterGatewayIn, current: CurrentUser,
         _snat(router.name, router_ip, i.ip_address)
     ovn_cli.ovn("set", "logical_router", router.name, f"external_ids:external_network={network.name}")
     return {"router": router.name, "external_network": network.name, "status": "ACTIVE"}
+
+@router.delete("/routers/{ref}/gateway")
+def clear_router_gateway(ref: str, current: CurrentUser, db: DB):
+    router = require_owned(current, db, Router, ref, "router")
+    network = db.get(Network, router.external_network_id) if router.external_network_id else None
+    if not network:
+        raise HTTPException(status_code=400, detail="router has no external gateway")
+    if db.scalar(select(FloatingIP.id).where(FloatingIP.router_id == router.id).limit(1)):
+        raise HTTPException(status_code=409, detail="floating IPs are associated through this router; disassociate them first")
+    router_ip = _router_external_ip(db, network)
+    qos_ovn.clear_router_qos(db, router)  # its rows hang on the external switch; the policy stays for the next gateway
+    lrp, lsp = ovn_cli.router_external_port_names(router.name)
+    ovn_cli.ovn("--if-exists", "lr-nat-del", router.name, "snat", router_ip, check=False)
+    ovn_cli.ovn("--if-exists", "lr-route-del", router.name, "0.0.0.0/0", check=False)
+    ovn_cli.ovn("--if-exists", "lsp-del", lsp)
+    ovn_cli.ovn("--if-exists", "lrp-del", lrp)
+    ovn_cli.ovn("--if-exists", "remove", "logical_router", router.name, "external_ids", "external_network", check=False)
+    router.external_network_id = None
+    db.commit()
+    return {"router": router.name, "external_network": None, "status": "DOWN"}
 
 @router.post("/routers/{ref}/interfaces", status_code=201)
 def add_router_interface(ref: str, payload: RouterInterfaceIn, current: CurrentUser, db: DB):
