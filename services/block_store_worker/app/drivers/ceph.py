@@ -119,9 +119,32 @@ def snapshot(image_name: str, snapshot_name: str, _size_gb: int = 0) -> str:
     return f"rbd:{p}/{image_name}@{snapshot_name}"
 
 
+def _rbd_json(*args: str):
+    out = _rbd(*args, "--format", "json")
+    return json.loads(out) if out.strip() else None
+
+
+def _children(spec: str) -> list[str]:
+    """`pool/image` of every image cloned from the snapshot `spec` (newer rbd prints objects, older ones strings)."""
+    found = []
+    for child in _rbd_json("children", spec) or []:
+        found.append(f"{child['pool']}/{child['image']}" if isinstance(child, dict) else child)
+    return found
+
+
 def delete_snapshot(path: str) -> None:
-    """Remove the RBD snapshot a snapshot() call created; path is the rbd:pool/image@snap it returned."""
-    _rbd("snap", "rm", path.removeprefix("rbd:"))
+    """Remove the RBD snapshot a snapshot() call created; path is the rbd:pool/image@snap it returned.
+
+    Restoring a volume from the snapshot clones it, which protects it, and rbd will not remove a protected snapshot or one
+    that still has clones. The volumes restored from it are flattened first (they become independent copies and keep their
+    data), then the snapshot is unprotected and removed.
+    """
+    spec = path.removeprefix("rbd:")
+    for child in _children(spec):
+        _rbd("flatten", child, timeout=None)
+    if (_rbd_json("info", spec) or {}).get("protected") == "true":
+        _rbd("snap", "unprotect", spec)
+    _rbd("snap", "rm", spec)
 
 
 def clone(source_image: str, source_snap: str, dest_image: str) -> str:
