@@ -14,6 +14,7 @@ import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { PageLoading, TableEmpty, ResourceStatus } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
+import QosPolicyModal from '../components/QosPolicyModal.jsx'
 
 export default function RouterDetailPage() {
   const { id } = useParams()
@@ -22,6 +23,8 @@ export default function RouterDetailPage() {
   const [router, setRouter] = useState(null)
   const [subnets, setSubnets] = useState([])
   const [networks, setNetworks] = useState([])
+  const [policies, setPolicies] = useState([])
+  const [qosOpen, setQosOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [showAddIfModal, setShowAddIfModal] = useState(false)
   const [selectedSubnet, setSelectedSubnet] = useState(null)
@@ -37,11 +40,13 @@ export default function RouterDetailPage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [rData, sData, nData] = await Promise.all([
+      const [rData, sData, nData, qData] = await Promise.all([
         api.getRouter(id),
         api.getSubnets(),
         api.getNetworks(),
+        api.getQosPolicies().catch(() => null),  // the policies only fill the QoS picker
       ])
+      setPolicies(qData?.policies || [])
       setRouter(rData)
       setSubnets(sData?.items || [])
       setNetworks(nData?.items || [])
@@ -149,6 +154,7 @@ export default function RouterDetailPage() {
                 <Button onClick={() => setShowGatewayModal(true)}>Set gateway</Button>
               )}
               <Button onClick={() => setShowAddIfModal(true)}>Add interface</Button>
+              <Button onClick={() => setQosOpen(true)} data-testid="router-qos-btn">Set QoS policy</Button>
               <Button variant="primary" onClick={() => setDeleteModal(true)}>Delete router</Button>
             </SpaceBetween>
           }
@@ -157,6 +163,17 @@ export default function RouterDetailPage() {
         </Header>
       }
     >
+      {qosOpen && (
+        <QosPolicyModal
+          title={`QoS policy — router ${router.name}`}
+          current={router.qos_policy_id}
+          policies={policies}
+          description="Limits the traffic of the gateway address, the one every instance without a floating IP leaves from: they share the limit. It takes effect once the router has a gateway."
+          save={policyId => api.updateRouter(router.id, { qos_policy_id: policyId })}
+          onDismiss={() => setQosOpen(false)}
+          onDone={load}
+        />
+      )}
       <SpaceBetween size="l">
         <Container header={<Header variant="h2">Router Overview</Header>}>
           <SpaceBetween size="m" direction="horizontal">
@@ -175,6 +192,10 @@ export default function RouterDetailPage() {
             <Box>
               <Box variant="awsui-key-label">External Gateway Network</Box>
               <Box>{extNetName}</Box>
+            </Box>
+            <Box>
+              <Box variant="awsui-key-label">QoS policy</Box>
+              <Box>{policies.find(q => q.id === router.qos_policy_id)?.name || '—'}</Box>
             </Box>
           </SpaceBetween>
         </Container>

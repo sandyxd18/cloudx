@@ -198,6 +198,9 @@ export const api = {
   createQosDscpRule: (policyId, b) => request('POST', `/networking/qos/policies/${policyId}/dscp_marking_rules`, b),
   deleteQosDscpRule: (policyId, ruleId) => request('DELETE', `/networking/qos/policies/${policyId}/dscp_marking_rules/${ruleId}`),
   updatePort: (id, b) => request('PATCH', `/networking/ports/${id}`, b),
+  updateNetwork: (id, b) => request('PATCH', `/networking/networks/${id}`, b),
+  updateRouter: (id, b) => request('PATCH', `/networking/routers/${id}`, b),
+  updateFloatingIP: (id, b) => request('PATCH', `/networking/floating-ips/${id}`, b),
 
   // Networking — Address scopes, segments, RBAC policies
   getAddressScopes: () => request('GET', '/networking/address-scopes'),

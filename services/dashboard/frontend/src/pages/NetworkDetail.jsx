@@ -21,48 +21,7 @@ import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { ResourceStatus, BoolStatus, PageLoading, TableEmpty, fmtDate, shortId } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
-
-function SetQosPolicyModal({ port, policies, onDismiss, onDone }) {
-  const toast = useToast()
-  const options = [{ value: '', label: 'No policy' }, ...policies.map(p => ({ value: p.id, label: p.name, description: `${p.rules?.length || 0} rule(s)` }))]
-  const [policy, setPolicy] = useState(options.find(o => o.value === port.qos_policy_id) || options[0])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-
-  const submit = async () => {
-    setLoading(true); setError('')
-    try {
-      await api.updatePort(port.id, { qos_policy_id: policy.value || null })
-      toast(policy.value ? `QoS policy ${policy.label} applied` : 'QoS policy removed', 'success')
-      onDone(); onDismiss()
-    } catch (e) { setError(e.message) } finally { setLoading(false) }
-  }
-
-  return (
-    <Modal
-      visible
-      onDismiss={onDismiss}
-      header={`QoS policy — port ${shortId(port.id, 12)}`}
-      footer={
-        <Box float="right">
-          <SpaceBetween direction="horizontal" size="xs">
-            <Button onClick={onDismiss}>Cancel</Button>
-            <Button variant="primary" loading={loading} onClick={submit} data-testid="port-qos-submit">Apply</Button>
-          </SpaceBetween>
-        </Box>
-      }
-    >
-      <Form>
-        <SpaceBetween size="m">
-          {error && <Alert type="error" statusIconAriaLabel="Error">{error}</Alert>}
-          <FormField label="QoS policy" description="Its bandwidth limits and DSCP marking are enforced by OVN on this port.">
-            <Select selectedOption={policy} onChange={({ detail }) => setPolicy(detail.selectedOption)} options={options} controlId="port-qos-policy" />
-          </FormField>
-        </SpaceBetween>
-      </Form>
-    </Modal>
-  )
-}
+import QosPolicyModal from '../components/QosPolicyModal.jsx'
 
 const SEGMENT_TYPES = [{ value: 'flat', label: 'flat' }, { value: 'vlan', label: 'vlan' }, { value: 'geneve', label: 'geneve' }]
 
@@ -145,6 +104,7 @@ export default function NetworkDetail() {
   const [segments, setSegments] = useState(null)   // null: the caller may not list segments (admin only)
   const [selectedPort, setSelectedPort] = useState([])
   const [qosPort, setQosPort] = useState(null)
+  const [qosNetwork, setQosNetwork] = useState(false)
   const [segmentOpen, setSegmentOpen] = useState(false)
   const [selectedSegment, setSelectedSegment] = useState([])
   const [segmentDelete, setSegmentDelete] = useState(false)
@@ -223,7 +183,7 @@ export default function NetworkDetail() {
               id: 'details',
               label: 'Details',
               content: (
-                <Container header={<Header variant="h2">Network details</Header>}>
+                <Container header={<Header variant="h2" actions={<Button onClick={() => setQosNetwork(true)} data-testid="network-qos-btn">Set QoS policy</Button>}>Network details</Header>}>
                   <KeyValuePairs
                     columns={3}
                     items={[
@@ -234,6 +194,7 @@ export default function NetworkDetail() {
                       { label: 'Physical network', value: network.physical_network || (isExternal ? 'physnet1' : '—') },
                       { label: 'Segmentation ID', value: network.segmentation_id ?? '—' },
                       { label: 'MTU', value: network.mtu ?? '—' },
+                      { label: 'QoS policy', value: policies.find(q => q.id === network.qos_policy_id)?.name || '—' },
                       { label: 'Project', value: network.project_id || '—' },
                       { label: 'Created', value: fmtDate(network.created_at) },
                       { label: 'DNS domain', value: network.dns_domain || '—' },
@@ -368,7 +329,28 @@ export default function NetworkDetail() {
           ]}
         />
       </SpaceBetween>
-      {qosPort && <SetQosPolicyModal port={qosPort} policies={policies} onDismiss={() => setQosPort(null)} onDone={() => { setSelectedPort([]); load() }} />}
+      {qosPort && (
+        <QosPolicyModal
+          title={`QoS policy — port ${shortId(qosPort.id, 12)}`}
+          current={qosPort.qos_policy_id}
+          policies={policies}
+          description="Its bandwidth limits and DSCP marking are enforced by OVN on this port."
+          save={policyId => api.updatePort(qosPort.id, { qos_policy_id: policyId })}
+          onDismiss={() => setQosPort(null)}
+          onDone={() => { setSelectedPort([]); load() }}
+        />
+      )}
+      {qosNetwork && (
+        <QosPolicyModal
+          title={`QoS policy — network ${network.name}`}
+          current={network.qos_policy_id}
+          policies={policies}
+          description="Every port of this network without a policy of its own takes it. The ports of the network service (DHCP, router) are left out."
+          save={policyId => api.updateNetwork(network.id, { qos_policy_id: policyId })}
+          onDismiss={() => setQosNetwork(false)}
+          onDone={load}
+        />
+      )}
       {segmentOpen && <CreateSegmentModal networkId={id} onDismiss={() => setSegmentOpen(false)} onDone={load} />}
       {segmentDelete && (
         <DeleteModal
