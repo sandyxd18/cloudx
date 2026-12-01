@@ -1,6 +1,5 @@
 """Clearing the external gateway of a router, and QoS rules addressed by the name of their policy."""
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 
