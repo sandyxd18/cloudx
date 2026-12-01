@@ -579,6 +579,7 @@ def handle_migrate_volume(args: dict) -> None:
 
     try:
         new_path = ""
+        cross_backend = False
 
         # ── LVM → LVM (same node, different VG): use qemu-img dd ──────────
         if backend == "lvm" and target_backend == "lvm":
@@ -612,6 +613,9 @@ def handle_migrate_volume(args: dict) -> None:
         # ── Cross-backend: export to temp file, import on destination ─────
         else:
             log.info("Cross-backend migration %s → %s via temp file", backend, target_backend)
+            cross_backend = True
+            # the standard name on the new backend, so delete, extend and export find the volume there afterwards
+            created = False
             # a directory of its own, not a file made beforehand: `rbd export` refuses to write to a path that exists
             tmp_dir = tempfile.mkdtemp(prefix="cloudx-migrate-")
             tmp_path = os.path.join(tmp_dir, "volume.raw")
@@ -625,15 +629,22 @@ def handle_migrate_volume(args: dict) -> None:
 
                 # Import to destination
                 if target_backend == "lvm":
-                    dest_lv_name = f"vol-mig-{volume_id.replace('-', '')[:20]}"
-                    lvm.create(dest_lv_name, size_gb)
-                    dest_dev = f"/dev/{LVM_VG_NAME}/{dest_lv_name}"
+                    created = True
+                    lvm.create(source_lv, size_gb)
+                    dest_dev = f"/dev/{LVM_VG_NAME}/{source_lv}"
                     run(["qemu-img", "convert", "-f", "raw", "-O", "raw", tmp_path, dest_dev], timeout=3600)
-                    new_path = dest_dev
+                    new_path, new_host = dest_dev, BLOCK_STORE_HOST   # this node owns the LV now
                 elif target_backend == "ceph":
-                    dest_rbd_name = f"vol-mig-{volume_id.replace('-', '')[:20]}"
-                    run(["rbd", "import", "--pool", CEPH_POOL, tmp_path, dest_rbd_name], timeout=3600)
-                    new_path = f"rbd:{CEPH_POOL}/{dest_rbd_name}"
+                    created = True
+                    run(["rbd", "import", "--pool", CEPH_POOL, tmp_path, source_lv], timeout=3600)
+                    new_path, new_host = f"rbd:{CEPH_POOL}/{source_lv}", None   # an RBD image has no home node
+            except Exception:
+                if created:   # do not leave the half-made copy behind; the old volume is untouched
+                    try:
+                        _delete_backing(target_backend, volume_id)
+                    except Exception as clean_exc:
+                        log.warning("Could not remove the partial copy of %s on %s: %s", volume_id, target_backend, clean_exc)
+                raise
             finally:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -643,8 +654,14 @@ def handle_migrate_volume(args: dict) -> None:
             "path":    new_path,
             "backend": target_backend,
             "error_message": None,
+            **({"host": new_host} if cross_backend else {}),
         })
         log.info("Volume %s migrated successfully to %s (path=%s)", volume_id, target_host, new_path)
+        if cross_backend:   # the record points at the copy now: the old volume is not needed
+            try:
+                _delete_backing(backend, volume_id)
+            except Exception as del_exc:
+                log.warning("Could not delete the old %s volume of %s: %s", backend, volume_id, del_exc)
 
     except Exception as exc:
         log.error("Migration failed for volume %s: %s", volume_id, exc, exc_info=True)

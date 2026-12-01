@@ -112,7 +112,10 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
             )
         volume.status = "migrating"
         db.commit()
+        # an LV is made on a storage node: the one block-store picks for a new volume (a Ceph volume has no home node to fall back on)
+        route = {"host": pick_lvm_host(db)} if backend == "lvm" and volume.backend != "lvm" else {}
         clients.cast_to_worker("migrate_volume", {
+            **route,
             "volume_id":        volume.id,
             "name":             volume.name,
             "path":             volume.path,

@@ -182,3 +182,24 @@ def test_a_ceph_target_keeps_the_message_on_the_node_that_owns_the_old_lv(block)
     migrate(block)
 
     assert block.casts[0][1]["host"] == "stor01" and block.casts[0][1]["source_host"] == "stor01"
+
+
+def test_a_cold_migration_of_a_ceph_volume_to_lvm_is_routed_to_the_storage_node_block_store_picks(block, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys.modules["services.block_store.app.service"], "LVM_HOSTS", ["comp01", "comp02"])
+    volume(block, status="available", attached_to_server_id=None, backend="ceph", host=None, path="rbd:volumes/vol-1")
+
+    r = TestClient(block.app, raise_server_exceptions=False).post("/volumes/v1/action", json={"os-migrate_volume": {"host": "block_store@lvm#lvm"}})
+
+    assert r.status_code == 200, r.text
+    method, body = block.casts[0]
+    assert method == "migrate_volume" and body["host"] == "comp01"   # else any worker answers, one that may have no volume group
+
+
+def test_a_cold_migration_of_an_lvm_volume_is_left_to_the_node_that_owns_it(block):
+    volume(block, status="available", attached_to_server_id=None)
+
+    TestClient(block.app, raise_server_exceptions=False).post("/volumes/v1/action", json={"os-migrate_volume": {"host": "block_store@ceph#ceph"}})
+
+    assert "host" not in block.casts[0][1]   # worker_host() falls back to the volume's own host
