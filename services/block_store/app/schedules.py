@@ -19,7 +19,8 @@ def _run_snapshot_schedules():
                 if not vol or vol.status in ("deleting", "error", "deleted"):
                     continue
                 snap_name = f"auto-snap-{vol.name[:10]}-{uuid.uuid4().hex[:6]}"
-                snap = Snapshot(volume_id=vol.id, name=snap_name, size_gb=vol.size_gb, status="available")
+                snap = Snapshot(volume_id=vol.id, name=snap_name, size_gb=vol.size_gb, status="available",
+                                encryption_key_id=vol.encryption_key_id)
                 db.add(snap)
                 sch.last_run_at = now_dt
                 db.commit()

@@ -7,7 +7,7 @@ from shared.refs import path_ref
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import clients
+from . import clients, keys
 from .config import AUTH_API_URL, LVM_HOSTS, compute_api_url, image_api_url, log
 from .db import DB
 from .lookups import (
@@ -111,6 +111,9 @@ def _create_volume_record(
     if source_count > 1:
         raise HTTPException(status_code=400, detail="choose only one source: image, snapshot, or source_volume")
 
+    if payload.encrypted and (image_ref or payload.bootable):
+        raise HTTPException(status_code=400, detail="an encrypted volume cannot be created from an image or be bootable yet")
+
     vt = _resolve_volume_type(db, payload.volume_type)
     _validate_backend(vt)
     backend = vt.backend
@@ -123,6 +126,7 @@ def _create_volume_record(
     source_volume_id = None
     snapshot_path = source_path = None  # device paths the worker copies from
     image_url = None  # resolved before the record exists, so a catalog failure leaves nothing behind
+    key_id = None  # key-manager secret of an encrypted volume; a clone or restore reuses the key of its source
 
     # Validate sources exist before creating record
     if image_ref:
@@ -144,6 +148,7 @@ def _create_volume_record(
         backend = snap.backend or backend
         source = db.get(Volume, snap.volume_id)
         host = source.host if source else None
+        key_id = snap.encryption_key_id
     elif source_vol_ref:
         src = require_volume(db, source_vol_ref, current)
         if src.status != "available" or not src.path:
@@ -156,11 +161,22 @@ def _create_volume_record(
         bootable = src.bootable
         backend = src.backend or backend
         host = src.host
+        key_id = src.encryption_key_id
     else:
         source_type = source_type or "blank"
 
+    if payload.encrypted and (snapshot_ref or source_vol_ref) and not key_id:
+        raise HTTPException(status_code=400, detail="the source is not encrypted: an encrypted volume cannot be a copy of a plain one")
+
     if backend == "lvm" and not (snapshot_ref or source_vol_ref):
         host = pick_lvm_host(db)
+
+    new_key = False
+    if payload.encrypted and not key_id:  # asked before anything exists, so a key-manager failure leaves nothing behind
+        key_id = keys.create(project_id, f"volume-{payload.name}")
+        new_key = True
+    if key_id:
+        bootable = False  # an encrypted volume is a data disk
 
     # Create DB record immediately with status='creating'
     volume = Volume(
@@ -179,13 +195,14 @@ def _create_volume_record(
         volume_type=vt.name,
         project_id=project_id,
         multiattach=multiattach,
+        encryption_key_id=key_id,
     )
     db.add(volume)
     db.commit()
     db.refresh(volume)
 
     # Cast to worker for actual storage creation
-    clients.cast_to_worker("create_volume", {
+    message = {
         "volume_id":       volume_id,
         "name":            payload.name,
         "size_gb":         payload.size_gb,
@@ -200,7 +217,17 @@ def _create_volume_record(
         "max_iops":        getattr(vt, "max_iops", None),       # Ceph QoS: IOPS limit
         "max_throughput":  getattr(vt, "max_throughput", None), # Ceph QoS: MB/s limit
         "_image_api_url":  image_url,
-    })
+    }
+    if key_id:
+        message["encryption_key_id"] = key_id  # the id only: the worker reads the passphrase from key-manager itself
+    try:
+        clients.cast_to_worker("create_volume", message)
+    except Exception:
+        if new_key:  # nothing will ever use the key
+            db.delete(volume)
+            db.commit()
+            keys.delete(key_id)
+        raise
     try:
         clients._rpc.publish_event("volume.create.start", {
             "volume_id":  volume_id,
@@ -264,6 +291,7 @@ def _do_create_snapshot(db: Session, volume_ref: str, snap_name: str, upload_ima
         status="creating",
         path="",
         backend=source.backend,
+        encryption_key_id=source.encryption_key_id,
     )
     db.add(snap)
     db.commit()

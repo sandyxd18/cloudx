@@ -9,7 +9,11 @@ from .models import Snapshot, Volume
 # ── DB helpers ─────────────────────────────────────────────────────────────────
 
 def obj_to_dict(obj):
-    return {c.name: getattr(obj, c.name) for c in obj.__table__.columns}
+    """Every column of the row. The id of an encryption key is not shown; `encrypted` says whether there is one."""
+    out = {c.name: getattr(obj, c.name) for c in obj.__table__.columns if c.name != "encryption_key_id"}
+    if hasattr(obj, "encryption_key_id"):
+        out["encrypted"] = obj.encryption_key_id is not None
+    return out
 
 
 def _fmt_ts(dt: datetime | None) -> str | None:
@@ -41,7 +45,7 @@ def volume_to_os_dict(volume: Volume) -> dict:
         "consumes_quota": True,
         "created_at": _fmt_ts(volume.created_at),
         "description": "",
-        "encrypted": False,
+        "encrypted": volume.encryption_key_id is not None,
         "group_id": None,
         "id": volume.id,
         "multiattach": bool(volume.multiattach),
