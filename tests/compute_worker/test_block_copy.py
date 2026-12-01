@@ -11,10 +11,19 @@ LIVE, CONFIG = 1, 2
 REUSE_EXT, PIVOT, TRANSIENT_JOB = 2, 2, 4
 
 
+DOMAIN_XML = """<domain type='kvm'><name>vm-1</name><devices/>
+  <seclabel type='dynamic' model='apparmor' relabel='yes'><label>libvirt-x</label><imagelabel>libvirt-x</imagelabel></seclabel>
+  <seclabel type='dynamic' model='dac' relabel='yes'><label>+64055:+993</label><imagelabel>+64055:+993</imagelabel></seclabel></domain>"""
+NO_DAC_XML = "<domain type='kvm'><name>vm-1</name><devices/></domain>"
+
+
 class FakeDomain:
-    def __init__(self, progress, active=True, copy_error=None):
-        self.progress, self.active, self.copy_error = list(progress), active, copy_error
+    def __init__(self, progress, active=True, copy_error=None, xml=DOMAIN_XML):
+        self.progress, self.active, self.copy_error, self.xml = list(progress), active, copy_error, xml
         self.calls, self.job, self.pivoting = [], False, 0
+
+    def XMLDesc(self, flags=0):
+        return self.xml
 
     def isActive(self):
         return self.active
@@ -55,6 +64,11 @@ class FakeConn:
 
     def close(self):
         self.closed = True
+
+
+@pytest.fixture(autouse=True)
+def no_real_chown(monkeypatch):
+    monkeypatch.setattr(libvirt_driver.os, "chown", lambda *a: None)   # the handover to the guest's user is tested by its own tests
 
 
 @pytest.fixture
@@ -176,3 +190,66 @@ def test_a_pivot_that_does_not_finish_is_also_after_the_pivot(make, monkeypatch)
 
     with pytest.raises(libvirt_driver.AfterPivotError, match="did not finish"):
         libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0.005)
+
+
+def test_a_block_destination_is_given_to_the_domains_dac_user_before_the_copy_starts(make, monkeypatch):
+    # on the lab libvirt refused an iSCSI device owned by root:disk with "Setting different DAC user or group ... already in use"
+    # and accepted it once it already belonged to the domain's image label, so the device is handed over first
+    order = []
+    dom = make()
+    monkeypatch.setattr(libvirt_driver.os, "chown", lambda path, uid, gid: order.append(("chown", path, uid, gid)))
+    original = dom.blockCopy
+    dom.blockCopy = lambda *a, **k: (order.append(("blockCopy",)), original(*a, **k))[1]
+
+    libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0)
+
+    assert order[0] == ("chown", "/dev/vg/new", 64055, 993) and order[1] == ("blockCopy",)
+
+
+def test_a_symlinked_destination_is_chowned_through_to_the_device(make, monkeypatch, tmp_path):
+    device = tmp_path / "sdc"
+    device.write_text("")
+    link = tmp_path / "by-path-link"
+    link.symlink_to(device)
+    chowned = []
+    make()
+    monkeypatch.setattr(libvirt_driver, "_disk_path_type", lambda path: "block")
+    monkeypatch.setattr(libvirt_driver.os, "chown", lambda path, uid, gid: chowned.append(path))
+
+    libvirt_driver.block_copy("vm-1", "sdb", str(link), poll=0)
+
+    assert chowned == [str(device)]
+
+
+def test_an_rbd_destination_is_not_chowned(make, monkeypatch):
+    chowned = []
+    make()
+    monkeypatch.setattr(libvirt_driver.os, "chown", lambda *a: chowned.append(a))
+
+    libvirt_driver.block_copy("vm-1", "sdb", "rbd:volumes/vol-1", poll=0)
+
+    assert chowned == []
+
+
+def test_a_domain_without_a_dac_label_is_copied_without_a_chown(make, monkeypatch):
+    chowned = []
+    dom = make(xml=NO_DAC_XML)
+    monkeypatch.setattr(libvirt_driver.os, "chown", lambda *a: chowned.append(a))
+
+    libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0)
+
+    assert chowned == [] and names(dom)[0] == "blockCopy"
+
+
+def test_a_chown_that_fails_stops_before_any_copy_and_closes_the_connection(make, monkeypatch):
+    dom = make()
+
+    def refuse(path, uid, gid):
+        raise PermissionError("not permitted")
+
+    monkeypatch.setattr(libvirt_driver.os, "chown", refuse)
+
+    with pytest.raises(libvirt_driver.MigrationError, match="/dev/vg/new"):
+        libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0)
+
+    assert names(dom) == [] and dom.conn.closed

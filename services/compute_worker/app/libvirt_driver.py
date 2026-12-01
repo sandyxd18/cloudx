@@ -1,6 +1,8 @@
 import ipaddress
 import logging
+import grp
 import os
+import pwd
 import re
 import threading
 import time
@@ -850,6 +852,37 @@ def copy_destination_xml(path: str | Path) -> str:
     return ET.tostring(disk, encoding="unicode")
 
 
+def _dac_image_ids(domain_xml: str) -> tuple[int, int] | None:
+    """(uid, gid) of the domain's DAC image label (`<seclabel model='dac'><imagelabel>+64055:+993`, names also accepted), or None."""
+    for seclabel in ET.fromstring(domain_xml).findall("seclabel"):
+        if seclabel.get("model") != "dac":
+            continue
+        label = (seclabel.findtext("imagelabel") or "").strip()
+        user, _, group = label.partition(":")
+        if not user or not group:
+            return None
+        try:
+            return (int(user.lstrip("+")) if user.startswith("+") else pwd.getpwnam(user).pw_uid,
+                    int(group.lstrip("+")) if group.startswith("+") else grp.getgrnam(group).gr_gid)
+        except (KeyError, ValueError):
+            return None
+    return None
+
+
+def _give_to_domain(domain, path: str | Path) -> None:
+    """Hand a block device over to the domain's DAC user before it becomes the target of a copy. On the lab, libvirt 10 refused a
+    fresh iSCSI device that was still root:disk ("Setting different DAC user or group on ... which is already in use") and
+    accepted it once it already carried the domain's image label. Why it objects is not known; this is the workaround."""
+    ids = _dac_image_ids(domain.XMLDesc(0))
+    if ids is None:
+        return
+    device = os.path.realpath(path)
+    try:
+        os.chown(device, *ids)
+    except OSError as exc:
+        raise MigrationError(f"cannot give {path} to the guest's user {ids[0]}:{ids[1]}: {exc}") from exc
+
+
 def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float = 2.0, timeout: float | None = None,
                max_iops: int | None = None, max_throughput: int | None = None) -> None:
     """Move the running guest's disk `target_dev` to the volume at `dest_path` without stopping it.
@@ -863,7 +896,10 @@ def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float
     try:
         if not domain.isActive():
             raise MigrationError(f"domain {name} is not running: a stopped guest has no disk to mirror")
-        domain.blockCopy(target_dev, copy_destination_xml(dest_path), {}, BLOCK_COPY_REUSE_EXT | BLOCK_COPY_TRANSIENT_JOB)
+        destination_xml = copy_destination_xml(dest_path)
+        if _disk_path_type(dest_path) == "block":
+            _give_to_domain(domain, dest_path)
+        domain.blockCopy(target_dev, destination_xml, {}, BLOCK_COPY_REUSE_EXT | BLOCK_COPY_TRANSIENT_JOB)
         deadline = None if timeout is None else time.monotonic() + timeout
         try:
             while True:
