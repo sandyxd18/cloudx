@@ -883,6 +883,21 @@ def _give_to_domain(domain, path: str | Path) -> None:
         raise MigrationError(f"cannot give {path} to the guest's user {ids[0]}:{ids[1]}: {exc}") from exc
 
 
+BLOCK_JOB_TYPE_COPY = 2   # virDomainBlockJobType: PULL 1, COPY 2, COMMIT 3, ACTIVE_COMMIT 4
+
+
+def _clear_stale_copy(domain, target_dev: str, name: str) -> None:
+    """A worker that died mid-copy leaves its mirror job running (the message is delivered again when the worker is back, and
+    blockCopy refuses a disk that has a job). A copy job is ours to cancel and the guest keeps its disk; any other job is not."""
+    info = domain.blockJobInfo(target_dev, 0)
+    if not info:
+        return
+    if info.get("type") != BLOCK_JOB_TYPE_COPY:
+        raise MigrationError(f"{target_dev} of {name} has a block job of another kind running (type {info.get('type')}); not touching it")
+    log.warning("cancelling a copy of %s on %s that an earlier run left behind", target_dev, name)
+    domain.blockJobAbort(target_dev, 0)
+
+
 def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float = 2.0, timeout: float | None = None,
                max_iops: int | None = None, max_throughput: int | None = None) -> None:
     """Move the running guest's disk `target_dev` to the volume at `dest_path` without stopping it.
@@ -896,6 +911,7 @@ def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float
     try:
         if not domain.isActive():
             raise MigrationError(f"domain {name} is not running: a stopped guest has no disk to mirror")
+        _clear_stale_copy(domain, target_dev, name)
         destination_xml = copy_destination_xml(dest_path)
         if _disk_path_type(dest_path) == "block":
             _give_to_domain(domain, dest_path)

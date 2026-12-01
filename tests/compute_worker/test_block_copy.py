@@ -18,9 +18,10 @@ NO_DAC_XML = "<domain type='kvm'><name>vm-1</name><devices/></domain>"
 
 
 class FakeDomain:
-    def __init__(self, progress, active=True, copy_error=None, xml=DOMAIN_XML):
+    def __init__(self, progress, active=True, copy_error=None, xml=DOMAIN_XML, stale_job_type=None):
         self.progress, self.active, self.copy_error, self.xml = list(progress), active, copy_error, xml
-        self.calls, self.job, self.pivoting = [], False, 0
+        self.calls, self.job, self.pivoting = [], stale_job_type is not None, 0
+        self.job_type = stale_job_type or 2   # a job left by an earlier run: type 2 is a copy, 1 a pull, 4 an active commit
 
     def XMLDesc(self, flags=0):
         return self.xml
@@ -32,6 +33,8 @@ class FakeDomain:
         self.calls.append(("blockCopy", disk, dest_xml, dict(params), flags))
         if self.copy_error:
             raise self.copy_error
+        if self.job:
+            raise RuntimeError("block copy still active: disk 'sdb' already has an active block job")
         self.job = True
 
     def blockJobInfo(self, disk, flags=0):
@@ -42,11 +45,11 @@ class FakeDomain:
         if not self.job:
             return {}
         if self.pivoting:
-            return {"type": 2, "cur": 100, "end": 100, "bandwidth": 0}
+            return {"type": self.job_type, "cur": 100, "end": 100, "bandwidth": 0}
         if self.progress:
             cur, end = self.progress.pop(0)
-            return {"type": 2, "cur": cur, "end": end, "bandwidth": 0}
-        return {"type": 2, "cur": 100, "end": 100, "bandwidth": 0}
+            return {"type": self.job_type, "cur": cur, "end": end, "bandwidth": 0}
+        return {"type": self.job_type, "cur": 100, "end": 100, "bandwidth": 0}
 
     def blockJobAbort(self, disk, flags=0):
         self.calls.append(("blockJobAbort", disk, flags))
@@ -184,8 +187,7 @@ def test_a_failure_after_the_pivot_is_told_apart_because_the_guest_is_already_on
 
 def test_a_pivot_that_does_not_finish_is_also_after_the_pivot(make, monkeypatch):
     dom = make()
-    dom.blockJobInfo = lambda disk, flags=0: {"cur": 100, "end": 100} if dom.calls and dom.calls[-1][0] == "blockJobAbort" else (
-        {"cur": 100, "end": 100})
+    dom.blockJobInfo = lambda disk, flags=0: {"type": 2, "cur": 100, "end": 100} if dom.calls else {}   # a job once the copy started, never ending
     monkeypatch.setattr(libvirt_driver, "PIVOT_WAIT_SECONDS", 0.02)
 
     with pytest.raises(libvirt_driver.AfterPivotError, match="did not finish"):
@@ -250,6 +252,24 @@ def test_a_chown_that_fails_stops_before_any_copy_and_closes_the_connection(make
     monkeypatch.setattr(libvirt_driver.os, "chown", refuse)
 
     with pytest.raises(libvirt_driver.MigrationError, match="/dev/vg/new"):
+        libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0)
+
+    assert names(dom) == [] and dom.conn.closed
+
+
+def test_a_copy_job_left_by_a_worker_that_died_is_cancelled_before_the_new_copy_starts(make):
+    dom = make(progress=((100, 100), (10, 100), (100, 100)), stale_job_type=2)
+
+    libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0)
+
+    assert names(dom) == ["blockJobAbort", "blockCopy", "blockJobAbort", "updateDeviceFlags"]
+    assert dom.calls[0] == ("blockJobAbort", "sdb", 0)   # not a pivot: the guest keeps the disk it has
+
+
+def test_a_job_that_is_not_a_copy_is_not_ours_to_cancel(make):
+    dom = make(stale_job_type=1)
+
+    with pytest.raises(libvirt_driver.MigrationError, match="block job"):
         libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0)
 
     assert names(dom) == [] and dom.conn.closed
