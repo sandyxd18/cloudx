@@ -14,14 +14,16 @@ import Textarea from '@cloudscape-design/components/textarea'
 import Checkbox from '@cloudscape-design/components/checkbox'
 import ColumnLayout from '@cloudscape-design/components/column-layout'
 import Alert from '@cloudscape-design/components/alert'
+import Select from '@cloudscape-design/components/select'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { BoolStatus, TableEmpty, TableNoMatch, shortId, counterText } from '../components/common.jsx'
 
 import DeleteModal from '../components/DeleteModal.jsx'
 
-function CreatePoolModal({ onDismiss, onDone }) {
+function CreatePoolModal({ scopes, onDismiss, onDone }) {
   const toast = useToast()
+  const [scope, setScope] = useState(null)
   const [name, setName] = useState('')
   const [prefixes, setPrefixes] = useState('')
   const [minLen, setMinLen] = useState('8')
@@ -53,6 +55,7 @@ function CreatePoolModal({ onDismiss, onDone }) {
         default_prefixlen: lens.def,
         max_prefixlen: lens.max,
         shared,
+        ...(scope?.value ? { address_scope_id: scope.value } : {}),
       })
       toast(`Subnet pool ${name.trim()} created`, 'success')
       onDone(); onDismiss()
@@ -100,6 +103,15 @@ function CreatePoolModal({ onDismiss, onDone }) {
               <Input type="number" inputMode="numeric" value={maxLen} onChange={({ detail }) => setMaxLen(detail.value)} />
             </FormField>
           </ColumnLayout>
+          <FormField label="Address scope" description="Optional. Pools in one scope never overlap, and a scope has one IP version.">
+            <Select
+              selectedOption={scope}
+              onChange={({ detail }) => setScope(detail.selectedOption)}
+              options={[{ value: '', label: 'None' }, ...scopes.map(s => ({ value: s.id, label: s.name, description: `IPv${s.ip_version}` }))]}
+              placeholder="None"
+              controlId="subnet-pool-scope"
+            />
+          </FormField>
           <Checkbox checked={shared} onChange={({ detail }) => setShared(detail.checked)} description="Other projects can allocate subnets from this pool.">
             Shared
           </Checkbox>
@@ -112,6 +124,7 @@ function CreatePoolModal({ onDismiss, onDone }) {
 export default function SubnetPoolsPage() {
   const toast = useToast()
   const [pools, setPools]       = useState([])
+  const [scopes, setScopes]     = useState([])
   const [loading, setLoading]   = useState(true)
   const [filter, setFilter]     = useState('')
   const [selected, setSelected] = useState([])
@@ -121,6 +134,7 @@ export default function SubnetPoolsPage() {
 
   const load = useCallback(() => {
     setLoading(true)
+    api.getAddressScopes().then(r => setScopes(r?.address_scopes || [])).catch(() => setScopes([]))
     api.getSubnetPools()
       .then(r => setPools(r?.subnet_pools || []))
       .catch(e => toast(`Could not load subnet pools: ${e.message}`, 'error'))
@@ -190,6 +204,7 @@ export default function SubnetPoolsPage() {
           { id: 'min', header: 'Min prefix length', cell: item => item.min_prefixlen },
           { id: 'default', header: 'Default prefix length', cell: item => item.default_prefixlen },
           { id: 'max', header: 'Max prefix length', cell: item => item.max_prefixlen },
+          { id: 'scope', header: 'Address scope', cell: item => scopes.find(s => s.id === item.address_scope_id)?.name || '—' },
           { id: 'shared', header: 'Shared', cell: item => <BoolStatus value={!!item.shared} /> },
         ]}
         filter={
@@ -212,7 +227,7 @@ export default function SubnetPoolsPage() {
         }
       />
 
-      {createOpen && <CreatePoolModal onDismiss={() => setCreateOpen(false)} onDone={load} />}
+      {createOpen && <CreatePoolModal scopes={scopes} onDismiss={() => setCreateOpen(false)} onDone={load} />}
       {deleteModal && (
         <DeleteModal
           visible

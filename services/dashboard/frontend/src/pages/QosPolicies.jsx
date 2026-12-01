@@ -135,7 +135,96 @@ function BandwidthRuleModal({ policy, onDismiss, onDone }) {
   )
 }
 
-const ruleText = (r) => `${r.direction}: ${r.max_kbps} kbps${r.max_burst_kbps ? `, burst ${r.max_burst_kbps} kbps` : ''}`
+const ruleText = (r) => r.type === 'dscp_marking'
+  ? `DSCP mark ${r.dscp_mark}`
+  : `${r.direction}: ${r.max_kbps} kbps${r.max_burst_kbps ? `, burst ${r.max_burst_kbps} kbps` : ''}`
+
+// The DSCP values OVN's QoS table accepts (the same list networking-api validates).
+const DSCP_OPTIONS = [0, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 46, 48, 56]
+  .map(v => ({ value: String(v), label: String(v), description: { 46: 'EF, expedited forwarding', 26: 'AF31', 34: 'AF41', 0: 'best effort' }[v] }))
+
+function DscpRuleModal({ policy, onDismiss, onDone }) {
+  const toast = useToast()
+  const [mark, setMark] = useState(DSCP_OPTIONS.find(o => o.value === '46'))
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  const submit = async () => {
+    setLoading(true); setError('')
+    try {
+      await api.createQosDscpRule(policy.id, { dscp_mark: Number(mark.value) })
+      toast(`DSCP rule added to ${policy.name}`, 'success')
+      onDone(); onDismiss()
+    } catch (e) { setError(e.message) } finally { setLoading(false) }
+  }
+
+  return (
+    <Modal
+      visible
+      onDismiss={onDismiss}
+      header={`Add DSCP marking rule — ${policy.name}`}
+      footer={
+        <Box float="right">
+          <SpaceBetween direction="horizontal" size="xs">
+            <Button onClick={onDismiss}>Cancel</Button>
+            <Button variant="primary" loading={loading} onClick={submit} data-testid="qos-dscp-submit">Add rule</Button>
+          </SpaceBetween>
+        </Box>
+      }
+    >
+      <Form>
+        <SpaceBetween size="m">
+          {error && <Alert type="error" statusIconAriaLabel="Error">{error}</Alert>}
+          <FormField label="DSCP mark" description="Set on what the instance sends. A policy has at most one marking rule.">
+            <Select selectedOption={mark} onChange={({ detail }) => setMark(detail.selectedOption)} options={DSCP_OPTIONS} controlId="qos-dscp-mark" />
+          </FormField>
+        </SpaceBetween>
+      </Form>
+    </Modal>
+  )
+}
+
+function RemoveRuleModal({ policy, onDismiss, onDone }) {
+  const toast = useToast()
+  const options = (policy.rules || []).map(r => ({ value: r.id, label: ruleText(r), tags: [r.type] }))
+  const [rule, setRule] = useState(options[0] || null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  const submit = async () => {
+    const chosen = policy.rules.find(r => r.id === rule.value)
+    setLoading(true); setError('')
+    try {
+      if (chosen.type === 'dscp_marking') await api.deleteQosDscpRule(policy.id, chosen.id)
+      else await api.deleteQosBwRule(policy.id, chosen.id)
+      toast(`Rule removed from ${policy.name}`, 'success')
+      onDone(); onDismiss()
+    } catch (e) { setError(e.message) } finally { setLoading(false) }
+  }
+
+  return (
+    <Modal
+      visible
+      onDismiss={onDismiss}
+      header={`Remove rule — ${policy.name}`}
+      footer={
+        <Box float="right">
+          <SpaceBetween direction="horizontal" size="xs">
+            <Button onClick={onDismiss}>Cancel</Button>
+            <Button variant="primary" loading={loading} disabled={!rule} onClick={submit} data-testid="qos-rule-remove-submit">Remove rule</Button>
+          </SpaceBetween>
+        </Box>
+      }
+    >
+      <SpaceBetween size="m">
+        {error && <Alert type="error" statusIconAriaLabel="Error">{error}</Alert>}
+        {options.length === 0
+          ? <Box color="text-body-secondary">This policy has no rules.</Box>
+          : <FormField label="Rule"><Select selectedOption={rule} onChange={({ detail }) => setRule(detail.selectedOption)} options={options} controlId="qos-rule-remove" /></FormField>}
+      </SpaceBetween>
+    </Modal>
+  )
+}
 
 export default function QosPoliciesPage() {
   const toast = useToast()
@@ -145,6 +234,8 @@ export default function QosPoliciesPage() {
   const [selected, setSelected] = useState([])
   const [createOpen, setCreateOpen] = useState(false)
   const [ruleFor, setRuleFor]   = useState(null)
+  const [dscpFor, setDscpFor]   = useState(null)
+  const [removeFor, setRemoveFor] = useState(null)
   const [deleteModal, setDeleteModal] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
@@ -181,7 +272,7 @@ export default function QosPoliciesPage() {
         <Header
           variant="h1"
           counter={counterText(policies.length, selected.length)}
-          description="Bandwidth limits that can be applied to ports"
+          description="Bandwidth limits and DSCP marking that can be applied to ports"
           actions={
             <SpaceBetween direction="horizontal" size="xs">
               <Button iconName="refresh" onClick={load} ariaLabel="Refresh QoS policies" />
@@ -189,11 +280,15 @@ export default function QosPoliciesPage() {
                 disabled={!selected.length}
                 items={[
                   { id: 'rule',   text: 'Add bandwidth rule', disabled: !one },
+                  { id: 'dscp',   text: 'Add DSCP marking rule', disabled: !one },
+                  { id: 'remove', text: 'Remove a rule', disabled: !one },
                   { id: 'delete', text: 'Delete policy' },
                 ]}
                 onItemClick={({ detail }) => {
                   if (detail.id === 'delete') setDeleteModal(true)
                   else if (detail.id === 'rule' && one) setRuleFor(one)
+                  else if (detail.id === 'dscp' && one) setDscpFor(one)
+                  else if (detail.id === 'remove' && one) setRemoveFor(one)
                 }}
               >
                 Actions
@@ -233,7 +328,7 @@ export default function QosPoliciesPage() {
           { id: 'shared', header: 'Shared', cell: item => <BoolStatus value={!!item.shared} /> },
           {
             id: 'rules',
-            header: 'Bandwidth rules',
+            header: 'Rules',
             cell: item => item.rules?.length
               ? <SpaceBetween size="xxxs">{item.rules.map(r => <span key={r.id}>{ruleText(r)}</span>)}</SpaceBetween>
               : '—',
@@ -262,6 +357,12 @@ export default function QosPoliciesPage() {
       {createOpen && <CreatePolicyModal onDismiss={() => setCreateOpen(false)} onDone={load} />}
       {ruleFor && (
         <BandwidthRuleModal policy={ruleFor} onDismiss={() => setRuleFor(null)} onDone={() => { setSelected([]); load() }} />
+      )}
+      {dscpFor && (
+        <DscpRuleModal policy={dscpFor} onDismiss={() => setDscpFor(null)} onDone={() => { setSelected([]); load() }} />
+      )}
+      {removeFor && (
+        <RemoveRuleModal policy={removeFor} onDismiss={() => setRemoveFor(null)} onDone={() => { setSelected([]); load() }} />
       )}
       {deleteModal && (
         <DeleteModal
