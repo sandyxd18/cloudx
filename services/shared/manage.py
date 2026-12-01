@@ -5,6 +5,7 @@
     cloudx-manage catalog sync [--dry-run]               make the service catalog match the service URLs in the conf
     cloudx-manage policy check [FILE]                    validate a policy file and list the rules that differ from the defaults
     cloudx-manage policy defaults                        print the built-in policy as a commented YAML file
+    cloudx-manage tls init-ca|issue|bundle|status        the internal CA and the node certificates (docs/internal-tls.md)
 
 `conf init` never changes a secret that already has a value: rotating auth_secret_key would invalidate every token.
 """
@@ -22,6 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from . import migrate, policy
 from .config import load_service_config
 
+TLS_DIR = "/etc/cloudx/tls"
 CONF_PATH = "/etc/cloudx/cloudx.conf"
 SAMPLE_PATH = "/usr/share/cloudx/cloudx.conf.sample"
 CONF_MODE = 0o640
@@ -115,7 +117,28 @@ def main(argv: list[str] | None = None) -> int:
     pol_check.add_argument("file", nargs="?", help="the file to check (default: the configured policy file)")
     pol.add_parser("defaults", help="print the built-in policy as a commented YAML file")
 
+    tls = groups.add_parser("tls", help="internal TLS: CA, node certificates").add_subparsers(dest="action", required=True)
+    tls_ca = tls.add_parser("init-ca", help="create the internal CA (keep ca.key off the nodes)")
+    tls_ca.add_argument("--dir", required=True)
+    tls_ca.add_argument("--days", type=int, default=3650)
+    tls_ca.add_argument("--force", action="store_true")
+    tls_issue = tls.add_parser("issue", help="issue a server certificate for a node")
+    tls_issue.add_argument("--dir", required=True, help="the directory that holds ca.crt and ca.key")
+    tls_issue.add_argument("--name", required=True, help="node name (common name and first SAN)")
+    tls_issue.add_argument("--ip", action="append", default=[], help="an address clients use (repeat; include the VIP)")
+    tls_issue.add_argument("--dns", action="append", default=[], help="another name clients use (repeat)")
+    tls_issue.add_argument("--days", type=int, default=365)
+    tls_issue.add_argument("--haproxy-pem", action="store_true", help="also write NAME.pem (certificate, CA and key in one file)")
+    tls_issue.add_argument("--force", action="store_true")
+    tls_bundle = tls.add_parser("bundle", help="write ca-bundle.pem: the system CAs plus the internal CA")
+    tls_bundle.add_argument("--ca", default=TLS_DIR + "/ca.crt")
+    tls_bundle.add_argument("--out", default=TLS_DIR + "/ca-bundle.pem")
+    tls_status = tls.add_parser("status", help="show this node's certificates (exit 1 when one is close to expiry or wrong)")
+    tls_status.add_argument("--dir", default=TLS_DIR)
+
     args = ap.parse_args(argv)
+    if args.group == "tls":
+        return run_tls(args)
     if (args.group, args.action) == ("db", "sync"):
         migrate.main(args.services)  # exits non-zero by itself when a migration fails
         return 0
@@ -138,6 +161,27 @@ def main(argv: list[str] | None = None) -> int:
         print(policy.defaults_yaml(), end="")
         return 0
     return 2
+
+
+def run_tls(args) -> int:
+    from . import tls_pki   # cryptography is only needed here
+    try:
+        if args.action == "init-ca":
+            tls_pki.init_ca(Path(args.dir), args.days, args.force)
+            print(f"{args.dir}/ca.crt and ca.key written; copy only ca.crt to the nodes")
+        elif args.action == "issue":
+            for path in tls_pki.issue(Path(args.dir), args.name, args.ip, args.dns, args.days, args.haproxy_pem, args.force):
+                print(f"wrote {path}")
+        elif args.action == "bundle":
+            tls_pki.make_bundle(Path(args.ca), Path(args.out))
+            print(f"wrote {args.out}")
+        elif args.action == "status":
+            lines, code = tls_pki.status(Path(args.dir))
+            print("\n".join(lines))
+            return code
+    except (OSError, ValueError) as exc:
+        sys.exit(str(exc))
+    return 0
 
 
 def check_policy(path: str) -> int:
