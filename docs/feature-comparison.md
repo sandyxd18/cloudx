@@ -534,7 +534,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 ### ❌ Missing Features (vs. the real Block Storage service)
 | Feature | Notes |
 |---|---|
-| **Volume encryption** | The `encrypted` field is always false; key-manager is not wired in |
+| **Volume encryption** | Partly: blank data volumes (and clones, snapshots and restores of them) are LUKS-encrypted with a key in key-manager, see docs/storage-backends.md. Not for volumes from an image, boot disks, extend, backup, replication or retype |
 | **Online volume migration** | Cold only, the volume must be `available` |
 | **Volume replication** | Cross-host replica, promote/failover (full copy, not 1:1) |
 | **Generic volume groups** | Consistency groups only |
@@ -758,7 +758,7 @@ The linked page for each says what is and is not covered.
 |---|---|---|---|
 | **Heat** | `orchestration-api` | Stacks (create, update, preview, delete), resources, events, outputs, template; auto-scaling groups with scale-out and scale-in; docs/orchestration-vpc-bgp.md | Not 1:1; stacks run in a thread of the API process, so a restart mid-run leaves the stack `*_IN_PROGRESS` |
 | **Swift** | `object-store-api` | Buckets, objects, bucket types; `s3` or `filesystem` driver | Not 1:1; the API is its own, not Swift's |
-| **Barbican** | `key-manager-api` | Secrets and secret containers, stored encrypted with a master key | No orders or ACLs; volumes are not encrypted with it yet |
+| **Barbican** | `key-manager-api` | Secrets and secret containers, stored encrypted with a master key | No orders or ACLs; block-store keeps the passphrases of encrypted data volumes in it |
 | **Octavia** | `load-balancer-api`, `lb-worker` | Load balancers, listeners, pools, members, health monitors, L7 policies and rules, certificates; HAProxy for L7 and OVN for L4 | Not 1:1 with Octavia's API |
 | **Ceilometer / Aodh** | `telemetry-api`, `telemetry-worker` | Per-VM metrics from libvirt, alarms, rollups, retention; docs/telemetry-billing-events.md | Not 1:1 |
 | **CloudKitty** | `billing-api`, `billing-worker` | Rating sheets, usage records, invoices (PDF/HTML); docs/telemetry-billing-events.md | Not 1:1 |

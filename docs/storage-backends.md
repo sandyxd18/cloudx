@@ -75,6 +75,25 @@ What the code shows, and what the test has to settle:
 
 The test should answer: does a Ceph request reach the wrong worker, what happens to LVM and Ceph volumes next to each other (create, attach, snapshot, clone, delete, boot from volume), and what the documentation should tell the operator to configure on each node. The multi-node requirements for this test are in [scenarios.md](scenarios.md), scenario D once it has been run.
 
+### Encrypted volumes
+
+`cloudx volume create NAME --size N --encrypted` (or `"encrypted": true` in `POST /volumes`, or the checkbox in the dashboard) makes a
+blank data volume that is LUKS-encrypted. It works on LVM, Ceph and NFS.
+
+- **Key.** block-store asks key-manager for a random 256-bit passphrase. Only the id of that secret is stored on the volume. The worker
+  that formats the volume and the compute node that attaches it read the passphrase from key-manager with the internal token. It is never in
+  a message, a log line or an API answer. The compute node hands it to libvirt as a persistent secret (root-only on that node, kept
+  while the volume is attached so that a stopped guest can start again, dropped on detach). key-manager must be running and reachable.
+- **Size.** About 16 MiB of the volume holds the LUKS header, so the guest sees a little less than `--size`.
+- **Copies.** A clone of an encrypted volume, a snapshot of it and a volume restored from that snapshot are encrypted with the same key.
+  The key is deleted when the last volume or snapshot that uses it is deleted.
+- **Running guests.** Attach, detach, stop, start and live migration work as for any volume. The target node of a live migration reads the
+  key before the guest arrives.
+- **Not supported yet** (the API answers 400 or 409): creating an encrypted volume from an image or marking it bootable (so no encrypted
+  root disk), extend, backup, replication, retype and upload as an image.
+- **Check.** On the storage side the bytes are not readable: `strings` on the LV or the NFS file, or `rbd export`, shows no file system
+  content.
+
 ## Image storage
 
 One backend for the whole image service, files by default or MinIO. See [image-storage.md](image-storage.md). Images are not stored in Ceph.

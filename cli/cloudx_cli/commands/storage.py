@@ -20,9 +20,11 @@ def volume(ctx):
 @click.option("--image", help="Create from image (name or ID)")
 @click.option("--snapshot", help="Create from snapshot (name or ID)")
 @click.option("--source", "source_volume", help="Clone from existing volume")
+@click.option("--encrypted", is_flag=True, help="LUKS-encrypt the volume (key in key-manager); blank data volumes and copies of encrypted ones only")
 @click.pass_context
-def volume_create(ctx, name, size, volume_type, image, snapshot, source_volume):
+def volume_create(ctx, name, size, volume_type, image, snapshot, source_volume, encrypted):
     payload: dict = {"name": name, "size": size}
+    if encrypted:     payload["encrypted"] = True
     if volume_type:   payload["volume_type"] = volume_type
     if image:         payload["image_id"] = image
     if snapshot:      payload["snapshot"] = snapshot
@@ -36,7 +38,7 @@ def volume_create(ctx, name, size, volume_type, image, snapshot, source_volume):
 def volume_list(ctx):
     data = _api("get", f"{DEFAULT_URLS['volume']}/volumes", ctx.obj["profile"])
     _output(data.get("items", []), ctx.obj["fmt"],
-            ["id", "name", "size", "status", "type", "bootable", "availability_zone"])
+            ["id", "name", "size", "status", "type", "bootable", "encrypted", "availability_zone"])
 
 
 @volume.command("show")
