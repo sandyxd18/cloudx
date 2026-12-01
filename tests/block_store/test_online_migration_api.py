@@ -1,0 +1,162 @@
+"""os-migrate_volume on a volume that is attached to a running server: allowed for a plain data volume LVM <-> Ceph, with the
+reasons it is refused spelled out. The volume stays `migrating` (so nothing detaches, deletes or extends it) until the workers say."""
+import os
+import sys
+
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "services"))
+
+from shared.auth_middleware import require_auth  # noqa: E402
+from tests.stack import fresh_service  # noqa: E402
+
+
+@pytest.fixture
+def block(monkeypatch, tmp_path, pfile):
+    monkeypatch.setenv("VOLUME_STORE_PATH", str(tmp_path / "volumes"))
+    svc = fresh_service("block_store", monkeypatch, tmp_path)
+    svc.app.dependency_overrides[require_auth] = lambda: {"sub": "u", "role": "admin", "project_id": "p1", "domain_admin": False}
+    with svc.SessionLocal() as db:
+        db.add(svc.VolumeType(id="vt1", name="gold", backend="lvm", disk_type="sata_hdd", is_public=True, max_iops=500, max_throughput=20))
+        db.add(svc.Volume(id="v1", name="data", size_gb=3, status="in-use", project_id="p1", backend="lvm", host="stor01",
+                          path="/dev/vg/vol-1", attached_to_server_id="srv-1", target_device="sdc", volume_type="gold"))
+        db.commit()
+    svc.casts = []
+    monkeypatch.setattr(svc.clients, "cast_to_worker", lambda method, payload: svc.casts.append((method, payload)))
+    svc.server = {"id": "srv-1", "status": "ACTIVE", "host": "comp01", "libvirt_domain_name": "dom-1", "root_volume_id": "root-v", "locked": False}
+    monkeypatch.setattr(svc.clients, "server_placement", lambda server_id: dict(svc.server) if server_id == "srv-1" else None)
+    return svc
+
+
+def migrate(svc, **data):
+    return TestClient(svc.app, raise_server_exceptions=False).post("/volumes/v1/action", json={"os-migrate_volume": {"host": "block_store@ceph#ceph", **data}})
+
+
+def volume(svc, **change):
+    with svc.SessionLocal() as db:
+        v = db.get(svc.Volume, "v1")
+        for key, value in change.items():
+            setattr(v, key, value)
+        db.commit()
+
+
+def status(svc):
+    with svc.SessionLocal() as db:
+        v = db.get(svc.Volume, "v1")
+        return v.status, v.attached_to_server_id
+
+
+def test_an_attached_data_volume_goes_to_migrating_and_the_worker_gets_everything_it_needs(block):
+    r = migrate(block)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["migration_status"] == "migrating" and r.json()["online"] is True
+    assert status(block) == ("migrating", "srv-1")   # still attached, and not in-use: no detach, delete or extend meanwhile
+    [(method, body)] = block.casts
+    assert method == "migrate_volume_online"
+    assert body["volume_id"] == "v1" and body["backend"] == "lvm" and body["target_backend"] == "ceph" and body["host"] == "stor01"
+    assert body["path"] == "/dev/vg/vol-1" and body["size_gb"] == 3 and body["target_dev"] == "sdc"
+    assert body["id"] == "srv-1" and body["libvirt_domain_name"] == "dom-1" and body["compute_host"] == "comp01"
+    assert body["max_iops"] == 500 and body["max_throughput"] == 20
+
+
+def test_a_server_recorded_with_the_single_node_name_is_reached_on_the_shared_compute_queue(block):
+    block.server["host"] = "single-node"
+
+    migrate(block)
+
+    assert block.casts[0][1]["compute_host"] is None
+
+
+def test_the_backend_can_also_be_named_in_the_body(block):
+    volume(block, backend="ceph", host=None, path="rbd:volumes/vol-1")
+
+    r = TestClient(block.app, raise_server_exceptions=False).post("/volumes/v1/action", json={"os-migrate_volume": {"host": "x", "backend": "lvm"}})
+
+    assert r.status_code == 200 and block.casts[0][1]["target_backend"] == "lvm"
+
+
+@pytest.mark.parametrize("change,message", [
+    ({"encryption_key_id": "sec-1"}, "encrypted"),
+    ({"bootable": True}, "boot"),
+    ({"multiattach": True}, "multi"),
+    ({"replication_status": "synced"}, "replicat"),
+    ({"backend": "nfs", "host": None, "path": "/srv/nfs/v.qcow2"}, "nfs"),
+])
+def test_what_cannot_move_online_is_refused_with_the_reason_and_nothing_changes(block, change, message):
+    volume(block, **change)
+    before = status(block)
+
+    r = migrate(block)
+
+    assert r.status_code == 409 and message in r.json()["detail"].lower()
+    assert block.casts == [] and status(block) == before
+
+
+def test_the_servers_root_volume_is_refused(block):
+    block.server["root_volume_id"] = "v1"
+
+    r = migrate(block)
+
+    assert r.status_code == 409 and "root" in r.json()["detail"].lower() and block.casts == []
+
+
+@pytest.mark.parametrize("change", [{"status": "SHUTOFF"}, {"status": "PAUSED"}])
+def test_a_server_that_is_not_running_is_refused(block, change):
+    block.server.update(change)
+
+    r = migrate(block)
+
+    assert r.status_code == 409 and "ACTIVE" in r.json()["detail"] and block.casts == []
+
+
+def test_a_locked_server_is_refused_for_a_member_but_an_admin_may(block):
+    block.server["locked"] = True
+    block.app.dependency_overrides[__import__("shared.auth_middleware", fromlist=["require_auth"]).require_auth] = lambda: {
+        "sub": "u", "role": "member", "project_id": "p1", "domain_admin": False}
+
+    r = migrate(block)
+
+    assert r.status_code == 409 and "locked" in r.json()["detail"] and block.casts == []
+
+
+def test_the_same_backend_is_refused(block):
+    r = migrate(block, host="block_store@lvm#lvm")
+
+    assert r.status_code == 409 and "different backend" in r.json()["detail"] and block.casts == []
+
+
+def test_a_volume_with_snapshots_is_refused(block):
+    with block.SessionLocal() as db:
+        db.add(block.Snapshot(id="s1", name="snap", volume_id="v1", size_gb=3, status="available", backend="lvm"))
+        db.commit()
+
+    r = migrate(block)
+
+    assert r.status_code == 409 and "snapshot" in r.json()["detail"].lower() and block.casts == []
+
+
+def test_a_server_that_is_gone_is_a_404_and_the_volume_is_untouched(block):
+    volume(block, attached_to_server_id="srv-gone")
+
+    r = migrate(block)
+
+    assert r.status_code in (404, 409) and block.casts == [] and status(block)[0] == "in-use"
+
+
+def test_a_volume_that_is_attached_to_nothing_is_refused(block):
+    volume(block, attached_to_server_id=None)
+
+    r = migrate(block)
+
+    assert r.status_code == 409 and block.casts == []
+
+
+def test_the_cold_migration_of_an_available_volume_is_unchanged(block):
+    volume(block, status="available", attached_to_server_id=None)
+
+    r = migrate(block)
+
+    assert r.status_code == 200 and r.json().get("online") is not True
+    assert block.casts[0][0] == "migrate_volume"

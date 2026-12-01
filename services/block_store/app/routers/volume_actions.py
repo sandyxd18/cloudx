@@ -6,11 +6,70 @@ from sqlalchemy import select
 from .. import clients, keys
 from ..config import log
 from ..db import DB
-from ..lookups import _resolve_volume_type, require_snapshot, require_volume
+from ..lookups import _resolve_volume_type, require_snapshot, require_volume, volume_qos
 from ..models import Snapshot
 from ..serializers import obj_to_dict
 
 router = APIRouter()
+
+
+def _target_backend(target_host: str, data: dict) -> str:
+    """The backend named in the body, or the one in a `service@driver#pool` host string (the pool, else the driver), lower case."""
+    if data.get("backend"):
+        return str(data["backend"]).lower()
+    if "#" in target_host:
+        return target_host.split("#")[-1].lower()
+    if "@" in target_host:
+        return target_host.split("@")[-1].lower()
+    return ""
+
+
+def _migrate_attached(db, volume, current: dict, target_host: str, target: str):
+    """Move a data volume of a running server to the other backend (LVM <-> Ceph) without stopping it: block-store's worker
+    makes the new volume, the compute worker of the server's node mirrors the disk to it and pivots (libvirt blockCopy)."""
+    reason = None
+    if volume.encryption_key_id:
+        reason = "online migration of an encrypted volume is not supported"
+    elif not volume.attached_to_server_id:
+        reason = "the volume is in-use but attached to no server; reset its status first"
+    elif volume.bootable:
+        reason = "a boot volume cannot be migrated online"
+    elif volume.multiattach:
+        reason = "a multi-attach volume cannot be migrated online"
+    elif (volume.replication_status or "disabled") != "disabled":
+        reason = "a volume with replication cannot be migrated online; disable replication first"
+    elif volume.backend not in ("lvm", "ceph"):
+        reason = f"online migration supports LVM and Ceph volumes, this one is {volume.backend}"
+    elif target not in ("lvm", "ceph") or target == volume.backend:
+        reason = f"the target must be a different backend (lvm or ceph), not '{target or target_host}'"
+    elif db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
+        reason = "a volume with snapshots cannot be migrated online: the old volume cannot be deleted while they depend on it"
+    if reason:
+        raise HTTPException(status_code=409, detail=reason)
+
+    server = clients.server_placement(volume.attached_to_server_id)
+    if not server:
+        raise HTTPException(status_code=404, detail=f"server '{volume.attached_to_server_id}' not found")
+    if server.get("root_volume_id") == volume.id:
+        raise HTTPException(status_code=409, detail="the root volume of a server cannot be migrated online")
+    if server.get("status") != "ACTIVE":
+        raise HTTPException(status_code=409, detail=f"the server must be ACTIVE for an online migration (it is {server.get('status')}); detach the volume to move it cold")
+    if current.get("role") != "admin" and server.get("locked"):
+        raise HTTPException(status_code=409, detail="server is locked; unlock it first")
+    if not server.get("host") or not server.get("libvirt_domain_name"):
+        raise HTTPException(status_code=409, detail="the server has no compute host or libvirt domain recorded")
+
+    volume.status = "migrating"   # still attached; not in-use, so detach, delete and extend refuse until the workers are done
+    db.commit()
+    clients.cast_to_worker("migrate_volume_online", {
+        "volume_id": volume.id, "backend": volume.backend, "path": volume.path, "host": volume.host, "size_gb": volume.size_gb,
+        "target_backend": target, "target_dev": volume.target_device,
+        "id": volume.attached_to_server_id, "libvirt_domain_name": server["libvirt_domain_name"],
+        "compute_host": None if server["host"] == clients.LEGACY_COMPUTE_HOST else server["host"],
+        **{k: v for k, v in volume_qos(db, volume).items() if v},
+    })
+    log.info("Online volume migration dispatched: %s (%s) → %s", volume.id, volume.backend, target)
+    return {"migration_status": "migrating", "online": True, "volume_id": volume.id, "target_backend": target}
 
 
 @router.post("/volumes/{ref}/action")
@@ -38,7 +97,10 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
         target_host = data.get("host")
         if not target_host:
             raise HTTPException(status_code=400, detail="'host' is required in os-migrate_volume")
-        # Validate state — only available volumes can be migrated without live_migration flag
+        backend = _target_backend(target_host, data)
+        if volume.status == "in-use":
+            return _migrate_attached(db, volume, current, target_host, backend)
+        # Validate state — a volume that is not attached is moved cold; an attached one goes through _migrate_attached
         if volume.status not in ("available",):
             raise HTTPException(
                 status_code=409,

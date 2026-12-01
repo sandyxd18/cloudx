@@ -653,6 +653,84 @@ def handle_migrate_volume(args: dict) -> None:
         })
 
 
+# ── Online migration of an attached volume ────────────────────────────────────
+# block-store API casts migrate_volume_online here; this worker makes the new volume and casts the copy to the compute worker
+# of the server's node; that worker casts finish_online_migration (to the worker that owns the old volume) or
+# abort_online_migration (to the worker that owns the new one).
+
+def _online_error(volume_id: str, error: str) -> None:
+    conductor_update_volume(volume_id, {"status": "in-use", "error_message": f"online migration failed: {error}"})
+
+
+def handle_migrate_volume_online(args: dict) -> None:
+    volume_id = args["volume_id"]
+    source, target = args.get("backend", "lvm"), args.get("target_backend", "")
+    size_gb = int(args["size_gb"])
+    lv = _lv_name(volume_id)   # the standard name on the new backend, so delete, extend and export find it later
+    if target not in ("lvm", "ceph") or target == source:
+        _online_error(volume_id, f"the target must be a different backend (lvm or ceph), not '{target}'")
+        return
+    try:
+        if target == "ceph":
+            path, host = ceph.create(lv, size_gb), None
+            if args.get("max_iops") or args.get("max_throughput"):
+                try:
+                    ceph.set_qos(lv, max_iops=args.get("max_iops"), max_throughput_mbps=args.get("max_throughput"))
+                except Exception as qos_exc:
+                    log.warning("Ceph QoS apply failed for volume %s: %s (the volume is still usable)", volume_id, qos_exc)
+        else:
+            path, host = lvm.create(lv, size_gb), BLOCK_STORE_HOST
+        log.info("Online migration of %s: new %s volume at %s", volume_id, target, path)
+        _rpc.cast(host_queue("compute", args["compute_host"]), "migrate_attached_volume", {
+            "id": args.get("id"), "libvirt_domain_name": args.get("libvirt_domain_name"),
+            "volume": {"volume_id": volume_id, "path": args.get("path"), "backend": source, "host": args.get("host"),
+                       "target_dev": args.get("target_dev"),
+                       **{k: args[k] for k in ("max_iops", "max_throughput") if args.get(k)}},
+            "new_volume": {"volume_id": volume_id, "path": path, "backend": target, "host": host},
+        })
+    except Exception as exc:
+        log.error("Online migration of %s could not start: %s", volume_id, exc, exc_info=True)
+        _online_error(volume_id, str(exc))
+
+
+def _delete_backing(backend: str, volume_id: str) -> None:
+    lv = _lv_name(volume_id)
+    if backend == "lvm":
+        if ISCSI_EXPORT:
+            iscsi.remove(lv)   # an exported LV is busy until its target is gone
+        lvm.delete(lv)
+    elif backend == "ceph":
+        ceph.delete(lv)
+    else:
+        raise RuntimeError(f"cannot delete a volume of backend '{backend}'")
+
+
+def handle_finish_online_migration(args: dict) -> None:
+    """The guest writes to the new volume: the record follows it, then the old volume is deleted (unless a failure after the
+    pivot left its name in the guest's saved definition, `keep_source`)."""
+    volume_id, old, new = args["volume_id"], args.get("old") or {}, args["new"]
+    conductor_update_volume(volume_id, {"status": "in-use", "path": new["path"], "backend": new["backend"], "host": new.get("host"),
+                                        "error_message": args.get("warning")})
+    if args.get("keep_source"):
+        log.warning("Volume %s moved but its old volume %s was kept: %s", volume_id, old.get("path"), args.get("warning"))
+        return
+    try:
+        _delete_backing(old.get("backend", "lvm"), volume_id)
+        log.info("Online migration of %s done: old %s volume deleted", volume_id, old.get("backend"))
+    except Exception as exc:
+        log.warning("Online migration of %s done, but the old volume was not deleted: %s", volume_id, exc)
+
+
+def handle_abort_online_migration(args: dict) -> None:
+    """The copy failed and the guest is still on the old volume: delete the new one and put the record back."""
+    volume_id, new = args["volume_id"], args.get("new") or {}
+    try:
+        _delete_backing(new.get("backend", ""), volume_id)
+    except Exception as exc:
+        log.warning("Could not delete the new volume of the failed migration of %s: %s", volume_id, exc)
+    _online_error(volume_id, args.get("error", "unknown error"))
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Volume backup → MinIO/S3 (Block Store S3 backup driver)
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -999,6 +1077,9 @@ HANDLERS = {
     "extend_volume":    handle_extend_volume,
     "revert_volume":    handle_revert_volume,
     "migrate_volume":   handle_migrate_volume,
+    "migrate_volume_online":   handle_migrate_volume_online,
+    "finish_online_migration": handle_finish_online_migration,
+    "abort_online_migration":  handle_abort_online_migration,
     "create_snapshot":  handle_create_snapshot,
     "delete_snapshot":  handle_delete_snapshot,
     "create_cgsnapshot": handle_create_cgsnapshot,

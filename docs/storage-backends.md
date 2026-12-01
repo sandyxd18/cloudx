@@ -123,6 +123,20 @@ The `s3` driver is meant for MinIO, AWS S3 and Ceph Object Gateway. Only the S3 
 
 NFS shares exported by NFS-Ganesha from a local path on the node named in `file_store_host`. CephFS was not tried. See [file-store.md](file-store.md).
 
+## Moving a volume to another backend
+
+```bash
+cloudx volume migrate data1 --backend ceph     # or lvm
+```
+
+- **A volume that is not attached** (`available`) is moved cold: the worker copies it and swaps the record.
+- **A data volume attached to a running server** is moved online. block-store's worker makes the new volume on the other backend (under the standard name, with the volume type's limits), the compute worker of the server's node mirrors the guest's disk to it with libvirt's `blockCopy` while the guest runs, and when the copy is in sync the job is pivoted and the saved domain definition is pointed at the new volume. Then the record follows (`backend`, `path`, `host`) and the old volume is deleted. The volume is `migrating` meanwhile, still attached, so it cannot be detached, deleted or extended; it is back to `in-use` when done.
+- **Refused with a reason (409):** an encrypted volume, the server's root or any boot volume, a multi-attach volume, a volume with replication or snapshots, an NFS volume, the same backend as the source, a server that is not `ACTIVE`, or (for a member) a locked server. Only LVM and Ceph take part.
+- **LVM as the target:** the LV is made on the storage node that handled the request and the compute node reaches it over iSCSI like any LVM volume of another node (`iscsi_export` on that node).
+- **If it fails** before the pivot (the copy does not catch up with the guest's writes within `VOLUME_MIGRATION_TIMEOUT`, 6 hours by default, the destination fails, the compute node cannot reach the new volume): the job is aborted, the new volume is deleted, the guest stays on the old one and the volume's `error_message` says why. **A failure after the pivot** keeps both volumes and puts the reason in `error_message`: the guest already writes to the new one, but its saved definition may still name the old, so the old volume is not deleted. A failure to delete the old volume afterwards is only a warning in the worker log.
+- **Not covered:** the root volume, NFS, encrypted volumes, a stopped server, cancelling a running migration, and a server that is deleted or a worker that dies during the copy (the volume then stays `migrating`; after checking which volume the guest uses, `os-reset_status` puts it back and the other volume has to be deleted by hand).
+- The cold path now records the new `backend` too: the conductor dropped that field before, so a cold migration to the other backend left the record on the old one.
+
 ## Volume backups
 
 Backups of volumes (and of database instances) are uploaded to a bucket named `cloudx-backups` on a MinIO that you run. For LVM volumes the worker exports with `qemu-img`, for Ceph volumes with `rbd export`. CloudX does not install MinIO. See [snapshot.md](snapshot.md) and [production-readiness.md](production-readiness.md). Backups of the PostgreSQL database are not provided.

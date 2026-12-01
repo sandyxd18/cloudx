@@ -1008,6 +1008,18 @@ def handle_attach_volume(args: dict) -> None:
         log.error("attach_volume %s failed: %s", server_id, exc, exc_info=True)
 
 
+def handle_migrate_attached_volume(args: dict) -> None:
+    """Cast from block-store: move an attached data volume to its new volume while the guest runs."""
+    try:
+        volume_manager.migrate_attached_volume(args, _rpc)
+    except Exception as exc:
+        log.error("migrate_attached_volume %s failed: %s", args.get("id"), exc, exc_info=True)
+        try:
+            volume_manager.report_migration_failure(args, _rpc, str(exc))   # else the volume stays `migrating` for ever
+        except Exception as report_exc:
+            log.error("could not report the failure to block-store: %s", report_exc)
+
+
 def handle_set_disk_qos(args: dict) -> None:
     """Cast from block-store when a volume type's limits changed: re-throttle the attached disk of this server."""
     domain, volume_id = args.get("libvirt_domain_name"), args.get("volume_id")
@@ -1159,6 +1171,7 @@ HANDLERS = {
     # Hotplug (Cast)
     "attach_volume":    handle_attach_volume,
     "detach_volume":    handle_detach_volume,
+    "migrate_attached_volume": handle_migrate_attached_volume,
     "set_disk_qos":     handle_set_disk_qos,
     "attach_port":      handle_attach_port,
     "detach_port":      handle_detach_port,

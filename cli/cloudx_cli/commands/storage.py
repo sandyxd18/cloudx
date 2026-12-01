@@ -67,6 +67,18 @@ def volume_extend(ctx, ref, size):
     click.echo(f"✓ Volume {ref} extended to {size} GB")
 
 
+@volume.command("migrate")
+@click.argument("ref")
+@click.option("--backend", required=True, type=click.Choice(["lvm", "ceph"]), help="Backend to move the volume to")
+@click.pass_context
+def volume_migrate(ctx, ref, backend):
+    """Move a volume to the other backend. A volume attached to a running server is copied while the guest runs (data volumes only)"""
+    out = _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/action", ctx.obj["profile"],
+               json={"os-migrate_volume": {"host": f"block_store@{backend}#{backend}", "backend": backend}})
+    kind = "Online migration" if out.get("online") else "Migration"
+    click.echo(f"✓ {kind} of volume {ref} to {backend} started (status: {out.get('migration_status', 'migrating')}); `cloudx volume show {ref}` shows when it is done")
+
+
 @volume.command("attach")
 @click.argument("ref")
 @click.option("--server", required=True)
