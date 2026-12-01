@@ -50,4 +50,17 @@ restart.
 
 - If OVN fails halfway through replacing the rows of one port, that port can be left without its rows while the API still shows
   the old values; the next start of networking-api, or any change to the port, puts them back.
-- Bandwidth limits and the CloudX dashboard: the QoS policies page lists rules; attaching a policy to a port is API-only for now.
+- Bandwidth limits and the CloudX dashboard: the QoS policies page lists and edits the rules, and a port's page attaches a policy.
+
+## CLI
+
+```
+cloudx qos-policy create gold --shared
+cloudx qos-policy bandwidth-rule-add gold --max-kbps 10000 --direction ingress
+cloudx qos-policy bandwidth-rule-add gold --max-kbps 5000                  # egress is the default
+cloudx qos-policy dscp-rule-add gold --dscp-mark 46
+cloudx port set-qos-policy PORT gold
+cloudx port clear-qos-policy PORT
+cloudx qos-policy list | show gold | bandwidth-rule-delete gold RULE | dscp-rule-delete gold RULE | delete gold
+```
+
