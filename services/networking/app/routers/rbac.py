@@ -4,7 +4,7 @@ from sqlalchemy import or_, select
 
 from ..access import is_admin, require_owned
 from ..db import DB
-from ..models import Network, Port, RbacPolicy
+from ..models import AddressScope, FloatingIP, Network, Port, QosPolicy, RbacPolicy, Router, Subnet, SubnetPool
 from ..schemas import RbacPolicyIn, RbacPolicyUpdate
 
 router = APIRouter()
@@ -24,45 +24,65 @@ def _visible_entry(current: dict, db, entry_id: str) -> RbacPolicy:
     return entry
 
 
+# object_type -> (model, label, how the object is used: (model, column of the reference) pairs whose project_id is the user)
+def _kinds() -> dict:
+    return {
+        "network": (Network, "network", ((Port, Port.network_id),)),
+        "qos_policy": (QosPolicy, "QoS policy", ((Port, Port.qos_policy_id), (Network, Network.qos_policy_id),
+                                                 (FloatingIP, FloatingIP.qos_policy_id), (Router, Router.qos_policy_id))),
+        "subnetpool": (SubnetPool, "subnet pool", ((Subnet, Subnet.subnetpool_id),)),
+        "address_scope": (AddressScope, "address scope", ((SubnetPool, SubnetPool.address_scope_id),)),
+    }
+
+
 def _owner_only(current: dict, entry: RbacPolicy) -> None:
     if not is_admin(current) and entry.project_id != current.get("project_id"):
-        raise HTTPException(status_code=403, detail="only the owner of the network or an admin may change its RBAC policies")
+        label = _kinds()[entry.object_type][1]
+        raise HTTPException(status_code=403, detail=f"only the owner of the {label} or an admin may change its RBAC policies")
 
 
 def _still_needed(db, entry: RbacPolicy) -> None:
-    """HTTP 409 when taking `entry` away would cut off a project that has ports on the network and has no other grant."""
+    """HTTP 409 when taking `entry` away would cut off a project that uses the object and has no other grant."""
     if entry.action != "access_as_shared":
         return
-    network = db.get(Network, entry.object_id)
-    if not network or network.shared:
+    model, label, usages = _kinds()[entry.object_type]
+    obj = db.get(model, entry.object_id)
+    if not obj or getattr(obj, "shared", False):
         return
-    ports = select(Port.project_id).where(Port.network_id == network.id, Port.project_id.is_not(None), Port.project_id != network.project_id)
-    if entry.target_project != "*":
-        ports = ports.where(Port.project_id == entry.target_project)
-    for project in set(db.scalars(ports)):
+    projects = set()
+    for user_model, column in usages:
+        used = select(user_model.project_id).where(column == obj.id, user_model.project_id.is_not(None), user_model.project_id != obj.project_id)
+        if entry.target_project != "*":
+            used = used.where(user_model.project_id == entry.target_project)
+        projects.update(db.scalars(used))
+    for project in sorted(projects):
         others = db.scalar(select(RbacPolicy.id).where(
-            RbacPolicy.object_type == "network", RbacPolicy.object_id == network.id, RbacPolicy.action == "access_as_shared",
+            RbacPolicy.object_type == entry.object_type, RbacPolicy.object_id == obj.id, RbacPolicy.action == "access_as_shared",
             RbacPolicy.id != entry.id, RbacPolicy.target_project.in_([project, "*"])).limit(1))
         if not others:
-            raise HTTPException(status_code=409, detail=f"project {project} still has ports on the network")
+            what = "ports on the network" if entry.object_type == "network" else f"resources that use the {label}"
+            raise HTTPException(status_code=409, detail=f"project {project} still has {what}")
 
 
-def _exists(db, object_id: str, action: str, target: str) -> bool:
-    return bool(db.scalar(select(RbacPolicy.id).where(RbacPolicy.object_type == "network", RbacPolicy.object_id == object_id,
+def _exists(db, object_type: str, object_id: str, action: str, target: str) -> bool:
+    return bool(db.scalar(select(RbacPolicy.id).where(RbacPolicy.object_type == object_type, RbacPolicy.object_id == object_id,
                                                       RbacPolicy.action == action, RbacPolicy.target_project == target).limit(1)))
 
 
 @router.post("/rbac-policies", status_code=201)
 def create_rbac_policy(payload: RbacPolicyIn, current: CurrentUser, db: DB):
-    network = require_owned(current, db, Network, payload.object_id, "network")
-    if not is_admin(current) and network.project_id != current.get("project_id"):
-        raise HTTPException(status_code=403, detail="only the owner of the network or an admin may share it")
-    if payload.action == "access_as_external" and not network.external:
+    model, label, _ = _kinds()[payload.object_type]
+    obj = require_owned(current, db, model, payload.object_id, label)
+    if not is_admin(current) and obj.project_id != current.get("project_id"):
+        raise HTTPException(status_code=403, detail=f"only the owner of the {label} or an admin may share it")
+    if payload.action == "access_as_external" and payload.object_type != "network":
+        raise HTTPException(status_code=400, detail="access_as_external is for a network; use access_as_shared")
+    if payload.action == "access_as_external" and not obj.external:
         raise HTTPException(status_code=400, detail="access_as_external needs an external network")
-    if _exists(db, network.id, payload.action, payload.target_project):
+    if _exists(db, payload.object_type, obj.id, payload.action, payload.target_project):
         raise HTTPException(status_code=409, detail="the RBAC policy already exists")
-    entry = RbacPolicy(object_type="network", object_id=network.id, action=payload.action,
-                       target_project=payload.target_project, project_id=network.project_id)
+    entry = RbacPolicy(object_type=payload.object_type, object_id=obj.id, action=payload.action,
+                       target_project=payload.target_project, project_id=obj.project_id)
     db.add(entry)
     db.commit()
     db.refresh(entry)
@@ -89,7 +109,7 @@ def update_rbac_policy(entry_id: str, payload: RbacPolicyUpdate, current: Curren
     entry = _visible_entry(current, db, entry_id)
     _owner_only(current, entry)
     if payload.target_project != entry.target_project:
-        if _exists(db, entry.object_id, entry.action, payload.target_project):
+        if _exists(db, entry.object_type, entry.object_id, entry.action, payload.target_project):
             raise HTTPException(status_code=409, detail="the RBAC policy already exists")
         _still_needed(db, entry)
         entry.target_project = payload.target_project

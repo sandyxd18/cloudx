@@ -134,7 +134,7 @@ def test_another_project_sees_a_shared_policy_but_cannot_add_a_rule_to_it(api):
 def test_another_project_cannot_delete_a_rule_or_the_shared_policy(api):
     p = api.client.post("/qos/policies", json={"name": "gold", "shared": True}).json()
     rule = api.client.post(f"/qos/policies/{p['id']}/bandwidth_limit_rules", json={"max_kbps": 500}).json()
-    dscp = api.client.post(f"/qos/policies/{p['id']}/dscp_marking_rules", json={"dscp_mark": 46})
+    api.client.post(f"/qos/policies/{p['id']}/dscp_marking_rules", json={"dscp_mark": 46})
     api.who.update(project_id="proj-2", role="member")
 
     assert api.client.delete(f"/qos/policies/{p['id']}/bandwidth_limit_rules/{rule['id']}").status_code == 403

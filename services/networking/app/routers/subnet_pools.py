@@ -5,9 +5,9 @@ from shared import policy
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import func, select
 
-from ..access import is_admin, require_owned
+from ..access import is_admin, require_owned, scope
 from ..db import DB
-from ..models import AddressScope, Subnet, SubnetPool
+from ..models import AddressScope, RbacPolicy, Subnet, SubnetPool
 from ..pools import check_scope_membership, parse_prefixes, pool_ip_version, pool_prefixes
 from ..schemas import SubnetPoolIn, SubnetPoolUpdate
 from ..serializers import get_by_ref
@@ -54,19 +54,12 @@ def create_subnet_pool(payload: SubnetPoolIn, current: CurrentUser, db: DB):
 
 @router.get("/subnetpools")
 def list_subnet_pools(current: CurrentUser, db: DB):
-    q = select(SubnetPool)
-    if current.get("role") != "admin":
-        q = q.where(
-            (SubnetPool.shared == True) | (SubnetPool.project_id == current.get("project_id"))
-        )
+    q = scope(select(SubnetPool), SubnetPool, current)
     return {"subnet_pools": [_pool_to_dict(p) for p in db.scalars(q).all()]}
 
 @router.get("/subnetpools/{pool_id}")
 def show_subnet_pool(pool_id: str, current: CurrentUser, db: DB):
-    pool = get_by_ref(db, SubnetPool, pool_id, current=current)
-    if not pool:
-        raise HTTPException(status_code=404, detail="subnet pool not found")
-    return _pool_to_dict(pool)
+    return _pool_to_dict(require_owned(current, db, SubnetPool, pool_id, "subnet pool"))
 
 @router.put("/subnetpools/{pool_id}")
 @router.patch("/subnetpools/{pool_id}")
@@ -87,14 +80,16 @@ def update_subnet_pool(pool_id: str, payload: SubnetPoolUpdate, current: Current
 @router.delete("/subnetpools/{pool_id}", status_code=204)
 def delete_subnet_pool(
     pool_id: str,
-    _: Annotated[dict, Depends(policy.require("networking:subnet-pool:delete"))],
+    current: Annotated[dict, Depends(policy.require("networking:subnet-pool:delete"))],
     db: DB,
 ):
-    pool = db.get(SubnetPool, pool_id)
-    if not pool:
-        raise HTTPException(status_code=404, detail="subnet pool not found")
+    pool = require_owned(current, db, SubnetPool, pool_id, "subnet pool")
+    if not is_admin(current) and pool.project_id != current.get("project_id"):
+        raise HTTPException(status_code=403, detail="the subnet pool belongs to another project")
     subnets = db.scalar(select(func.count()).select_from(Subnet).where(Subnet.subnetpool_id == pool.id))
     if subnets:
         raise HTTPException(status_code=409, detail=f"the subnet pool still has {subnets} subnet(s)")
+    for entry in db.scalars(select(RbacPolicy).where(RbacPolicy.object_type == "subnetpool", RbacPolicy.object_id == pool.id)):
+        db.delete(entry)
     db.delete(pool)
     db.commit()

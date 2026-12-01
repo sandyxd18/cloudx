@@ -13,6 +13,33 @@ def _is_network(model_or_obj) -> bool:
     return getattr(model_or_obj, "__tablename__", "") == "networking_networks"
 
 
+# Objects other than networks that an RBAC entry (action access_as_shared) can open to other projects: table -> object_type.
+RBAC_OBJECT_TYPES = {
+    "networking_qos_policies": "qos_policy",
+    "networking_subnet_pools": "subnetpool",
+    "networking_address_scopes": "address_scope",
+}
+
+
+def rbac_type(model_or_obj) -> str | None:
+    """The RbacPolicy object_type of a model or object that can be shared by an entry, None for the others."""
+    return RBAC_OBJECT_TYPES.get(getattr(model_or_obj, "__tablename__", ""))
+
+
+def _object_granted(current: dict, obj, object_type: str) -> bool:
+    """An object of another project: visible when it is shared (flag) or an access_as_shared entry names the caller's project or "*"."""
+    if getattr(obj, "shared", False):
+        return True
+    from .models import RbacPolicy
+
+    session = object_session(obj)
+    if not session:
+        return False
+    return bool(session.scalar(select(RbacPolicy.id).where(
+        RbacPolicy.object_type == object_type, RbacPolicy.object_id == obj.id, RbacPolicy.action == "access_as_shared",
+        RbacPolicy.target_project.in_([current.get("project_id"), "*"])).limit(1)))
+
+
 def _network_granted(current: dict, network) -> bool:
     """A network of another project: visible when it is shared (flag or RBAC entry for the caller's project or "*"), or
     external and not narrowed by `access_as_external` entries."""
@@ -37,6 +64,8 @@ def can_see(current: dict, obj) -> bool:
         return True
     if _is_network(obj):
         return _network_granted(current, obj)
+    if rbac_type(obj):
+        return _object_granted(current, obj, rbac_type(obj))
     return bool(getattr(obj, "shared", False) or getattr(obj, "external", False))
 
 
@@ -61,6 +90,14 @@ def scope(q, model, current: dict):
         cond.append(model.id.in_(entries.where(RbacPolicy.target_project.in_(mine))))
         # an external network is open to everyone unless an access_as_external entry narrows it
         cond.append(and_(model.external.is_(True), model.id.not_in(entries.where(RbacPolicy.action == "access_as_external"))))
+        return q.where(or_(*cond))
+    if rbac_type(model):
+        from .models import RbacPolicy
+
+        cond.append(model.shared.is_(True))
+        cond.append(model.id.in_(select(RbacPolicy.object_id).where(
+            RbacPolicy.object_type == rbac_type(model), RbacPolicy.action == "access_as_shared",
+            RbacPolicy.target_project.in_([current.get("project_id"), "*"]))))
         return q.where(or_(*cond))
     for flag in ("shared", "external"):
         if hasattr(model, flag):

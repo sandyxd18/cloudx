@@ -8,9 +8,9 @@ from sqlalchemy import func, select
 
 from .. import qos_ovn
 from ..db import DB
-from ..models import FloatingIP, Network, Port, QosBandwidthLimitRule, QosDscpRule, QosPolicy, Router
+from ..models import FloatingIP, Network, Port, QosBandwidthLimitRule, QosDscpRule, QosPolicy, RbacPolicy, Router
 from ..schemas import QosBwLimitRuleIn, QosDscpRuleIn, QosPolicyIn
-from ..access import require_owned
+from ..access import require_owned, scope
 from ..serializers import get_by_ref
 
 router = APIRouter()
@@ -49,6 +49,11 @@ def _own_policy(db, current: dict, ref: str) -> QosPolicy:
     return policy
 
 
+def _drop_rbac_entries(db, object_type: str, object_id: str) -> None:
+    for entry in db.scalars(select(RbacPolicy).where(RbacPolicy.object_type == object_type, RbacPolicy.object_id == object_id)):
+        db.delete(entry)
+
+
 def _policy_dict(db, policy: QosPolicy) -> dict:
     bandwidth = db.scalars(select(QosBandwidthLimitRule).where(QosBandwidthLimitRule.qos_policy_id == policy.id)).all()
     dscp = db.scalars(select(QosDscpRule).where(QosDscpRule.qos_policy_id == policy.id)).all()
@@ -67,19 +72,12 @@ def create_qos_policy(payload: QosPolicyIn, current: CurrentUser, db: DB):
 
 @router.get("/qos/policies")
 def list_qos_policies(current: CurrentUser, db: DB):
-    q = select(QosPolicy)
-    if current.get("role") != "admin":
-        q = q.where(
-            (QosPolicy.shared == True) | (QosPolicy.project_id == current.get("project_id"))
-        )
+    q = scope(select(QosPolicy), QosPolicy, current)
     return {"policies": [_policy_dict(db, p) for p in db.scalars(q).all()]}
 
 @router.get("/qos/policies/{policy_id}")
 def show_qos_policy(policy_id: str, current: CurrentUser, db: DB):
-    policy = get_by_ref(db, QosPolicy, policy_id, current=current)
-    if not policy:
-        raise HTTPException(status_code=404, detail="QoS policy not found")
-    return _policy_dict(db, policy)
+    return _policy_dict(db, _policy(db, current, policy_id))
 
 @router.delete("/qos/policies/{policy_id}", status_code=204)
 def delete_qos_policy(
@@ -96,6 +94,7 @@ def delete_qos_policy(
     for model in (QosBandwidthLimitRule, QosDscpRule):  # SQLite does not cascade without foreign keys on
         for rule in db.scalars(select(model).where(model.qos_policy_id == policy.id)):
             db.delete(rule)
+    _drop_rbac_entries(db, "qos_policy", policy.id)
     db.delete(policy)
     db.commit()
 

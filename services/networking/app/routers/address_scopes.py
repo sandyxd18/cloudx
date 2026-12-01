@@ -4,7 +4,7 @@ from sqlalchemy import func, select
 
 from ..access import is_admin, require_owned, scope
 from ..db import DB
-from ..models import AddressScope, SubnetPool
+from ..models import AddressScope, RbacPolicy, SubnetPool
 from ..schemas import AddressScopeIn, AddressScopeUpdate
 from ..serializers import get_by_ref
 
@@ -66,5 +66,7 @@ def delete_address_scope(ref: str, current: CurrentUser, db: DB):
     pools = db.scalar(select(func.count()).select_from(SubnetPool).where(SubnetPool.address_scope_id == item.id))
     if pools:
         raise HTTPException(status_code=409, detail=f"the address scope still has {pools} subnet pool(s)")
+    for entry in db.scalars(select(RbacPolicy).where(RbacPolicy.object_type == "address_scope", RbacPolicy.object_id == item.id)):
+        db.delete(entry)
     db.delete(item)
     db.commit()
