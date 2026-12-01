@@ -149,6 +149,7 @@ export default function NetworkDetail() {
   const [selectedSegment, setSelectedSegment] = useState([])
   const [segmentDelete, setSegmentDelete] = useState(false)
   const [segmentDeleting, setSegmentDeleting] = useState(false)
+  const [activeTab, setActiveTab] = useState('details')   // kept here: an action reloads the page and would reset the tabs
   const [liveServerIds, setLiveServerIds] = useState(new Set())
   const [loading, setLoading] = useState(true)
 
@@ -215,6 +216,8 @@ export default function NetworkDetail() {
         </Container>
 
         <Tabs
+          activeTabId={activeTab}
+          onChange={({ detail }) => setActiveTab(detail.activeTabId)}
           tabs={[
             {
               id: 'details',

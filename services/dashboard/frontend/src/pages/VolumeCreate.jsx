@@ -89,7 +89,7 @@ export default function VolumeCreatePage() {
           </FormField>
           <FormField
             label="Encryption"
-            description="The volume is LUKS-encrypted with a key kept in key-manager. About 16 MiB of its size holds the header. Not available for volumes made from an image."
+            description="The volume is LUKS-encrypted with a key kept in key-manager. The LUKS header takes about 2 MiB of its size. Not available for volumes made from an image."
           >
             <Checkbox
               checked={form.encrypted}
