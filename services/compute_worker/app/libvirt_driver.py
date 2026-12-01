@@ -113,7 +113,7 @@ def drop_luks_secret(key_id: str) -> None:
     try:
         try:
             secret = conn.secretLookupByUUIDString(luks_secret_uuid(key_id))
-        except Exception:
+        except Exception:  # best-effort: libvirt says "no such secret" with a generic libvirtError; nothing to undefine then
             return
         secret.undefine()
     finally:
