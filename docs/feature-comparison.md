@@ -538,7 +538,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Notes |
 |---|---|
 | **Volume encryption** | Partly: blank data volumes (and clones, snapshots and restores of them) are LUKS-encrypted with a key in key-manager, see docs/storage-backends.md. Extend (detached) and backup (LVM and Ceph) work. Not for volumes from an image, boot disks, backup of NFS volumes, replication or retype |
-| **Online volume migration** | Partly: a data volume of a running server moves LVM <-> Ceph with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; not run on the lab yet. Not done: root volumes, NFS, encrypted volumes, volumes with snapshots or replication, cancelling a running migration |
+| **Online volume migration** | Partly: a data volume of a running server moves LVM <-> Ceph with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; lab-tested on a running guest in both directions, local and over iSCSI. Not done: root volumes, NFS, encrypted volumes, volumes with snapshots or replication, cancelling a running migration |
 | **Volume replication** | Cross-host replica, promote/failover (full copy, not 1:1) |
 | **Generic volume groups** | Consistency groups only |
 | **FC backend** | LVM (with iSCSI), Ceph and NFS only |

@@ -55,7 +55,7 @@ One branch, three items, one commit series each: F, then E, then D (the most ris
   (`VIR_DOMAIN_BLOCK_COPY_REUSE_EXT`/`SHALLOW` off, destination described as a raw block or rbd network disk), poll the job
   until it mirrors (`info.cur == info.end`), then pivot (`blockJobAbort(PIVOT)`). When it is done the domain XML points at the
   new disk, block-store moves the `path` and `backend` of the volume and deletes the source LV/RBD.
-- Status: the volume stays `in-use` and shows `migration_status` (`migrating`, `success`, `error`). A failure before the pivot
+- Status (as built): the volume is `migrating` while it copies, still attached (`attached_to_server_id` kept), so detach, delete and extend refuse it; it is `in-use` again when done, with `error_message` set when the migration failed. (Planned first as `in-use` plus a `migration_status` field; a status of its own needed no new column and keeps the other actions out.) A failure before the pivot
   aborts the job, deletes the destination and leaves the volume as it was. A failure to delete the source after the pivot is a warning.
 - The volume's I/O path to the node must exist for the destination (LVM over iSCSI like live migration, Ceph direct).
 
