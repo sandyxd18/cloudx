@@ -829,8 +829,8 @@ class AfterPivotError(MigrationError):
 
 
 PIVOT_WAIT_SECONDS = 120
-BLOCK_COPY_REUSE_EXT = 1   # VIR_DOMAIN_BLOCK_COPY_REUSE_EXT: the destination exists (block-store made it)
-BLOCK_COPY_TRANSIENT_JOB = 8  # VIR_DOMAIN_BLOCK_COPY_TRANSIENT_JOB (libvirt >= 8.2): without it a persistent domain is refused ("domain is not transient")
+BLOCK_COPY_REUSE_EXT = 2   # VIR_DOMAIN_BLOCK_COPY_REUSE_EXT (1 << 1; 1 is SHALLOW): the destination exists (block-store made it)
+BLOCK_COPY_TRANSIENT_JOB = 4  # VIR_DOMAIN_BLOCK_COPY_TRANSIENT_JOB (1 << 2, libvirt >= 8.2; 8 is SYNCHRONOUS_WRITES): without it a persistent domain is refused ("domain is not transient")
 BLOCK_JOB_ABORT_PIVOT = 2  # VIR_DOMAIN_BLOCK_JOB_ABORT_PIVOT: switch the guest to the copy
 
 
