@@ -84,7 +84,8 @@ blank data volume that is LUKS-encrypted. It works on LVM, Ceph and NFS.
   that formats the volume and the compute node that attaches it read the passphrase from key-manager with the internal token. It is never in
   a message, a log line or an API answer. The compute node hands it to libvirt as a persistent secret (root-only on that node, kept
   while the volume is attached so that a stopped guest can start again, dropped on detach). key-manager must be running and reachable.
-- **Size.** About 16 MiB of the volume holds the LUKS header, so the guest sees a little less than `--size`.
+- **Format.** LUKS1, which is what QEMU 8.2 writes. The header takes about 2 MiB, so on LVM the guest sees a little less than `--size`
+  (2 GiB shows as 2145415168 bytes).
 - **Copies.** A clone of an encrypted volume, a snapshot of it and a volume restored from that snapshot are encrypted with the same key.
   The key is deleted when the last volume or snapshot that uses it is deleted.
 - **Running guests.** Attach, detach, stop, start and live migration work as for any volume. The target node of a live migration reads the
