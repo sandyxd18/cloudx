@@ -138,7 +138,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **Domain scope outside auth-api and billing** | Domain-scoped tokens are refused (403) by every other service |
 | **Trust revocation of issued tokens** | Revoking a trust stops new exchanges; tokens already issued from it stay valid until they expire (`AUTH_TOKEN_EXPIRE_HOURS`) |
 | **Federation / SAML / OAuth2** | No SSO |
-| **Multi-factor authentication** | None |
+| **Multi-factor authentication** | Partly: opt-in TOTP per user (`cloudx auth mfa enable`), secret in key-manager, 10 recovery codes, replay protection and lockout, admin reset; the dashboard login asks for the code. Not run on the lab yet. Not done: MFA required per domain or project, WebAuthn, MFA for access keys and application credentials (as in OpenStack) |
 | **Fernet token** | JWT only |
 | **Policy files (oslo.policy)** | Partly: `/etc/cloudx/policy.yaml` (its own rule language, not oslo.policy syntax) overrides the rule of 58 actions (22 of `auth-api` and the 36 admin-only actions of compute, block-store, placement, billing, telemetry, networking, object-store and ha), reloads without a restart and is checked with `cloudx-manage policy check` (`docs/policy.md`). The file has to be the same on every node that runs an API service. Ownership, visibility and state checks, internal routes and the bulk billing and telemetry routes stay in code; there is no per-project policy |
 

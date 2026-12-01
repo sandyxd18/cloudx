@@ -379,6 +379,7 @@ class LoginRequest(BaseModel):
     username: str
     password: str
     project: str | None = None
+    totp: str | None = None   # second factor of a user with MFA (a TOTP code or a recovery code)
 
 
 @app.post("/api/auth/session/login")
@@ -387,6 +388,8 @@ async def session_login(payload: LoginRequest, response: Response):
     auth_payload = {"username": payload.username, "password": payload.password}
     if payload.project:
         auth_payload["project"] = payload.project
+    if payload.totp:
+        auth_payload["totp"] = payload.totp
     try:
         resp = await _http_client.post(
             f"{AUTH_API_URL}/auth/tokens",

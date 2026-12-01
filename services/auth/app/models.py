@@ -69,6 +69,13 @@ class User(Base):
     domain_id:     Mapped[str] = mapped_column(String, ForeignKey("auth_domains.id"), default="default", server_default="default")
     is_domain_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     created_at:    Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # TOTP second factor. The secret itself is a key-manager secret; only its id is kept here.
+    mfa_enabled:   Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    mfa_secret_id: Mapped[str | None] = mapped_column(String, nullable=True)       # set at enrolment, before it is confirmed
+    mfa_recovery:  Mapped[str | None] = mapped_column(Text, nullable=True)         # JSON list of SHA-256 of the unused recovery codes
+    mfa_last_step: Mapped[int | None] = mapped_column(Integer, nullable=True)      # last TOTP step used: a code works once
+    mfa_failures:  Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    mfa_locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class Group(Base):

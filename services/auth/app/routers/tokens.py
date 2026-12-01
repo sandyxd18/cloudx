@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import select
 
+from .. import mfa
 from ..config import TOKEN_EXPIRE_H
 from ..db import DB
 from ..deps import CurrentUser
@@ -49,6 +50,8 @@ def login(payload: LoginIn, db: DB):
     if not user.enabled:
         raise HTTPException(status_code=403, detail="user disabled")
     _check_domain(db, user)
+    if user.mfa_enabled:   # the password alone is not enough; access keys and application credentials do not come through here
+        mfa.verify(db, user, payload.totp)
 
     scope = payload.scope
     wanted_project = payload.project

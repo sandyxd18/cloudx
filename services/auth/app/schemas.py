@@ -81,6 +81,7 @@ class LoginIn(BaseModel):
     project: str | None = None
     domain: str | None = None  # id or name; only needed when the username exists in several domains
     scope: ScopeIn | None = None
+    totp: str | None = None   # the second factor of a user with MFA: a TOTP code or a recovery code
 
 
 class AccessKeyIn(BaseModel):
