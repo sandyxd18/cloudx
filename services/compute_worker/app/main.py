@@ -1006,6 +1006,20 @@ def handle_attach_volume(args: dict) -> None:
         log.error("attach_volume %s failed: %s", server_id, exc, exc_info=True)
 
 
+def handle_set_disk_qos(args: dict) -> None:
+    """Cast from block-store when a volume type's limits changed: re-throttle the attached disk of this server."""
+    domain, volume_id = args.get("libvirt_domain_name"), args.get("volume_id")
+    if not domain:
+        log.warning("set_disk_qos for %s: the server has no libvirt domain", args.get("id"))
+        return
+    target = args.get("target_dev") or volume_manager._target_dev(volume_id)
+    try:
+        libvirt_driver.set_disk_iotune(domain, target, max_iops=args.get("max_iops"), max_throughput=args.get("max_throughput"))
+        log.info("disk %s of %s throttled: iops=%s MB/s=%s", target, domain, args.get("max_iops"), args.get("max_throughput"))
+    except Exception as exc:
+        log.error("set_disk_qos %s on %s failed: %s", target, domain, exc)
+
+
 def handle_detach_volume(args: dict) -> None:
     server_id = args.get("id")
     try:
@@ -1143,6 +1157,7 @@ HANDLERS = {
     # Hotplug (Cast)
     "attach_volume":    handle_attach_volume,
     "detach_volume":    handle_detach_volume,
+    "set_disk_qos":     handle_set_disk_qos,
     "attach_port":      handle_attach_port,
     "detach_port":      handle_detach_port,
 }

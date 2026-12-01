@@ -760,6 +760,21 @@ def attach_disk(name: str, path: str | Path, target_dev: str = "sdb", disk_forma
         conn.close()
 
 
+def set_disk_iotune(name: str, target_dev: str, max_iops: int | None = None, max_throughput: int | None = None) -> None:
+    """Change the throttle of a disk that is already attached: live when the domain runs, and in its saved definition.
+    A limit that is missing or 0 is set to 0, which libvirt reads as unlimited (`max_throughput` is MB/s)."""
+    params = {"total_iops_sec": max_iops if max_iops and max_iops > 0 else 0,
+              "total_bytes_sec": max_throughput * 1024 * 1024 if max_throughput and max_throughput > 0 else 0}
+    conn, domain = lookup(name)
+    try:
+        flags = getattr(libvirt, "VIR_DOMAIN_AFFECT_CONFIG", 2)
+        if domain.isActive():
+            flags |= getattr(libvirt, "VIR_DOMAIN_AFFECT_LIVE", 1)
+        domain.setBlockIoTune(target_dev, params, flags)
+    finally:
+        conn.close()
+
+
 def detach_disk(name: str, path: str | Path, target_dev: str = "sdb", disk_format: str = "auto", bus: str = "scsi") -> None:
     conn, domain = lookup(name)
     try:

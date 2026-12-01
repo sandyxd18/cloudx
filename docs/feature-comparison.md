@@ -539,7 +539,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **Volume replication** | Cross-host replica, promote/failover (full copy, not 1:1) |
 | **Generic volume groups** | Consistency groups only |
 | **FC backend** | LVM (with iSCSI), Ceph and NFS only |
-| **QoS limits that follow a type change** | A change to a volume type's `max_iops` / `max_throughput` applies to a volume the next time it is attached or built into a server; a disk already attached to a running VM keeps its limit until then, and a Ceph volume keeps the limit it was created with. The limit is one total for reads and writes together; there are no separate read and write limits |
+| **QoS limits that follow a type change** | `PATCH /volume-types/{ref}` with a new `max_iops` / `max_throughput` reaches the volumes of that type that are attached now: an LVM or NFS disk (the root disk too) is re-throttled by libvirt on the node that runs the server, live and in the saved definition; the limits of a Ceph image are replaced by the block-store worker. The message is a cast: if the broker is down or the server has no host yet, the volume takes the limits at its next attach. A Ceph image already open by a guest may keep its old limit until the guest reopens it (librbd reads the image config when it opens the image). The limit is one total for reads and writes together; there are no separate read and write limits |
 
 **Estimated Block Storage similarity: ~82%**
 

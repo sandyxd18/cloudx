@@ -775,6 +775,17 @@ def handle_fence_volume(args: dict) -> dict:
     return {"result": result}
 
 
+def handle_set_volume_qos(args: dict) -> dict:
+    """Cast from block-store when a volume type's limits changed: replace the limits an RBD image holds."""
+    image = _lv_name(args["volume_id"])
+    max_iops, max_throughput = args.get("max_iops"), args.get("max_throughput")
+    ceph.clear_qos(image)
+    if max_iops or max_throughput:
+        ceph.set_qos(image, max_iops=max_iops, max_throughput_mbps=max_throughput)
+    log.info("Ceph QoS of %s now iops=%s MB/s=%s", image, max_iops, max_throughput)
+    return {}
+
+
 def _require_nfs_fence() -> None:
     if not STORAGE_NFS_FENCE:
         raise RuntimeError("this worker is not the NFS fence worker (STORAGE_NFS_FENCE is not true)")
@@ -969,6 +980,7 @@ HANDLERS = {
     "export_volume":    handle_export_volume,
     "unexport_volume":  handle_unexport_volume,
     "fence_volume":     handle_fence_volume,
+    "set_volume_qos":   handle_set_volume_qos,
     "fence_nfs_client": handle_fence_nfs_client,
     "unfence_nfs_client": handle_unfence_nfs_client,
     "create_volume":    handle_create_volume,
