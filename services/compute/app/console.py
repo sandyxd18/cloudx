@@ -26,3 +26,9 @@ def novnc_url(server_id: str, vnc: dict) -> str | None:
     if base:
         return f"{base}/console/{token}/vnc.html?autoconnect=1&path=console/{token}/websockify"
     return f"{scheme}://{proxy_host}:{PROXY_PORT}/vnc.html?autoconnect=1&path=websockify%3Ftoken={token}"
+
+
+def note() -> str:
+    if os.environ.get("CONSOLE_BASE_URL", "").strip():
+        return "The noVNC link points at the dashboard, which forwards to the websockify on the server's compute node; it expires after a few minutes."
+    return "The noVNC link points at the websockify on the server's compute node (port 6080) and expires after a few minutes."

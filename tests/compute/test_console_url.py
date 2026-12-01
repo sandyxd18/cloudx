@@ -176,3 +176,16 @@ def test_without_a_console_base_url_the_link_is_the_nodes_own_and_has_no_proxy_c
     url = client.get("/servers/srv1/console-url").json()["novnc_url"]
 
     assert urlsplit(url).netloc == "console.node-1.test:6080" and "px" not in console_token.decode(_token_of(url))
+
+
+def test_the_note_says_where_the_link_goes(api, monkeypatch):
+    svc, client, _, _ = api
+    _server(svc, "ACTIVE")
+    _worker_says(svc, monkeypatch, VNC)
+
+    monkeypatch.delenv("CONSOLE_BASE_URL", raising=False)
+    assert "compute node" in client.get("/servers/srv1/console-url").json()["note"]
+
+    monkeypatch.setenv("CONSOLE_BASE_URL", CENTRAL)
+    note = client.get("/servers/srv1/console-url").json()["note"]
+    assert "dashboard" in note and "compute node (port 6080)" not in note
