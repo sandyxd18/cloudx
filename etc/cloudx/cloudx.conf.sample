@@ -87,6 +87,12 @@ dns_resolver_clients = 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 # console_proxy_cert = /etc/cloudx/tls/console.crt
 # console_proxy_key = /etc/cloudx/tls/console.key
 
+# Console through the dashboard (put this in /etc/cloudx/compute-api/compute-api.conf under [DEFAULT]): the base address of the
+# dashboard as your users' browsers reach it. With it, the console link is <base>/console/<token>/vnc.html and the dashboard
+# forwards to the noVNC proxy of the server's node, so browsers do not need to reach port 6080 on every compute node. The
+# dashboard host must reach port 6080 of each node. Leave it out and the link points at the node, as before.
+# console_base_url = https://dashboard.example.com:8080
+
 # Live migration (see docs/live-migration.md; all optional, the ssh trust between the compute nodes comes from scripts/setup-migration-ssh.sh):
 # Name or address the other compute nodes use to reach this node. Defaults to the node name (compute_host).
 # live_migration_host = comp01

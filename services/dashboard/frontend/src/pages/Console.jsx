@@ -111,7 +111,7 @@ export default function ConsolePage() {
             <li>Click inside the console to capture keyboard input.</li>
             <li>Use Ctrl+Alt+Delete to send a reset sequence to the guest.</li>
             <li>For shell access over SSH, associate a floating IP or use a jump host.</li>
-            <li>The session is proxied over WebSocket through the noVNC proxy on port 6080.</li>
+            <li>The session is proxied over WebSocket through the noVNC proxy of the server's node (port 6080), directly or through the dashboard.</li>
           </Box>
         </Container>
       </SpaceBetween>

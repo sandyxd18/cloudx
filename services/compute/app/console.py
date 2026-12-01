@@ -1,4 +1,6 @@
 """The browser console link: a noVNC page served by the websockify on the server's own compute node."""
+import os
+
 from shared import console_token
 
 from .config import log
@@ -13,10 +15,14 @@ def novnc_url(server_id: str, vnc: dict) -> str | None:
     host, proxy_host, port, domain = vnc.get("host"), vnc.get("proxy_host"), vnc.get("port"), vnc.get("domain")
     if not (host and proxy_host and port and domain):
         return None
+    scheme = vnc.get("proxy_scheme") if vnc.get("proxy_scheme") in ("http", "https") else PROXY_SCHEME
+    base = os.environ.get("CONSOLE_BASE_URL", "").strip().rstrip("/")  # the dashboard, when browsers should not reach the nodes
     try:
-        token = console_token.issue_token(server_id, host, port, domain=domain)
+        token = console_token.issue_token(server_id, host, port, domain=domain,
+                                          proxy=f"{scheme}://{proxy_host}:{PROXY_PORT}" if base else None)
     except ValueError as exc:
         log.warning("no console link for %s: %s", server_id, exc)
         return None
-    scheme = vnc.get("proxy_scheme") if vnc.get("proxy_scheme") in ("http", "https") else PROXY_SCHEME
+    if base:
+        return f"{base}/console/{token}/vnc.html?autoconnect=1&path=console/{token}/websockify"
     return f"{scheme}://{proxy_host}:{PROXY_PORT}/vnc.html?autoconnect=1&path=websockify%3Ftoken={token}"

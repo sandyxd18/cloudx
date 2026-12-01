@@ -267,7 +267,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Notes |
 |---|---|
 | **Separate ephemeral disk** | Volume-first, no ephemeral disk (flavors carry `ephemeral_gb` but it is not used) |
-| **One console proxy address** | Each compute node runs its own proxy (`cloudx-novnc-proxy`, port 6080; http, or https when `console_proxy_cert` and `console_proxy_key` are set, `docs/console.md`), so browsers must reach every compute node and every node needs its own certificate; the link is not routed through a central proxy |
+| **One console proxy address** | Done in code, not run on the lab: with `console_base_url` set in compute-api, the link goes through the dashboard, which forwards the page and the WebSocket to the node's own proxy (`cloudx-novnc-proxy`, port 6080), so browsers reach only the dashboard (`docs/console.md`). Each node still runs its proxy, and the dashboard host must reach port 6080 on every node. Without the setting the link is the node's own, as before, and then browsers must reach every node |
 | **vfat config drive format** | ISO9660 only |
 | **Trusted image certificates** | None |
 | **Trigger crash dump** | None |
@@ -696,7 +696,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Actions dropdown: pause/resume/suspend/rescue/shelve/lock/resize confirm-revert | ✅ |
 | Launch instance modal (flavor/image/network/keypair select) | ✅ |
 | Instance detail tabs: Details / Networking / Storage / Console | ✅ |
-| **noVNC console** embedded (modal + detail tab + full page); loaded from port 6080 of the server's compute node | ✅ |
+| **noVNC console** embedded (modal + detail tab + full page); loaded from port 6080 of the server's compute node, or through the dashboard when `console_base_url` is set | ✅ |
 | Live console log with 2-second auto-refresh | ✅ |
 | Flavors, Key Pairs, Server Groups CRUD | ✅ |
 | Hypervisors | ✅ |
