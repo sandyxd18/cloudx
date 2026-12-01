@@ -286,13 +286,13 @@ def replica_promote(volume_id: str, volume_name: str) -> str:
     return f"/dev/{vg}/{volume_name}"
 
 
-def extend(volume_name: str, new_size_gb: int) -> None:
-    """Resize an LV to new_size_gb (must be larger than current)."""
+def extend(volume_name: str, new_size_gb: int, resize_fs: bool = True) -> None:
+    """Resize an LV to new_size_gb (must be larger than current). `resize_fs=False` for a LUKS container: it has no filesystem
+    to grow, and the LUKS payload runs to the end of the device, so the guest sees the new size once the LV has it."""
     vg = vg_name()
     _run(["lvextend", "-L", f"{new_size_gb}G", f"{vg}/{volume_name}"] + LVM_CONTAINER_CFG)
-    # Try to extend the filesystem in-place
-    dev = f"/dev/{vg}/{volume_name}"
-    _try_resize_fs(dev)
+    if resize_fs:  # Try to extend the filesystem in-place
+        _try_resize_fs(f"/dev/{vg}/{volume_name}")
 
 
 def device_path(volume_name: str) -> str:

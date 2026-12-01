@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .config import log
-from .models import Snapshot, Volume
+from .models import Snapshot, Volume, VolumeBackup
 
 TIMEOUT = 10
 
@@ -41,20 +41,25 @@ def delete(key_id: str) -> None:
         log.warning("key %s not deleted: %s", key_id, exc)
 
 
-def in_use(db: Session, key_id: str, volume_id: str | None = None, snapshot_id: str | None = None) -> bool:
-    """True when a volume or snapshot other than the ones named still refers to the key."""
+def in_use(db: Session, key_id: str, volume_id: str | None = None, snapshot_id: str | None = None,
+           backup_id: str | None = None) -> bool:
+    """True when a volume, snapshot or backup other than the ones named still refers to the key."""
     volumes = select(Volume.id).where(Volume.encryption_key_id == key_id)
     snapshots = select(Snapshot.id).where(Snapshot.encryption_key_id == key_id)
+    backups = select(VolumeBackup.id).where(VolumeBackup.encryption_key_id == key_id)
     if volume_id:
         volumes = volumes.where(Volume.id != volume_id)
     if snapshot_id:
         snapshots = snapshots.where(Snapshot.id != snapshot_id)
-    return db.scalar(volumes.limit(1)) is not None or db.scalar(snapshots.limit(1)) is not None
+    if backup_id:
+        backups = backups.where(VolumeBackup.id != backup_id)
+    return any(db.scalar(q.limit(1)) is not None for q in (volumes, snapshots, backups))
 
 
-def release(db: Session, key_id: str | None, volume_id: str | None = None, snapshot_id: str | None = None) -> bool:
-    """Drop the key when nothing but the named volume/snapshot (which is going away) uses it. True when it was deleted."""
-    if not key_id or in_use(db, key_id, volume_id, snapshot_id):
+def release(db: Session, key_id: str | None, volume_id: str | None = None, snapshot_id: str | None = None,
+            backup_id: str | None = None) -> bool:
+    """Drop the key when nothing but the named volume/snapshot/backup (which is going away) uses it. True when it was deleted."""
+    if not key_id or in_use(db, key_id, volume_id, snapshot_id, backup_id):
         return False
     delete(key_id)
     return True

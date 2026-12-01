@@ -537,7 +537,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 ### ❌ Missing Features (vs. the real Block Storage service)
 | Feature | Notes |
 |---|---|
-| **Volume encryption** | Partly: blank data volumes (and clones, snapshots and restores of them) are LUKS-encrypted with a key in key-manager, see docs/storage-backends.md. Not for volumes from an image, boot disks, extend, backup, replication or retype |
+| **Volume encryption** | Partly: blank data volumes (and clones, snapshots and restores of them) are LUKS-encrypted with a key in key-manager, see docs/storage-backends.md. Extend (detached) and backup (LVM and Ceph) work. Not for volumes from an image, boot disks, backup of NFS volumes, replication or retype |
 | **Online volume migration** | Cold only, the volume must be `available` |
 | **Volume replication** | Cross-host replica, promote/failover (full copy, not 1:1) |
 | **Generic volume groups** | Consistency groups only |

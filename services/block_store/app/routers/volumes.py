@@ -231,7 +231,6 @@ def delete_volume(ref: str, current: UserOrInternal, db: DB):
 @router.post("/volumes/{ref}/extend")
 def extend_volume(ref: str, payload: dict, current: CurrentUser, db: DB):
     volume = require_volume(db, ref, current)
-    keys.refuse(volume, "extending")
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="cannot extend an attached volume")
     new_size = payload.get("new_size") or payload.get("new_size_gb")
@@ -245,6 +244,7 @@ def extend_volume(ref: str, payload: dict, current: CurrentUser, db: DB):
         "path":      volume.path,
         "backend":   volume.backend,
         "new_size_gb": new_size,
+        **({"encryption_key_id": volume.encryption_key_id} if volume.encryption_key_id else {}),
     })
     db.refresh(volume)
     return obj_to_dict(volume)

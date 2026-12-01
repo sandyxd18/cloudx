@@ -56,6 +56,26 @@ def create_blank(backend: str, lv: str, size_gb: int, key_id: str, lvm_type: str
     return str(path)
 
 
+def resize_args(path: str, size_bytes: int, secret_file: str) -> list[str]:
+    """qemu-img argv that resizes the qcow2 file of an encrypted NFS volume (it must open the LUKS layer to do it)."""
+    image = f"driver=qcow2,encrypt.key-secret={SECRET_ID},file.driver=file,file.filename={path}"
+    return ["qemu-img", "resize", "--object", f"secret,id={SECRET_ID},file={secret_file}", "--image-opts", image, str(size_bytes)]
+
+
+def extend(backend: str, lv: str, new_size_gb: int, key_id: str) -> None:
+    """Grow an encrypted volume. An LVM volume and a Ceph image are LUKS containers that run to the end of the device, so
+    growing the device is enough (no filesystem step: the container holds the guest's disk, not a filesystem the host can
+    see). An NFS volume is a qcow2 whose LUKS layer qemu-img has to unlock."""
+    if backend == "lvm":
+        lvm.extend(lv, new_size_gb, resize_fs=False)
+    elif backend == "ceph":
+        ceph.extend(lv, new_size_gb)
+    else:
+        path = nfs._vol_path(lv)
+        with key_client.passphrase_file(key_id) as secret_file:
+            run(resize_args(str(path), new_size_gb * GIB, secret_file), timeout=QEMU_IMG_TIMEOUT)
+
+
 def _quietly(func, *args) -> None:
     try:
         func(*args)

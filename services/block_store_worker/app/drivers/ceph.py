@@ -80,8 +80,9 @@ def qemu_target(image_name: str) -> str:
     return target
 
 
-def create_from_source(image_name: str, source_path: str, size_gb: int) -> str:
-    """Convert an image file (qcow2, raw, ...) into a new raw RBD image of size_gb.
+def create_from_source(image_name: str, source_path: str, size_gb: int, keep_size: bool = False) -> str:
+    """Convert an image file (qcow2, raw, ...) into a new raw RBD image of size_gb. `keep_size` leaves the image as big as the
+    file (a restored LUKS container is bigger than size_gb by its header, and a shrink would cut its end).
 
     Used when creating a boot volume from an image. Returns the rbd path identifier. A failed conversion is an
     error: importing the file as-is would put qcow2 bytes in an image the VM reads as raw.
@@ -89,6 +90,8 @@ def create_from_source(image_name: str, source_path: str, size_gb: int) -> str:
     p = pool()
     target = qemu_target(image_name)
     run(["qemu-img", "convert", "-O", "raw", source_path, target], timeout=None)  # needs qemu-utils on this node
+    if keep_size:
+        return f"rbd:{p}/{image_name}"
 
     # Resize if needed (source might be smaller than requested size)
     try:
