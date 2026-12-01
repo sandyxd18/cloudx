@@ -281,9 +281,8 @@ def handle_create_volume(args: dict) -> None:
                 run(["dd", f"if={source_path}", f"of={dev}", "bs=4M", "status=none"], timeout=None)
                 path = dev
             elif backend == "ceph":
-                snap_name = f"clone-src-{_snap_lv_name(volume_id)}"
                 src_img = source_path.replace("rbd:", "").split("/", 1)[-1]
-                path = ceph.clone(src_img, snap_name, lv)
+                path = ceph.copy(src_img, lv)
             else:
                 path = nfs.clone(source_path, "", lv, **nfs_copy)
 

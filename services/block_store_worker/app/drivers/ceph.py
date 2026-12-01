@@ -132,6 +132,14 @@ def clone(source_image: str, source_snap: str, dest_image: str) -> str:
     return f"rbd:{p}/{dest_image}"
 
 
+def copy(source_image: str, dest_image: str) -> str:
+    """A full, independent copy of an RBD image (`rbd cp`). The copy keeps the source's size and, for an encrypted volume,
+    its LUKS header, so the key that opens the source opens the copy. No snapshot is left on the source."""
+    p = pool()
+    _rbd("cp", f"{p}/{source_image}", f"{p}/{dest_image}")
+    return f"rbd:{p}/{dest_image}"
+
+
 def _info_exists(spec: str) -> bool:
     try:
         _rbd("info", spec)
