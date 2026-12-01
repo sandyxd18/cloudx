@@ -47,6 +47,7 @@ def _run(*args):
     (["port", "clear-qos-policy", "port1"], ("patch", f"{NET}/ports/port1", {"qos_policy_id": None})),
     (["network", "set-qos-policy", "net1", "gold"], ("patch", f"{NET}/networks/net1", {"qos_policy_id": "gold"})),
     (["network", "clear-qos-policy", "net1"], ("patch", f"{NET}/networks/net1", {"qos_policy_id": None})),
+    (["router", "clear-gateway", "r1"], ("delete", f"{NET}/routers/r1/gateway", None)),
     (["router", "set-qos-policy", "r1", "gold"], ("patch", f"{NET}/routers/r1", {"qos_policy_id": "gold"})),
     (["router", "clear-qos-policy", "r1"], ("patch", f"{NET}/routers/r1", {"qos_policy_id": None})),
     (["floating-ip", "set-qos-policy", "203.0.113.10", "gold"],
@@ -87,6 +88,12 @@ def test_scope_and_pool_commands(calls, args, expected):
     (["network-segment", "delete", "seg1"], ("delete", f"{NET}/segments/seg1", None)),
     (["rbac", "create", "--network", "net1", "--action", "access_as_shared", "--target-project", "*"],
      ("post", f"{NET}/rbac-policies", {"object_type": "network", "object_id": "net1", "action": "access_as_shared", "target_project": "*"})),
+    (["rbac", "create", "--qos-policy", "gold", "--target-project", "p1"],
+     ("post", f"{NET}/rbac-policies", {"object_type": "qos_policy", "object_id": "gold", "action": "access_as_shared", "target_project": "p1"})),
+    (["rbac", "create", "--subnet-pool", "pool1", "--target-project", "*"],
+     ("post", f"{NET}/rbac-policies", {"object_type": "subnetpool", "object_id": "pool1", "action": "access_as_shared", "target_project": "*"})),
+    (["rbac", "create", "--address-scope", "scope1", "--target-project", "p1"],
+     ("post", f"{NET}/rbac-policies", {"object_type": "address_scope", "object_id": "scope1", "action": "access_as_shared", "target_project": "p1"})),
     (["rbac", "list"], ("get", f"{NET}/rbac-policies", None)),
     (["rbac", "delete", "rb1"], ("delete", f"{NET}/rbac-policies/rb1", None)),
 ])
@@ -98,6 +105,9 @@ def test_segment_and_rbac_commands(calls, args, expected):
 def test_bad_choices_are_rejected_before_any_request(calls):
     for args in (["network-segment", "create", "--network", "n", "--type", "gre"],
                  ["rbac", "create", "--network", "n", "--action", "access_as_owner", "--target-project", "p"],
-                 ["address-scope", "create", "x", "--ip-version", "5"]):
+                 ["address-scope", "create", "x", "--ip-version", "5"],
+                 ["rbac", "create", "--target-project", "p"],                                              # no object
+                 ["rbac", "create", "--network", "n", "--qos-policy", "q", "--target-project", "p"],        # two objects
+                 ["rbac", "create", "--qos-policy", "q", "--action", "access_as_external", "--target-project", "p"]):
         assert CliRunner().invoke(cli, args).exit_code != 0
     assert calls == []

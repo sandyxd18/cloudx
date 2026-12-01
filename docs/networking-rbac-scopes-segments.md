@@ -47,7 +47,8 @@ the mapping. A subnet cannot be bound to a segment (routed provider networks are
 
 ## RBAC policies
 
-`/rbac-policies` `{object_type: "network", object_id, action, target_project}`:
+`/rbac-policies` `{object_type, object_id, action, target_project}`. `object_type` is `network` (the default), `qos_policy`,
+`subnetpool` or `address_scope`; `object_id` is an id or a name:
 
 - `access_as_shared`: `target_project` (a project id, or `*` for all) may see the network and create ports on it. A `*` entry also
   makes the network show `"shared": true`.
@@ -59,8 +60,24 @@ network the caller cannot see). Removing or moving an `access_as_shared` entry i
 on the network and no other entry or the `shared` flag still covers that project. The owner, the target and an admin list and show
 the entries. Deleting a network removes its entries.
 
-Limits: networks only; the subnets of a network shared this way stay hidden from the other project, as with the `shared` flag
-(so a project cannot attach another project's subnet to its router).
+### QoS policies, subnet pools and address scopes
+
+Only `access_as_shared` applies to these (`access_as_external` is for networks: 400). It is the targeted form of the `shared` flag:
+the target project (or every project, for `*`) sees the object in its list and by id or name, and can use it, without the object
+showing `"shared": true`.
+
+| Object | What the target project can do with it |
+|---|---|
+| `qos_policy` | attach it to a port, a network, a floating IP or a router, and read its rules; not change the rules or delete it |
+| `subnetpool` | create a subnet from it (`subnetpool_id`); not change or delete it |
+| `address_scope` | put its own subnet pool in it; not change or delete it |
+
+Changing a shared object stays with its owner and admins, as with the `shared` flag. Removing or moving an entry is refused (409)
+while its target project still uses the object (a port, network, floating IP or router with the policy; a subnet from the pool; a
+pool in the scope) and no other entry, `*` entry or the `shared` flag covers that project. Deleting the object removes its entries.
+
+Limits: security groups have no sharing at all (no `shared` flag), so they are not offered. The subnets of a network shared this way
+stay hidden from the other project, as with the `shared` flag (so a project cannot attach another project's subnet to its router).
 
 ## CLI
 
@@ -71,6 +88,7 @@ cloudx subnet-pool set-address-scope POOL_ID scope-a      # or unset-address-sco
 cloudx network-segment create --network net1 --type vlan --physical-network physnet1 --segmentation-id 100
 cloudx network-segment list --network net1
 cloudx rbac create --network net1 --action access_as_shared --target-project '*'
+cloudx rbac create --qos-policy gold --target-project PROJECT_ID      # also --subnet-pool, --address-scope
 cloudx rbac list
 ```
 

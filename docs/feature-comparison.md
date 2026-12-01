@@ -297,6 +297,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Address scopes (pools of one scope never overlap; a network shows the scope of its subnets) | `/address-scopes`, `address_scope_id` on a pool | ✅ |
 | Network segments (flat and VLAN segments become OVN localnet ports, geneve is a record) | `/segments` (admin) | ✅ |
 | RBAC policies on networks (`access_as_shared`, `access_as_external`, per project or `*`) | `/rbac-policies` | ✅ |
+| RBAC policies on QoS policies, subnet pools and address scopes (`access_as_shared`, per project or `*`) | `/rbac-policies` (`object_type` `qos_policy`, `subnetpool`, `address_scope`) | ✅ |
 | IPv6 subnets (`ip_version: 6`, RA and address modes, optional gateway; the CLI takes the version from `--cidr`) | `POST /subnets` | ✅ |
 
 #### Router & L3
@@ -305,6 +306,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Create router | `POST /routers` | ✅ |
 | Update router | `PUT\|PATCH /routers/{ref}` | ✅ |
 | Set gateway (external network) | `POST /routers/{ref}/gateway` | ✅ |
+| Clear gateway (removes the gateway port, SNAT and default route; refused with 409 while a floating IP goes through the router) | `DELETE /routers/{ref}/gateway` | ✅ |
 | Add interface (subnet) | `POST /routers/{ref}/interfaces` | ✅ |
 | Remove interface | `DELETE /routers/{ref}/interfaces/{subnet}` | ✅ |
 | List / Show / Delete router | `GET\|DELETE /routers` | ✅ |
@@ -392,7 +394,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **IPv6 router advertisements (SLAAC)** | A router port on an IPv6 subnet sends them: `ipv6_ra_configs` is set when the interface is added and again when networking-api starts. The mode is the subnet's `--ipv6-ra-mode`, else its `--ipv6-address-mode`, else `dhcpv6-stateful`; the advertisement carries the prefix, the router lifetime, the network's MTU and one DNS server (RDNSS: the first IPv6 address in the subnet's `--dns`, since OVN takes one). On a `slaac` or `dhcpv6-stateless` subnet a port gets the EUI-64 address the guest builds for itself. A VM also gets its address and prefix from the config drive (static, like IPv4), so cloud-init images work; a subnet with no router sends none, and a security group does not filter them |
 | **Network Segment** | Admin API for flat, VLAN and geneve segments, see docs/networking-rbac-scopes-segments.md. A subnet cannot be bound to a segment (no routed provider networks), the physical network needs an `ovn-bridge-mappings` entry on the chassis, and a plain network's own overlay is not listed as a segment |
 | **DNS Integration (Designate)** | Per-port `dns_name` only; zones and recordsets are in the separate DNS service (docs/dns.md) |
-| **RBAC policies per network** | Networks only (no QoS policies, security groups or address scopes), and the subnets of a network shared this way stay hidden from the other project as they are with the `shared` flag |
+| **RBAC policies per object** | Networks, QoS policies, subnet pools and address scopes (not security groups, which have no sharing at all), and the subnets of a network shared this way stay hidden from the other project as they are with the `shared` flag |
 | **Address scopes** | API and checks only: OVN routing does not change between subnets of one scope (no scope-based NAT exemption) |
 | **QoS rule types** | Bandwidth limit and DSCP marking. Minimum bandwidth and packet-rate limits are not offered: OVN's QoS table cannot guarantee a minimum or limit packets per second |
 | **QoS policy on a network, floating IP or router** | A network policy is the default of the ports that have none (not the ports of the network service); a floating IP policy limits that address while it is associated; a router policy limits the gateway address, shared by every instance without a floating IP. Measured in the lab: 600 KB through a floating IP limited to 800 kbps out / 500 kbps in took 5.6 s / 9.3 s, against 0.1 s without the policy (see networking-qos.md) |

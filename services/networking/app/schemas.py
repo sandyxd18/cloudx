@@ -376,8 +376,8 @@ class SegmentUpdate(BaseModel):
 
 
 class RbacPolicyIn(BaseModel):
-    object_type: Literal["network"] = "network"
-    object_id: str                                  # network id or name
+    object_type: Literal["network", "qos_policy", "subnetpool", "address_scope"] = "network"
+    object_id: str                                  # id or name of the object
     action: Literal["access_as_shared", "access_as_external"]
     target_project: str = Field(min_length=1)       # a project id, or "*" for every project
 
