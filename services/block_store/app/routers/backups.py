@@ -22,7 +22,8 @@ def backup_volume(ref: str, payload: BackupIn, current: CurrentUser, db: DB):
     loss of the storage node — mirroring Swift/S3 backup driver.
     """
     volume = require_volume(db, ref, current)
-    keys.refuse(volume, "backup")
+    if volume.encryption_key_id and volume.backend == "nfs":
+        raise HTTPException(status_code=409, detail="a backup of an encrypted NFS volume is not supported yet (LVM and Ceph volumes are)")
     backup_id = new_id()
     name = payload.name or f"backup-{volume.name}"
     object_key = f"volumes/{volume.project_id or 'default'}/{backup_id}.raw"
@@ -36,6 +37,7 @@ def backup_volume(ref: str, payload: BackupIn, current: CurrentUser, db: DB):
         backend=volume.backend,
         object_key=object_key,
         project_id=volume.project_id or current.get("project_id"),
+        encryption_key_id=volume.encryption_key_id,  # the object is the LUKS container as it is on the volume: only this key opens it
     )
     db.add(backup)
     db.commit()
@@ -53,7 +55,7 @@ def backup_volume(ref: str, payload: BackupIn, current: CurrentUser, db: DB):
 
 
 def _backup_to_dict(b: VolumeBackup) -> dict:
-    return {c.name: getattr(b, c.name) for c in b.__table__.columns}
+    return obj_to_dict(b)  # leaves out the key id and says `encrypted`
 
 
 @router.get("/backups")
@@ -79,6 +81,7 @@ def delete_backup(backup_id: str, current: CurrentUser, db: DB):
         raise HTTPException(status_code=404, detail=f"backup '{backup_id}' not found")
     b.status = "deleting"
     db.commit()
+    keys.release(db, b.encryption_key_id, backup_id=b.id)  # a volume, snapshot or other backup may still need the key
     clients.cast_to_worker("delete_backup", {
         "backup_id":  backup_id,
         "object_key": b.object_key,
@@ -105,6 +108,7 @@ def restore_backup(backup_id: str, payload: RestoreIn, current: CurrentUser, db:
         host=pick_lvm_host(db) if b.backend == "lvm" else None,
         volume_type=payload.volume_type,
         project_id=current.get("project_id"),
+        encryption_key_id=b.encryption_key_id,  # the same container, so the same key
     )
     db.add(vol)
     db.commit()
@@ -116,5 +120,6 @@ def restore_backup(backup_id: str, payload: RestoreIn, current: CurrentUser, db:
         "volume_id":  new_vol_id,
         "backend":    b.backend,
         "size_gb":    b.size_gb,
+        **({"encrypted": True} if b.encryption_key_id else {}),  # the container is restored as it is: no key is needed, no resize
     })
     return obj_to_dict(vol)

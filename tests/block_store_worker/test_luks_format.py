@@ -136,3 +136,91 @@ def test_nfs_clone_and_snapshot_of_an_encrypted_volume_copy_the_file(worker, mon
     w.handle_create_volume(_args("nfs", snapshot_id="s1", snapshot_path="/mnt/snap.qcow2"))
     w.handle_create_snapshot({"snapshot_id": "s2", "volume_path": "/mnt/vol-x.qcow2", "backend": "nfs", "encrypted": True})
     assert seen == [("clone", {"encrypted": True}), ("snapshot", {"full_copy": True})]
+
+
+# ── extend ──────────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def extending(worker, monkeypatch):
+    monkeypatch.setattr(w.lvm, "extend", lambda lv, gb, resize_fs=True: worker.append(("lvm.extend", lv, gb, resize_fs)))
+    monkeypatch.setattr(w.ceph, "extend", lambda lv, gb: worker.append(("ceph.extend", lv, gb)))
+    monkeypatch.setattr(w.nfs, "extend", lambda lv, gb: worker.append(("nfs.extend", lv, gb)))
+    monkeypatch.setattr(w, "conductor_update_volume", lambda vid, f: worker.append(("update", f["status"], f.get("size_gb"))))
+    return worker
+
+
+def _extend(backend, **extra):
+    return {"volume_id": "abc", "backend": backend, "new_size_gb": 8, **extra}
+
+
+def test_extending_an_encrypted_lvm_volume_grows_the_lv_and_leaves_the_container_alone(extending):
+    w.handle_extend_volume(_extend("lvm", encryption_key_id="sec-1"))
+    assert ("lvm.extend", "vol-abc", 8, False) in extending      # no growpart/resize2fs on a LUKS container
+    assert extending[-1] == ("update", "available", 8)
+    assert not [c for c in extending if c[0] == "qemu-img"]
+
+
+def test_extending_a_plain_lvm_volume_still_resizes_its_filesystem(extending):
+    w.handle_extend_volume(_extend("lvm"))
+    assert ("lvm.extend", "vol-abc", 8, True) in extending
+
+
+def test_extending_an_encrypted_ceph_volume_resizes_the_image(extending):
+    w.handle_extend_volume(_extend("ceph", encryption_key_id="sec-1"))
+    assert ("ceph.extend", "vol-abc", 8) in extending and extending[-1] == ("update", "available", 8)
+
+
+def test_extending_an_encrypted_nfs_volume_gives_qemu_img_the_key_by_file(extending, key):
+    w.handle_extend_volume(_extend("nfs", encryption_key_id="sec-1"))
+    argv = next(c[1] for c in extending if c[0] == "qemu-img")
+    assert argv[:2] == ["qemu-img", "resize"] and "--image-opts" in argv
+    assert any(a.startswith("secret,id=k,file=") for a in argv) and PASS not in " ".join(argv)
+    assert "driver=qcow2,encrypt.key-secret=k,file.driver=file,file.filename=/mnt/vol-abc.qcow2" in argv
+    assert argv[-1] == str(8 * GIB)
+    assert not [c for c in extending if c[0] == "nfs.extend"]    # the plain resize cannot open the file
+    assert key["key_id"] == "sec-1" and extending[-1] == ("update", "available", 8)
+
+
+def test_a_failed_encrypted_extend_marks_the_volume_in_error(extending, monkeypatch):
+    def boom(argv, **kw):
+        raise RuntimeError("qemu-img failed")
+
+    monkeypatch.setattr(luks, "run", boom)
+    w.handle_extend_volume(_extend("nfs", encryption_key_id="sec-1"))
+    assert extending[-1][0] == "error" and "qemu-img failed" in extending[-1][1]
+
+
+# ── backup and restore ──────────────────────────────────────────────────────────
+
+def test_a_backup_of_an_encrypted_volume_is_an_export_of_the_container_and_reads_no_key(monkeypatch, key):
+    seen = []
+    monkeypatch.setattr(key_client, "fetch_passphrase", lambda key_id: pytest.fail("a backup must not read the key"))
+    monkeypatch.setattr(w, "_mc_alias", lambda: None)
+    monkeypatch.setattr(w, "_mc", lambda *a, **k: seen.append("upload"))
+    monkeypatch.setattr(w, "conductor_update_backup", lambda *a: seen.append("ok"))
+    monkeypatch.setattr(w, "conductor_mark_backup_error", lambda *a: seen.append("err"))
+    monkeypatch.setattr(w.lvm, "snapshot", lambda lv, snap, gb: f"/dev/vg/{snap}")
+    monkeypatch.setattr(w.lvm, "delete", lambda name: None)
+    monkeypatch.setattr(w, "_export_volume_to_file", lambda path, backend, dest: seen.append(("export", backend)))
+    w.handle_backup_volume({"backup_id": "bk", "volume_path": "/dev/vg/vol-abc", "backend": "lvm", "size_gb": 5, "object_key": "k"})
+    assert seen == [("export", "lvm"), "upload", "ok"]
+
+
+def test_restoring_an_encrypted_ceph_backup_does_not_shrink_the_image(monkeypatch, key):
+    """qemu-img makes the RBD image of an encrypted volume `size + LUKS header` big: shrinking it to size_gb would cut the end of
+    the container (and the guest's last sectors)."""
+    seen = []
+    monkeypatch.setattr(w, "_mc_alias", lambda: None)
+    monkeypatch.setattr(w, "_mc", lambda *a, **k: None)
+    monkeypatch.setattr(w.ceph, "_rbd", lambda *a, **k: seen.append(("rbd", a)) or "")
+    monkeypatch.setattr(w.ceph, "run", lambda argv, **k: seen.append(("run", argv)))
+    monkeypatch.setattr(w, "conductor_update_volume", lambda vid, f: seen.append(("update", f["status"])))
+    monkeypatch.setattr(w, "conductor_mark_volume_error", lambda vid, msg: seen.append(("error", msg)))
+    base = {"backup_id": "bk", "object_key": "k", "volume_id": "abc", "backend": "ceph", "size_gb": 5}
+
+    w.handle_restore_backup({**base, "encrypted": True})
+    assert not [c for c in seen if c[0] == "rbd"] and seen[-1] == ("update", "available")
+
+    seen.clear()
+    w.handle_restore_backup(base)   # a plain volume is still resized to the size asked for
+    assert [c for c in seen if c[0] == "rbd" and "resize" in c[1]]

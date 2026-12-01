@@ -132,3 +132,60 @@ def test_the_link_uses_the_scheme_the_worker_reports_for_its_proxy(api, monkeypa
     body = client.get("/servers/srv1/console-url").json()
 
     assert urlsplit(body["novnc_url"]).scheme == expected
+
+
+# ── a central console proxy: the link points at one address, not at each node ───
+
+CENTRAL = "https://dash.test"
+
+
+def test_with_a_console_base_url_the_link_goes_through_it_and_the_token_names_the_nodes_proxy(api, monkeypatch):
+    svc, client, _, _ = api
+    monkeypatch.setenv("CONSOLE_BASE_URL", CENTRAL + "/")
+    _server(svc, "ACTIVE")
+    _worker_says(svc, monkeypatch, {**VNC, "proxy_scheme": "https"})
+
+    url = client.get("/servers/srv1/console-url").json()["novnc_url"]
+
+    parts = urlsplit(url)
+    token = parts.path.split("/")[2]
+    assert (parts.scheme, parts.netloc) == ("https", "dash.test")
+    assert parts.path == f"/console/{token}/vnc.html"
+    assert parts.query == f"autoconnect=1&path=console/{token}/websockify"
+    claims = console_token.decode(token)
+    assert (claims["px"], claims["host"], claims["port"], claims["dom"]) == ("https://console.node-1.test:6080", "node-1", 5901, "instance-0001")
+
+
+def test_remote_consoles_uses_the_central_link_too(api, monkeypatch):
+    svc, client, _, _ = api
+    monkeypatch.setenv("CONSOLE_BASE_URL", CENTRAL)
+    _server(svc, "ACTIVE")
+    _worker_says(svc, monkeypatch, VNC)
+
+    url = client.post("/servers/srv1/remote-consoles", json={"remote_console": {"type": "novnc", "protocol": "vnc"}}).json()["remote_console"]["url"]
+
+    assert url.startswith(CENTRAL + "/console/") and "/vnc.html?" in url
+
+
+def test_without_a_console_base_url_the_link_is_the_nodes_own_and_has_no_proxy_claim(api, monkeypatch):
+    svc, client, _, _ = api
+    monkeypatch.delenv("CONSOLE_BASE_URL", raising=False)
+    _server(svc, "ACTIVE")
+    _worker_says(svc, monkeypatch, VNC)
+
+    url = client.get("/servers/srv1/console-url").json()["novnc_url"]
+
+    assert urlsplit(url).netloc == "console.node-1.test:6080" and "px" not in console_token.decode(_token_of(url))
+
+
+def test_the_note_says_where_the_link_goes(api, monkeypatch):
+    svc, client, _, _ = api
+    _server(svc, "ACTIVE")
+    _worker_says(svc, monkeypatch, VNC)
+
+    monkeypatch.delenv("CONSOLE_BASE_URL", raising=False)
+    assert "compute node" in client.get("/servers/srv1/console-url").json()["note"]
+
+    monkeypatch.setenv("CONSOLE_BASE_URL", CENTRAL)
+    note = client.get("/servers/srv1/console-url").json()["note"]
+    assert "dashboard" in note and "compute node (port 6080)" not in note

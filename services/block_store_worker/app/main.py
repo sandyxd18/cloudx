@@ -350,10 +350,13 @@ def handle_extend_volume(args: dict) -> None:
     backend     = args.get("backend", "lvm")
     new_size_gb = int(args["new_size_gb"])
     lv          = _lv_name(volume_id)
+    key_id      = args.get("encryption_key_id")  # an encrypted volume: grow the LUKS container, never a filesystem
 
-    log.info("Extending volume %s to %dGB (%s)", volume_id, new_size_gb, backend)
+    log.info("Extending volume %s to %dGB (%s%s)", volume_id, new_size_gb, backend, ", encrypted" if key_id else "")
     try:
-        if backend == "lvm":
+        if key_id:
+            luks.extend(backend, lv, new_size_gb, key_id)
+        elif backend == "lvm":
             lvm.extend(lv, new_size_gb)
         elif backend == "ceph":
             ceph.extend(lv, new_size_gb)
@@ -682,11 +685,12 @@ def _export_volume_to_file(volume_path: str, backend: str, dest_file: str) -> No
         run(["qemu-img", "convert", "-f", "raw", "-O", "raw", volume_path, dest_file], timeout=7200)
 
 
-def _import_file_to_volume(src_file: str, backend: str, volume_id: str, size_gb: int) -> str:
-    """Import a local raw file into a freshly created volume; return its path."""
+def _import_file_to_volume(src_file: str, backend: str, volume_id: str, size_gb: int, encrypted: bool = False) -> str:
+    """Import a local raw file into a freshly created volume; return its path. An encrypted backup is a LUKS container that the
+    Ceph image already holds in full: it is not resized."""
     if backend == "ceph":
         rbd_name = _lv_name(volume_id)
-        ceph.create_from_source(rbd_name, src_file, size_gb)
+        ceph.create_from_source(rbd_name, src_file, size_gb, keep_size=encrypted, source_raw=True)
         return f"rbd:{CEPH_POOL}/{rbd_name}"
     else:
         lv = _lv_name(volume_id)
@@ -746,7 +750,7 @@ def handle_restore_backup(args: dict) -> None:
         with tempfile.NamedTemporaryFile(suffix=".raw", delete=False) as f:
             tmp = f.name
         _mc(["cp", f"cloudx/{BACKUP_BUCKET}/{object_key}", tmp], timeout=7200)
-        new_path = _import_file_to_volume(tmp, backend, volume_id, size_gb)
+        new_path = _import_file_to_volume(tmp, backend, volume_id, size_gb, encrypted=bool(args.get("encrypted")))
         conductor_update_volume(volume_id, {"status": "available", "path": new_path})
         log.info("Backup %s restored into volume %s at %s", backup_id, volume_id, new_path)
     except Exception as exc:

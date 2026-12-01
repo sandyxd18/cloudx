@@ -76,11 +76,34 @@ then `sudo systemctl restart cloudx-compute-worker` (the proxy restarts with it)
 - Every compute node needs its own certificate for its own `console_proxy_host`, or one wildcard certificate if the names allow it. The nodes do not share a console address (see the limits in `feature-comparison.md`).
 - The dashboard and the other APIs are still plain http; this only protects the console proxy.
 
+### One address for all consoles: through the dashboard
+
+By default the link points at port 6080 of the server's own compute node, so a browser has to reach every compute node. To expose only
+the dashboard, set the address of the dashboard as your users' browsers reach it in `/etc/cloudx/compute-api/compute-api.conf`:
+
+```ini
+[DEFAULT]
+console_base_url = https://dashboard.example.com:8080
+```
+
+Restart `cloudx-compute-api`. The link then looks like `https://dashboard.example.com:8080/console/<token>/vnc.html?autoconnect=1&path=console/<token>/websockify`.
+
+- compute-api puts the address of the node's proxy (`console_proxy_host`, port 6080, `https` when the node has a certificate) in the signed token.
+  The dashboard accepts only a token that compute-api signed and that has not expired (300 seconds), reads that address from it, fetches the
+  noVNC page and files from the node, and pipes the WebSocket to the node's `websockify` with the same token. The browser never talks to the node.
+- The node's proxy still checks the token (node, VNC port, libvirt domain), so the dashboard is a route to it and not a way around it.
+  The token is in the address, as with the link to the node: serve the dashboard over https if the browsers are not on a trusted network.
+- The dashboard host must reach port 6080 of every compute node, and `console_proxy_host` of each node has to be an address the dashboard host
+  can reach (it need not be reachable by browsers any more). If a node has a certificate, it must be one the dashboard host trusts.
+- The dashboard page of a server (Connect, and the Console tab) uses the same link, so with the setting set it works with only the dashboard open.
+- Unset, the link is the node's own, as before. A link made before the setting changed keeps working until it expires.
+- Lab run (2026-12-01, 8-node lab, 1.0.20 packages): through the dashboard on the VIP, the noVNC page and its files came from the node, a forged token got 403, and the WebSocket delivered the guest's `RFB 003.008` greeting, also for a server after a live migration (the new link names the new node). The nodes had `console_proxy_host` set to their IP because the controllers cannot resolve the node names. A real browser (the dashboard's Connect button and a reload of the console page) showed the guest's screen through the dashboard. Second run, same day: with the node proxy on https (a throwaway CA, `console_proxy_cert`/`console_proxy_key` on the node) and the CA not trusted by the dashboard, the page and the WebSocket failed (502, close) and only the dashboard log said `CERTIFICATE_VERIFY_FAILED`; with the CA given to the dashboard through `SSL_CERT_FILE` the page was 200 and the WebSocket delivered `RFB 003.008`. With the node's proxy stopped, the page was a 502 ("the console proxy of the server's node did not answer") and the WebSocket closed cleanly; it worked again after the proxy was started.
+
 ## Web console (Dashboard)
 
 1. Open the CloudX Dashboard at `http://localhost:8080`.
 2. Navigate to **Compute > Instances** and click **Connect** on any ACTIVE instance (or open `/console/:id`).
-3. The noVNC client opens inside the page, loaded from port 6080 of the server's compute node. The browser of the person using the dashboard must reach that port.
+3. The noVNC client opens inside the page, loaded from port 6080 of the server's compute node. The browser of the person using the dashboard must reach that port, unless `console_base_url` is set: then it is loaded through the dashboard (see above).
 
 ## Troubleshooting
 

@@ -66,3 +66,19 @@ def test_any_other_resize_failure_is_still_an_error(monkeypatch, cmds):
 
     with pytest.raises(CommandError, match="permission denied"):
         ceph.create_from_source("vol-1", "/tmp/snap.qcow2", 8)
+
+
+def test_a_backup_is_read_as_raw_so_qemu_does_not_open_a_luks_container_it_has_no_key_for(cmds):
+    """A backup is a raw export. qemu-img probes the format of its source, finds the LUKS header of an encrypted volume's
+    backup and asks for `key-secret`: found on the lab 2026-12-01."""
+    ceph.create_from_source("vol-1", "/tmp/backup.raw", 2, keep_size=True, source_raw=True)
+
+    cmd = cmds[0][1]
+    assert cmd[:7] == ["qemu-img", "convert", "-f", "raw", "-O", "raw", "/tmp/backup.raw"]
+    assert cmd[7].startswith("rbd:volumes/vol-1")
+
+
+def test_an_image_without_source_raw_is_still_probed(cmds):
+    ceph.create_from_source("vol-1", "/tmp/cirros.qcow2", 2)
+
+    assert "-f" not in cmds[0][1]

@@ -267,11 +267,11 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Notes |
 |---|---|
 | **Separate ephemeral disk** | Volume-first, no ephemeral disk (flavors carry `ephemeral_gb` but it is not used) |
-| **One console proxy address** | Each compute node runs its own proxy (`cloudx-novnc-proxy`, port 6080; http, or https when `console_proxy_cert` and `console_proxy_key` are set, `docs/console.md`), so browsers must reach every compute node and every node needs its own certificate; the link is not routed through a central proxy |
+| **One console proxy address** | Done and run on the lab (page, files and WebSocket through the dashboard, and the console in a browser; also with an https node proxy and with a node proxy that is down): with `console_base_url` set in compute-api, the link goes through the dashboard, which forwards the page and the WebSocket to the node's own proxy (`cloudx-novnc-proxy`, port 6080), so browsers reach only the dashboard (`docs/console.md`). Each node still runs its proxy, and the dashboard host must reach port 6080 on every node. Without the setting the link is the node's own, as before, and then browsers must reach every node |
 | **vfat config drive format** | ISO9660 only |
 | **Trusted image certificates** | None |
 | **Trigger crash dump** | None |
-| **Live migration beyond the basics** | No block migration (a local LVM volume is never copied), no TLS on the libvirt connection (ssh is used), no zero-loss network handover (OVN multi-chassis is not used), no dashboard button, no automatic evacuation by `ha-api` |
+| **Live migration beyond the basics** | No block migration (a local LVM volume is never copied), no TLS on the libvirt connection (ssh is used), no zero-loss network handover (OVN multi-chassis is not used), no automatic evacuation by `ha-api` |
 
 **Estimated Compute similarity: ~85%**
 
@@ -537,7 +537,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 ### ❌ Missing Features (vs. the real Block Storage service)
 | Feature | Notes |
 |---|---|
-| **Volume encryption** | Partly: blank data volumes (and clones, snapshots and restores of them) are LUKS-encrypted with a key in key-manager, see docs/storage-backends.md. Not for volumes from an image, boot disks, extend, backup, replication or retype |
+| **Volume encryption** | Partly: blank data volumes (and clones, snapshots and restores of them) are LUKS-encrypted with a key in key-manager, see docs/storage-backends.md. Extend (detached) and backup (LVM and Ceph) work. Not for volumes from an image, boot disks, backup of NFS volumes, replication or retype |
 | **Online volume migration** | Cold only, the volume must be `available` |
 | **Volume replication** | Cross-host replica, promote/failover (full copy, not 1:1) |
 | **Generic volume groups** | Consistency groups only |
@@ -696,7 +696,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Actions dropdown: pause/resume/suspend/rescue/shelve/lock/resize confirm-revert | ✅ |
 | Launch instance modal (flavor/image/network/keypair select) | ✅ |
 | Instance detail tabs: Details / Networking / Storage / Console | ✅ |
-| **noVNC console** embedded (modal + detail tab + full page); loaded from port 6080 of the server's compute node | ✅ |
+| **noVNC console** embedded (modal + detail tab + full page); loaded from port 6080 of the server's compute node, or through the dashboard when `console_base_url` is set | ✅ |
 | Live console log with 2-second auto-refresh | ✅ |
 | Flavors, Key Pairs, Server Groups CRUD | ✅ |
 | Hypervisors | ✅ |

@@ -49,7 +49,7 @@ def console_url(ref: str, current: CurrentUser, db: DB):
         "virsh_console": f"virsh -c qemu:///system console {server.libvirt_domain_name}",
         "vnc": vnc,
         "novnc_url": console_links.novnc_url(server.id, vnc),
-        "note": "The noVNC link points at the websockify on the server's compute node (port 6080) and expires after a few minutes.",
+        "note": console_links.note(),
     }
 
 

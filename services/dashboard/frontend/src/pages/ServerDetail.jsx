@@ -20,6 +20,7 @@ import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { ComputeStatus, PageLoading, TableEmpty, fmtDate, timeAgo, shortId } from '../components/common.jsx'
 import InstanceMonitoring from '../components/InstanceMonitoring.jsx'
+import LiveMigrateModal from '../components/LiveMigrateModal.jsx'
 
 // Attach-volume modal — picks an existing 'available' volume to hotplug.
 function AttachVolumeModal({ server, onDismiss, onAttach }) {
@@ -99,6 +100,7 @@ export default function ServerDetail() {
   const [logs, setLogs]       = useState('')
   const [showLogs, setShowLogs] = useState(false)
   const [showAttach, setShowAttach] = useState(false)
+  const [showMigrate, setShowMigrate] = useState(false)
   const [consoleUrl, setConsoleUrl] = useState(null)
   const [consoleError, setConsoleError] = useState('')
   const [activeTab, setActiveTab] = useState('details')
@@ -138,6 +140,7 @@ export default function ServerDetail() {
         navigate('/servers')
         return
       }
+      if (action === 'liveMigrate') { setShowMigrate(true); return }
       if (action === 'shelve')        { await api.shelveServer(id) }
       else if (action === 'unshelve') { await api.unshelveServer(id) }
       else if (action === 'confirmResize') { await api.confirmResize(id) }
@@ -214,6 +217,7 @@ export default function ServerDetail() {
                   { id: 'unshelve', text: 'Unshelve', disabled: !isShelved },
                   { id: 'confirmResize', text: 'Confirm resize', disabled: !isVerify },
                   { id: 'revertResize',  text: 'Revert resize',  disabled: !isVerify },
+                  { id: 'liveMigrate', text: 'Live migrate…', disabled: !isActive },
                   { id: 'lock',   text: 'Lock' },
                   { id: 'unlock', text: 'Unlock' },
                   { id: 'delete', text: 'Delete' },
@@ -422,6 +426,9 @@ export default function ServerDetail() {
         />
       </SpaceBetween>
 
+      {showMigrate && (
+        <LiveMigrateModal server={server} onDismiss={() => setShowMigrate(false)} onDone={() => setTimeout(load, 1500)} />
+      )}
       {showAttach && (
         <AttachVolumeModal
           server={server}

@@ -102,6 +102,23 @@ export const api = {
   createServer: (b) => request('POST', '/compute/servers', b),
   getServer: (id) => request('GET', `/compute/servers/${id}`),
   deleteServer: (id) => request('DELETE', `/compute/servers/${id}`),
+  // Moving servers between compute nodes. A drain reads every server (the API pages with `marker`).
+  liveMigrateServer: (id, host) => request('POST', `/compute/servers/${id}/live-migrate`, host ? { host } : {}),
+  migrateServer: (id) => request('POST', `/compute/servers/${id}/migrate`, {}),
+  getComputeServices: () => request('GET', '/compute/os-services'),
+  setComputeService: (host, b) => request('PUT', `/compute/os-services/${host}`, b),
+  getAllServers: async () => {
+    const items = []
+    let marker = null
+    for (let page = 0; page < 50; page++) {
+      const data = await request('GET', `/compute/servers?limit=1000${marker ? `&marker=${encodeURIComponent(marker)}` : ''}`)
+      const got = data?.items || []
+      items.push(...got)
+      if (got.length < 1000) break
+      marker = got[got.length - 1].id
+    }
+    return { items }
+  },
   serverAction: (id, action, body={}) => request('POST', `/compute/servers/${id}/${action}`, body),
   getServerLogs: (id) => request('POST', `/compute/servers/${id}/logs`, {}),
 

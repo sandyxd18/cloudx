@@ -34,7 +34,7 @@ from pydantic import BaseModel
 from pymemcache.client.base import PooledClient as MemcacheClient
 
 # Import shared RPC EventConsumer
-from shared import catalog
+from shared import catalog, console_token
 from shared.refs import path_ref
 from shared.rpc import EventConsumer
 from shared.cors import cors_origins
@@ -955,6 +955,77 @@ async def storage_gateway(bucket_name: str, key: str, request: Request):
         return Response(content=f"storage gateway error: {exc}", status_code=502)
 
 
+# ── Console proxy: one address for every server's noVNC console ────────────────
+# compute-api signs a console token that names the node's own noVNC proxy (claim `px`). The browser opens
+# /console/<token>/vnc.html here; the page, its files and the WebSocket are forwarded to that node, so only the dashboard has
+# to be reachable from the browser. The node's proxy checks the token again (node, port, libvirt domain), so this adds a
+# route, not a way around its check.
+
+def _console_target(token: str) -> str | None:
+    """The base address of the node proxy a genuine console token names, or None."""
+    try:
+        px = console_token.decode(token).get("px")
+    except ValueError:
+        return None
+    return px.rstrip("/") if isinstance(px, str) and px.startswith(("http://", "https://")) else None
+
+
+@app.get("/console/{token}/{path:path}", include_in_schema=False)
+async def console_page(token: str, path: str, request: Request):
+    base = _console_target(token)
+    if base is None:
+        return Response(content="invalid or expired console link", status_code=403)
+    if ".." in path.split("/") or "\\" in path:
+        return Response(content="bad path", status_code=400)
+    target = f"{base}/{path}"
+    if request.url.query:
+        target = f"{target}?{request.url.query}"
+    try:
+        resp = await _http_client.get(target, headers={})
+    except Exception as exc:
+        log.warning("console proxy: %s did not answer: %s", base, exc)
+        return Response(content="the console proxy of the server's node did not answer", status_code=502)
+    return Response(content=resp.content, status_code=resp.status_code, media_type=resp.headers.get("content-type"),
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.websocket("/console/{token}/websockify")
+async def console_websocket(ws: WebSocket, token: str):
+    base = _console_target(token)
+    if base is None:
+        await ws.close(code=4403)
+        return
+    upstream_url = f"{base.replace('http', 'ws', 1)}/websockify?token={token}"
+    await ws.accept(subprotocol="binary" if "binary" in ws.scope.get("subprotocols", []) else None)
+    try:
+        async with websockets.connect(upstream_url, subprotocols=["binary"], max_size=None) as upstream:
+            async def to_node():
+                while True:
+                    msg = await ws.receive()
+                    if msg["type"] == "websocket.disconnect":
+                        return
+                    await upstream.send(msg["bytes"] if msg.get("bytes") is not None else msg.get("text", ""))
+
+            async def to_browser():
+                async for data in upstream:
+                    if isinstance(data, bytes):
+                        await ws.send_bytes(data)
+                    else:
+                        await ws.send_text(data)
+
+            tasks = [asyncio.ensure_future(to_node()), asyncio.ensure_future(to_browser())]
+            _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+    except Exception as exc:
+        log.info("console proxy to %s ended: %s", base, exc)
+    finally:
+        try:
+            await ws.close()
+        except Exception:  # best-effort: the browser may already have closed its side
+            pass
+
+
 # ── Serve React SPA ───────────────────────────────────────────────────────────
 
 if STATIC_DIR.exists():
@@ -984,7 +1055,7 @@ async def download_release(filename: str):
 @app.get("/{full_path:path}", include_in_schema=False)
 async def spa_fallback(full_path: str, request: Request):
     """Serve index.html for all non-API routes (SPA client-side routing)."""
-    if full_path.startswith("xide-proxy"):
+    if full_path.startswith("xide-proxy") or (full_path.startswith("console/") and full_path.count("/") >= 2):  # /console/<id> is the SPA page, /console/<token>/... the console proxy
         return Response(content="Not found", status_code=404)
     index = STATIC_DIR / "index.html"
     if not index.exists():

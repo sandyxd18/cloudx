@@ -149,3 +149,27 @@ def test_a_token_without_a_domain_has_no_dom_claim():
 
     assert "dom" not in console_token.verify_claims(token, "cloudx-comp-01")
     assert console_token.verify_token(token, "cloudx-comp-01") == 5901
+
+
+# ── the address of the node's proxy, for a central console proxy ────────────────
+
+def test_a_token_can_carry_the_address_of_the_nodes_proxy_and_decode_does_not_need_the_host():
+    token = console_token.issue_token("s1", "cloudx-comp-01", 5901, domain="instance-1", proxy="https://comp01.test:6080")
+
+    claims = console_token.decode(token)
+
+    assert (claims["px"], claims["host"], claims["port"], claims["sid"]) == ("https://comp01.test:6080", "cloudx-comp-01", 5901, "s1")
+
+
+def test_a_token_without_a_proxy_has_no_px_claim():
+    assert "px" not in console_token.decode(console_token.issue_token("s1", "h", 5901))
+
+
+@pytest.mark.parametrize("make", [
+    lambda: console_token.issue_token("s1", "h", 5901, ttl=-1),
+    lambda: "not-a-token",
+    lambda: jwt.encode({"typ": "login", "px": "http://x:6080", "exp": int(time.time()) + 60}, "k", algorithm="HS256"),
+])
+def test_decode_refuses_expired_forged_and_other_kinds_of_token(make):
+    with pytest.raises(ValueError):
+        console_token.decode(make())

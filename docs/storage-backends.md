@@ -86,12 +86,19 @@ blank data volume that is LUKS-encrypted. It works on LVM, Ceph and NFS.
   while the volume is attached so that a stopped guest can start again, dropped on detach). key-manager must be running and reachable.
 - **Format.** LUKS1, which is what QEMU 8.2 writes. The header takes about 2 MiB, so on LVM the guest sees a little less than `--size`
   (2 GiB shows as 2145415168 bytes).
-- **Copies.** A clone of an encrypted volume, a snapshot of it and a volume restored from that snapshot are encrypted with the same key.
-  The key is deleted when the last volume or snapshot that uses it is deleted.
+- **Copies.** A clone of an encrypted volume, a snapshot of it, a volume restored from that snapshot and a backup of it (and the volume
+  restored from the backup) are encrypted with the same key. The key is deleted when the last volume, snapshot or backup that uses it
+  is deleted, so a backup keeps the key alive after its volume is gone.
+- **Extend.** `cloudx volume extend` works on a detached encrypted volume like on any other: the logical volume, RBD image or qcow2 file
+  grows and the guest sees the new size minus the header. The LUKS container runs to the end of the device, so nothing inside it is
+  rewritten. As for every volume, an attached volume cannot be extended.
+- **Backup.** `cloudx backup create` on an encrypted LVM or Ceph volume uploads the container as it is on the volume (the bytes in the
+  backup bucket are as unreadable as the volume), and a restore writes it back into a new volume that uses the same key. A backup of an
+  encrypted NFS volume is refused (409): backups of NFS volumes are not supported yet.
 - **Running guests.** Attach, detach, stop, start and live migration work as for any volume. The target node of a live migration reads the
   key before the guest arrives.
 - **Not supported yet** (the API answers 400 or 409): creating an encrypted volume from an image or marking it bootable (so no encrypted
-  root disk), extend, backup, replication, retype and upload as an image.
+  root disk), a backup of an NFS volume, replication, retype and upload as an image.
 - **Check.** On the storage side the bytes are not readable: `strings` on the LV or the NFS file, or `rbd export`, shows no file system
   content.
 

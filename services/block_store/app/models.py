@@ -122,6 +122,7 @@ class VolumeBackup(Base):
     object_key:    Mapped[str|None] = mapped_column(String, nullable=True)   # MinIO object path
     project_id:    Mapped[str|None] = mapped_column(String, nullable=True, index=True)
     error_message: Mapped[str|None] = mapped_column(String, nullable=True)
+    encryption_key_id: Mapped[str|None] = mapped_column(String, nullable=True)  # the key of the volume it was taken from; the object holds the LUKS container as it is
     created_at:    Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
