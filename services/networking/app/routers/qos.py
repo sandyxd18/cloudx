@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from .. import qos_ovn
 from ..db import DB
-from ..models import Port, QosBandwidthLimitRule, QosDscpRule, QosPolicy
+from ..models import FloatingIP, Network, Port, QosBandwidthLimitRule, QosDscpRule, QosPolicy, Router
 from ..schemas import QosBwLimitRuleIn, QosDscpRuleIn, QosPolicyIn
 from ..serializers import get_by_ref
 
@@ -76,9 +76,11 @@ def delete_qos_policy(
     policy = db.get(QosPolicy, policy_id)
     if not policy:
         raise HTTPException(status_code=404, detail="QoS policy not found")
-    users = db.scalar(select(func.count()).select_from(Port).where(Port.qos_policy_id == policy.id))
-    if users:
-        raise HTTPException(status_code=409, detail=f"QoS policy is used by {users} port(s); detach it first")
+    used = [(db.scalar(select(func.count()).select_from(model).where(model.qos_policy_id == policy.id)), label)
+            for model, label in ((Port, "port(s)"), (Network, "network(s)"), (FloatingIP, "floating IP(s)"), (Router, "router(s)"))]
+    used = [f"{n} {label}" for n, label in used if n]
+    if used:
+        raise HTTPException(status_code=409, detail=f"QoS policy is used by {', '.join(used)}; detach it first")
     for model in (QosBandwidthLimitRule, QosDscpRule):  # SQLite does not cascade without foreign keys on
         for rule in db.scalars(select(model).where(model.qos_policy_id == policy.id)):
             db.delete(rule)
@@ -98,7 +100,7 @@ def create_bw_limit_rule(policy_id: str, payload: QosBwLimitRuleIn, _: CurrentUs
     )
     db.add(rule)
     db.flush()
-    qos_ovn.apply_policy_ports(db, policy_id)  # before the commit: when OVN refuses, the rule is not stored either
+    qos_ovn.apply_policy_users(db, policy_id)  # before the commit: when OVN refuses, the rule is not stored either
     db.commit()
     db.refresh(rule)
     return {
@@ -113,7 +115,7 @@ def delete_bw_limit_rule(policy_id: str, rule_id: str, _: CurrentUser, db: DB):
         raise HTTPException(status_code=404, detail="rule not found")
     db.delete(rule)
     db.flush()
-    qos_ovn.apply_policy_ports(db, policy_id)
+    qos_ovn.apply_policy_users(db, policy_id)
     db.commit()
 
 @router.post("/qos/policies/{policy_id}/dscp_marking_rules", status_code=201)
@@ -125,7 +127,7 @@ def create_dscp_rule(policy_id: str, payload: QosDscpRuleIn, _: CurrentUser, db:
     rule = QosDscpRule(qos_policy_id=policy_id, dscp_mark=payload.dscp_mark)
     db.add(rule)
     db.flush()
-    qos_ovn.apply_policy_ports(db, policy_id)
+    qos_ovn.apply_policy_users(db, policy_id)
     db.commit()
     db.refresh(rule)
     return {"id": rule.id, "dscp_mark": rule.dscp_mark, "type": "dscp_marking"}
@@ -137,5 +139,5 @@ def delete_dscp_rule(policy_id: str, rule_id: str, _: CurrentUser, db: DB):
         raise HTTPException(status_code=404, detail="rule not found")
     db.delete(rule)
     db.flush()
-    qos_ovn.apply_policy_ports(db, policy_id)
+    qos_ovn.apply_policy_users(db, policy_id)
     db.commit()

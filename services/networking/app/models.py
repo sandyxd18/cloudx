@@ -37,6 +37,7 @@ class Network(Base):
     provider_bridge: Mapped[str | None] = mapped_column(String, nullable=True)
     provider_cidr: Mapped[str | None] = mapped_column(String, nullable=True)
     mtu: Mapped[int | None] = mapped_column(Integer, nullable=True)  # NULL = 1442 (geneve) / 1500 (external)
+    qos_policy_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)  # default policy of the ports of the network
     gateway_ip: Mapped[str | None] = mapped_column(String, nullable=True)
     allocation_start: Mapped[str | None] = mapped_column(String, nullable=True)
     allocation_end: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -74,6 +75,7 @@ class Router(Base):
     name: Mapped[str] = mapped_column(String, index=True)
     external_network_id: Mapped[str | None] = mapped_column(String, nullable=True)
     routes: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON [{"destination","nexthop"}]
+    qos_policy_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)  # limits the SNAT traffic of the gateway address
     project_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
@@ -130,6 +132,7 @@ class FloatingIP(Base):
     server_id: Mapped[str | None] = mapped_column(String, nullable=True)
     external_network_id: Mapped[str | None] = mapped_column(String, nullable=True)
     router_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    qos_policy_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)  # limits the traffic of the address while it is associated
     status: Mapped[str] = mapped_column(String, default="DOWN")
     project_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

@@ -2,15 +2,15 @@ from fastapi import APIRouter, HTTPException
 from shared.auth_middleware import CurrentUser, UserOrInternal
 from sqlalchemy import select
 
-from .. import ovn_cli
+from .. import ovn_cli, qos_ovn
 from ..access import require_owned, scope
 from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
 from ..ipam import allocation_bounds_for_network
-from ..models import Network, NetworkSegment, Port, RbacPolicy, Subnet
+from ..models import Network, NetworkSegment, Port, QosPolicy, RbacPolicy, Subnet
 from ..ovn_cli import ensure_provider_ovn, external_network_defaults
-from ..schemas import NetworkIn
+from ..schemas import NetworkIn, NetworkUpdate
 from ..serializers import get_by_ref, network_to_os_dict, obj_to_dict
 
 router = APIRouter()
@@ -67,6 +67,19 @@ def list_networks(current: CurrentUser, db: DB):
 @router.get("/networks/{ref}")
 def show_network(ref: str, current: UserOrInternal, db: DB):
     return network_to_os_dict(db, require_owned(current, db, Network, ref, "network"), current)
+
+@router.patch("/networks/{ref}")
+@router.put("/networks/{ref}")
+def update_network(ref: str, payload: NetworkUpdate, current: CurrentUser, db: DB):
+    network = require_owned(current, db, Network, ref, "network")
+    if "qos_policy_id" in payload.model_fields_set:  # null detaches, a missing field leaves it as it is
+        policy = require_owned(current, db, QosPolicy, payload.qos_policy_id, "qos-policy") if payload.qos_policy_id else None
+        network.qos_policy_id = policy.id if policy else None
+        db.flush()
+        qos_ovn.apply_network_qos(db, network)  # before the commit: when OVN refuses, the policy is not stored either
+    db.commit()
+    db.refresh(network)
+    return network_to_os_dict(db, network, current)
 
 @router.delete("/networks/{ref}")
 def delete_network(ref: str, current: CurrentUser, db: DB):
