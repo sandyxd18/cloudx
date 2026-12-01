@@ -437,7 +437,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **Multi-store backend** (Ceph, Swift, HTTP) | File + MinIO only (deliberately limited) |
 | **Image encryption** | None |
 | **Dedicated image cache service** | Prefetch to compute nodes only |
-| **Image conversion** (automatic format conversion) | None |
+| **Image conversion** (automatic format conversion) | Partly: `convert_to=raw` at upload (`cloudx image upload --convert-to raw`), file backend only; not run on the lab yet. Boot volumes on Ceph and LVM were always converted to raw at creation. Not done: other formats, background conversion, an image that is already stored, the dashboard |
 
 **Estimated Image similarity: ~78%**
 

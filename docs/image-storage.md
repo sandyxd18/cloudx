@@ -40,3 +40,15 @@ image show ubuntu
 ```
 
 `image show` includes `storage_backend` and `object_name` so callers can see where bytes are stored.
+
+## Convert to raw at upload
+
+A server booted from a Ceph or LVM volume has the image converted to raw every time (`qemu-img convert -O raw`). To do that once, at upload:
+
+```bash
+cloudx image upload ubuntu --file ./ubuntu.qcow2 --convert-to raw
+```
+
+The API form field is `convert_to=raw` on `POST /images` and on `POST /images/import-path`. After the file is saved and checked, `qemu-img convert -f <disk_format> -O raw` writes a raw file, which replaces the stored one. The image then has `disk_format=raw`, and its `size`, `checksum`, `os_hash_value` and `virtual_size` are those of the raw file (the raw file is sparse where the guest has holes, but it is as large as the virtual size when it is copied, so plan the space). An image that is already raw is kept as it is. With `import-path` the file the operator named is never changed: the copy in the store is converted.
+
+Limits: only `raw` is a valid target (400 otherwise); the file backend only (400 with MinIO, where the image is not inspected); a failed conversion is a 502 and the upload is removed, as for any failed upload. The CLI waits up to an hour for the answer when `--convert-to` is given, because the server converts before it answers. Not done: converting in the background, other target formats, a conversion option in the dashboard, and converting an image that is already stored.

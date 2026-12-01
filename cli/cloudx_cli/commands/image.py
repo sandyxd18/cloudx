@@ -51,8 +51,9 @@ def image_show(ctx, ref):
 @click.option("--file", "filepath", type=click.Path(exists=True), required=True)
 @click.option("--disk-format", default="qcow2", type=click.Choice(["qcow2", "raw", "vmdk"]))
 @click.option("--visibility", default="public", type=click.Choice(["public", "private", "shared"]))
+@click.option("--convert-to", type=click.Choice(["raw"]), help="Store the image converted to raw (file backend only), so a boot from Ceph or LVM does not convert it again")
 @click.pass_context
-def image_upload(ctx, name, filepath, disk_format, visibility):
+def image_upload(ctx, name, filepath, disk_format, visibility, convert_to):
     token = _get_token(ctx.obj["profile"])
     if not token:
         click.echo("❌ Not authenticated", err=True); sys.exit(1)
@@ -60,9 +61,9 @@ def image_upload(ctx, name, filepath, disk_format, visibility):
         r = requests.post(
             f"{DEFAULT_URLS['image']}/images",
             headers={"X-Auth-Token": token},
-            data={"name": name, "disk_format": disk_format, "visibility": visibility},
+            data={"name": name, "disk_format": disk_format, "visibility": visibility, **({"convert_to": convert_to} if convert_to else {})},
             files={"file": f},
-            timeout=300,
+            timeout=3600 if convert_to else 300,   # the server converts before it answers
         )
     if not r.ok:
         click.echo(f"❌ Upload failed: {r.text}", err=True); sys.exit(1)
