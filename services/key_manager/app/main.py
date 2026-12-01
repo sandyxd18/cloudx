@@ -14,6 +14,7 @@ Service Phase 7.1: Key management service for LUKS encryption keys, SSL certific
 
 
 import base64
+import secrets as _secrets
 import hashlib
 import json
 import logging
@@ -31,7 +32,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from shared.auth_middleware import require_auth
+from shared.auth_middleware import require_admin_or_internal, require_auth
 from shared.schema import require_schema
 
 from shared.request_id_middleware import RequestIDMiddleware
@@ -250,6 +251,42 @@ def delete_secret(secret_id: str, db: DB, user: dict = Depends(require_auth)):
 
     db.delete(secret)
     db.commit()
+
+
+# --- Service-to-service: keys for volume encryption (never open: admin JWT or the internal token) ---
+
+class InternalKeyIn(BaseModel):
+    project_id: str
+    name: str = Field(..., max_length=128)
+
+
+@app.post("/internal/secrets", status_code=201)
+def create_internal_key(payload: InternalKeyIn, db: DB, _: dict = Depends(require_admin_or_internal)):
+    """A random 256-bit passphrase for a volume. Only its id is returned; the value is read back with GET."""
+    passphrase = base64.b64encode(_secrets.token_bytes(32)).decode("ascii")
+    secret = Secret(
+        name=payload.name, secret_type="passphrase", algorithm="aes", bit_length=256, mode="xts",
+        encrypted_payload=_cipher.encrypt(passphrase.encode("utf-8")).decode("utf-8"), project_id=payload.project_id,
+    )
+    db.add(secret)
+    db.commit()
+    return {"id": secret.id}
+
+
+@app.get("/internal/secrets/{secret_id}")
+def read_internal_key(secret_id: str, db: DB, _: dict = Depends(require_admin_or_internal)):
+    secret = db.get(Secret, secret_id)
+    if not secret:
+        raise HTTPException(status_code=404, detail="Secret not found")
+    return {"id": secret.id, "payload": _cipher.decrypt(secret.encrypted_payload.encode("utf-8")).decode("utf-8")}
+
+
+@app.delete("/internal/secrets/{secret_id}", status_code=204)
+def delete_internal_key(secret_id: str, db: DB, _: dict = Depends(require_admin_or_internal)):
+    secret = db.get(Secret, secret_id)
+    if secret:  # idempotent: a key that is already gone is the wanted state
+        db.delete(secret)
+        db.commit()
 
 
 @app.post("/containers", response_model=ContainerOut, status_code=201)
