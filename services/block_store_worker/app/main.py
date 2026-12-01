@@ -62,7 +62,7 @@ INTERNAL_TOKEN = os.getenv("INTERNAL_TOKEN", "") or _worker_cfg.get("internal_to
 REPLICATION_PORT = int(os.getenv("REPLICATION_PORT", "") or _worker_cfg.get("replication_port", 9870))
 REPLICATION_PEERS = os.getenv("REPLICATION_PEERS", "") or _worker_cfg.get("replication_peers", "")
 
-from . import replication
+from . import luks, replication
 
 MINIO_ENDPOINT   = os.getenv("MINIO_ENDPOINT", "http://127.0.0.1:9000").rstrip("/")
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
@@ -238,10 +238,15 @@ def handle_create_volume(args: dict) -> None:
     max_iops       = args.get("max_iops")           # QoS: from volume type
     max_throughput = args.get("max_throughput")     # QoS: from volume type (MB/s)
 
-    log.info("Creating volume %s (%s, %dGB)", volume_id, backend, size_gb)
+    key_id         = args.get("encryption_key_id")  # id of the key-manager secret; the passphrase itself never travels here
+    nfs_copy       = {"encrypted": True} if key_id else {}
+
+    log.info("Creating volume %s (%s, %dGB%s)", volume_id, backend, size_gb, ", encrypted" if key_id else "")
     lv = _lv_name(volume_id)
 
     try:
+        if key_id and image_ref:
+            raise RuntimeError("an encrypted volume cannot be created from an image")
         if image_ref:
             tmp_path, _ = download_image(image_ref, image_api_url)
             try:
@@ -268,7 +273,7 @@ def handle_create_volume(args: dict) -> None:
                 snap_img = snap_img.replace("rbd:", "").split("/", 1)[-1]
                 path = ceph.clone(snap_img, snap_name, lv)
             else:
-                path = nfs.clone(snapshot_path, snap_lv, lv)
+                path = nfs.clone(snapshot_path, snap_lv, lv, **nfs_copy)
 
         elif source_volume_id and source_path:
             if backend == "lvm":
@@ -280,11 +285,14 @@ def handle_create_volume(args: dict) -> None:
                 src_img = source_path.replace("rbd:", "").split("/", 1)[-1]
                 path = ceph.clone(src_img, snap_name, lv)
             else:
-                path = nfs.clone(source_path, "", lv)
+                path = nfs.clone(source_path, "", lv, **nfs_copy)
 
         elif snapshot_id or source_volume_id:
             # never fall through to a blank volume: the user asked for a copy
             raise RuntimeError("clone requested but the source path is missing; refusing to create a blank volume")
+
+        elif key_id:
+            path = luks.create_blank(backend, lv, size_gb, key_id, lvm_type=lvm_type)
 
         else:
             # Blank volume
@@ -392,7 +400,7 @@ def handle_create_snapshot(args: dict) -> None:
         elif backend == "ceph":
             path = ceph.snapshot(lv, snap_lv, cow_gb)
         else:
-            path = nfs.snapshot(lv, snap_lv, cow_gb)
+            path = nfs.snapshot(lv, snap_lv, cow_gb, **({"full_copy": True} if args.get("encrypted") else {}))
 
         conductor_update_snapshot(snapshot_id, {
             "status": "available",

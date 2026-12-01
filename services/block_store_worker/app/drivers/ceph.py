@@ -69,6 +69,17 @@ def create(image_name: str, size_gb: int) -> str:
     return f"rbd:{p}/{image_name}"
 
 
+def qemu_target(image_name: str) -> str:
+    """The rbd: URL qemu-img takes for an image, with the cephx user, config and keyring (CEPH_ARGS is not read by qemu-img)."""
+    target = f"rbd:{pool()}/{image_name}"
+    if CEPH_USER:
+        target += f":id={CEPH_USER}"
+    target += f":conf={CEPH_CONF}"
+    if CEPH_KEYRING:
+        target += f":keyring={CEPH_KEYRING}"
+    return target
+
+
 def create_from_source(image_name: str, source_path: str, size_gb: int) -> str:
     """Convert an image file (qcow2, raw, ...) into a new raw RBD image of size_gb.
 
@@ -76,12 +87,7 @@ def create_from_source(image_name: str, source_path: str, size_gb: int) -> str:
     error: importing the file as-is would put qcow2 bytes in an image the VM reads as raw.
     """
     p = pool()
-    target = f"rbd:{p}/{image_name}"
-    if CEPH_USER:
-        target += f":id={CEPH_USER}"  # CEPH_ARGS (--id) is not read by qemu-img
-    target += f":conf={CEPH_CONF}"
-    if CEPH_KEYRING:
-        target += f":keyring={CEPH_KEYRING}"
+    target = qemu_target(image_name)
     run(["qemu-img", "convert", "-O", "raw", source_path, target], timeout=None)  # needs qemu-utils on this node
 
     # Resize if needed (source might be smaller than requested size)

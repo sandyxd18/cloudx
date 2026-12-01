@@ -305,6 +305,8 @@ def _do_create_snapshot(db: Session, volume_ref: str, snap_name: str, upload_ima
         "backend":      source.backend,
         "cow_gb":       cow_gb,
     }
+    if source.encryption_key_id:
+        message["encrypted"] = True  # an NFS snapshot is then a full copy, not an overlay that would need the key
     if upload_image:  # the worker uploads the snapshot as an image, then drops it
         message["_upload_image"] = upload_image
     clients.cast_to_worker("create_snapshot", message)
