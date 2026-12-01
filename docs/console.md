@@ -97,7 +97,7 @@ Restart `cloudx-compute-api`. The link then looks like `https://dashboard.exampl
   can reach (it need not be reachable by browsers any more). If a node has a certificate, it must be one the dashboard host trusts.
 - The dashboard page of a server (Connect, and the Console tab) uses the same link, so with the setting set it works with only the dashboard open.
 - Unset, the link is the node's own, as before. A link made before the setting changed keeps working until it expires.
-- Lab run (2026-12-01, 8-node lab, 1.0.20 packages): through the dashboard on the VIP, the noVNC page and its files came from the node, a forged token got 403, and the WebSocket delivered the guest's `RFB 003.008` greeting, also for a server after a live migration (the new link names the new node). The nodes had `console_proxy_host` set to their IP because the controllers cannot resolve the node names. No real browser opened the console page, and an https node proxy was not tried.
+- Lab run (2026-12-01, 8-node lab, 1.0.20 packages): through the dashboard on the VIP, the noVNC page and its files came from the node, a forged token got 403, and the WebSocket delivered the guest's `RFB 003.008` greeting, also for a server after a live migration (the new link names the new node). The nodes had `console_proxy_host` set to their IP because the controllers cannot resolve the node names. A real browser (the dashboard's Connect button and a reload of the console page) showed the guest's screen through the dashboard. An https node proxy was not tried.
 
 ## Web console (Dashboard)
 
