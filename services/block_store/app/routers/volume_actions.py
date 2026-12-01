@@ -3,7 +3,7 @@ from shared import policy
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
 
-from .. import clients
+from .. import clients, keys
 from ..config import log
 from ..db import DB
 from ..lookups import _resolve_volume_type, require_snapshot, require_volume
@@ -85,6 +85,7 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
 
     # ── os-extend_volume ───────────────────────────────────────────────────
     elif "os-extend_volume" in payload:
+        keys.refuse(volume, "extending")
         new_size = payload["os-extend_volume"].get("new_size")
         if not new_size or new_size <= volume.size_gb:
             raise HTTPException(status_code=400, detail=f"new_size must be > current size ({volume.size_gb} GB)")
@@ -123,6 +124,7 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
 
     # ── os-retype ──────────────────────────────────────────────────────────
     elif "os-retype" in payload:
+        keys.refuse(volume, "retype")
         data = payload["os-retype"]
         if volume.status not in ("available", "in-use"):
             raise HTTPException(status_code=409, detail=f"cannot retype a volume in '{volume.status}'")

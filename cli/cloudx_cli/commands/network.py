@@ -247,6 +247,288 @@ def port_clear_sg(ctx, ref):
     click.echo(f"✓ Security groups cleared on port {ref}")
 
 
+@port.command("set-qos-policy")
+@click.argument("ref")
+@click.argument("policy")
+@click.pass_context
+def port_set_qos_policy(ctx, ref, policy):
+    """Apply a QoS policy (id or name) to a port: its rules reach OVN at once."""
+    _api("patch", f"{DEFAULT_URLS['network']}/ports/{ref}", ctx.obj["profile"], json={"qos_policy_id": policy})
+    click.echo(f"✓ QoS policy {policy} applied to port {ref}")
+
+
+@port.command("clear-qos-policy")
+@click.argument("ref")
+@click.pass_context
+def port_clear_qos_policy(ctx, ref):
+    """Detach the QoS policy of a port."""
+    _api("patch", f"{DEFAULT_URLS['network']}/ports/{ref}", ctx.obj["profile"], json={"qos_policy_id": None})
+    click.echo(f"✓ QoS policy removed from port {ref}")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# QOS POLICY
+# ═══════════════════════════════════════════════════════════════════════════════
+@cli.group("qos-policy")
+@click.pass_context
+def qos_policy(ctx):
+    """Manage QoS policies: bandwidth limits and DSCP marking, applied to ports"""
+
+
+@qos_policy.command("create")
+@click.argument("name")
+@click.option("--description")
+@click.option("--shared", is_flag=True, help="Let every project use the policy")
+@click.pass_context
+def qos_policy_create(ctx, name, description, shared):
+    payload: dict = {"name": name, "shared": shared}
+    if description:
+        payload["description"] = description
+    _output(_api("post", f"{DEFAULT_URLS['network']}/qos/policies", ctx.obj["profile"], json=payload), ctx.obj["fmt"])
+
+
+@qos_policy.command("list")
+@click.pass_context
+def qos_policy_list(ctx):
+    data = _api("get", f"{DEFAULT_URLS['network']}/qos/policies", ctx.obj["profile"])
+    _output(data.get("policies", []), ctx.obj["fmt"], ["id", "name", "shared", "description"])
+
+
+@qos_policy.command("show")
+@click.argument("ref")
+@click.pass_context
+def qos_policy_show(ctx, ref):
+    _output(_api("get", f"{DEFAULT_URLS['network']}/qos/policies/{ref}", ctx.obj["profile"]), ctx.obj["fmt"])
+
+
+@qos_policy.command("delete")
+@click.argument("ref")
+@click.pass_context
+def qos_policy_delete(ctx, ref):
+    """Delete a policy. A policy that a port still uses is refused: clear it from the port first."""
+    _api("delete", f"{DEFAULT_URLS['network']}/qos/policies/{ref}", ctx.obj["profile"])
+    click.echo(f"✓ QoS policy {ref} deleted")
+
+
+@qos_policy.command("bandwidth-rule-add")
+@click.argument("policy")
+@click.option("--max-kbps", type=int, required=True, help="Limit in kilobits per second")
+@click.option("--burst-kbps", type=int, default=0, show_default=True)
+@click.option("--direction", type=click.Choice(["egress", "ingress"]), default="egress", show_default=True,
+              help="egress is what the VM sends, ingress what it receives")
+@click.pass_context
+def qos_bandwidth_rule_add(ctx, policy, max_kbps, burst_kbps, direction):
+    data = _api("post", f"{DEFAULT_URLS['network']}/qos/policies/{policy}/bandwidth_limit_rules", ctx.obj["profile"],
+                json={"max_kbps": max_kbps, "max_burst_kbps": burst_kbps, "direction": direction})
+    _output(data, ctx.obj["fmt"])
+
+
+@qos_policy.command("bandwidth-rule-delete")
+@click.argument("policy")
+@click.argument("rule")
+@click.pass_context
+def qos_bandwidth_rule_delete(ctx, policy, rule):
+    _api("delete", f"{DEFAULT_URLS['network']}/qos/policies/{policy}/bandwidth_limit_rules/{rule}", ctx.obj["profile"])
+    click.echo(f"✓ Rule {rule} deleted")
+
+
+@qos_policy.command("dscp-rule-add")
+@click.argument("policy")
+@click.option("--dscp-mark", type=int, required=True, help="DSCP value, e.g. 46 (EF) or 26 (AF31)")
+@click.pass_context
+def qos_dscp_rule_add(ctx, policy, dscp_mark):
+    data = _api("post", f"{DEFAULT_URLS['network']}/qos/policies/{policy}/dscp_marking_rules", ctx.obj["profile"],
+                json={"dscp_mark": dscp_mark})
+    _output(data, ctx.obj["fmt"])
+
+
+@qos_policy.command("dscp-rule-delete")
+@click.argument("policy")
+@click.argument("rule")
+@click.pass_context
+def qos_dscp_rule_delete(ctx, policy, rule):
+    _api("delete", f"{DEFAULT_URLS['network']}/qos/policies/{policy}/dscp_marking_rules/{rule}", ctx.obj["profile"])
+    click.echo(f"✓ Rule {rule} deleted")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# ADDRESS SCOPE and SUBNET POOL
+# ═══════════════════════════════════════════════════════════════════════════════
+@cli.group("address-scope")
+@click.pass_context
+def address_scope(ctx):
+    """Manage address scopes: subnet pools in one scope never overlap"""
+
+
+@address_scope.command("create")
+@click.argument("name")
+@click.option("--ip-version", type=click.Choice(["4", "6"]), default="4", show_default=True)
+@click.option("--shared", is_flag=True)
+@click.pass_context
+def address_scope_create(ctx, name, ip_version, shared):
+    data = _api("post", f"{DEFAULT_URLS['network']}/address-scopes", ctx.obj["profile"],
+                json={"name": name, "ip_version": int(ip_version), "shared": shared})
+    _output(data, ctx.obj["fmt"])
+
+
+@address_scope.command("list")
+@click.pass_context
+def address_scope_list(ctx):
+    data = _api("get", f"{DEFAULT_URLS['network']}/address-scopes", ctx.obj["profile"])
+    _output(data.get("address_scopes", []), ctx.obj["fmt"], ["id", "name", "ip_version", "shared", "project_id"])
+
+
+@address_scope.command("show")
+@click.argument("ref")
+@click.pass_context
+def address_scope_show(ctx, ref):
+    _output(_api("get", f"{DEFAULT_URLS['network']}/address-scopes/{ref}", ctx.obj["profile"]), ctx.obj["fmt"])
+
+
+@address_scope.command("delete")
+@click.argument("ref")
+@click.pass_context
+def address_scope_delete(ctx, ref):
+    _api("delete", f"{DEFAULT_URLS['network']}/address-scopes/{ref}", ctx.obj["profile"])
+    click.echo(f"✓ Address scope {ref} deleted")
+
+
+@cli.group("subnet-pool")
+@click.pass_context
+def subnet_pool(ctx):
+    """Manage subnet pools: a subnet made from a pool gets its CIDR from the pool"""
+
+
+@subnet_pool.command("create")
+@click.argument("name")
+@click.option("--prefix", "prefixes", multiple=True, required=True, help="A CIDR of the pool; repeat for more")
+@click.option("--default-prefixlen", type=int, default=24, show_default=True)
+@click.option("--address-scope", "scope_ref", help="Address scope (id or name) the pool belongs to")
+@click.option("--shared", is_flag=True)
+@click.pass_context
+def subnet_pool_create(ctx, name, prefixes, default_prefixlen, scope_ref, shared):
+    payload: dict = {"name": name, "prefixes": list(prefixes), "default_prefixlen": default_prefixlen, "shared": shared}
+    if scope_ref:
+        payload["address_scope_id"] = scope_ref
+    _output(_api("post", f"{DEFAULT_URLS['network']}/subnetpools", ctx.obj["profile"], json=payload), ctx.obj["fmt"])
+
+
+@subnet_pool.command("list")
+@click.pass_context
+def subnet_pool_list(ctx):
+    data = _api("get", f"{DEFAULT_URLS['network']}/subnetpools", ctx.obj["profile"])
+    _output(data.get("subnet_pools", []), ctx.obj["fmt"], ["id", "name", "prefixes", "default_prefixlen", "address_scope_id", "shared"])
+
+
+@subnet_pool.command("show")
+@click.argument("pool_id")
+@click.pass_context
+def subnet_pool_show(ctx, pool_id):
+    _output(_api("get", f"{DEFAULT_URLS['network']}/subnetpools/{pool_id}", ctx.obj["profile"]), ctx.obj["fmt"])
+
+
+@subnet_pool.command("delete")
+@click.argument("pool_id", metavar="POOL_ID")
+@click.pass_context
+def subnet_pool_delete(ctx, pool_id):
+    """Delete a pool by its id (the API takes the id only)."""
+    _api("delete", f"{DEFAULT_URLS['network']}/subnetpools/{pool_id}", ctx.obj["profile"])
+    click.echo(f"✓ Subnet pool {pool_id} deleted")
+
+
+@subnet_pool.command("set-address-scope")
+@click.argument("pool_id")
+@click.argument("scope_ref")
+@click.pass_context
+def subnet_pool_set_scope(ctx, pool_id, scope_ref):
+    _api("patch", f"{DEFAULT_URLS['network']}/subnetpools/{pool_id}", ctx.obj["profile"], json={"address_scope_id": scope_ref})
+    click.echo(f"✓ Pool {pool_id} is in address scope {scope_ref}")
+
+
+@subnet_pool.command("unset-address-scope")
+@click.argument("pool_id")
+@click.pass_context
+def subnet_pool_unset_scope(ctx, pool_id):
+    _api("patch", f"{DEFAULT_URLS['network']}/subnetpools/{pool_id}", ctx.obj["profile"], json={"address_scope_id": None})
+    click.echo(f"✓ Pool {pool_id} left its address scope")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# NETWORK SEGMENT and RBAC
+# ═══════════════════════════════════════════════════════════════════════════════
+@cli.group("network-segment")
+@click.pass_context
+def network_segment(ctx):
+    """Manage network segments (admin): flat and VLAN segments get an OVN localnet port"""
+
+
+@network_segment.command("create")
+@click.option("--network", required=True, help="Network (id or name)")
+@click.option("--type", "network_type", type=click.Choice(["flat", "vlan", "geneve"]), required=True)
+@click.option("--physical-network", help="Physical network name, for flat and vlan")
+@click.option("--segmentation-id", type=int, help="VLAN id, for vlan")
+@click.option("--name")
+@click.pass_context
+def network_segment_create(ctx, network, network_type, physical_network, segmentation_id, name):
+    payload: dict = {"network": network, "network_type": network_type}
+    if physical_network:
+        payload["physical_network"] = physical_network
+    if segmentation_id is not None:
+        payload["segmentation_id"] = segmentation_id
+    if name:
+        payload["name"] = name
+    _output(_api("post", f"{DEFAULT_URLS['network']}/segments", ctx.obj["profile"], json=payload), ctx.obj["fmt"])
+
+
+@network_segment.command("list")
+@click.option("--network", help="Only the segments of this network")
+@click.pass_context
+def network_segment_list(ctx, network):
+    url = f"{DEFAULT_URLS['network']}/segments" + (f"?network={network}" if network else "")
+    data = _api("get", url, ctx.obj["profile"])
+    _output(data.get("segments", []), ctx.obj["fmt"], ["id", "name", "network_id", "network_type", "physical_network", "segmentation_id"])
+
+
+@network_segment.command("delete")
+@click.argument("segment_id")
+@click.pass_context
+def network_segment_delete(ctx, segment_id):
+    _api("delete", f"{DEFAULT_URLS['network']}/segments/{segment_id}", ctx.obj["profile"])
+    click.echo(f"✓ Segment {segment_id} deleted")
+
+
+@cli.group("rbac")
+@click.pass_context
+def rbac(ctx):
+    """Share a network with other projects (access_as_shared) or narrow who may use an external one (access_as_external)"""
+
+
+@rbac.command("create")
+@click.option("--network", required=True, help="Network (id or name)")
+@click.option("--action", type=click.Choice(["access_as_shared", "access_as_external"]), required=True)
+@click.option("--target-project", required=True, help="A project id, or * for every project")
+@click.pass_context
+def rbac_create(ctx, network, action, target_project):
+    data = _api("post", f"{DEFAULT_URLS['network']}/rbac-policies", ctx.obj["profile"],
+                json={"object_type": "network", "object_id": network, "action": action, "target_project": target_project})
+    _output(data, ctx.obj["fmt"])
+
+
+@rbac.command("list")
+@click.pass_context
+def rbac_list(ctx):
+    data = _api("get", f"{DEFAULT_URLS['network']}/rbac-policies", ctx.obj["profile"])
+    _output(data.get("rbac_policies", []), ctx.obj["fmt"], ["id", "object_id", "action", "target_project", "project_id"])
+
+
+@rbac.command("delete")
+@click.argument("entry_id")
+@click.pass_context
+def rbac_delete(ctx, entry_id):
+    _api("delete", f"{DEFAULT_URLS['network']}/rbac-policies/{entry_id}", ctx.obj["profile"])
+    click.echo(f"✓ RBAC policy {entry_id} deleted")
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # FLOATING IP
 # ═══════════════════════════════════════════════════════════════════════════════

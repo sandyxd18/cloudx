@@ -88,6 +88,7 @@ class VolumeAttachIn(BaseModel):
     target_dev: str | None = None
     max_iops: int | None = None  # limits of the volume's type, applied to the disk as libvirt <iotune>
     max_throughput: int | None = None  # MB/s
+    encryption_key_id: str | None = None  # key-manager secret of an encrypted volume; only the id, never the passphrase
 
 
 class ServerSnapshotIn(BaseModel):

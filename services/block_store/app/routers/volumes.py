@@ -10,7 +10,7 @@ from shared.domain import can_see
 from shared.internal import internal_headers
 from sqlalchemy import select
 
-from .. import clients
+from .. import clients, keys
 from ..clients import _response_detail, get_server, server_locked
 from ..config import compute_api_url
 from ..db import DB
@@ -59,6 +59,8 @@ def create_volume(payload: VolumeIn, current: UserOrInternal, db: DB):
                 detail=f"Volume GB quota exceeded: {used_gb + size}/{quota.gigabytes} GB would be used",
             )
     image_ref = payload.image or payload.image_id
+    if payload.encrypted and (image_ref or payload.bootable):  # before image-api is asked anything
+        raise HTTPException(status_code=400, detail="an encrypted volume cannot be created from an image or be bootable yet")
     if image_ref:  # the caller must be allowed to read the image; nothing is created before image-api has said so
         image_ref = resolve_readable_image(image_ref, current)
     internal = VolumeInternalIn(
@@ -69,6 +71,7 @@ def create_volume(payload: VolumeIn, current: UserOrInternal, db: DB):
         source_volume_id=payload.source_volume,
         bootable=payload.bootable,
         volume_type=payload.volume_type,
+        encrypted=payload.encrypted,
     )
     return _create_volume_record(db, internal, project_id=project_id, multiattach=payload.multiattach, current=current)
 
@@ -160,6 +163,7 @@ def get_volume_internal(ref: str, db: DB):
         "target_device": volume.target_device,
         "error_message": volume.error_message,
         **volume_qos(db, volume),  # the limits of the volume's type: the compute node applies them to the disk
+        **({"encryption_key_id": volume.encryption_key_id} if volume.encryption_key_id else {}),
     }
 
 
@@ -220,12 +224,14 @@ def delete_volume(ref: str, current: UserOrInternal, db: DB):
         "path":      volume.path,
         "backend":   volume.backend,
     })
+    keys.release(db, volume.encryption_key_id, volume_id=volume.id)  # a clone or snapshot may still need the key
     return {"status": "deleting", "id": volume.id, "name": volume.name}
 
 
 @router.post("/volumes/{ref}/extend")
 def extend_volume(ref: str, payload: dict, current: CurrentUser, db: DB):
     volume = require_volume(db, ref, current)
+    keys.refuse(volume, "extending")
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="cannot extend an attached volume")
     new_size = payload.get("new_size") or payload.get("new_size_gb")
@@ -332,6 +338,7 @@ def attach_volume(ref: str, payload: AttachIn, current: CurrentUser, db: DB):
                 "host":        volume.host,
                 "target_dev":  target_device,
                 **volume_qos(db, volume),
+                **({"encryption_key_id": volume.encryption_key_id} if volume.encryption_key_id else {}),
             },
             headers=internal_headers(),
             timeout=60,
@@ -369,6 +376,7 @@ def detach_volume(ref: str, current: CurrentUser, db: DB):
                 "backend":     volume.backend or "lvm",
                 "host":        volume.host,
                 "target_dev":  volume.target_device,
+                **({"encryption_key_id": volume.encryption_key_id} if volume.encryption_key_id else {}),
             },
             headers=internal_headers(),
             timeout=60,

@@ -2,7 +2,7 @@ from fastapi import APIRouter
 from shared.auth_middleware import CurrentUser, UserOrInternal
 from sqlalchemy import select
 
-from .. import clients
+from .. import clients, keys
 from ..db import DB
 from ..lookups import can_access, require_snapshot, require_volume
 from ..models import Snapshot, Volume
@@ -27,6 +27,7 @@ def upload_volume_image(ref: str, payload: ImageUploadIn, current: UserOrInterna
     the block-store-worker that owns the volume; the image appears when it ends, and a failure leaves the snapshot in
     `error` with the reason. Returns the snapshot."""
     volume = require_volume(db, ref, current)
+    keys.refuse(volume, "uploading as an image")
     owner = payload.project_id if current.get("role") == "admin" else None  # only an admin or a service names the owner
     image = {"name": payload.image_name, "project_id": owner or volume.project_id,
              "visibility": payload.visibility, "disk_format": "qcow2"}

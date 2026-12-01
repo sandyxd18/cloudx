@@ -142,6 +142,7 @@ export default function VolumeDetail() {
                         { label: 'State', value: <ResourceStatus status={volume.status} /> },
                         { label: 'Size', value: `${size} GiB` },
                         { label: 'Bootable', value: <BoolStatus value={volume.bootable} /> },
+                        { label: 'Encrypted', value: <BoolStatus value={volume.encrypted} /> },
                         { label: 'Multi-attach', value: <BoolStatus value={volume.multiattach} /> },
                         { label: 'Created', value: fmtDate(volume.created_at) },
                         { label: 'Project', value: volume.project_id || '—' },

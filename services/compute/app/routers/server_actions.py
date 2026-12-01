@@ -361,7 +361,7 @@ def remove_server_port(ref: str, port_ref: str, current: CurrentUser, db: DB):
 
 def _volume_for_worker(payload: VolumeAttachIn) -> dict:
     """The body as it came, without `max_iops` and `max_throughput` when the volume's type sets none."""
-    return payload.model_dump(exclude={key for key in ("max_iops", "max_throughput") if getattr(payload, key) is None})
+    return payload.model_dump(exclude={key for key in ("max_iops", "max_throughput", "encryption_key_id") if getattr(payload, key) is None})
 
 
 # Service-to-service (an admin or the internal token, never open): block-store calls these after it has checked the

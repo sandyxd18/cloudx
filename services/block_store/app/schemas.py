@@ -13,6 +13,7 @@ class VolumeIn(BaseModel):
     bootable:      bool = False
     volume_type:   str | None = None
     multiattach:   bool = False
+    encrypted:     bool = False
 
 
 class VolumeInternalIn(BaseModel):
@@ -26,6 +27,7 @@ class VolumeInternalIn(BaseModel):
     source_type:      str | None = None
     volume_type:      str | None = None
     project_id:       str | None = None
+    encrypted:        bool = False
 
 
 class AttachIn(BaseModel):

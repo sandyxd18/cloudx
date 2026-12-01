@@ -194,6 +194,21 @@ export const api = {
   createQosPolicy: (b) => request('POST', '/networking/qos/policies', b),
   deleteQosPolicy: (id) => request('DELETE', `/networking/qos/policies/${id}`),
   createQosBwRule: (policyId, b) => request('POST', `/networking/qos/policies/${policyId}/bandwidth_limit_rules`, b),
+  deleteQosBwRule: (policyId, ruleId) => request('DELETE', `/networking/qos/policies/${policyId}/bandwidth_limit_rules/${ruleId}`),
+  createQosDscpRule: (policyId, b) => request('POST', `/networking/qos/policies/${policyId}/dscp_marking_rules`, b),
+  deleteQosDscpRule: (policyId, ruleId) => request('DELETE', `/networking/qos/policies/${policyId}/dscp_marking_rules/${ruleId}`),
+  updatePort: (id, b) => request('PATCH', `/networking/ports/${id}`, b),
+
+  // Networking — Address scopes, segments, RBAC policies
+  getAddressScopes: () => request('GET', '/networking/address-scopes'),
+  createAddressScope: (b) => request('POST', '/networking/address-scopes', b),
+  deleteAddressScope: (id) => request('DELETE', `/networking/address-scopes/${id}`),
+  getSegments: (network) => request('GET', `/networking/segments${network ? `?network=${encodeURIComponent(network)}` : ''}`),
+  createSegment: (b) => request('POST', '/networking/segments', b),
+  deleteSegment: (id) => request('DELETE', `/networking/segments/${id}`),
+  getRbacPolicies: () => request('GET', '/networking/rbac-policies'),
+  createRbacPolicy: (b) => request('POST', '/networking/rbac-policies', b),
+  deleteRbacPolicy: (id) => request('DELETE', `/networking/rbac-policies/${id}`),
 
   // Networking — Subnet Pools
   getSubnetPools: () => request('GET', '/networking/subnetpools'),

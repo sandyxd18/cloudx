@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Alert from '@cloudscape-design/components/alert'
+import Checkbox from '@cloudscape-design/components/checkbox'
 import Container from '@cloudscape-design/components/container'
 import FormField from '@cloudscape-design/components/form-field'
 import Input from '@cloudscape-design/components/input'
@@ -13,7 +14,7 @@ import FormPage from '../components/FormPage.jsx'
 export default function VolumeCreatePage() {
   const navigate = useNavigate()
   const toast = useToast()
-  const [form, setForm] = useState({ name: '', size_gb: '10', volume_type: null })
+  const [form, setForm] = useState({ name: '', size_gb: '10', volume_type: null, encrypted: false })
   const [types, setTypes] = useState([])
   const [typesLoaded, setTypesLoaded] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -35,6 +36,7 @@ export default function VolumeCreatePage() {
     try {
       const payload = { name: form.name, size_gb: Number(form.size_gb) }
       if (form.volume_type) payload.volume_type = form.volume_type.value
+      if (form.encrypted) payload.encrypted = true
       await api.createVolume(payload)
       toast('Volume creation started', 'success')
       back()
@@ -84,6 +86,18 @@ export default function VolumeCreatePage() {
               empty="No volume types"
               controlId="vol-type"
             />
+          </FormField>
+          <FormField
+            label="Encryption"
+            description="The volume is LUKS-encrypted with a key kept in key-manager. About 16 MiB of its size holds the header. Not available for volumes made from an image."
+          >
+            <Checkbox
+              checked={form.encrypted}
+              onChange={({ detail }) => setForm(f => ({ ...f, encrypted: detail.checked }))}
+              controlId="vol-encrypted"
+            >
+              Encrypt this volume
+            </Checkbox>
           </FormField>
         </SpaceBetween>
       </Container>

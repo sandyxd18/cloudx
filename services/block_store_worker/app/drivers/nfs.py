@@ -88,8 +88,9 @@ def extend(volume_name: str, new_size_gb: int) -> None:
     log.info("NFS: extended volume %s to %dGB", volume_name, new_size_gb)
 
 
-def snapshot(volume_name: str, snap_name: str, cow_gb: int = 1) -> str:
-    """Create a linked qcow2 snapshot or copy."""
+def snapshot(volume_name: str, snap_name: str, cow_gb: int = 1, full_copy: bool = False) -> str:
+    """Create a linked qcow2 snapshot or copy. `full_copy` (encrypted volumes) always copies: a linked overlay would need the
+    key of its backing file."""
     src_path = _vol_path(volume_name)
     if not src_path.exists():
         raise RuntimeError(f"volume file not found: {src_path}")
@@ -97,6 +98,10 @@ def snapshot(volume_name: str, snap_name: str, cow_gb: int = 1) -> str:
     snap_path = _vol_path(snap_name)
     if snap_path.exists():
         snap_path.unlink()
+    if full_copy:
+        shutil.copy2(src_path, snap_path)
+        log.info("NFS: copied encrypted volume %s to snapshot %s", volume_name, snap_name)
+        return str(snap_path)
 
     # Create linked snapshot
     cmd = ["qemu-img", "create", "-f", "qcow2", "-b", src_path.name, "-F", "qcow2", str(snap_path)]
@@ -109,11 +114,15 @@ def snapshot(volume_name: str, snap_name: str, cow_gb: int = 1) -> str:
     return str(snap_path)
 
 
-def clone(source_path: str, snap_name: str, new_volume: str) -> str:
-    """Clone an existing image/snapshot to a new volume file."""
+def clone(source_path: str, snap_name: str, new_volume: str, encrypted: bool = False) -> str:
+    """Clone an existing image/snapshot to a new volume file. An encrypted source is copied byte for byte (qemu-img convert would
+    need its key and write a plain copy)."""
     dst_path = _vol_path(new_volume)
     if dst_path.exists():
         dst_path.unlink()
+    if encrypted:
+        shutil.copy2(source_path, dst_path)
+        return str(dst_path)
 
     cmd = ["qemu-img", "convert", "-O", "qcow2", source_path, str(dst_path)]
     run(cmd, timeout=None)  # copies the whole image

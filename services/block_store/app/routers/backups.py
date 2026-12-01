@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
 
-from .. import clients
+from .. import clients, keys
 from ..db import DB
 from ..lookups import can_access, require_volume
 from ..models import Volume, VolumeBackup, new_id
@@ -22,6 +22,7 @@ def backup_volume(ref: str, payload: BackupIn, current: CurrentUser, db: DB):
     loss of the storage node — mirroring Swift/S3 backup driver.
     """
     volume = require_volume(db, ref, current)
+    keys.refuse(volume, "backup")
     backup_id = new_id()
     name = payload.name or f"backup-{volume.name}"
     object_key = f"volumes/{volume.project_id or 'default'}/{backup_id}.raw"

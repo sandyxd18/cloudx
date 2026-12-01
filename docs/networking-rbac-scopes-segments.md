@@ -61,3 +61,19 @@ the entries. Deleting a network removes its entries.
 
 Limits: networks only; the subnets of a network shared this way stay hidden from the other project, as with the `shared` flag
 (so a project cannot attach another project's subnet to its router).
+
+## CLI
+
+```
+cloudx address-scope create scope-a --ip-version 4 --shared
+cloudx subnet-pool create pool-a --prefix 10.0.0.0/8 --default-prefixlen 24 --address-scope scope-a
+cloudx subnet-pool set-address-scope POOL_ID scope-a      # or unset-address-scope POOL_ID
+cloudx network-segment create --network net1 --type vlan --physical-network physnet1 --segmentation-id 100
+cloudx network-segment list --network net1
+cloudx rbac create --network net1 --action access_as_shared --target-project '*'
+cloudx rbac list
+```
+
+`cloudx subnet-pool delete`, `network-segment delete` and `rbac delete` take the id of the object. Subnets are made from a pool with the
+API (`subnetpool_id`); the dashboard and `cloudx subnet create` do not offer that yet.
+

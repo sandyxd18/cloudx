@@ -59,6 +59,7 @@ class Volume(Base):
     replication_target:    Mapped[str|None] = mapped_column(String, nullable=True)
     replication_mode:      Mapped[str|None] = mapped_column(String, nullable=True, default="async")
     last_replicated_at:    Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
+    encryption_key_id:     Mapped[str|None] = mapped_column(String, nullable=True)  # key-manager secret; NULL = not encrypted
     created_at:            Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
@@ -72,6 +73,7 @@ class Snapshot(Base):
     status:     Mapped[str]      = mapped_column(String, default="creating")
     path:       Mapped[str]      = mapped_column(String, default="")
     backend:    Mapped[str|None] = mapped_column(String, nullable=True, default="lvm")
+    encryption_key_id: Mapped[str|None] = mapped_column(String, nullable=True)  # the key of the volume it was taken from
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 

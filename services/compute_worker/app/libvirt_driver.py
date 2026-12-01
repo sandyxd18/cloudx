@@ -4,6 +4,7 @@ import os
 import re
 import threading
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -83,7 +84,66 @@ def _rbd_parts(rbd_path: str) -> tuple[str, str, list[tuple[str, str]]]:
     return pool, image, _parse_mon_hosts(mon_host)
 
 
-def _rbd_disk_element(parent: ET.Element | None, disk_path: str | Path, target_dev: str, bus: str) -> ET.Element:
+LUKS_NAMESPACE = uuid.UUID("5d7f0c1e-3b8a-4c52-9e0d-6c1f2a9b7e41")  # fixed: one key id always gives the same secret UUID
+
+
+def luks_secret_uuid(key_id: str) -> str:
+    """UUID of the libvirt secret that holds the passphrase of key `key_id`. Derived from the id, so the domain XML of a guest
+    names the same secret on every node and after a restart of libvirt."""
+    return str(uuid.uuid5(LUKS_NAMESPACE, key_id))
+
+
+def ensure_luks_secret(key_id: str, passphrase: str) -> str:
+    """Define (or redefine) the libvirt secret of `key_id` with its passphrase and return its UUID. The secret is persistent, so a
+    guest that is stopped and started again does not need block-store; libvirt keeps it root-only on this node."""
+    secret_uuid = luks_secret_uuid(key_id)
+    xml = (f"<secret ephemeral='no' private='yes'><uuid>{secret_uuid}</uuid>"
+           f"<usage type='volume'><volume>cloudx-luks-{key_id}</volume></usage></secret>")
+    conn = connect()
+    try:
+        conn.secretDefineXML(xml, 0).setValue(passphrase.encode("utf-8"), 0)
+    finally:
+        conn.close()
+    return secret_uuid
+
+
+def drop_luks_secret(key_id: str) -> None:
+    """Remove the libvirt secret of `key_id`; a secret that is not there is fine."""
+    conn = connect()
+    try:
+        try:
+            secret = conn.secretLookupByUUIDString(luks_secret_uuid(key_id))
+        except Exception:  # best-effort: libvirt says "no such secret" with a generic libvirtError; nothing to undefine then
+            return
+        secret.undefine()
+    finally:
+        conn.close()
+
+
+def luks_secret_in_use(key_id: str) -> bool:
+    """True when a domain of this node (running or defined) has a disk that names the secret of `key_id`."""
+    wanted = luks_secret_uuid(key_id)
+    conn = connect()
+    try:
+        for domain in conn.listAllDomains(0):
+            root = ET.fromstring(domain.XMLDesc(0))
+            if any(s.get("uuid") == wanted for s in root.iterfind(".//disk//encryption/secret")):
+                return True
+        return False
+    finally:
+        conn.close()
+
+
+def _add_encryption(source: ET.Element, secret_uuid: str | None) -> None:
+    """<encryption format='luks'> inside a disk's <source>: libvirt/QEMU unlock the LUKS container with the passphrase secret."""
+    if not secret_uuid:
+        return
+    encryption = ET.SubElement(source, "encryption", format="luks")
+    ET.SubElement(encryption, "secret", type="passphrase", uuid=secret_uuid)
+
+
+def _rbd_disk_element(parent: ET.Element | None, disk_path: str | Path, target_dev: str, bus: str,
+                      encryption_secret: str | None = None) -> ET.Element:
     """<disk type='network'> for an RBD image: every monitor as a <host>, and the cephx <auth> when CEPH_SECRET_UUID names the
     libvirt secret holding the key of CEPH_USER (default cloudx), see scripts/setup-ceph-libvirt-secret.sh."""
     import os as _os
@@ -93,6 +153,7 @@ def _rbd_disk_element(parent: ET.Element | None, disk_path: str | Path, target_d
     source = ET.SubElement(disk, "source", protocol="rbd", name=f"{pool}/{image}")
     for host, port in hosts:
         ET.SubElement(source, "host", name=host, port=port)
+    _add_encryption(source, encryption_secret)
     secret_uuid = ceph_secret_uuid()
     if secret_uuid:
         auth = ET.SubElement(disk, "auth", username=_os.getenv("CEPH_USER", "cloudx"))
@@ -709,7 +770,8 @@ def delete(name: str) -> None:
 
 
 def disk_device_xml(path: str | Path, target_dev: str = "sdb", disk_format: str = "auto", bus: str = "scsi",
-                    max_iops: int | None = None, max_throughput: int | None = None) -> str:
+                    max_iops: int | None = None, max_throughput: int | None = None,
+                    encryption_secret: str | None = None) -> str:
     """Build libvirt disk XML for a data volume. `max_iops` and `max_throughput` (MB/s) become an <iotune> on a block or file disk.
 
     Detects path type automatically:
@@ -722,7 +784,7 @@ def disk_device_xml(path: str | Path, target_dev: str = "sdb", disk_format: str 
     if path_type == "block":
         disk = ET.Element("disk", type="block", device="disk")
         ET.SubElement(disk, "driver", name="qemu", type="raw", cache="none", io="native")
-        ET.SubElement(disk, "source", dev=str(path))
+        _add_encryption(ET.SubElement(disk, "source", dev=str(path)), encryption_secret)
         ET.SubElement(disk, "target", dev=target_dev, bus=bus)
         if bus == "scsi" and target_dev.startswith("sd") and len(target_dev) == 3:
             unit = str(ord(target_dev[-1]) - ord("a"))
@@ -730,14 +792,14 @@ def disk_device_xml(path: str | Path, target_dev: str = "sdb", disk_format: str 
         _add_iotune(disk, max_iops, max_throughput)
 
     elif path_type == "rbd":
-        disk = _rbd_disk_element(None, path, target_dev, bus)
+        disk = _rbd_disk_element(None, path, target_dev, bus, encryption_secret)
 
     else:
         # Legacy file
         fmt = disk_format if disk_format != "auto" else "qcow2"
         disk = ET.Element("disk", type="file", device="disk")
         ET.SubElement(disk, "driver", name="qemu", type=fmt, cache="none")
-        ET.SubElement(disk, "source", file=str(path))
+        _add_encryption(ET.SubElement(disk, "source", file=str(path)), encryption_secret)
         ET.SubElement(disk, "target", dev=target_dev, bus=bus)
         if bus == "scsi" and target_dev.startswith("sd") and len(target_dev) == 3:
             unit = str(ord(target_dev[-1]) - ord("a"))
@@ -748,10 +810,11 @@ def disk_device_xml(path: str | Path, target_dev: str = "sdb", disk_format: str 
 
 
 def attach_disk(name: str, path: str | Path, target_dev: str = "sdb", disk_format: str = "auto", bus: str = "scsi",
-                max_iops: int | None = None, max_throughput: int | None = None) -> None:
+                max_iops: int | None = None, max_throughput: int | None = None,
+                encryption_secret: str | None = None) -> None:
     conn, domain = lookup(name)
     try:
-        xml = disk_device_xml(path, target_dev, disk_format, bus, max_iops, max_throughput)
+        xml = disk_device_xml(path, target_dev, disk_format, bus, max_iops, max_throughput, encryption_secret)
         flags = getattr(libvirt, "VIR_DOMAIN_AFFECT_CONFIG", 2)
         if domain.isActive():
             flags |= getattr(libvirt, "VIR_DOMAIN_AFFECT_LIVE", 1)

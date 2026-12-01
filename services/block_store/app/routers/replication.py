@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException
 from shared.auth_middleware import CurrentUser
 
-from .. import clients
+from .. import clients, keys
 from ..db import DB
 from ..lookups import require_volume
 from ..schemas import ReplicationEnableIn
@@ -13,6 +13,7 @@ router = APIRouter()
 @router.post("/volumes/{ref}/enable-replication")
 def enable_volume_replication(ref: str, payload: ReplicationEnableIn, current: CurrentUser, db: DB):
     volume = require_volume(db, ref, current)
+    keys.refuse(volume, "replication")
     target = payload.target
     if not target:
         raise HTTPException(status_code=400, detail="replication target is required")
