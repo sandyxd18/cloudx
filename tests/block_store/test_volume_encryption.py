@@ -174,3 +174,11 @@ def test_attach_passes_the_key_id_to_compute_only_when_set(enc, monkeypatch):
     assert "encryption_key_id" not in posts[1]
     volumes.detach_volume("secret", USER, db)
     assert posts[2]["encryption_key_id"] == KEY
+
+
+def test_the_internal_lookup_hands_the_key_id_to_services_only_for_encrypted_volumes(enc):
+    svc, db, *_ = enc
+    volumes = importlib.import_module("services.block_store.app.routers.volumes")
+    _encrypted_volume(svc, db)
+    assert volumes.get_volume_internal("secret", db)["encryption_key_id"] == KEY
+    assert "encryption_key_id" not in volumes.get_volume_internal("src", db)

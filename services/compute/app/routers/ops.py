@@ -302,8 +302,11 @@ def restore_source_claim(db, server) -> None:
 
 
 def _volume_entry(volume: dict, target_dev: str) -> dict:
-    return {"volume_id": volume["id"], "host": volume.get("host"), "path": volume.get("path"),
-            "backend": volume.get("backend"), "target_dev": target_dev}
+    entry = {"volume_id": volume["id"], "host": volume.get("host"), "path": volume.get("path"),
+             "backend": volume.get("backend"), "target_dev": target_dev}
+    if volume.get("encrypted"):  # the id of the key is not in the public volume; the target node unlocks the disk with it
+        entry["encryption_key_id"] = clients.block_get(f"/internal/volumes/{volume['id']}").get("encryption_key_id")
+    return entry
 
 
 def live_migration_payload(db, server, host: str | None) -> tuple[str, dict]:

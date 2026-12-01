@@ -163,6 +163,7 @@ def get_volume_internal(ref: str, db: DB):
         "target_device": volume.target_device,
         "error_message": volume.error_message,
         **volume_qos(db, volume),  # the limits of the volume's type: the compute node applies them to the disk
+        **({"encryption_key_id": volume.encryption_key_id} if volume.encryption_key_id else {}),
     }
 
 

@@ -777,7 +777,9 @@ def handle_build_instance(args: dict) -> None:
                         vol_info = vol_resp.json()
                         conn_path = str(volume_manager.connect({**vol_info, "volume_id": vol_id}, _rpc))
                         target_dev = (dv.get("target_device") or vol_info.get("target_device") or "sdb").split("/")[-1]
-                        libvirt_driver.attach_disk(result["libvirt_domain_name"], conn_path, target_dev=target_dev, **volume_manager.qos_limits(vol_info))
+                        secret = volume_manager.luks_secret_for(vol_info)  # an encrypted volume is unlocked again on the new node
+                        libvirt_driver.attach_disk(result["libvirt_domain_name"], conn_path, target_dev=target_dev,
+                                                   **volume_manager.qos_limits(vol_info), **({"encryption_secret": secret} if secret else {}))
                         _http_post(f"{bs_url}/internal/volumes/{vol_id}/attach-server", {"server_id": server_id, "target_device": target_dev})
                 except Exception as exc:
                     log.error("Failed to reattach data volume %s to VM %s: %s", vol_id, server_id, exc)

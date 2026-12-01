@@ -3,6 +3,8 @@ from pathlib import Path
 
 from shared.rpc import host_queue
 
+from shared import key_client
+
 from . import iscsi, libvirt_driver
 from .config import COMPUTE_HOST
 
@@ -60,6 +62,22 @@ def qos_limits(volume: dict) -> dict:
     return {key: volume[key] for key in ("max_iops", "max_throughput") if volume.get(key)}
 
 
+def luks_secret_for(volume: dict) -> str | None:
+    """UUID of the libvirt secret that unlocks `volume`, defined on this node first; None for a volume that is not encrypted.
+    The passphrase is read from key-manager with the node's internal token and goes only into libvirt."""
+    key_id = volume.get("encryption_key_id")
+    if not key_id:
+        return None
+    return libvirt_driver.ensure_luks_secret(key_id, key_client.fetch_passphrase(key_id))
+
+
+def release_luks_secret(volume: dict) -> None:
+    """Drop the secret of an encrypted `volume` unless another disk on this node still names it."""
+    key_id = volume.get("encryption_key_id")
+    if key_id and not libvirt_driver.luks_secret_in_use(key_id):
+        libvirt_driver.drop_luks_secret(key_id)
+
+
 def attach_volume(payload: dict, rpc) -> dict:
     volume = payload["volume"]
     domain = payload.get("libvirt_domain_name")
@@ -71,10 +89,17 @@ def attach_volume(payload: dict, rpc) -> dict:
     disk_format = "qcow2" if path.suffix == ".qcow2" else "raw"
     target = volume.get("target_dev") or _target_dev(volume["volume_id"])
     try:
-        libvirt_driver.attach_disk(domain, path, target, disk_format, **qos_limits(volume))
+        secret = luks_secret_for(volume)
+        extra = {"encryption_secret": secret} if secret else {}
+        libvirt_driver.attach_disk(domain, path, target, disk_format, **qos_limits(volume), **extra)
     except Exception:
         if _is_remote(volume):
             disconnect(volume["volume_id"], volume["host"], rpc)
+        if volume.get("encryption_key_id"):
+            try:
+                release_luks_secret(volume)
+            except Exception as exc:
+                log.warning("could not drop the secret of volume %s: %s", volume.get("volume_id"), exc)
         raise
     return {"target_dev": target, "path": str(path)}
 
@@ -91,4 +116,8 @@ def detach_volume(payload: dict, rpc) -> dict:
     libvirt_driver.detach_disk(domain, path, target, disk_format)
     if _is_remote(volume):
         disconnect(volume["volume_id"], volume["host"], rpc)
+    try:
+        release_luks_secret(volume)
+    except Exception as exc:
+        log.warning("could not drop the secret of volume %s: %s", volume.get("volume_id"), exc)
     return {"target_dev": target, "path": str(path)}

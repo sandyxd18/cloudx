@@ -93,6 +93,7 @@ def prepare(args: dict, rpc) -> dict:
             network_manager.plug_tap(tap)
         for volume in args.get("_volumes") or []:
             volume_id, path = volume["volume_id"], volume.get("path")
+            volume_manager.luks_secret_for(volume)  # the domain XML names this secret; libvirt needs it here before the guest arrives
             if _reaches_over_iscsi(volume):
                 disk_paths[volume_id] = str(volume_manager.connect(volume, rpc))
                 connected.append(volume)
@@ -162,6 +163,7 @@ def rollback(args: dict, rpc) -> dict:
     for volume in args.get("_volumes") or []:
         if _reaches_over_iscsi(volume):
             attempt(f"disconnect volume {volume.get('volume_id')}", volume_manager.disconnect, volume["volume_id"], volume.get("host"), rpc)
+        attempt(f"drop the secret of volume {volume.get('volume_id')}", volume_manager.release_luks_secret, volume)
     try:
         shutil.rmtree(_instance_dir(args), ignore_errors=True)
     except Exception as exc:
@@ -386,6 +388,7 @@ def _run(args: dict, rpc, update_server, notify) -> None:
         if _reaches_over_iscsi(volume):
             attempt(f"disconnect volume {volume['volume_id']}", volume_manager.disconnect,
                     volume["volume_id"], volume.get("host"), rpc)
+        attempt(f"drop the secret of volume {volume['volume_id']}", volume_manager.release_luks_secret, volume)
     attempt("remove the instance dir", _remove_dir, Path(args["instance_dir"]))
     # The guest runs on the target whatever failed above, so the result is "success": compute-api moves the placement
     # claim back to the source on "error", which would be wrong for a server that now lives on the target.
