@@ -112,3 +112,38 @@ def test_rules_are_added_and_deleted_with_the_name_of_the_policy(api):
 
 def test_an_unknown_policy_name_is_404_for_a_rule(api):
     assert api.client.post("/qos/policies/nope/bandwidth_limit_rules", json={"max_kbps": 500}).status_code == 404
+
+
+# ── only the owner changes a policy ─────────────────────────────────────────────
+
+def _shared_policy_of_proj_1(api):
+    p = api.client.post("/qos/policies", json={"name": "gold", "shared": True}).json()
+    api.who.update(project_id="proj-2", role="member")
+    return p
+
+
+def test_another_project_sees_a_shared_policy_but_cannot_add_a_rule_to_it(api):
+    p = _shared_policy_of_proj_1(api)
+
+    assert api.client.get(f"/qos/policies/{p['id']}").status_code == 200
+    r = api.client.post(f"/qos/policies/{p['id']}/bandwidth_limit_rules", json={"max_kbps": 1})
+
+    assert r.status_code == 403 and "owner" in r.json()["detail"]
+
+
+def test_another_project_cannot_delete_a_rule_or_the_shared_policy(api):
+    p = api.client.post("/qos/policies", json={"name": "gold", "shared": True}).json()
+    rule = api.client.post(f"/qos/policies/{p['id']}/bandwidth_limit_rules", json={"max_kbps": 500}).json()
+    dscp = api.client.post(f"/qos/policies/{p['id']}/dscp_marking_rules", json={"dscp_mark": 46})
+    api.who.update(project_id="proj-2", role="member")
+
+    assert api.client.delete(f"/qos/policies/{p['id']}/bandwidth_limit_rules/{rule['id']}").status_code == 403
+    assert api.client.post(f"/qos/policies/{p['id']}/dscp_marking_rules", json={"dscp_mark": 10}).status_code == 403
+    assert api.client.delete(f"/qos/policies/{p['id']}").status_code == 403
+
+
+def test_the_owner_and_an_admin_still_change_the_policy(api):
+    p = api.client.post("/qos/policies", json={"name": "gold", "shared": True}).json()
+    api.who.update(project_id="proj-9", role="admin")
+
+    assert api.client.post(f"/qos/policies/{p['id']}/bandwidth_limit_rules", json={"max_kbps": 500}).status_code == 201

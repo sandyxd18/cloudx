@@ -41,6 +41,14 @@ def _policy(db, current: dict, ref: str) -> QosPolicy:
     return require_owned(current, db, QosPolicy, ref, "QoS policy")
 
 
+def _own_policy(db, current: dict, ref: str) -> QosPolicy:
+    """The policy to change: a project sees the shared policies of others, but only the owner or an admin edits them."""
+    policy = _policy(db, current, ref)
+    if current.get("role") != "admin" and policy.project_id != current.get("project_id"):
+        raise HTTPException(status_code=403, detail="only the owner of the policy or an admin may change it")
+    return policy
+
+
 def _policy_dict(db, policy: QosPolicy) -> dict:
     bandwidth = db.scalars(select(QosBandwidthLimitRule).where(QosBandwidthLimitRule.qos_policy_id == policy.id)).all()
     dscp = db.scalars(select(QosDscpRule).where(QosDscpRule.qos_policy_id == policy.id)).all()
@@ -79,7 +87,7 @@ def delete_qos_policy(
     current: Annotated[dict, Depends(policy_rules.require("networking:qos-policy:delete"))],
     db: DB,
 ):
-    policy = _policy(db, current, policy_id)
+    policy = _own_policy(db, current, policy_id)
     used = [(db.scalar(select(func.count()).select_from(model).where(model.qos_policy_id == policy.id)), label)
             for model, label in ((Port, "port(s)"), (Network, "network(s)"), (FloatingIP, "floating IP(s)"), (Router, "router(s)"))]
     used = [f"{n} {label}" for n, label in used if n]
@@ -93,7 +101,7 @@ def delete_qos_policy(
 
 @router.post("/qos/policies/{policy_id}/bandwidth_limit_rules", status_code=201)
 def create_bw_limit_rule(policy_id: str, payload: QosBwLimitRuleIn, current: CurrentUser, db: DB):
-    policy_id = _policy(db, current, policy_id).id
+    policy_id = _own_policy(db, current, policy_id).id
     rule = QosBandwidthLimitRule(
         qos_policy_id=policy_id,
         max_kbps=payload.max_kbps,
@@ -112,7 +120,7 @@ def create_bw_limit_rule(policy_id: str, payload: QosBwLimitRuleIn, current: Cur
 
 @router.delete("/qos/policies/{policy_id}/bandwidth_limit_rules/{rule_id}", status_code=204)
 def delete_bw_limit_rule(policy_id: str, rule_id: str, current: CurrentUser, db: DB):
-    policy_id = _policy(db, current, policy_id).id
+    policy_id = _own_policy(db, current, policy_id).id
     rule = db.get(QosBandwidthLimitRule, rule_id)
     if not rule or rule.qos_policy_id != policy_id:
         raise HTTPException(status_code=404, detail="rule not found")
@@ -123,7 +131,7 @@ def delete_bw_limit_rule(policy_id: str, rule_id: str, current: CurrentUser, db:
 
 @router.post("/qos/policies/{policy_id}/dscp_marking_rules", status_code=201)
 def create_dscp_rule(policy_id: str, payload: QosDscpRuleIn, current: CurrentUser, db: DB):
-    policy_id = _policy(db, current, policy_id).id
+    policy_id = _own_policy(db, current, policy_id).id
     if db.scalar(select(QosDscpRule).where(QosDscpRule.qos_policy_id == policy_id)):
         raise HTTPException(status_code=409, detail="the policy already has a DSCP marking rule")
     rule = QosDscpRule(qos_policy_id=policy_id, dscp_mark=payload.dscp_mark)
@@ -136,7 +144,7 @@ def create_dscp_rule(policy_id: str, payload: QosDscpRuleIn, current: CurrentUse
 
 @router.delete("/qos/policies/{policy_id}/dscp_marking_rules/{rule_id}", status_code=204)
 def delete_dscp_rule(policy_id: str, rule_id: str, current: CurrentUser, db: DB):
-    policy_id = _policy(db, current, policy_id).id
+    policy_id = _own_policy(db, current, policy_id).id
     rule = db.get(QosDscpRule, rule_id)
     if not rule or rule.qos_policy_id != policy_id:
         raise HTTPException(status_code=404, detail="rule not found")
