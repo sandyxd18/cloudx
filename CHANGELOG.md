@@ -4,6 +4,53 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.20 (2026-12-01)
+
+Versions 1.0.17 to 1.0.19 were not released; 1.0.20 follows 1.0.16. Schema changes: run `cloudx-manage db sync` (or `cloudx-db-migrate SERVICE`) for `networking` (0008 to 0010), `block_store` (0003) and `ha` (0003, 0004) before the new services handle requests; see `docs/releases/v1.0.20.md`.
+
+### Added
+- Networking QoS reaches OVN. `qos_max_kbps` of a port and the QoS policies used to be stored only; now each port and direction gets a row of the OVN
+  `QoS` table (rate, burst, DSCP). A policy attaches to a port, a network (the default of the ports without a policy of their own), a floating IP
+  (limits that address while it is associated) and a router (limits the gateway address, which is what instances without a floating IP leave
+  from). Bandwidth rules apply to egress and ingress, the lowest limit of a direction wins, and a policy that is in use cannot be deleted. The
+  rows come back when networking-api starts. Measured in the lab: 800 kbps egress / 500 kbps ingress on a floating IP gave about 880 and 530 kbps.
+  See `docs/networking-qos.md`. Needs `cloudx-db-migrate networking` (migration `networking_0010`).
+- Subnets from subnet pools (`subnetpool_id`, with `prefixlen` or a `cidr` inside the pool), address scopes (a pool joins a scope of the same IP
+  version, no overlap inside a scope), network segments, and RBAC policies (`/rbac-policies`) that share a network with a project or with `*`.
+  Commands in the CLI (`qos-policy`, `address-scope`, `subnet-pool`, `network-segment`, `rbac`) and pages in the dashboard. See
+  `docs/networking-rbac-scopes-segments.md`.
+- RBAC policies also share QoS policies, subnet pools and address scopes (`object_type` `qos_policy`, `subnetpool`, `address_scope`, action
+  `access_as_shared`). The target project sees and uses the object; changing or deleting it stays with the owner and admins. An entry cannot be
+  removed while its target project still uses the object. `cloudx rbac create --qos-policy|--subnet-pool|--address-scope`, and the RBAC page of
+  the dashboard takes the object type.
+- `DELETE /routers/{ref}/gateway` and `cloudx router clear-gateway`: take the external gateway off a router (the dashboard button called an endpoint
+  that did not exist). It answers 409 while floating IPs are associated through the router. The QoS policy stays on the router.
+- Encrypted data volumes: `cloudx volume create --encrypted` (blank volumes, and their clones and snapshot restores) makes a LUKS volume on LVM,
+  Ceph or NFS. The key lives in key-manager (new internal routes), block-store-worker formats the volume, and compute-worker attaches it with a
+  libvirt secret that is defined on attach, on the target of a live migration and on a rebuild. Image sources, boot, extend, backup, replication,
+  retype and image upload are refused for encrypted volumes. Lab-verified on all three backends, including live migration with the data intact.
+  See `docs/storage-backends.md`.
+- A volume type's limits follow a change on attached volumes: `PATCH /volume-types` with a new `max_iops` or `max_throughput` used to apply at the
+  next attach; now the attached LVM and NFS disks are updated at once (`setBlockIoTune`, also on the saved definition) and Ceph images too.
+- `GET /images` pages with `marker` and answers `next_marker` (the list stopped at 50 images); the dashboard image lists read every page.
+- Instance HA fences an NFS server's node: the node reports its address in the heartbeat, `POST /internal/fence` blocks it at the NFS server (an
+  nftables set that drops tcp 2049, then the client state is expired so its locks are freed at once; lock free 2.9 s after the fence in the lab),
+  `cloudx ha reset` lifts the block, and ha-api puts the block back every 30 seconds for a host that is still fenced (the set is lost when the NFS
+  server reboots). See `docs/ha.md`.
+
+### Changed
+- QoS policy rules take the policy by id or name (`cloudx qos-policy bandwidth-rule-add gold`); they used to take the id only.
+- Only the owner of a QoS policy or an admin changes its rules or deletes it. A shared policy is visible to every project, but any project could
+  add or remove its rules before.
+- The dashboard keeps the active tab of a network after an action.
+
+### Fixed
+- Cloning a Ceph volume (`rbd cp` now) always ended in `error`: the branch protected a snapshot that was never created.
+- Deleting a Ceph snapshot that a volume was restored from leaked the snapshot and its base image; the restored volumes are flattened first.
+- compute-worker mounts the NFS share when a root volume is missing because the node booted while the NFS server was unreachable.
+- A failed NFS fence lifts the block again, so a host that could not be fenced does not stay cut off.
+- The QoS policies page showed DSCP rules as `undefined kbps`.
+
 ## 1.0.16 (2026-11-30)
 
 ### Changed
