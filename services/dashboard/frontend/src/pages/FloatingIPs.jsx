@@ -12,12 +12,15 @@ import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { ResourceStatus, TableEmpty, TableNoMatch, shortId, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
+import QosPolicyModal from '../components/QosPolicyModal.jsx'
 
 export default function FloatingIPsPage() {
   const navigate = useNavigate()
   const toast = useToast()
   const [fips, setFips]         = useState([])
   const [networks, setNetworks] = useState([])
+  const [policies, setPolicies] = useState([])
+  const [qosOpen, setQosOpen] = useState(false)
   const [loading, setLoading]   = useState(true)
   const [filter, setFilter]     = useState('')
   const [selected, setSelected] = useState([])
@@ -26,10 +29,11 @@ export default function FloatingIPsPage() {
 
   const load = useCallback(() => {
     setLoading(true)
-    Promise.allSettled([api.getFloatingIPs(), api.getNetworks()])
-      .then(([f, n]) => {
+    Promise.allSettled([api.getFloatingIPs(), api.getNetworks(), api.getQosPolicies()])
+      .then(([f, n, q]) => {
         if (f.status === 'fulfilled') setFips(f.value?.items || [])
         if (n.status === 'fulfilled') setNetworks(n.value?.items || [])
+        if (q.status === 'fulfilled') setPolicies(q.value?.policies || [])
       })
       .finally(() => setLoading(false))
   }, [])
@@ -77,12 +81,14 @@ export default function FloatingIPsPage() {
                 items={[
                   { id: 'associate',    text: 'Associate',    disabled: !one || oneAssociated },
                   { id: 'disassociate', text: 'Disassociate', disabled: !one || !oneAssociated },
+                  { id: 'qos',          text: 'Set QoS policy', disabled: !one },
                   { id: 'release',      text: 'Release floating IP' },
                 ]}
                 onItemClick={({ detail }) => {
                   if (detail.id === 'release') setDeleteModal(true)
                   else if (detail.id === 'associate' && one) navigate(`/floating-ips/associate?id=${one.id}`)
                   else if (detail.id === 'disassociate' && one) disassociate(one)
+                  else if (detail.id === 'qos' && one) setQosOpen(true)
                 }}
               >
                 Actions
@@ -123,6 +129,7 @@ export default function FloatingIPsPage() {
           { id: 'port', header: 'Port', cell: item => (item.port_id ? shortId(item.port_id, 12) : '—') },
           { id: 'pool', header: 'Pool', cell: item => (item.floating_network_id ? shortId(item.floating_network_id, 12) : '—') },
           { id: 'router', header: 'Router', cell: item => (item.router_id ? shortId(item.router_id, 12) : '—') },
+          { id: 'qos', header: 'QoS policy', cell: item => policies.find(q => q.id === item.qos_policy_id)?.name || '—' },
         ]}
         filter={
           <TextFilter
@@ -143,6 +150,17 @@ export default function FloatingIPsPage() {
               />
         }
       />
+      {qosOpen && one && (
+        <QosPolicyModal
+          title={`QoS policy — floating IP ${one.floating_ip_address || one.floating_ip}`}
+          current={one.qos_policy_id}
+          policies={policies}
+          description="Limits the traffic of this address while it is associated with an instance. The policy is kept when it is disassociated."
+          save={policyId => api.updateFloatingIP(one.id, { qos_policy_id: policyId })}
+          onDismiss={() => setQosOpen(false)}
+          onDone={() => { setSelected([]); load() }}
+        />
+      )}
       {deleteModal && (
         <DeleteModal
           visible

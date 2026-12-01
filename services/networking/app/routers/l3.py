@@ -5,14 +5,14 @@ from fastapi import APIRouter, HTTPException
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
 
-from .. import ovn_cli
+from .. import ovn_cli, qos_ovn
 from ..config import METADATA_LINK_LOCAL, PROVIDER_HOST_IP_RAW
 from ..access import require_owned, scope
 from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
 from ..ipam import subnet_ip_with_prefix
-from ..models import Network, Router, RouterInterface, Subnet, mac
+from ..models import Network, QosPolicy, Router, RouterInterface, Subnet, mac
 from ..ovn_cli import ensure_router_gateway_ovn
 from ..schemas import RouterGatewayIn, RouterIn, RouterInterfaceIn, RouterUpdate
 from ..serializers import get_by_ref, network_mtu, obj_to_dict, router_to_os_dict
@@ -53,6 +53,10 @@ def create_router(payload: RouterIn, current: CurrentUser, db: DB):
 @router.put("/routers/{ref}")
 def update_router(ref: str, payload: RouterUpdate, current: CurrentUser, db: DB):
     router = require_owned(current, db, Router, ref, "router")
+    if "qos_policy_id" in payload.model_fields_set:  # null detaches, a missing field leaves it as it is
+        policy = require_owned(current, db, QosPolicy, payload.qos_policy_id, "qos-policy") if payload.qos_policy_id else None
+        router.qos_policy_id = policy.id if policy else None
+        qos_ovn.apply_router_qos(db, router)  # before the commit: when OVN refuses, the policy is not stored either
     if payload.routes is not None:
         nets = [ipaddress.ip_network(s.cidr, strict=False) for s in db.scalars(
             select(Subnet).join(RouterInterface, RouterInterface.subnet_id == Subnet.id)
@@ -86,6 +90,7 @@ def show_router(ref: str, current: CurrentUser, db: DB):
 @router.delete("/routers/{ref}")
 def delete_router(ref: str, current: CurrentUser, db: DB):
     router = require_owned(current, db, Router, ref, "router")
+    qos_ovn.clear_router_qos(db, router)  # its rows hang on the external switch, which the router's removal does not touch
 
     # ── 1. Remove all router interfaces (lrp + lsp) from OVN and DB ──────────
     interfaces = db.scalars(
@@ -118,6 +123,8 @@ def set_router_gateway(ref: str, payload: RouterGatewayIn, current: CurrentUser,
     router_ip = _router_external_ip(db, network)
     ensure_router_gateway_ovn(router, network, router_ip)
     router.external_network_id = network.id
+    if router.qos_policy_id:
+        qos_ovn.apply_router_qos(db, router)  # the limit of the gateway address starts with the gateway
     db.commit()
     db.refresh(router)
     for i in db.scalars(select(RouterInterface).where(RouterInterface.router_id == router.id)).all():

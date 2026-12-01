@@ -5,16 +5,16 @@ from shared import dns_names
 from shared.auth_middleware import UserOrInternal
 from sqlalchemy import select
 
-from .. import ovn_cli
+from .. import ovn_cli, qos_ovn
 from ..config import log
 from ..access import own, require_owned, scope
 from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
 from ..ipam import allocate_floating_ip, find_router_for_fip, resolve_association_port
-from ..models import FloatingIP, Network, Port, Router
+from ..models import FloatingIP, Network, Port, QosPolicy, Router
 from ..ovn_cli import nat_rule_args
-from ..schemas import FloatingIPAssociateIn, FloatingIPIn
+from ..schemas import FloatingIPAssociateIn, FloatingIPIn, FloatingIPUpdate
 from ..serializers import (
     fip_to_os_dict,
     get_by_ref,
@@ -83,6 +83,18 @@ def list_floating_ips(current: UserOrInternal, db: DB):
 def show_floating_ip(ref: str, current: UserOrInternal, db: DB):
     return fip_to_os_dict(db, own(current, require_floating_ip(db, ref), "floating-ip"), current)
 
+@router.patch("/floating-ips/{ref}")
+@router.put("/floating-ips/{ref}")
+def update_floating_ip(ref: str, payload: FloatingIPUpdate, current: UserOrInternal, db: DB):
+    fip = own(current, require_floating_ip(db, ref), "floating-ip")
+    if "qos_policy_id" in payload.model_fields_set:  # null detaches, a missing field leaves it as it is
+        policy = require_owned(current, db, QosPolicy, payload.qos_policy_id, "qos-policy") if payload.qos_policy_id else None
+        fip.qos_policy_id = policy.id if policy else None
+        qos_ovn.apply_fip_qos(db, fip)  # before the commit: when OVN refuses, the policy is not stored either
+    db.commit()
+    db.refresh(fip)
+    return fip_to_os_dict(db, fip, current)
+
 @router.post("/floating-ips/{ref}/associate")
 def associate_floating_ip(ref: str, payload: FloatingIPAssociateIn, current: UserOrInternal, db: DB):
     fip = own(current, require_floating_ip(db, ref), "floating-ip")
@@ -99,6 +111,8 @@ def associate_floating_ip(ref: str, payload: FloatingIPAssociateIn, current: Use
     fip.server_id = port.device_id
     fip.router_id = router.id
     fip.status = "ACTIVE"
+    if fip.qos_policy_id:
+        qos_ovn.apply_fip_qos(db, fip)
     db.commit()
     db.refresh(fip)
     _publish_net_event("network.floating_ip.associate", {
@@ -113,6 +127,7 @@ def disassociate_floating_ip(ref: str, current: UserOrInternal, db: DB):
     router = db.get(Router, fip.router_id) if fip.router_id else None
     if router and fip.floating_ip:
         ovn_cli.ovn("--if-exists", "lr-nat-del", router.name, "dnat_and_snat", fip.floating_ip, check=False)
+    qos_ovn.clear_fip_qos(db, fip)  # while the router is still known: the rows hang on its external switch
     fip.fixed_port_id = None
     fip.port_id = None
     fip.fixed_ip_address = None
@@ -129,6 +144,7 @@ def disassociate_floating_ip(ref: str, current: UserOrInternal, db: DB):
 @router.delete("/floating-ips/{ref}")
 def delete_floating_ip(ref: str, current: UserOrInternal, db: DB):
     fip = own(current, require_floating_ip(db, ref), "floating-ip")
+    qos_ovn.clear_fip_qos(db, fip)
     if fip.router_id and fip.floating_ip:
         router = db.get(Router, fip.router_id)
         if router:

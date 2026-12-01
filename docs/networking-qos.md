@@ -1,8 +1,8 @@
 # Networking QoS
 
-A port can be limited in bandwidth and have its traffic marked with a DSCP value. The limits are enforced by OVN (rows of the
-`QoS` table on the port's logical switch), so nothing runs on the compute nodes and the limit follows the VM on a live
-migration.
+A port, a network, a floating IP or a router can be limited in bandwidth and have its traffic marked with a DSCP value. The
+limits are enforced by OVN (rows of the `QoS` table on a logical switch), so nothing runs on the compute nodes and the limit
+follows the VM on a live migration.
 
 ## Rules
 
@@ -31,6 +31,29 @@ PATCH /ports/p1     {"qos_max_kbps": 5000, "qos_burst_kbps": 500}        # the o
   (409); detach it first.
 - A request that OVN refuses (502) stores nothing new.
 
+## Attaching to a network, a floating IP or a router
+
+```
+PATCH /networks/net            {"qos_policy_id": "<id or name>"}     # null detaches
+PATCH /floating-ips/203.0.113.10  {"qos_policy_id": "<id or name>"}
+PATCH /routers/r1              {"qos_policy_id": "<id or name>"}
+```
+
+(`PUT` works like `PATCH`; the field is also returned by `GET`.) The policy must be visible to the caller, as for a port.
+
+- **Network:** the policy is the default of every port of the network. A port with a policy of its own keeps that one (the
+  policies are not added together), and the per-port limit `qos_max_kbps` still applies as it does for a port policy. Ports of
+  the network service (`device_owner` starting with `network:`, such as DHCP) are left out. A port created later takes the
+  policy at once; changing the policy or one of its rules changes the ports that use it.
+- **Floating IP:** limits the traffic of the floating address. The rows exist while the address is associated: they are made
+  when it is associated (or when the policy is set on an associated address) and removed when it is disassociated or released.
+  The policy stays stored while the address is free.
+- **Router:** limits the traffic of the router's gateway address, the address the SNAT of every instance without a floating IP
+  leaves from. All those instances share the one limit, and traffic that goes out through a floating IP is not part of it. The
+  rows exist once the router has a gateway, and are removed when the router is deleted.
+- Egress and ingress mean the same as for a port: what leaves through the address, and what arrives at it.
+- A policy used by a network, a floating IP or a router cannot be deleted (409), like one used by a port.
+
 ## In OVN
 
 For each port and direction one row, priority 1000, tagged `external_ids:cloudx_port=<port id>`:
@@ -42,15 +65,33 @@ ovn-nbctl qos-list <network>
 ovn-nbctl find QoS external_ids:cloudx_port=<port id>
 ```
 
-Rows are removed when the port is deleted. networking-api puts back the rows of every port that has a limit or a policy when it
-starts (a failure is logged and does not stop the service), so rows lost with a rebuilt OVN database come back with the next
-restart.
+A floating IP and a router put their rows on the logical switch of the external network, where their traffic passes the router's
+gateway port `lsp-<router>-external`, tagged `external_ids:cloudx_fip=<id>` / `cloudx_router=<id>`:
+
+```
+  from-lport  1000 (inport == "lsp-r1-external" && ip4.src == 203.0.113.10)   rate=800
+    to-lport  1000 (outport == "lsp-r1-external" && ip4.dst == 203.0.113.10)  rate=500
+```
+
+For a router the address is the gateway address. Rows are removed when the port, the floating IP or the router is deleted.
+networking-api puts back the rows of every port that has a limit or a policy (its own or its network's), and of every floating
+IP and router that has a policy, when it starts (a failure is logged and does not stop the service), so rows lost with a
+rebuilt OVN database come back with the next restart.
 
 ## Known limits
 
 - If OVN fails halfway through replacing the rows of one port, that port can be left without its rows while the API still shows
   the old values; the next start of networking-api, or any change to the port, puts them back.
-- Bandwidth limits and the CloudX dashboard: the QoS policies page lists and edits the rules, and a port's page attaches a policy.
+- The rows of a floating IP or a router limit the traffic where it passes the gateway port, so the chassis that hosts the gateway
+  meters it. A router limit covers the gateway address only: the traffic of the instances that have a floating IP is limited by
+  the policy of that floating IP, not by the router's.
+- Measured in the lab (OVN 24.03): a limit of 800 kbps egress / 500 kbps ingress on a floating IP made 600 KB take 5.6 s out and
+  9.3 s in (about 880 and 530 kbps), against 0.1 s without the policy; the same 800 kbps on the router took 5.6 s for an
+  instance that has no floating IP. OVN meters drop the packets above the rate, so a TCP transfer settles close to the limit.
+- IPv4 only for floating IPs and routers (the gateway address and floating IPs are IPv4 here).
+- Clearing a router gateway is not offered by the API, so there is no case where a router keeps rows after losing its gateway.
+- The dashboard: the QoS policies page lists and edits the rules; the pages of a port, a network, a router and the floating IPs
+  list attach a policy.
 
 ## CLI
 
@@ -61,6 +102,9 @@ cloudx qos-policy bandwidth-rule-add gold --max-kbps 5000                  # egr
 cloudx qos-policy dscp-rule-add gold --dscp-mark 46
 cloudx port set-qos-policy PORT gold
 cloudx port clear-qos-policy PORT
+cloudx network set-qos-policy NETWORK gold | clear-qos-policy NETWORK
+cloudx router set-qos-policy ROUTER gold | clear-qos-policy ROUTER
+cloudx floating-ip set-qos-policy 203.0.113.10 gold | clear-qos-policy 203.0.113.10
 cloudx qos-policy list | show gold | bandwidth-rule-delete gold RULE | dscp-rule-delete gold RULE | delete gold
 ```
 

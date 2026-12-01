@@ -46,6 +46,13 @@ class Route(BaseModel):
 
 class RouterUpdate(BaseModel):
     routes: list[Route] | None = None
+    qos_policy_id: str | None = None  # null detaches the policy; leaving the field out changes nothing
+
+class NetworkUpdate(BaseModel):
+    qos_policy_id: str | None = None  # null detaches the policy; leaving the field out changes nothing
+
+class FloatingIPUpdate(BaseModel):
+    qos_policy_id: str | None = None  # null detaches the policy; leaving the field out changes nothing
 
 class AddressPair(BaseModel):
     ip_address: str

@@ -150,7 +150,7 @@ def create_port(payload: PortIn, current: UserOrInternal, db: DB):
         _ovn_register_dns(network.name, payload.dns_name, fixed_ip)
 
     db.add(port)
-    if qos_ovn.has_qos(port):
+    if qos_ovn.has_qos(db, port):
         db.flush()  # the rows carry the port id; an OVN failure here leaves nothing stored
         qos_ovn.apply_port_qos(db, port)
     db.commit()
@@ -262,7 +262,7 @@ def delete_port(ref: str, current: UserOrInternal, db: DB):
         raise HTTPException(status_code=409, detail="port is in use by a server")
     port.security_group_ids = None
     apply_security_groups(db, port)
-    if qos_ovn.has_qos(port):
+    if qos_ovn.has_qos(db, port):
         qos_ovn.clear_port_qos(port)
     ovn_cli.ovn("--if-exists", "lsp-del", port.name)
     db.delete(port)
@@ -306,7 +306,7 @@ def _delete_port_record(db: Session, port: Port) -> dict:
     _disassociate_floating_ips_for_port(db, port)
     port.security_group_ids = None
     apply_security_groups(db, port)
-    if qos_ovn.has_qos(port):
+    if qos_ovn.has_qos(db, port):
         qos_ovn.clear_port_qos(port)
     ovn_cli.ovn("--if-exists", "lsp-del", port.name)
     db.delete(port)

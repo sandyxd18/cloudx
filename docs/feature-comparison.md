@@ -360,6 +360,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | DSCP marking rule (one per policy) | `/qos/policies/{id}/dscp_marking_rules` | ✅ |
 | Policy on a port; a change to a rule reaches every port that uses it | `qos_policy_id` on `POST\|PUT /ports` | ✅ |
 | Per-port rate limit (`qos_max_kbps`, `qos_burst_kbps`, egress) | `POST\|PUT /ports` | ✅ |
+| Policy on a network (default of its ports), on a floating IP and on a router (its gateway address) | `qos_policy_id` on `PATCH\|PUT /networks/{ref}`, `PATCH\|PUT /floating-ips/{ref}`, `PATCH\|PUT /routers/{ref}` | ✅ |
 | Limits and markings enforced in OVN (`QoS` table rows per port and direction, kept after a restart) | [docs/networking-qos.md](networking-qos.md) | ✅ |
 
 #### VPN & BGP
@@ -394,7 +395,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **RBAC policies per network** | Networks only (no QoS policies, security groups or address scopes), and the subnets of a network shared this way stay hidden from the other project as they are with the `shared` flag |
 | **Address scopes** | API and checks only: OVN routing does not change between subnets of one scope (no scope-based NAT exemption) |
 | **QoS rule types** | Bandwidth limit and DSCP marking. Minimum bandwidth and packet-rate limits are not offered: OVN's QoS table cannot guarantee a minimum or limit packets per second |
-| **QoS policy on a network, floating IP or router** | A policy attaches to a port only |
+| **QoS policy on a network, floating IP or router** | A network policy is the default of the ports that have none (not the ports of the network service); a floating IP policy limits that address while it is associated; a router policy limits the gateway address, shared by every instance without a floating IP. Measured in the lab: 600 KB through a floating IP limited to 800 kbps out / 500 kbps in took 5.6 s / 9.3 s, against 0.1 s without the policy (see networking-qos.md) |
 
 **Estimated Networking similarity: ~80%**
 

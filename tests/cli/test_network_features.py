@@ -45,6 +45,13 @@ def _run(*args):
     (["qos-policy", "dscp-rule-delete", "p1", "r2"], ("delete", f"{NET}/qos/policies/p1/dscp_marking_rules/r2", None)),
     (["port", "set-qos-policy", "port1", "gold"], ("patch", f"{NET}/ports/port1", {"qos_policy_id": "gold"})),
     (["port", "clear-qos-policy", "port1"], ("patch", f"{NET}/ports/port1", {"qos_policy_id": None})),
+    (["network", "set-qos-policy", "net1", "gold"], ("patch", f"{NET}/networks/net1", {"qos_policy_id": "gold"})),
+    (["network", "clear-qos-policy", "net1"], ("patch", f"{NET}/networks/net1", {"qos_policy_id": None})),
+    (["router", "set-qos-policy", "r1", "gold"], ("patch", f"{NET}/routers/r1", {"qos_policy_id": "gold"})),
+    (["router", "clear-qos-policy", "r1"], ("patch", f"{NET}/routers/r1", {"qos_policy_id": None})),
+    (["floating-ip", "set-qos-policy", "203.0.113.10", "gold"],
+     ("patch", f"{NET}/floating-ips/203.0.113.10", {"qos_policy_id": "gold"})),
+    (["floating-ip", "clear-qos-policy", "203.0.113.10"], ("patch", f"{NET}/floating-ips/203.0.113.10", {"qos_policy_id": None})),
 ])
 def test_qos_commands(calls, args, expected):
     _run(*args)
