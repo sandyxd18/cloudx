@@ -56,6 +56,7 @@ def test_an_attached_data_volume_goes_to_migrating_and_the_worker_gets_everythin
     [(method, body)] = block.casts
     assert method == "migrate_volume_online"
     assert body["volume_id"] == "v1" and body["backend"] == "lvm" and body["target_backend"] == "ceph" and body["host"] == "stor01"
+    assert body["source_host"] == "stor01"
     assert body["path"] == "/dev/vg/vol-1" and body["size_gb"] == 3 and body["target_dev"] == "sdc"
     assert body["id"] == "srv-1" and body["libvirt_domain_name"] == "dom-1" and body["compute_host"] == "comp01"
     assert body["max_iops"] == 500 and body["max_throughput"] == 20
@@ -160,3 +161,24 @@ def test_the_cold_migration_of_an_available_volume_is_unchanged(block):
 
     assert r.status_code == 200 and r.json().get("online") is not True
     assert block.casts[0][0] == "migrate_volume"
+
+
+def test_an_lvm_target_is_made_on_the_storage_node_block_store_picks_not_on_whichever_worker_answers(block, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys.modules["services.block_store.app.service"], "LVM_HOSTS", ["comp01", "comp02"])
+    volume(block, backend="ceph", host=None, path="rbd:volumes/vol-1")
+
+    r = TestClient(block.app, raise_server_exceptions=False).post("/volumes/v1/action", json={"os-migrate_volume": {"host": "x", "backend": "lvm"}})
+
+    assert r.status_code == 200, r.text
+    body = block.casts[0][1]
+    assert body["host"] == "comp01"            # where the message is routed: the picked storage node
+    assert body["source_host"] is None         # the old Ceph image has no home node
+    assert body["target_backend"] == "lvm"
+
+
+def test_a_ceph_target_keeps_the_message_on_the_node_that_owns_the_old_lv(block):
+    migrate(block)
+
+    assert block.casts[0][1]["host"] == "stor01" and block.casts[0][1]["source_host"] == "stor01"

@@ -8,6 +8,7 @@ from ..config import log
 from ..db import DB
 from ..lookups import _resolve_volume_type, require_snapshot, require_volume, volume_qos
 from ..models import Snapshot
+from ..service import pick_lvm_host
 from ..serializers import obj_to_dict
 
 router = APIRouter()
@@ -61,8 +62,11 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str):
 
     volume.status = "migrating"   # still attached; not in-use, so detach, delete and extend refuse until the workers are done
     db.commit()
+    # "host" routes the message: to the storage node that will own a new LV (picked like a new volume's), else to the one that owns the old LV
+    route = pick_lvm_host(db) if target == "lvm" else volume.host
     clients.cast_to_worker("migrate_volume_online", {
-        "volume_id": volume.id, "backend": volume.backend, "path": volume.path, "host": volume.host, "size_gb": volume.size_gb,
+        "volume_id": volume.id, "backend": volume.backend, "path": volume.path, "host": route, "source_host": volume.host,
+        "size_gb": volume.size_gb,
         "target_backend": target, "target_dev": volume.target_device,
         "id": volume.attached_to_server_id, "libvirt_domain_name": server["libvirt_domain_name"],
         "compute_host": None if server["host"] == clients.LEGACY_COMPUTE_HOST else server["host"],

@@ -34,7 +34,7 @@ def env(monkeypatch):
 
 
 def start_args(**kw):
-    return {"volume_id": VOLUME_ID, "backend": "lvm", "path": f"/dev/vg/{NAME}", "host": "stor01", "size_gb": 3,
+    return {"volume_id": VOLUME_ID, "backend": "lvm", "path": f"/dev/vg/{NAME}", "host": "stor01", "source_host": "stor01", "size_gb": 3,
             "target_backend": "ceph", "id": "srv-1", "libvirt_domain_name": "dom-1", "compute_host": "comp01", "target_dev": "sdc", **kw}
 
 
@@ -59,11 +59,12 @@ def test_the_limits_of_the_volume_type_are_put_on_the_new_ceph_image(env):
 
 
 def test_an_lvm_volume_is_made_on_this_node_and_this_node_is_its_host(env):
-    worker.handle_migrate_volume_online(start_args(backend="ceph", path=f"rbd:volumes/{NAME}", host=None, target_backend="lvm"))
+    worker.handle_migrate_volume_online(start_args(backend="ceph", path=f"rbd:volumes/{NAME}", host="stor01", source_host=None, target_backend="lvm"))
 
     assert ("lvm.create", NAME, 3) in env["calls"]
     body = env["rpc"].casts[0][2]
     assert body["new_volume"] == {"volume_id": VOLUME_ID, "path": f"/dev/vg/{NAME}", "backend": "lvm", "host": "stor01"}
+    assert body["volume"]["host"] is None   # the old Ceph image has no home node: "host" in the message only routed it here
 
 
 def test_the_same_backend_is_refused_and_the_record_goes_back_to_in_use(env):

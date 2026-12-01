@@ -683,7 +683,7 @@ def handle_migrate_volume_online(args: dict) -> None:
         log.info("Online migration of %s: new %s volume at %s", volume_id, target, path)
         _rpc.cast(host_queue("compute", args["compute_host"]), "migrate_attached_volume", {
             "id": args.get("id"), "libvirt_domain_name": args.get("libvirt_domain_name"),
-            "volume": {"volume_id": volume_id, "path": args.get("path"), "backend": source, "host": args.get("host"),
+            "volume": {"volume_id": volume_id, "path": args.get("path"), "backend": source, "host": args.get("source_host"),
                        "target_dev": args.get("target_dev"),
                        **{k: args[k] for k in ("max_iops", "max_throughput") if args.get(k)}},
             "new_volume": {"volume_id": volume_id, "path": path, "backend": target, "host": host},
