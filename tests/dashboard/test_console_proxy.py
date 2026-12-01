@@ -148,3 +148,12 @@ def test_a_bad_token_never_opens_a_connection_to_a_node(dash, monkeypatch):
             pass
 
     assert opened == []
+
+
+def test_the_dashboards_own_console_page_is_still_served_to_a_browser_that_reloads_it(dash):
+    """/console/<server id> is a page of the dashboard (the SPA), /console/<token>/... is the proxy. Found in the browser on the lab: the
+    SPA fallback refused every path under console/, so reloading the console page was a 404."""
+    r = TestClient(dash.app).get("/console/fff075e3-827c-480a-915f-0f3e5a638f22?name=vm-a")
+
+    assert r.status_code != 404 or r.text != "Not found"
+    assert r.status_code in (200, 503)   # the page, or "Dashboard not built yet" where the tests have no static files

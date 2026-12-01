@@ -1055,7 +1055,7 @@ async def download_release(filename: str):
 @app.get("/{full_path:path}", include_in_schema=False)
 async def spa_fallback(full_path: str, request: Request):
     """Serve index.html for all non-API routes (SPA client-side routing)."""
-    if full_path.startswith(("xide-proxy", "console/")):
+    if full_path.startswith("xide-proxy") or (full_path.startswith("console/") and full_path.count("/") >= 2):  # /console/<id> is the SPA page, /console/<token>/... the console proxy
         return Response(content="Not found", status_code=404)
     index = STATIC_DIR / "index.html"
     if not index.exists():
