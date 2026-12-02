@@ -205,7 +205,7 @@ ovn_sb_db = tcp:172.20.0.138:6642,tcp:172.20.0.145:6642,tcp:172.20.0.146:6642
 
 Services that have to be reached on `VIP:port` must not listen on every address, or HAProxy cannot bind that port. Three things do:
 
-- nginx: the package writes `listen <port>;`. Rewrite each `/etc/nginx/conf.d/cloudx-*.conf` to `listen <this node's management IP>:<port>;` and **restart** nginx; `systemctl reload nginx` keeps the old wildcard sockets open. The snippets are dpkg conffiles, so a same-version reinstall kept the edit; on an upgrade keep your version (`--force-confold`) or repeat the edit.
+- nginx: the package keeps each API's `listen` line in `/etc/cloudx/tls/listen/<unit>.inc` (plain `listen <port>;` by default; it is not a conffile, so an upgrade keeps your edit). Write `listen <this node's management IP>:<port>;` in each include and **restart** nginx; `systemctl reload nginx` keeps the old wildcard sockets open. Packages older than this feature had the line in the snippet itself (`/etc/nginx/conf.d/cloudx-*.conf`, a conffile that kept an edit only with `--force-confold`); see [internal-tls.md](../internal-tls.md) section 4 to move such a node. To put TLS on these ports, see [internal-tls.md](../internal-tls.md).
 - `cloudx-dashboard` (8080) and `cloudx-metadata-api` (8775) bind `0.0.0.0` inside `shared.launcher`, with no setting. The lab replaced their `ExecStart` with a drop-in (`/etc/systemd/system/cloudx-dashboard.service.d/ha-bind.conf`: an empty `ExecStart=` followed by `ExecStart=/usr/local/sbin/cloudx-bind-direct dashboard /opt/cloudx/services/dashboard 8080 1 <this node's management IP>`; the same for `metadata-api`, port 8775, 2 workers) and this wrapper, a copy of `shared.launcher.run_api` that takes the address:
 
 ```python

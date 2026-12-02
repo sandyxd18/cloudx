@@ -3,7 +3,7 @@ import pytest
 
 from services.shared import config
 
-VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
+VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "PGSSLROOTCERT")
 
 
 @pytest.fixture
@@ -28,13 +28,14 @@ def test_a_node_with_a_bundle_exports_both_variables(etc, monkeypatch):
 
     import os
     assert os.environ["SSL_CERT_FILE"] == bundle and os.environ["REQUESTS_CA_BUNDLE"] == bundle
+    assert os.environ["PGSSLROOTCERT"] == bundle   # libpq: `sslmode=verify-full` then needs nothing else in the database URL
 
 
 def test_without_a_bundle_nothing_is_exported(etc):
     config.load_service_config("auth-api")
 
     import os
-    assert "SSL_CERT_FILE" not in os.environ and "REQUESTS_CA_BUNDLE" not in os.environ
+    assert "SSL_CERT_FILE" not in os.environ and "REQUESTS_CA_BUNDLE" not in os.environ and "PGSSLROOTCERT" not in os.environ
 
 
 def test_a_value_the_admin_already_set_is_kept(etc, monkeypatch):

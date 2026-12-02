@@ -11,7 +11,7 @@ from .proc import run as _run
 TLS_DIR = Path("/etc/cloudx/tls")
 NGINX_CONF_DIR = Path("/etc/nginx/conf.d")
 DIRECT_UNITS = ["cloudx-dashboard.service", "cloudx-object-store-api.service"]   # no nginx in front: they serve the certificate themselves
-_LISTEN = re.compile(r"^\s*listen\s+(\d+)", re.M)
+_LISTEN = re.compile(r"^\s*listen\s+((?:[\w.\[\]:-]+:)?\d+)\s*(?:ssl)?\s*;", re.M)   # `8002`, `172.20.0.171:8002` or `[::1]:8002`
 
 
 def _plain(port: str, tls_dir: Path) -> str:

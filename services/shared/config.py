@@ -47,7 +47,7 @@ def load_service_config(service_name: str, auto_env: bool = True) -> Dict[str, A
 
     bundle = ETC_CLOUDX_DIR / "tls" / "ca-bundle.pem"   # CA bundle of internal TLS (cloudx-manage tls bundle)
     if auto_env and bundle.exists():
-        for var in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):   # httpx and the stdlib read the first, requests the second
+        for var in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "PGSSLROOTCERT"):   # httpx, pika and the stdlib; requests; libpq
             os.environ.setdefault(var, str(bundle))
 
     if "database_url" not in config_data and "database_url" in os.environ:

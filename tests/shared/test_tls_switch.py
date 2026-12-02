@@ -136,3 +136,16 @@ def test_a_failing_nginx_test_restarts_nothing(node):
         tls_switch.enable(tls, conf, run)
 
     assert RESTART not in run.calls
+
+
+def test_a_listen_line_bound_to_one_address_keeps_its_address_both_ways(node):
+    # HA: the VIP port belongs to HAProxy, so nginx listens on the node's own address (docs/tutorials/ha-control-plane.md 3.5)
+    tls, conf = node
+    (tls / "listen" / "auth-api.inc").write_text("listen 172.20.0.171:8005;\n")
+
+    tls_switch.enable(tls, conf, FakeRun())
+    assert incs(tls)["auth-api.inc"].startswith("listen 172.20.0.171:8005 ssl;\n")
+    assert incs(tls)["image-api.inc"].startswith("listen 8002 ssl;\n")
+
+    tls_switch.disable(tls, conf, FakeRun())
+    assert incs(tls)["auth-api.inc"] == "listen 172.20.0.171:8005;\n"
