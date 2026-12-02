@@ -93,3 +93,78 @@ def rabbitmq_disable(rabbit_dir: Path | None = None, run=None) -> list[str]:
     shutil.rmtree(mine, ignore_errors=True)
     run(["systemctl", "restart", "rabbitmq-server"])
     return ["rabbitmq: TLS settings removed, broker restarted"]
+
+
+PG_CONF_ROOT = Path("/etc/postgresql")
+PG_TLS_DIR = Path("/etc/postgresql-common/cloudx-tls")
+PATRONI_CFG = Path("/etc/patroni/config.yml")
+_PATRONI = f"sudo -u postgres patronictl -c {PATRONI_CFG} edit-config"
+
+
+def _pg_clusters(run) -> list[tuple[str, str, str, str]]:
+    """(version, name, port, status) of every Debian cluster."""
+    out = run(["pg_lsclusters", "--no-header"], check=False).stdout or ""
+    return [(f[0], f[1], f[2], f[3]) for f in (line.split() for line in out.splitlines()) if len(f) >= 4]
+
+
+def _pg_ssl_on(run, port: str) -> bool:
+    out = run(["runuser", "-u", "postgres", "--", "psql", "-p", port, "-Atc", "show ssl"], check=False)
+    return out.returncode == 0 and (out.stdout or "").strip() == "on"
+
+
+def postgres_enable(tls_dir: Path | None = None, conf_root: Path | None = None, mine: Path | None = None,
+                    patroni_cfg: Path | None = None, run=None, chown=None) -> list[str]:
+    tls_dir, conf_root, mine = Path(tls_dir or TLS_DIR), Path(conf_root or PG_CONF_ROOT), Path(mine or PG_TLS_DIR)
+    patroni_cfg, run, chown = Path(patroni_cfg or PATRONI_CFG), run or _run, chown or _chown
+    _need(tls_dir, "node.crt", "node.key")
+    params = {"ssl": "on", "ssl_cert_file": f"{mine}/server.crt", "ssl_key_file": f"{mine}/server.key", "ssl_min_protocol_version": "TLSv1.2"}
+    clusters = [] if patroni_cfg.exists() else _pg_clusters(run)
+    if not patroni_cfg.exists() and not clusters:
+        raise RuntimeError("no PostgreSQL cluster found (pg_lsclusters lists none)")
+    mine.mkdir(parents=True, exist_ok=True)
+    mine.chmod(0o750)
+    chown(mine, "postgres")
+    _copy(tls_dir / "node.crt", mine / "server.crt", 0o644, "postgres", chown)
+    _copy(tls_dir / "node.key", mine / "server.key", 0o600, "postgres", chown)
+    if patroni_cfg.exists():   # the settings belong to the whole cluster (they live in etcd): print, never apply
+        sets = " ".join(f"-s postgresql.parameters.{k}={v}" for k, v in params.items())
+        return [f"postgresql: files copied to {mine} on this node",
+                "Patroni owns the settings. When every node has its files, run this once, on any node:",
+                f"  {_PATRONI} {sets}",
+                "Patroni reloads the nodes; to refuse plain connections add `hostssl` lines to postgresql.pg_hba the same way."]
+    conf = "".join(f"{k} = {v if v in ('on',) else repr(v)}\n" for k, v in params.items())
+    lines = []
+    for version, name, port, status in clusters:
+        if status != "online":
+            lines.append(f"skipped: cluster {version}/{name} is {status}")
+            continue
+        drop_in = conf_root / version / name / "conf.d" / DROP_IN
+        drop_in.parent.mkdir(parents=True, exist_ok=True)
+        before = drop_in.read_text() if drop_in.exists() else None
+        if before == conf and _pg_ssl_on(run, port):
+            continue
+        drop_in.write_text(conf)
+        run(["pg_ctlcluster", version, name, "reload"])
+        if not _pg_ssl_on(run, port):
+            drop_in.unlink()
+            run(["pg_ctlcluster", version, name, "reload"], check=False)
+            raise RuntimeError(f"cluster {version}/{name} does not report ssl on after the reload; the drop-in was removed and the cluster reloaded")
+        lines.append(f"postgresql {version}/{name}: TLS on port {port} ({drop_in})")
+    return lines
+
+
+def postgres_disable(conf_root: Path | None = None, mine: Path | None = None, patroni_cfg: Path | None = None, run=None) -> list[str]:
+    conf_root, mine, patroni_cfg, run = Path(conf_root or PG_CONF_ROOT), Path(mine or PG_TLS_DIR), Path(patroni_cfg or PATRONI_CFG), run or _run
+    if patroni_cfg.exists():   # the cluster still points at the files: they stay until Patroni lets go of them
+        return ["Patroni owns the settings. Run this once, on any node:", f"  {_PATRONI} -s postgresql.parameters.ssl=off",
+                f"The copies in {mine} stay; remove them by hand afterwards."] if mine.exists() else []
+    lines = []
+    for version, name, port, status in _pg_clusters(run):
+        drop_in = conf_root / version / name / "conf.d" / DROP_IN
+        if drop_in.exists():
+            drop_in.unlink()
+            run(["pg_ctlcluster", version, name, "reload"])
+            lines.append(f"postgresql {version}/{name}: TLS settings removed, cluster reloaded")
+    if mine.exists():
+        shutil.rmtree(mine)
+    return lines
