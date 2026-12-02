@@ -356,3 +356,17 @@ def test_full_build_relocates_the_venv(tmp_path):
         if f.is_file() and not f.is_symlink():
             assert str(tmp_path) not in f.read_bytes().decode(errors="replace"), f
     assert str(tmp_path) not in (tmp_path / "x/opt/cloudx/venv/pyvenv.cfg").read_text()
+
+
+def test_an_nginx_api_postinst_makes_its_listen_include_and_follows_the_tls_marker(debs, tmp_path):
+    postinst = control_member(debs["cloudx-image-api"], "postinst", tmp_path)
+
+    assert "mkdir -p /etc/cloudx/tls/listen" in postinst
+    # written only when missing, so a node that switched to TLS keeps its lines on upgrade
+    assert "[ -e /etc/cloudx/tls/listen/image-api.inc ] || echo 'listen 8002;' > /etc/cloudx/tls/listen/image-api.inc" in postinst
+    marker = postinst.index("/etc/cloudx/tls/enabled")
+    assert postinst.index("cloudx-manage tls enable") > marker
+    assert postinst.index("cloudx-manage tls enable") < postinst.index("nginx -t")   # a package installed later comes up on TLS, not plain
+    assert "|| echo" in postinst.split("cloudx-manage tls enable")[1].splitlines()[0]   # a failed switch is a warning, never a failed install
+    for pkg in ("cloudx-dashboard", "cloudx-conductor"):
+        assert "/etc/cloudx/tls" not in control_member(debs[pkg], "postinst", tmp_path), pkg

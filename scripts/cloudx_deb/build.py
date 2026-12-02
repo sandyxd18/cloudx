@@ -128,9 +128,19 @@ fi
     return {"postinst": _script(postinst), "prerm": _script(prerm), "postrm": _script(postrm)}
 
 
-def _nginx_postinst() -> str:
-    """Appended to an nginx-fronted package's postinst. A missing, stopped or broken nginx never fails the install."""
-    return """
+def _nginx_postinst(u: Unit) -> str:
+    """Appended to an nginx-fronted package's postinst. The `listen` line of the unit lives in an include under /etc/cloudx/tls/listen,
+    made plain here when it is missing (a node that switched to TLS keeps its lines) and switched at once when this node has TLS on.
+    A missing, stopped or broken nginx never fails the install."""
+    inc = f"/etc/cloudx/tls/listen/{u.name}.inc"
+    return f"""
+if [ "$1" = "configure" ]; then
+    mkdir -p /etc/cloudx/tls/listen
+    [ -e {inc} ] || echo 'listen {u.port};' > {inc}
+    if [ -e /etc/cloudx/tls/enabled ] && [ -x /usr/bin/cloudx-manage ]; then
+        /usr/bin/cloudx-manage tls enable || echo "warning: this node has TLS on but could not switch {u.name}; it serves plain http until you run: cloudx-manage tls enable" >&2
+    fi
+fi
 if [ "$1" = "configure" ] && [ -d /run/systemd/system ] && command -v nginx >/dev/null 2>&1; then
     if nginx -t; then
         deb-systemd-invoke reload nginx.service || echo "warning: nginx did not reload; run: systemctl reload nginx" >&2
@@ -309,7 +319,7 @@ def _stage_unit(staging: Path, version: str, u: Unit, bundled: list[Unit]) -> No
     _write(staging / "DEBIAN/control", control_file(u.package, version, depends, f"CloudX {u.name} ({u.kind}{port})"))
     scripts = _systemd_scripts([u.unit_file, *(b.unit_file for b in bundled)], u.unit_file)
     if nginx:
-        scripts["postinst"] = scripts["postinst"].removesuffix("exit 0\n") + _nginx_postinst().lstrip("\n") + "exit 0\n"
+        scripts["postinst"] = scripts["postinst"].removesuffix("exit 0\n") + _nginx_postinst(u).lstrip("\n") + "exit 0\n"
         scripts["postrm"] = scripts["postrm"].removesuffix("exit 0\n") + _nginx_postrm().lstrip("\n") + "exit 0\n"
     for name, text in scripts.items():
         _write(staging / "DEBIAN" / name, text, 0o755)

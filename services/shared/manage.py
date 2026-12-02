@@ -5,7 +5,7 @@
     cloudx-manage catalog sync [--dry-run]               make the service catalog match the service URLs in the conf
     cloudx-manage policy check [FILE]                    validate a policy file and list the rules that differ from the defaults
     cloudx-manage policy defaults                        print the built-in policy as a commented YAML file
-    cloudx-manage tls init-ca|issue|bundle|status        the internal CA and the node certificates (docs/internal-tls.md)
+    cloudx-manage tls init-ca|issue|bundle|status|enable|disable   internal TLS: CA, node certificates, the nginx switch (docs/internal-tls.md)
 
 `conf init` never changes a secret that already has a value: rotating auth_secret_key would invalidate every token.
 """
@@ -133,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
     tls_bundle = tls.add_parser("bundle", help="write ca-bundle.pem: the system CAs plus the internal CA")
     tls_bundle.add_argument("--ca", default=TLS_DIR + "/ca.crt")
     tls_bundle.add_argument("--out", default=TLS_DIR + "/ca-bundle.pem")
+    tls.add_parser("enable", help="serve TLS on this node's nginx APIs (needs node.crt and node.key in /etc/cloudx/tls)")
+    tls.add_parser("disable", help="serve plain HTTP again on this node's nginx APIs")
     tls_status = tls.add_parser("status", help="show this node's certificates (exit 1 when one is close to expiry or wrong)")
     tls_status.add_argument("--dir", default=TLS_DIR)
 
@@ -175,11 +177,14 @@ def run_tls(args) -> int:
         elif args.action == "bundle":
             tls_pki.make_bundle(Path(args.ca), Path(args.out))
             print(f"wrote {args.out}")
+        elif args.action in ("enable", "disable"):
+            from . import tls_switch
+            print("\n".join(getattr(tls_switch, args.action)()) or f"nothing to change ({args.action}d already)")
         elif args.action == "status":
             lines, code = tls_pki.status(Path(args.dir))
             print("\n".join(lines))
             return code
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         sys.exit(str(exc))
     return 0
 

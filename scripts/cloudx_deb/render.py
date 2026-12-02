@@ -75,13 +75,14 @@ def render_nginx(u: Unit) -> str:
 }}
 
 server {{
-    listen {u.port};
+    include /etc/cloudx/tls/listen/{u.name}.inc;
 
     location / {{
         proxy_pass http://{upstream};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
 {streaming}    }}
 }}
 """
