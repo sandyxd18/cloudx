@@ -85,6 +85,59 @@ def test_run_api_picks_bind_and_execs_gunicorn_beside_the_interpreter(monkeypatc
     assert _follows(execs[1][1], "--bind", "0.0.0.0:8007")
 
 
+def test_a_direct_service_gets_the_certificate_flags_only_when_asked():
+    plain = gunicorn_argv("/app", "0.0.0.0:8080", 2, "direct")
+    tls = gunicorn_argv("/app", "0.0.0.0:8080", 2, "direct", tls=("/t/node.crt", "/t/node.key"))
+
+    assert _follows(tls, "--certfile", "/t/node.crt") and _follows(tls, "--keyfile", "/t/node.key")
+    assert "--certfile" not in plain and tls[:len(plain) - 1] == plain[:-1]   # the rest, and the app argument last, stay as they were
+    assert tls[-1] == "app.main:app"
+
+
+def test_behind_nginx_the_certificate_flags_are_ignored():
+    argv = gunicorn_argv("/app", "unix:/run/cloudx/x.sock", 2, "nginx", tls=("/t/node.crt", "/t/node.key"))
+
+    assert "--certfile" not in argv and "--keyfile" not in argv
+
+
+@pytest.fixture
+def tls_node(tmp_path, monkeypatch):
+    for name in ("node.crt", "node.key", "enabled"):
+        (tmp_path / name).write_text("x")
+    monkeypatch.setattr(launcher, "TLS_DIR", tmp_path)
+    monkeypatch.setattr(launcher, "load_service_config", lambda name: {})
+    execs = []
+    monkeypatch.setattr(launcher.os, "execv", lambda path, argv: execs.append(argv))
+    return tmp_path, execs
+
+
+@pytest.mark.parametrize("unit,port", [("dashboard", 8080), ("object-store-api", 8007)])
+def test_the_dashboard_and_object_store_serve_tls_once_the_node_has_it_on(tls_node, unit, port):
+    tmp, execs = tls_node
+
+    launcher.run_api(unit, f"/opt/cloudx/services/{unit}", port, 2, "direct")
+
+    assert _follows(execs[0], "--certfile", str(tmp / "node.crt")) and _follows(execs[0], "--keyfile", str(tmp / "node.key"))
+
+
+@pytest.mark.parametrize("unit", ["metadata-api", "metadata-proxy"])
+def test_the_metadata_services_stay_plain_because_guests_reach_them_over_link_local(tls_node, unit):
+    _, execs = tls_node
+
+    launcher.run_api(unit, f"/opt/cloudx/services/{unit}", 8775, 2, "direct")
+
+    assert "--certfile" not in execs[0]
+
+
+def test_without_the_marker_even_the_dashboard_stays_plain(tls_node):
+    tmp, execs = tls_node
+    (tmp / "enabled").unlink()
+
+    launcher.run_api("dashboard", "/opt/cloudx/services/dashboard", 8080, 2, "direct")
+
+    assert "--certfile" not in execs[0]
+
+
 def test_run_api_reports_bad_workers_and_exits_2(monkeypatch, capsys):
     monkeypatch.setattr(launcher, "load_service_config", lambda name: {"workers": "abc"})
     monkeypatch.setattr(launcher.os, "execv", lambda *a: pytest.fail("must not exec"))

@@ -7,6 +7,9 @@ from typing import List, Mapping, NoReturn
 
 from shared.config import load_service_config
 
+TLS_DIR = Path("/etc/cloudx/tls")
+TLS_DIRECT = {"dashboard", "object-store-api"}   # direct services that people or other services reach; the metadata ones are link-local
+
 
 def resolve_workers(unit: str, default: int, config: Mapping[str, str]) -> int:
     if "workers" not in config:
@@ -21,7 +24,7 @@ def resolve_workers(unit: str, default: int, config: Mapping[str, str]) -> int:
     return workers
 
 
-def gunicorn_argv(app_dir: str, bind: str, workers: int, frontend: str) -> List[str]:
+def gunicorn_argv(app_dir: str, bind: str, workers: int, frontend: str, tls: tuple[str, str] | None = None) -> List[str]:
     """Arguments for gunicorn (without the executable).
 
     --forwarded-allow-ips is never '*': uvicorn would take the first X-Forwarded-For entry, which the client
@@ -37,6 +40,8 @@ def gunicorn_argv(app_dir: str, bind: str, workers: int, frontend: str) -> List[
     ]
     if frontend == "nginx":
         argv.append("--forwarded-allow-ips=")
+    elif tls:   # a direct service has no nginx in front: it serves the certificate itself
+        argv += ["--certfile", tls[0], "--keyfile", tls[1]]
     argv.append("app.main:app")
     return argv
 
@@ -49,8 +54,11 @@ def run_api(name: str, app_dir: str, port: int, workers: int, frontend: str) -> 
         print(e, file=sys.stderr)
         sys.exit(2)
     bind = f"unix:/run/cloudx/{name}.sock" if frontend == "nginx" else f"0.0.0.0:{port}"
+    tls = None
+    if frontend == "direct" and name in TLS_DIRECT and (TLS_DIR / "enabled").exists():   # `cloudx-manage tls enable` made the marker
+        tls = (str(TLS_DIR / "node.crt"), str(TLS_DIR / "node.key"))
     gunicorn = str(Path(sys.executable).parent / "gunicorn")
-    os.execv(gunicorn, [gunicorn, *gunicorn_argv(app_dir, bind, workers, frontend)])
+    os.execv(gunicorn, [gunicorn, *gunicorn_argv(app_dir, bind, workers, frontend, tls)])
 
 
 def run_daemon(name: str, app_dir: str) -> NoReturn:

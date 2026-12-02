@@ -10,6 +10,9 @@ PLAIN = "listen {port};\n"
 TLS = ("listen {port} ssl;\nssl_certificate {d}/node.crt;\nssl_certificate_key {d}/node.key;\nssl_protocols TLSv1.2 TLSv1.3;\n")
 
 
+RESTART = ["systemctl", "try-restart", "cloudx-dashboard.service", "cloudx-object-store-api.service"]   # they read the marker at start
+
+
 class FakeRun:
     def __init__(self, fail_test=False):
         self.calls, self.fail_test = [], fail_test
@@ -46,7 +49,7 @@ def test_enable_switches_every_include_keeps_the_ports_and_tests_before_it_reloa
 
     assert incs(tls) == {"auth-api.inc": TLS.format(port=8005, d=tls), "image-api.inc": TLS.format(port=8002, d=tls)}
     assert (tls / "enabled").exists()
-    assert run.calls == [["nginx", "-t"], ["systemctl", "reload", "nginx"]]
+    assert run.calls == [["nginx", "-t"], ["systemctl", "reload", "nginx"], RESTART]
 
 
 def test_disable_writes_the_plain_lines_back_and_removes_the_marker(node):
@@ -112,3 +115,24 @@ def test_manage_runs_enable_and_disable(node, monkeypatch):
     assert (tls / "enabled").exists()
     assert manage.main(["tls", "disable"]) == 0
     assert not (tls / "enabled").exists()
+
+
+def test_the_direct_services_are_restarted_when_the_marker_changes_and_not_when_it_does_not(node):
+    tls, conf = node
+    first, again, off = FakeRun(), FakeRun(), FakeRun()
+
+    tls_switch.enable(tls, conf, first)
+    tls_switch.enable(tls, conf, again)
+    tls_switch.disable(tls, conf, off)
+
+    assert RESTART in first.calls and RESTART not in again.calls and RESTART in off.calls
+
+
+def test_a_failing_nginx_test_restarts_nothing(node):
+    tls, conf = node
+    run = FakeRun(fail_test=True)
+
+    with pytest.raises(RuntimeError):
+        tls_switch.enable(tls, conf, run)
+
+    assert RESTART not in run.calls

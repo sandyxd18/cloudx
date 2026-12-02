@@ -10,6 +10,7 @@ from .proc import run as _run
 
 TLS_DIR = Path("/etc/cloudx/tls")
 NGINX_CONF_DIR = Path("/etc/nginx/conf.d")
+DIRECT_UNITS = ["cloudx-dashboard.service", "cloudx-object-store-api.service"]   # no nginx in front: they serve the certificate themselves
 _LISTEN = re.compile(r"^\s*listen\s+(\d+)", re.M)
 
 
@@ -53,10 +54,13 @@ def _switch(render, tls_dir: Path | None, conf_dir: Path | None, run, marker: bo
                 inc.write_text(old)
             raise RuntimeError("nginx -t refused the new listen lines, nothing was changed:\n" + (test.stderr or test.stdout or "").strip())
         run(["systemctl", "reload", "nginx"])   # raises CommandError when it fails
+    was_on = (tls_dir / "enabled").exists()
     if marker:
         (tls_dir / "enabled").write_text("")
     else:
         (tls_dir / "enabled").unlink(missing_ok=True)
+    if was_on != marker:   # the direct services read the marker when they start
+        run(["systemctl", "try-restart", *DIRECT_UNITS], check=False)
     return lines
 
 
