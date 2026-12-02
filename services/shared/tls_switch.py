@@ -4,8 +4,9 @@ Each nginx-fronted API has one include, /etc/cloudx/tls/listen/<unit>.inc, that 
 it). Switching rewrites those includes, asks nginx to test the result and only then reloads; a failed test puts every include back.
 """
 import re
-import subprocess
 from pathlib import Path
+
+from .proc import run as _run
 
 TLS_DIR = Path("/etc/cloudx/tls")
 NGINX_CONF_DIR = Path("/etc/nginx/conf.d")
@@ -22,7 +23,7 @@ def _tls(port: str, tls_dir: Path) -> str:
 
 
 def _switch(render, tls_dir: Path | None, conf_dir: Path | None, run, marker: bool) -> list[str]:
-    tls_dir, conf_dir, run = Path(tls_dir or TLS_DIR), Path(conf_dir or NGINX_CONF_DIR), run or subprocess.run
+    tls_dir, conf_dir, run = Path(tls_dir or TLS_DIR), Path(conf_dir or NGINX_CONF_DIR), run or _run
     if marker:
         for name in ("node.crt", "node.key"):
             if not (tls_dir / name).exists():
@@ -46,12 +47,12 @@ def _switch(render, tls_dir: Path | None, conf_dir: Path | None, run, marker: bo
             if f"/listen/{name}.inc;" not in snippet.read_text():
                 lines.append(f"skipped: {snippet} (old snippet without the listen include; reinstall the package)")
     if changed:
-        test = run(["nginx", "-t"], capture_output=True, text=True)
+        test = run(["nginx", "-t"], check=False)
         if test.returncode != 0:
             for inc, old in changed.items():
                 inc.write_text(old)
             raise RuntimeError("nginx -t refused the new listen lines, nothing was changed:\n" + (test.stderr or test.stdout or "").strip())
-        run(["systemctl", "reload", "nginx"], check=True)
+        run(["systemctl", "reload", "nginx"])   # raises CommandError when it fails
     if marker:
         (tls_dir / "enabled").write_text("")
     else:

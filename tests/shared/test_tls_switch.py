@@ -106,7 +106,7 @@ def test_manage_runs_enable_and_disable(node, monkeypatch):
     run = FakeRun()
     monkeypatch.setattr(tls_switch, "TLS_DIR", tls)
     monkeypatch.setattr(tls_switch, "NGINX_CONF_DIR", conf)
-    monkeypatch.setattr(tls_switch.subprocess, "run", run)
+    monkeypatch.setattr(tls_switch, "_run", run)
 
     assert manage.main(["tls", "enable"]) == 0
     assert (tls / "enabled").exists()
