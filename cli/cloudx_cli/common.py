@@ -153,6 +153,13 @@ def _load_config(profile: str = "default") -> dict:
     return cfg
 
 
+def apply_ca_file() -> None:
+    """Trust the internal CA: CLOUDX_CA_FILE, else `ca_file` in ~/.cloudx/config, becomes requests' CA bundle (unless the user set one)."""
+    ca = os.getenv("CLOUDX_CA_FILE") or _load_config(_profile).get("ca_file")
+    if ca:
+        os.environ.setdefault("REQUESTS_CA_BUNDLE", ca)
+
+
 def _load_creds(profile: str = "default") -> dict:
     creds = {}
     if CREDS_FILE.exists():

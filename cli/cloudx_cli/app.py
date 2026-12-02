@@ -1,6 +1,6 @@
 import click
 
-from cloudx_cli.common import _load_config, set_profile
+from cloudx_cli.common import _load_config, apply_ca_file, set_profile
 
 # ── Main group ─────────────────────────────────────────────────────────────────
 CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])
@@ -16,6 +16,7 @@ def cli(ctx, profile, fmt):
     ctx.ensure_object(dict)
     ctx.obj["profile"] = profile
     set_profile(profile)
+    apply_ca_file()
     # Determine output format
     if fmt is None:
         cfg = _load_config(profile)

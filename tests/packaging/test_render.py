@@ -151,12 +151,14 @@ def test_nginx_snippet_contents(image):
     text = render_nginx(image)
     assert "upstream cloudx_image_api {" in text
     assert "server unix:/run/cloudx/image-api.sock;" in text
-    assert "listen 8002;" in text
+    assert "include /etc/cloudx/tls/listen/image-api.inc;" in text   # the listen line is in that include: plain by default, TLS after `tls enable`
+    assert "listen " not in text
     assert "location / {" in text
     assert "proxy_pass http://cloudx_image_api;" in text
     assert "proxy_http_version 1.1;" in text
     assert "proxy_set_header Host $host;" in text
     assert "proxy_set_header X-Forwarded-For $remote_addr;" in text
+    assert "proxy_set_header X-Forwarded-Proto $scheme;" in text
 
 
 def test_nginx_never_appends_to_forwarded_for(image, auth):
