@@ -45,6 +45,11 @@ def load_service_config(service_name: str, auto_env: bool = True) -> Dict[str, A
         except Exception as e:
             print(f"Warning: Failed to parse config file {conf_file}: {e}")
 
+    bundle = ETC_CLOUDX_DIR / "tls" / "ca-bundle.pem"   # CA bundle of internal TLS (cloudx-manage tls bundle)
+    if auto_env and bundle.exists():
+        for var in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):   # httpx and the stdlib read the first, requests the second
+            os.environ.setdefault(var, str(bundle))
+
     if "database_url" not in config_data and "database_url" in os.environ:
         config_data["database_url"] = os.environ["DATABASE_URL"]
     if "rabbitmq_url" not in config_data and "rabbitmq_url" in os.environ:
