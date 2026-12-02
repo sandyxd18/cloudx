@@ -5,7 +5,8 @@
     cloudx-manage catalog sync [--dry-run]               make the service catalog match the service URLs in the conf
     cloudx-manage policy check [FILE]                    validate a policy file and list the rules that differ from the defaults
     cloudx-manage policy defaults                        print the built-in policy as a commented YAML file
-    cloudx-manage tls init-ca|issue|bundle|status|enable|disable   internal TLS: CA, node certificates, the nginx switch (docs/internal-tls.md)
+    cloudx-manage tls init-ca|issue|bundle|status|enable|disable|check   internal TLS: CA, node certificates, the nginx switch (docs/internal-tls.md)
+    cloudx-manage tls rabbitmq|postgres enable|disable   TLS on this node's broker or database
 
 `conf init` never changes a secret that already has a value: rotating auth_secret_key would invalidate every token.
 """
@@ -137,6 +138,17 @@ def main(argv: list[str] | None = None) -> int:
     tls.add_parser("disable", help="serve plain HTTP again on this node's nginx APIs")
     tls_status = tls.add_parser("status", help="show this node's certificates (exit 1 when one is close to expiry or wrong)")
     tls_status.add_argument("--dir", default=TLS_DIR)
+    for server, extra in (("rabbitmq", True), ("postgres", False)):
+        sp = tls.add_parser(server, help=f"TLS on this node's {server} (docs/internal-tls.md section 6)").add_subparsers(dest="server_action", required=True)
+        on = sp.add_parser("enable", help="serve TLS from the node certificate (undone when the service does not accept it)")
+        if extra:
+            on.add_argument("--port", type=int, default=5671, help="the TLS port (default 5671)")
+        sp.add_parser("disable", help="remove the TLS settings and the service's copy of the key")
+    tls_check = tls.add_parser("check", help="a real TLS handshake with the internal CA against a host and port (exit 1 when it fails)")
+    tls_check.add_argument("--host", required=True)
+    tls_check.add_argument("--port", type=int, required=True)
+    tls_check.add_argument("--kind", choices=["https", "amqps", "postgres"], default="https")
+    tls_check.add_argument("--ca", help="CA file (default: /etc/cloudx/tls/ca-bundle.pem)")
 
     args = ap.parse_args(argv)
     if args.group == "tls":
@@ -180,6 +192,16 @@ def run_tls(args) -> int:
         elif args.action in ("enable", "disable"):
             from . import tls_switch
             print("\n".join(getattr(tls_switch, args.action)()) or f"nothing to change ({args.action}d already)")
+        elif args.action in ("rabbitmq", "postgres"):
+            from . import tls_servers
+            if args.action == "rabbitmq":
+                lines = tls_servers.rabbitmq_enable(args.port) if args.server_action == "enable" else tls_servers.rabbitmq_disable()
+            else:
+                lines = tls_servers.postgres_enable() if args.server_action == "enable" else tls_servers.postgres_disable()
+            print("\n".join(lines) or f"nothing to change ({args.action} {args.server_action}d already)")
+        elif args.action == "check":
+            from . import tls_servers
+            print(tls_servers.probe(args.host, args.port, args.kind, Path(args.ca) if args.ca else None))
         elif args.action == "status":
             lines, code = tls_pki.status(Path(args.dir))
             print("\n".join(lines))

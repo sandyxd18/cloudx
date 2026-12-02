@@ -116,3 +116,19 @@ def test_disable_removes_the_drop_in_and_the_copies_and_restarts_once(node):
     assert not (rabbit / "conf.d" / "90-cloudx-tls.conf").exists() and not (rabbit / "tls").exists()
     assert run.calls == [RESTART] and lines
     assert tls_servers.rabbitmq_disable(rabbit_dir=rabbit, run=run) == [] and run.calls == [RESTART]
+
+
+def test_manage_routes_the_four_commands_and_says_when_nothing_changed(monkeypatch, capsys):
+    from services.shared import manage
+    seen = []
+    monkeypatch.setattr(tls_servers, "rabbitmq_enable", lambda port: seen.append(("rabbit-on", port)) or ["rabbitmq: on"])
+    monkeypatch.setattr(tls_servers, "rabbitmq_disable", lambda: seen.append("rabbit-off") or [])
+    monkeypatch.setattr(tls_servers, "postgres_enable", lambda: seen.append("pg-on") or ["pg: on"])
+    monkeypatch.setattr(tls_servers, "postgres_disable", lambda: seen.append("pg-off") or [])
+
+    for argv in (["rabbitmq", "enable", "--port", "5999"], ["rabbitmq", "disable"], ["postgres", "enable"], ["postgres", "disable"]):
+        assert manage.main(["tls", *argv]) == 0
+
+    assert seen == [("rabbit-on", 5999), "rabbit-off", "pg-on", "pg-off"]
+    out = capsys.readouterr().out
+    assert "rabbitmq: on" in out and "nothing to change" in out

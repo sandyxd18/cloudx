@@ -5,9 +5,9 @@ removing that file. A change that the service does not accept is taken back befo
 """
 import re
 import shutil
-import ssl
 import socket
-import datetime as dt
+import ssl
+import time
 from pathlib import Path
 
 from .proc import run as _run
@@ -168,3 +168,27 @@ def postgres_disable(conf_root: Path | None = None, mine: Path | None = None, pa
     if mine.exists():
         shutil.rmtree(mine)
     return lines
+
+
+_SSL_REQUEST = (8).to_bytes(4, "big") + (80877103).to_bytes(4, "big")   # PostgreSQL asks for TLS before any handshake
+
+
+def probe(host: str, port: int, kind: str = "https", ca: Path | None = None, timeout: float = 5.0) -> str:
+    """A real handshake with the internal CA. Returns one line (protocol, certificate name, days left); RuntimeError says what failed."""
+    ca = ca or (TLS_DIR / "ca-bundle.pem" if (TLS_DIR / "ca-bundle.pem").exists() else None)
+    ctx = ssl.create_default_context(cafile=str(ca) if ca else None)
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            if kind == "postgres":
+                sock.sendall(_SSL_REQUEST)
+                if sock.recv(1) != b"S":
+                    raise RuntimeError(f"{host}:{port} does not offer TLS (PostgreSQL answered no to the SSL request)")
+            with ctx.wrap_socket(sock, server_hostname=host) as tls:
+                cert = tls.getpeercert()
+                left = int((ssl.cert_time_to_seconds(cert["notAfter"]) - time.time()) // 86400)
+                subject = ",".join(f"CN={v}" for rdn in cert["subject"] for k, v in rdn if k == "commonName")
+                return f"{host}:{port}: {tls.version()}, {subject}, name matches, expires in {left} days"
+    except ssl.SSLCertVerificationError as exc:
+        raise RuntimeError(f"{host}:{port}: certificate verification failed: {exc.verify_message}") from None
+    except (ssl.SSLError, OSError) as exc:
+        raise RuntimeError(f"{host}:{port}: {exc}") from None
