@@ -323,3 +323,19 @@ def test_the_inventory_shown_in_the_tutorial_renders(tmp_path):
     rendered = ha_render.render(inventory(tmp_path, "# ha.toml" + example), SECRETS)
     assert "bind 172.20.0.151:5432" in body(rendered, "ctl01/etc/haproxy/haproxy.cfg")
     assert lines(rendered, "ctl01/etc/rabbitmq/rabbitmq-env.conf") == ["NODENAME=rabbit@ctl01-c"]
+
+
+def test_the_readme_says_what_to_restart_and_that_the_pack_is_plain(files):
+    text = ha_render.readme(files)
+    assert "restart etcd" in text
+    assert "ovnnb_db.db" in text
+    assert "restart nginx and every service that got an ha-bind.conf, before HAProxy" in text
+    assert "replace the TLS settings" in text and "haproxy.cfg" in text.split("replace the TLS settings")[0].splitlines()[-1]
+
+
+@pytest.mark.parametrize("loader, name", [(ha_render.load_inventory, "ha.toml"), (ha_render.load_secrets, "secrets.toml")])
+def test_a_toml_syntax_error_names_the_file(tmp_path, loader, name):
+    path = tmp_path / name
+    path.write_text("vip = \n")
+    with pytest.raises(ValueError, match=name):
+        loader(path)

@@ -115,9 +115,16 @@ def _unique(values: list[str], what: str) -> None:
             raise ValueError(f"{what} {value} appears twice")
 
 
-def load_inventory(path: Path) -> Inventory:
+def _toml(path: Path) -> dict:
     with open(path, "rb") as fh:
-        data = tomllib.load(fh)
+        try:
+            return tomllib.load(fh)
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"{path}: {exc}") from None
+
+
+def load_inventory(path: Path) -> Inventory:
+    data = _toml(path)
     _only(data, _TOP, "inventory")
     tables = data.get("controller", [])
     if len(tables) != 3:
@@ -147,8 +154,7 @@ def load_inventory(path: Path) -> Inventory:
 
 
 def load_secrets(path: Path) -> dict[str, str]:
-    with open(path, "rb") as fh:
-        data = tomllib.load(fh)
+    data = _toml(path)
     _only(data, set(SECRET_KEYS), "secrets")
     for key in SECRET_KEYS:
         value = data.get(key)
@@ -402,10 +408,11 @@ def _hosts(inv: Inventory) -> str:
 
 _SECTIONS = (   # tutorial order; every rendered file of a node falls into the first section whose prefix it starts with
     ("Before 3.1 (then: sudo sysctl --system)", ("etc/sysctl.d/60-",)),
-    ("3.1 etcd and Patroni", ("etc/default/etcd", "etc/patroni/")),
+    ("3.1 etcd and Patroni (then: restart etcd on all three; start Patroni on the first controller, the others after it leads)", ("etc/default/etcd", "etc/patroni/")),
     ("3.2 RabbitMQ (then: sudo sysctl --system; restart RabbitMQ one node at a time)", ("etc/rabbitmq/", "etc/sysctl.d/90-")),
-    ("3.3 OVN raft", ("etc/default/ovn-central",)),
-    ("3.5 HAProxy and keepalived, after the CloudX packages of 3.4 (then: sudo systemctl daemon-reload, restart nginx)",
+    ("3.3 OVN raft (first delete /var/lib/ovn/ovnnb_db.db and ovnsb_db.db; the first controller starts first)", ("etc/default/ovn-central",)),
+    ("3.5 HAProxy and keepalived, after the CloudX packages of 3.4 (then: sudo systemctl daemon-reload; restart nginx and every "
+     "service that got an ha-bind.conf, before HAProxy)",
      ("etc/default/haproxy", "etc/haproxy/", "etc/keepalived/", "etc/systemd/", "etc/cloudx/", "usr/")),
 )
 
@@ -431,7 +438,8 @@ def readme(files: Files) -> str:
             if rest.startswith(prefixes):
                 owner = " -o postgres -g postgres" if rest == "etc/patroni/config.yml" else ""
                 out.append(f"sudo install -D -m {mode:o}{owner} {rest} /{rest}")
-    out += ["", "A node where `cloudx-manage tls enable` was used: run it again after copying the listen includes, which are plain."]
+    out += ["", "The pack is plain. On a cloud that already uses internal TLS, haproxy.cfg, conf.d/api.cfg and the listen includes would",
+            "replace the TLS settings: follow docs/internal-tls.md again afterwards (`cloudx-manage tls enable` and its HAProxy part)."]
     return "\n".join(out) + "\n"
 
 
