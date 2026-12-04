@@ -82,8 +82,15 @@ Upgrade: install the new `cloudx-networking-api` and run its database migration 
 upgrading compute-api.
 
 Not covered: IPv6, more than one subnet per segment, changing a server's address to move it to another segment, address
-counts in placement, a check that the physical network really routes, and a dashboard form. Covered by unit tests only,
-not run on a lab.
+counts in placement, a check that the physical network really routes, and a dashboard form.
+
+Lab-tested 2026-12-04 with OVN 24.03 and two compute nodes. The segments were simulated with OVS bridges inside the compute
+nodes, joined by VXLAN, with a network namespace as the router; no real VLAN on a switch was used. Passed: the rules above,
+the address per node and from the config drive, traffic between segments, cold and live migration refused across segments and
+allowed within one, `host drain --move-volumes` skipping a server before copying, ports made by hand and attached to a
+running server, a segment no node reaches, and moves refused while networking-api was down (the message can then be the load
+balancer's own 503, because an earlier request to networking-api fails first). Not tested: evacuation, instance HA, unshelve,
+a flat segment, and a southbound database that cannot be read.
 
 ## RBAC policies
 

@@ -114,7 +114,10 @@ cloudx host drain comp01 --move-volumes --target comp02 --dry-run   # volumes, s
 cloudx host drain comp01 --move-volumes --target comp02
 ```
 
-> This option is covered by unit tests only; it has not been run on a lab.
+> Lab-tested 2026-12-04 with two LVM storage nodes and CirrOS guests: a root disk and data volumes (up to 20 GB) moved while
+> the guest wrote to them, with identical checksums; drain there and back; stop, start and reboot afterwards; a compute worker
+> restarted during a copy; a server deleted during a copy; a snapshot refused during a copy. Not tested: a worker restart at
+> the moment of the switch, and two iSCSI sessions of one target on one node (needs a third storage node).
 
 `comp02` must be a compute node and an LVM storage node (`BLOCK_STORE_LVM_HOSTS`), and the usual live migration prerequisites apply in both directions between the nodes. With the two flags the drain differs in these ways:
 

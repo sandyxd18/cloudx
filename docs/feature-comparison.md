@@ -178,8 +178,8 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 #### Migration & Recovery
 | Feature | Endpoint | Status |
 |---|---|:---:|
-| **Live migration** of an `ACTIVE` server to another compute node (admin; the scheduler picks the target or `--host` names it; RBD disks, and LVM disks that the target reaches over iSCSI; a network pause of about one to three seconds; a failed migration leaves the server `ACTIVE` on the source; code and unit tests only, not run on a lab yet; see docs/live-migration.md) | `POST /servers/{ref}/live-migrate` | ✅ |
-| **Drain a compute node** (`cloudx host drain`: disables the node, live-migrates its `ACTIVE` servers and cold-migrates the `SHUTOFF` ones, one at a time, and skips what cannot move; with `--move-volumes --target NODE` it first copies the local LVM volumes of running servers, root disks included, to NODE (unit tests only, not run on a lab); `cloudx host enable` puts the node back) | CLI over `PUT /os-services/{host}` and the two calls above | ✅ |
+| **Live migration** of an `ACTIVE` server to another compute node (admin; the scheduler picks the target or `--host` names it; RBD disks, and LVM disks that the target reaches over iSCSI; a network pause of about one to three seconds; a failed migration leaves the server `ACTIVE` on the source; lab-tested; see docs/live-migration.md) | `POST /servers/{ref}/live-migrate` | ✅ |
+| **Drain a compute node** (`cloudx host drain`: disables the node, live-migrates its `ACTIVE` servers and cold-migrates the `SHUTOFF` ones, one at a time, and skips what cannot move; with `--move-volumes --target NODE` it first copies the local LVM volumes of running servers, root disks included, to NODE (lab-tested); `cloudx host enable` puts the node back) | CLI over `PUT /os-services/{host}` and the two calls above | ✅ |
 | Cold migration | `POST /servers/{ref}/migrate` | ✅ |
 | List possible target hosts | `GET /servers/{ref}/migration-candidates` | ✅ |
 | Evacuate a server from a failed host | `POST /servers/{ref}/evacuate` | ✅ |
@@ -296,7 +296,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Subnet pools (prefixes, prefix lengths; a subnet takes a free block with `subnetpool_id` and `prefixlen`, or a `cidr` inside the pool) | `/subnetpools`, `POST /subnets` | ✅ |
 | Address scopes (pools of one scope never overlap; a network shows the scope of its subnets) | `/address-scopes`, `address_scope_id` on a pool | ✅ |
 | Network segments (flat and VLAN segments become OVN localnet ports, geneve is a record) | `/segments` (admin) | ✅ |
-| Routed provider networks: an IPv4 subnet bound to a segment, address and scheduling follow the node (unit tests only) | `segment_id` on `POST /subnets` (admin) | ✅ |
+| Routed provider networks: an IPv4 subnet bound to a segment, address and scheduling follow the node (lab-tested with simulated segments) | `segment_id` on `POST /subnets` (admin) | ✅ |
 | RBAC policies on networks (`access_as_shared`, `access_as_external`, per project or `*`) | `/rbac-policies` | ✅ |
 | RBAC policies on QoS policies, subnet pools and address scopes (`access_as_shared`, per project or `*`) | `/rbac-policies` (`object_type` `qos_policy`, `subnetpool`, `address_scope`) | ✅ |
 | IPv6 subnets (`ip_version: 6`, RA and address modes, optional gateway; the CLI takes the version from `--cidr`) | `POST /subnets` | ✅ |
@@ -393,7 +393,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **BGP Dynamic Routing** | Advertise and learn (BIRD, eBGP IPv4), not 1:1; see docs/bgp-dynamic-routing.md |
 | **VPN as a Service** | Site-to-site only (strongSwan), see docs/vpn-site-to-site.md |
 | **IPv6 router advertisements (SLAAC)** | A router port on an IPv6 subnet sends them: `ipv6_ra_configs` is set when the interface is added and again when networking-api starts. The mode is the subnet's `--ipv6-ra-mode`, else its `--ipv6-address-mode`, else `dhcpv6-stateful`; the advertisement carries the prefix, the router lifetime, the network's MTU and one DNS server (RDNSS: the first IPv6 address in the subnet's `--dns`, since OVN takes one). On a `slaac` or `dhcpv6-stateless` subnet a port gets the EUI-64 address the guest builds for itself. A VM also gets its address and prefix from the config drive (static, like IPv4), so cloud-init images work; a subnet with no router sends none, and a security group does not filter them |
-| **Network Segment** | Admin API for flat, VLAN and geneve segments, see docs/networking-rbac-scopes-segments.md. An IPv4 subnet can be bound to a segment (routed provider networks, unit tests only), the physical network needs an `ovn-bridge-mappings` entry on the chassis, and a plain network's own overlay is not listed as a segment |
+| **Network Segment** | Admin API for flat, VLAN and geneve segments, see docs/networking-rbac-scopes-segments.md. An IPv4 subnet can be bound to a segment (routed provider networks, lab-tested with simulated segments), the physical network needs an `ovn-bridge-mappings` entry on the chassis, and a plain network's own overlay is not listed as a segment |
 | **DNS Integration (Designate)** | Per-port `dns_name` only; zones and recordsets are in the separate DNS service (docs/dns.md) |
 | **RBAC policies per object** | Networks, QoS policies, subnet pools and address scopes (not security groups, which have no sharing at all), and the subnets of a network shared this way stay hidden from the other project as they are with the `shared` flag |
 | **Address scopes** | API and checks only: OVN routing does not change between subnets of one scope (no scope-based NAT exemption) |
@@ -539,7 +539,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Notes |
 |---|---|
 | **Volume encryption** | Partly: blank data volumes (and clones, snapshots and restores of them) are LUKS-encrypted with a key in key-manager, see docs/storage-backends.md. Extend (detached) and backup (LVM and Ceph) work. Not for volumes from an image, boot disks, backup of NFS volumes, replication or retype |
-| **Online volume migration** | Partly: a data volume of a running server moves LVM <-> Ceph with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; lab-tested on a running guest in both directions, local and over iSCSI. An attached LVM volume, root disks included, can also move to the LVM of another storage node (`--node`; unit tests only). Not done: root volumes between LVM and Ceph, detached volumes between storage nodes, NFS, encrypted volumes, volumes with snapshots or replication, cancelling a running migration |
+| **Online volume migration** | Partly: a data volume of a running server moves LVM <-> Ceph with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; lab-tested on a running guest in both directions, local and over iSCSI. An attached LVM volume, root disks included, can also move to the LVM of another storage node (`--node`; lab-tested). Not done: root volumes between LVM and Ceph, detached volumes between storage nodes, NFS, encrypted volumes, volumes with snapshots or replication, cancelling a running migration |
 | **Volume replication** | Cross-host replica, promote/failover (full copy, not 1:1) |
 | **Generic volume groups** | Consistency groups only |
 | **FC backend** | LVM (with iSCSI), Ceph and NFS only |
