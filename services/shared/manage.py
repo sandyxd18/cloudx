@@ -7,6 +7,7 @@
     cloudx-manage policy defaults                        print the built-in policy as a commented YAML file
     cloudx-manage tls init-ca|issue|bundle|status|enable|disable|check   internal TLS: CA, node certificates, the nginx switch (docs/internal-tls.md)
     cloudx-manage tls rabbitmq|postgres enable|disable   TLS on this node's broker or database
+    cloudx-manage ha render --inventory F --secrets F --out DIR [--force]   write the HA controllers' configuration files
 
 `conf init` never changes a secret that already has a value: rotating auth_secret_key would invalidate every token.
 """
@@ -150,7 +151,16 @@ def main(argv: list[str] | None = None) -> int:
     tls_check.add_argument("--kind", choices=["https", "amqps", "postgres"], default="https")
     tls_check.add_argument("--ca", help="CA file (default: /etc/cloudx/tls/ca-bundle.pem)")
 
+    ha = groups.add_parser("ha", help="highly available control plane").add_subparsers(dest="action", required=True)
+    ha_render_cmd = ha.add_parser("render", help="write the data tier and entry point files of three controllers (nothing is run)")
+    ha_render_cmd.add_argument("--inventory", required=True, help="TOML: VIP, interface, the three controllers (docs/tutorials/ha-control-plane.md)")
+    ha_render_cmd.add_argument("--secrets", required=True, help="TOML: replication_password and superuser_password for Patroni")
+    ha_render_cmd.add_argument("--out", required=True, help="a new directory for the files")
+    ha_render_cmd.add_argument("--force", action="store_true", help="write into a directory that is not empty")
+
     args = ap.parse_args(argv)
+    if args.group == "ha":
+        return run_ha(args)
     if args.group == "tls":
         return run_tls(args)
     if (args.group, args.action) == ("db", "sync"):
@@ -175,6 +185,18 @@ def main(argv: list[str] | None = None) -> int:
         print(policy.defaults_yaml(), end="")
         return 0
     return 2
+
+
+def run_ha(args) -> int:
+    from . import ha_render
+    try:
+        inventory = ha_render.load_inventory(Path(args.inventory))
+        files = ha_render.render(inventory, ha_render.load_secrets(Path(args.secrets)))
+        ha_render.write(files, Path(args.out), args.force)
+    except (OSError, ValueError) as exc:
+        sys.exit(str(exc))
+    print(f"{len(files)} files written to {args.out}; nothing else was changed. Read {args.out}/README.txt")
+    return 0
 
 
 def run_tls(args) -> int:

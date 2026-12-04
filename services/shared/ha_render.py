@@ -5,6 +5,7 @@ changes nothing on any node.
 """
 import ipaddress
 import json
+import os
 import re
 import tomllib
 from dataclasses import dataclass
@@ -399,9 +400,64 @@ def _hosts(inv: Inventory) -> str:
     return _HEAD + "\n".join(out) + "\n"
 
 
+_SECTIONS = (   # tutorial order; every rendered file of a node falls into the first section whose prefix it starts with
+    ("Before 3.1 (then: sudo sysctl --system)", ("etc/sysctl.d/60-",)),
+    ("3.1 etcd and Patroni", ("etc/default/etcd", "etc/patroni/")),
+    ("3.2 RabbitMQ (then: sudo sysctl --system; restart RabbitMQ one node at a time)", ("etc/rabbitmq/", "etc/sysctl.d/90-")),
+    ("3.3 OVN raft", ("etc/default/ovn-central",)),
+    ("3.5 HAProxy and keepalived, after the CloudX packages of 3.4 (then: sudo systemctl daemon-reload, restart nginx)",
+     ("etc/default/haproxy", "etc/haproxy/", "etc/keepalived/", "etc/systemd/", "etc/cloudx/", "usr/")),
+)
+
+
+def readme(files: Files) -> str:
+    first = next(p.split("/")[0] for p in files if "/" in p)
+    nodes: dict[str, Files] = {}
+    for path, entry in files.items():
+        node, _, rest = path.partition("/")
+        if rest:
+            nodes.setdefault(node, {})[rest] = entry
+    out = [
+        "CloudX HA configuration pack, written by `cloudx-manage ha render`. Nothing on any node was changed.",
+        "The order and the gate of each step are in docs/tutorials/ha-control-plane.md section 3.",
+        "",
+        "1. Add hosts.snippet to /etc/hosts on every node (with cloud-init also /etc/cloud/templates/hosts.debian.tmpl).",
+        f"2. Copy each controller's folder to that controller ({', '.join(nodes)}) and run the commands below inside it.",
+        "   The same commands apply on every controller. etc/patroni/config.yml holds passwords: delete the copies afterwards.",
+    ]
+    for title, prefixes in _SECTIONS:
+        out += ["", f"## {title}"]
+        for rest, (_, mode) in nodes[first].items():
+            if rest.startswith(prefixes):
+                owner = " -o postgres -g postgres" if rest == "etc/patroni/config.yml" else ""
+                out.append(f"sudo install -D -m {mode:o}{owner} {rest} /{rest}")
+    out += ["", "A node where `cloudx-manage tls enable` was used: run it again after copying the listen includes, which are plain."]
+    return "\n".join(out) + "\n"
+
+
+def write(files: Files, out: Path, force: bool = False) -> list[Path]:
+    """Write the pack into `out` (made private: it holds passwords). A directory with content needs `force`."""
+    out = Path(out)
+    if not force and out.is_dir() and any(out.iterdir()):
+        raise FileExistsError(f"{out} is not empty (use --force to replace the files in it)")
+    out.mkdir(parents=True, exist_ok=True)
+    out.chmod(0o700)
+    written = []
+    for name, (text, mode) in files.items():
+        path = out / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)   # a new file gets its mode at creation: a password is never readable, not even briefly
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "w") as fh:
+            fh.write(text)
+        path.chmod(mode)
+        written.append(path)
+    return written
+
+
 def render(inv: Inventory, secrets: dict[str, str]) -> Files:
     files: Files = {"hosts.snippet": (_hosts(inv), 0o644)}
     for node in inv.controllers:
         for path, entry in {**_data_tier(inv, node, secrets), **_entry_point(inv, node)}.items():
             files[f"{node.name}/{path}"] = entry
+    files["README.txt"] = (readme(files), 0o644)
     return files

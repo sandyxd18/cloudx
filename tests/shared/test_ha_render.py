@@ -1,10 +1,11 @@
 """`cloudx-manage ha render`: the HA data tier and entry point of three controllers, written from one inventory."""
+import stat
 import tomllib
 from pathlib import Path
 
 import pytest
 
-from services.shared import ha_render
+from services.shared import ha_render, manage
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -251,3 +252,66 @@ def test_the_hosts_lines_cover_both_networks(files, split):
     assert lines(files, "hosts.snippet") == [f"172.20.0.17{n} ctl0{n}" for n in (1, 2, 3)]
     assert lines(split, "hosts.snippet") == [*[f"172.20.0.17{n} ctl0{n}" for n in (1, 2, 3)],
                                            *[f"192.168.29.{n} ctl0{n}-c" for n in (1, 2, 3)]]
+
+
+# --- writing and the command ---------------------------------------------------------------------------------------------------
+
+def mode_of(path):
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def test_write_keeps_secrets_private(tmp_path, files):
+    out = tmp_path / "out"
+    ha_render.write(files, out)
+    assert mode_of(out) == 0o700
+    assert mode_of(out / "ctl01/etc/patroni/config.yml") == 0o600
+    assert mode_of(out / "ctl01/etc/default/etcd") == 0o644
+    assert mode_of(out / "ctl01/usr/local/sbin/cloudx-bind-direct") == 0o755
+
+
+def test_a_used_directory_is_refused_unless_forced(tmp_path, files):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "left-over").write_text("x")
+    with pytest.raises(FileExistsError, match="--force"):
+        ha_render.write(files, out)
+    assert not (out / "ctl01").exists()
+    ha_render.write(files, out, force=True)
+    (out / "ctl01/etc/patroni/config.yml").chmod(0o644)
+    ha_render.write(files, out, force=True)
+    assert mode_of(out / "ctl01/etc/patroni/config.yml") == 0o600
+
+
+def test_the_readme_has_an_install_command_for_every_file(tmp_path, files):
+    readme = ha_render.readme(files)
+    for path, (_, mode) in files.items():
+        node, _, rest = path.partition("/")
+        if node != "ctl01":
+            continue
+        owner = " -o postgres -g postgres" if rest == "etc/patroni/config.yml" else ""
+        assert f"sudo install -D -m {mode:o}{owner} {rest} /{rest}\n" in readme
+    assert "tls enable" in readme and "hosts.snippet" in readme
+
+
+def test_manage_ha_render_writes_the_pack(tmp_path, capsys):
+    (tmp_path / "ha.toml").write_text(LAB)
+    (tmp_path / "secrets.toml").write_text('replication_password = "r"\nsuperuser_password = "s"\n')
+    out = tmp_path / "out"
+    args = ["ha", "render", "--inventory", str(tmp_path / "ha.toml"), "--secrets", str(tmp_path / "secrets.toml"), "--out", str(out)]
+
+    assert manage.main(args) == 0
+    assert (out / "README.txt").exists() and (out / "ctl03/etc/keepalived/keepalived.conf").exists()
+    assert str(out) in capsys.readouterr().out
+
+    with pytest.raises(SystemExit, match="--force"):
+        manage.main(args)
+    assert manage.main([*args, "--force"]) == 0
+
+
+def test_manage_ha_render_explains_a_bad_inventory(tmp_path):
+    (tmp_path / "ha.toml").write_text(LAB.replace("router_id", "routerid"))
+    (tmp_path / "secrets.toml").write_text('replication_password = "r"\nsuperuser_password = "s"\n')
+    with pytest.raises(SystemExit, match="routerid"):
+        manage.main(["ha", "render", "--inventory", str(tmp_path / "ha.toml"), "--secrets", str(tmp_path / "secrets.toml"),
+                     "--out", str(tmp_path / "out")])
+    assert not (tmp_path / "out").exists()
