@@ -836,6 +836,23 @@ BLOCK_COPY_TRANSIENT_JOB = 4  # VIR_DOMAIN_BLOCK_COPY_TRANSIENT_JOB (1 << 2, lib
 BLOCK_JOB_ABORT_PIVOT = 2  # VIR_DOMAIN_BLOCK_JOB_ABORT_PIVOT: switch the guest to the copy
 
 
+def disk_source(name: str, target_dev: str) -> str | None:
+    """What the domain opens the disk `target_dev` at: a device or file path, `rbd:pool/image`, or None."""
+    conn, domain = lookup(name)
+    try:
+        xml = domain.XMLDesc(0)
+    finally:
+        conn.close()
+    for disk in ET.fromstring(xml).findall("./devices/disk"):
+        target, source = disk.find("target"), disk.find("source")
+        if target is None or source is None or target.get("dev") != target_dev:
+            continue
+        if source.get("protocol") == "rbd":
+            return f"rbd:{source.get('name')}"
+        return source.get("dev") or source.get("file")
+    return None
+
+
 def copy_destination_xml(path: str | Path) -> str:
     """The <disk> blockCopy takes for its destination: the new volume as a block device or an RBD image, with no <target>."""
     path_type = _disk_path_type(path)

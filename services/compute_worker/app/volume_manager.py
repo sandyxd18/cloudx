@@ -43,9 +43,10 @@ def connect(volume: dict, rpc) -> Path:
     return iscsi.login(info["portal"], info["target_iqn"], info.get("lun", 0))
 
 
-def disconnect(volume_id: str, host: str | None, rpc) -> None:
-    """Log out of the volume's iSCSI session (if it has one) and tell its storage node to stop exporting it."""
-    session = iscsi.find_session(volume_id)
+def disconnect(volume_id: str, host: str | None, rpc, session: tuple[str, str] | None = None) -> None:
+    """Log out of the volume's iSCSI session (`session`, else the one with the volume's name) and tell its storage node to
+    stop exporting it."""
+    session = session or iscsi.find_session(volume_id)
     if session:
         iscsi.logout(*session)
     if host and host != COMPUTE_HOST:
@@ -145,6 +146,8 @@ def migrate_attached_volume(payload: dict, rpc) -> None:
     old_queue = host_queue("block-store", old.get("host") if not _is_rbd(old.get("path")) else None)
     new_info = {"path": new["path"], "backend": new["backend"], "host": new.get("host")}
 
+    # read before the copy: afterwards the domain names the new device
+    old_session = iscsi.session_of(libvirt_driver.disk_source(domain, target) or "") if _is_remote(old) else None
     try:
         dest = connect(new, rpc)
     except Exception as exc:
@@ -162,18 +165,27 @@ def migrate_attached_volume(payload: dict, rpc) -> None:
         log.error("online migration of volume %s failed, the guest stays on the old volume: %s", volume_id, exc)
         if _is_remote(new):
             try:
-                disconnect(volume_id, new.get("host"), rpc)
+                _drop_copy_session(volume_id, new.get("host"), rpc, iscsi.session_of(dest), other=old)
             except Exception as cleanup:
                 log.warning("could not close the session to the new volume of %s: %s", volume_id, cleanup)
         report_migration_failure(payload, rpc, str(exc))
         return
     if _is_remote(old):
         try:
-            disconnect(volume_id, old.get("host"), rpc)
+            _drop_copy_session(volume_id, old.get("host"), rpc, old_session, other=new)
         except Exception as exc:
             log.warning("could not close the session to the old volume of %s: %s", volume_id, exc)
     rpc.cast(old_queue, "finish_online_migration", {"volume_id": volume_id, "old": old, "new": new_info})
     log.info("volume %s of %s moved to %s", volume_id, domain, new["path"])
+
+
+def _drop_copy_session(volume_id: str, host: str | None, rpc, session: tuple[str, str] | None, *, other: dict) -> None:
+    """Close the session of one of the two copies of a volume. When the `other` copy is on a remote LV too, both targets have
+    the same name: without knowing which session is meant, none is closed (a wrong guess cuts the disk the guest is on)."""
+    if session is None and _is_remote(other):
+        log.warning("cannot tell which iSCSI session of volume %s belongs to %s; leaving both open", volume_id, host)
+        return
+    disconnect(volume_id, host, rpc, session=session)
 
 
 def report_migration_failure(payload: dict, rpc, error: str) -> None:

@@ -273,3 +273,14 @@ def test_a_job_that_is_not_a_copy_is_not_ours_to_cancel(make):
         libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0)
 
     assert names(dom) == [] and dom.conn.closed
+
+
+def test_the_source_of_a_disk_is_read_from_the_running_domain(make):
+    make(xml="""<domain type='kvm'><name>vm-1</name><devices>
+      <disk type='block' device='disk'><source dev='/dev/vg/old'/><target dev='sda' bus='scsi'/></disk>
+      <disk type='network' device='disk'><source protocol='rbd' name='volumes/vol-9'/><target dev='sdb' bus='scsi'/></disk>
+      <disk type='file' device='cdrom'><source file='/x/seed.iso'/><target dev='hda' bus='ide'/></disk></devices></domain>""")
+
+    assert libvirt_driver.disk_source("vm-1", "sda") == "/dev/vg/old"
+    assert libvirt_driver.disk_source("vm-1", "sdb") == "rbd:volumes/vol-9"
+    assert libvirt_driver.disk_source("vm-1", "sdz") is None
