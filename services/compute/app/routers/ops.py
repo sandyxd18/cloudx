@@ -18,6 +18,9 @@ from ..lookups import get_flavor, get_server, require_server, require_unlocked_s
 from ..models import ComputeService, Flavor, Server, ServerAction, now
 from ..schemas import MoveIn, ServiceUpdateIn
 from ..service import (
+    require_reach,
+    segment_hosts,
+    server_port_ids,
     MOVE_ACTIONS,
     claim_host,
     compute_hosts,
@@ -235,9 +238,11 @@ def place_and_build(db, server, status: str, target_status: str, host: str | Non
     ports = [port] + [clients.api_get(f"{networking_api_url()}/ports/{p}") for p in (server.extra_port_ids or "").split(",") if p]
     root = clients.block_get(f"/volumes/{server.root_volume_id}")
     block_store_url = block_store_api_url()
-    target = claim_host(db, server.id, server.project_id, flavor, host=host, avoid=avoid)
+    reach = segment_hosts(port_ids=server_port_ids(server))
+    require_reach(reach, host)
+    target = claim_host(db, server.id, server.project_id, flavor, host=host, avoid=avoid, reach=reach)
     if target is None:
-        target = fallback_host(db, flavor, host=host, avoid=avoid)
+        target = fallback_host(db, flavor, host=host, avoid=avoid, reach=reach)
     if target is None:
         raise HTTPException(status_code=409, detail="No valid host was found")
     old_payload = server_worker_payload(server)
@@ -326,9 +331,11 @@ def live_migration_payload(db, server, host: str | None) -> tuple[str, dict]:
     port = clients.api_get(f"{networking_api_url()}/ports/{server.port_id}")
     ports = [port] + [clients.api_get(f"{networking_api_url()}/ports/{p}") for p in (server.extra_port_ids or "").split(",") if p]
     flavor = _flavor_of(db, server)
-    target = claim_host(db, server.id, server.project_id, flavor, host=host, avoid=(server.host,))
+    reach = segment_hosts(port_ids=server_port_ids(server))
+    require_reach(reach, host)
+    target = claim_host(db, server.id, server.project_id, flavor, host=host, avoid=(server.host,), reach=reach)
     if target is None:
-        target = fallback_host(db, flavor, host=host, avoid=(server.host,))
+        target = fallback_host(db, flavor, host=host, avoid=(server.host,), reach=reach)
     if target is None:
         raise HTTPException(status_code=409, detail="No valid host was found")
     payload = server_worker_payload(server, port, ports, root)

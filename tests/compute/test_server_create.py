@@ -14,6 +14,8 @@ def test_compute_server_create_flow_mocked_worker(monkeypatch, tmp_path: Path):
     compute_main.bootstrap_flavors()
 
     def fake_get(url: str, **kw):
+        if "/internal/segment-hosts" in url:
+            return {"hosts": None}
         if "/images/" in url:
             return {"id": "image-id", "name": "cirros"}
         if "/networks/" in url:

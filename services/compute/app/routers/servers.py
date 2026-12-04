@@ -20,6 +20,7 @@ from ..models import Server, ServerTag, new_id
 from ..schemas import ServerIn, ServerUserDataIn
 from ..serializers import obj_to_dict, server_to_dict
 from ..service import (
+    segment_hosts,
     _check_project_quota,
     claim_host,
     default_user_data,
@@ -73,6 +74,12 @@ def create_server(payload: ServerIn, current: UserOrInternal, db: DB):
             net = network if network_ref == payload.network else clients.api_get(
                 f"{networking_url}/networks/{path_ref(network_ref)}", caller=current)
             ipv6_fixed_ips[net["id"]] = ipv6_fixed_ips_of(networking_url, net)
+    # Every network is looked up first: on a routed network only some nodes will do, and that is asked before a claim.
+    networks = {payload.network: network}
+    for network_ref in payload.networks:
+        if network_ref and network_ref not in networks:
+            networks[network_ref] = clients.api_get(f"{networking_url}/networks/{path_ref(network_ref)}", caller=current)
+    reach = segment_hosts(network_ids=list(dict.fromkeys(n["id"] for n in networks.values())))
     server_id = new_id()
     root_volume = None
     auto_root_volume = False
@@ -82,10 +89,10 @@ def create_server(payload: ServerIn, current: UserOrInternal, db: DB):
     project_id = current["project_id"]
     claimed = False
     try:
-        host = claim_host(db, server_id, project_id, flavor, group=sg, az=payload.availability_zone)
+        host = claim_host(db, server_id, project_id, flavor, group=sg, az=payload.availability_zone, reach=reach)
         claimed = host is not None
         if host is None:
-            host = fallback_host(db, flavor, group=sg, az=payload.availability_zone)
+            host = fallback_host(db, flavor, group=sg, az=payload.availability_zone, reach=reach)
         if payload.image:
             image = clients.api_get(f"{image_url}/images/{path_ref(payload.image)}", caller=current)
             image_id = image["id"]
@@ -123,15 +130,8 @@ def create_server(payload: ServerIn, current: UserOrInternal, db: DB):
             image_id = root_volume.get("image_id") or ""
             boot_source = "volume"
 
-        network_refs = [payload.network, *payload.networks]
-        seen_networks = []
-        for item in network_refs:
-            if item and item not in seen_networks:
-                seen_networks.append(item)
         ports = []
-        for index, network_ref in enumerate(seen_networks):
-            net = network if index == 0 else clients.api_get(
-                f"{networking_url}/networks/{path_ref(network_ref)}", caller=current)
+        for index, net in enumerate(networks.values()):
             port = clients.api_post(
                 f"{networking_url}/ports",
                 {
@@ -140,6 +140,7 @@ def create_server(payload: ServerIn, current: UserOrInternal, db: DB):
                     "device_id": server_id,
                     "device_owner": "compute:instance",
                     "security_group_ids": payload.security_groups,
+                    **({"host": host} if host else {}),   # a routed network picks the subnet by it
                     **({"fixed_ips": ipv6_fixed_ips[net["id"]]} if payload.ipv6 else {}),
                 },
                 caller=current,

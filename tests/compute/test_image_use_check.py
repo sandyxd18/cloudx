@@ -82,6 +82,8 @@ def env(monkeypatch, tmp_path):
             seen["image_calls"].append(headers)
             seen["image_urls"].append(url)
             return image_client.get(url[len(IMAGE_URL):], headers=headers)
+        if "/internal/segment-hosts" in url:
+            return Reply(200, {"hosts": None})
         if "/networks/" in url:
             return Reply(200, {"id": "net1", "name": "private-net"})
         if "/ports/" in url:
