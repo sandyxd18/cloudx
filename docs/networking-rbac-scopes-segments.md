@@ -78,7 +78,7 @@ Which node reaches what is read from the OVN southbound database. When it cannot
 networking-api, the operation is refused (503). This applies to every server create and move, routed or not, because
 compute-api cannot know without asking.
 
-Upgrade: install the new `cloudx-networking-api` and run its database migration (`cloudx-manage db migrate`) before
+Upgrade: install the new `cloudx-networking-api` and run its database migration (`cloudx-manage db sync`) before
 upgrading compute-api.
 
 Not covered: IPv6, more than one subnet per segment, changing a server's address to move it to another segment, address
