@@ -94,3 +94,79 @@ def test_the_api_table_matches_the_package_manifest():
     with open(ROOT / "packaging/manifest.toml", "rb") as fh:
         units = {u["name"]: u for u in tomllib.load(fh)["unit"] if u["kind"] == "api" and u["name"] != "metadata-proxy"}
     assert ha_render.APIS == {n: (u["dir"], u["port"], u["workers"], u["frontend"]) for n, u in units.items()}
+
+
+# --- data tier -------------------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def files(tmp_path):
+    return ha_render.render(inventory(tmp_path), SECRETS)
+
+
+@pytest.fixture
+def split(tmp_path):
+    return ha_render.render(inventory(tmp_path, split_net()), SECRETS)
+
+
+def body(rendered, path):
+    return rendered[path][0]
+
+
+def lines(rendered, path):
+    return [line.strip() for line in body(rendered, path).splitlines() if line.strip() and not line.strip().startswith(("#", "%"))]
+
+
+def test_etcd_lists_the_three_members_on_the_cluster_addresses(split):
+    got = lines(split, "ctl02/etc/default/etcd")
+    assert 'ETCD_NAME="ctl02"' in got
+    assert 'ETCD_LISTEN_PEER_URLS="http://192.168.29.2:2380"' in got
+    assert 'ETCD_LISTEN_CLIENT_URLS="http://192.168.29.2:2379,http://127.0.0.1:2379"' in got
+    assert ('ETCD_INITIAL_CLUSTER="ctl01=http://192.168.29.1:2380,ctl02=http://192.168.29.2:2380,'
+            'ctl03=http://192.168.29.3:2380"') in got
+
+
+def test_patroni_is_private_listens_on_the_cluster_address_and_allows_only_the_controllers(split):
+    yaml = pytest.importorskip("yaml")
+    text, mode = split["ctl01/etc/patroni/config.yml"]
+    config = yaml.safe_load(text)
+    assert mode == 0o600
+    assert config["name"] == "ctl01" and config["postgresql"]["listen"] == "192.168.29.1:5432"
+    assert config["etcd3"]["hosts"] == "192.168.29.1:2379,192.168.29.2:2379,192.168.29.3:2379"
+    assert config["bootstrap"]["dcs"]["postgresql"]["parameters"]["max_connections"] == 300
+    hba = config["bootstrap"]["pg_hba"]
+    assert hba[:2] == ["local all all peer", "host all all 127.0.0.1/32 scram-sha-256"]
+    assert hba[2:5] == [f"host replication replicator 192.168.29.{n}/32 scram-sha-256" for n in (1, 2, 3)]
+    assert hba[5:] == [f"host all all 192.168.29.{n}/32 scram-sha-256" for n in (1, 2, 3)]
+
+
+def test_a_password_with_yaml_characters_survives(tmp_path):
+    yaml = pytest.importorskip("yaml")
+    nasty = {"replication_password": 'a"b: #c \\d', "superuser_password": "{[*&!|>'%@`é"}
+    rendered = ha_render.render(inventory(tmp_path), nasty)
+    auth = yaml.safe_load(body(rendered, "ctl01/etc/patroni/config.yml"))["postgresql"]["authentication"]
+    assert auth["replication"]["password"] == nasty["replication_password"]
+    assert auth["superuser"]["password"] == nasty["superuser_password"]
+
+
+def test_rabbitmq_names_the_node_and_listens_on_the_cluster_address(files, split):
+    assert lines(files, "ctl01/etc/rabbitmq/rabbitmq-env.conf") == ["NODENAME=rabbit@ctl01"]
+    assert lines(split, "ctl01/etc/rabbitmq/rabbitmq-env.conf") == ["NODENAME=rabbit@ctl01-c"]
+    assert lines(split, "ctl03/etc/rabbitmq/rabbitmq.conf") == ["listeners.tcp.1 = 192.168.29.3:5672",
+                                                              "cluster_partition_handling = pause_minority"]
+    advanced = body(files, "ctl01/etc/rabbitmq/advanced.config")
+    assert "{raw, 6, 18, <<30000:32/native>>}" in advanced and "{keepalive, true}" in advanced
+
+
+def test_ovn_the_first_node_creates_the_clusters_and_the_others_join_it(split):
+    first, second = (body(split, f"ctl0{n}/etc/default/ovn-central") for n in (1, 2))
+    assert "cluster-remote-addr" not in first
+    assert "--db-nb-cluster-remote-addr=192.168.29.1 --db-sb-cluster-remote-addr=192.168.29.1" in second
+    assert "--db-nb-addr=172.20.0.172 " in second and "--db-nb-cluster-local-addr=192.168.29.2 " in second
+    assert "--ovn-northd-nb-db=tcp:172.20.0.171:6641,tcp:172.20.0.172:6641,tcp:172.20.0.173:6641 " in first
+    assert "--ovn-northd-sb-db=tcp:172.20.0.171:6642,tcp:172.20.0.172:6642,tcp:172.20.0.173:6642" in first
+
+
+def test_the_two_sysctl_drop_ins(files):
+    assert lines(files, "ctl01/etc/sysctl.d/60-nonlocal-bind.conf") == ["net.ipv4.ip_nonlocal_bind=1"]
+    assert lines(files, "ctl01/etc/sysctl.d/90-cloudx-keepalive.conf") == [
+        "net.ipv4.tcp_keepalive_time = 30", "net.ipv4.tcp_keepalive_intvl = 10", "net.ipv4.tcp_keepalive_probes = 3"]

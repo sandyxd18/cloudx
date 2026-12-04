@@ -4,6 +4,7 @@ It only writes files into the output directory (docs/tutorials/ha-control-plane.
 changes nothing on any node.
 """
 import ipaddress
+import json
 import re
 import tomllib
 from dataclasses import dataclass
@@ -153,3 +154,113 @@ def load_secrets(path: Path) -> dict[str, str]:
         if not isinstance(value, str) or not value or not value.isprintable():
             raise ValueError(f"secrets: {key} must be a non-empty single line")
     return {key: data[key] for key in SECRET_KEYS}
+
+
+Files = dict[str, tuple[str, int]]   # "ctl01/etc/..." -> (text, mode)
+
+_HEAD = "# Written by `cloudx-manage ha render`; edit the inventory and render again rather than this file.\n"
+
+_ADVANCED = """%% Written by `cloudx-manage ha render`. Keepalive and a 30 s TCP user timeout on the broker's sockets
+%% (docs/tutorials/ha-control-plane.md section 3.2).
+[
+  {rabbit, [
+    {tcp_listen_options, [
+      {backlog, 128},
+      {nodelay, true},
+      {linger, {true, 0}},
+      {exit_on_close, false},
+      {keepalive, true},
+      {raw, 6, 18, <<30000:32/native>>}
+    ]}
+  ]}
+].
+"""
+
+
+def _joined(inv: Inventory, form: str) -> str:
+    return ",".join(form.format(c=c) for c in inv.controllers)
+
+
+def _etcd(inv: Inventory, node: Controller) -> str:
+    ip = node.cluster_address
+    return _HEAD + "\n".join([
+        f'ETCD_NAME="{node.name}"',
+        'ETCD_DATA_DIR="/var/lib/etcd/cloudx-ha"',
+        f'ETCD_LISTEN_PEER_URLS="http://{ip}:2380"',
+        f'ETCD_LISTEN_CLIENT_URLS="http://{ip}:2379,http://127.0.0.1:2379"',
+        f'ETCD_INITIAL_ADVERTISE_PEER_URLS="http://{ip}:2380"',
+        f'ETCD_ADVERTISE_CLIENT_URLS="http://{ip}:2379"',
+        f'ETCD_INITIAL_CLUSTER="{_joined(inv, "{c.name}=http://{c.cluster_address}:2380")}"',
+        'ETCD_INITIAL_CLUSTER_STATE="new"',
+        'ETCD_INITIAL_CLUSTER_TOKEN="cloudx-ha"']) + "\n"
+
+
+def _patroni(inv: Inventory, node: Controller, secrets: dict[str, str]) -> str:
+    ip = node.cluster_address
+    # a JSON string is a valid double-quoted YAML scalar, whatever characters the password has
+    replication, superuser = (json.dumps(secrets[k], ensure_ascii=False) for k in SECRET_KEYS)
+    hba = ["local all all peer", "host all all 127.0.0.1/32 scram-sha-256",
+           *[f"host replication replicator {c.cluster_address}/32 scram-sha-256" for c in inv.controllers],
+           *[f"host all all {c.cluster_address}/32 scram-sha-256" for c in inv.controllers]]
+    rules = "".join(f"    - {rule}\n" for rule in hba)
+    return _HEAD + f"""scope: cloudx
+name: {node.name}
+restapi: {{listen: {ip}:8008, connect_address: {ip}:8008}}
+etcd3: {{hosts: "{_joined(inv, "{c.cluster_address}:2379")}"}}
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    maximum_lag_on_failover: 1048576
+    postgresql:
+      use_pg_rewind: true
+      parameters: {{max_connections: 300, shared_buffers: 256MB, wal_level: replica, hot_standby: "on", wal_keep_size: 512MB, max_wal_senders: 10, max_replication_slots: 10}}
+  initdb: [{{encoding: UTF8}}, data-checksums]
+  pg_hba:
+{rules}postgresql:
+  listen: {ip}:5432
+  connect_address: {ip}:5432
+  data_dir: /var/lib/postgresql/16/cloudx
+  bin_dir: /usr/lib/postgresql/16/bin
+  authentication:
+    replication: {{username: replicator, password: {replication}}}
+    superuser: {{username: postgres, password: {superuser}}}
+  parameters: {{unix_socket_directories: /var/run/postgresql}}
+"""
+
+
+def _ovn(inv: Inventory, node: Controller) -> str:
+    options = []
+    for db in ("nb", "sb"):
+        options += [f"--db-{db}-addr={node.address}", f"--db-{db}-create-insecure-remote=yes",
+                    f"--db-{db}-cluster-local-addr={node.cluster_address}"]
+    options += [f"--ovn-northd-nb-db={_joined(inv, 'tcp:{c.address}:6641')}",
+                f"--ovn-northd-sb-db={_joined(inv, 'tcp:{c.address}:6642')}"]
+    first = inv.controllers[0]
+    if node != first:   # the first node creates the raft clusters, the others join through it
+        options += [f"--db-{db}-cluster-remote-addr={first.cluster_address}" for db in ("nb", "sb")]
+    return _HEAD + f'OVN_CTL_OPTS="{" ".join(options)}"\n'
+
+
+def _data_tier(inv: Inventory, node: Controller, secrets: dict[str, str]) -> Files:
+    return {
+        "etc/default/etcd": (_etcd(inv, node), 0o644),
+        "etc/patroni/config.yml": (_patroni(inv, node, secrets), 0o600),
+        "etc/rabbitmq/rabbitmq-env.conf": (_HEAD + f"NODENAME=rabbit@{node.cluster_host}\n", 0o644),
+        "etc/rabbitmq/rabbitmq.conf": (_HEAD + f"listeners.tcp.1 = {node.cluster_address}:5672\n"
+                                       "cluster_partition_handling = pause_minority\n", 0o644),
+        "etc/rabbitmq/advanced.config": (_ADVANCED, 0o644),
+        "etc/default/ovn-central": (_ovn(inv, node), 0o644),
+        "etc/sysctl.d/60-nonlocal-bind.conf": (_HEAD + "net.ipv4.ip_nonlocal_bind=1\n", 0o644),
+        "etc/sysctl.d/90-cloudx-keepalive.conf": (_HEAD + "net.ipv4.tcp_keepalive_time = 30\nnet.ipv4.tcp_keepalive_intvl = 10\n"
+                                                  "net.ipv4.tcp_keepalive_probes = 3\n", 0o644),
+    }
+
+
+def render(inv: Inventory, secrets: dict[str, str]) -> Files:
+    files: Files = {}
+    for node in inv.controllers:
+        for path, entry in _data_tier(inv, node, secrets).items():
+            files[f"{node.name}/{path}"] = entry
+    return files
