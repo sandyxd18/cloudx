@@ -1,6 +1,6 @@
 # Moving local LVM disks off a compute node while servers run: design
 
-Date: 2026-12-04. Status: proposed, waiting for Sandy.
+Date: 2026-12-04. Approved by Sandy; the limits under Non-goals and Risks may be revisited later.
 
 ## Intent
 
@@ -44,8 +44,11 @@ the usual name. `finish` already goes to the old node's queue and `abort` to the
   closing the old session could cut the new disk. Match on portal and IQN: read the old disk's path from the domain before the copy and
   log out exactly that session.
 - For a root disk, the server's `disk_path` (used by rebuild and unrescue) follows the new path.
-- The copy runs in its own thread, as live migration does. Today it runs in the consumer, so a long copy would stop every other message to
-  that node, including the live migrations `drain` sends next.
+- The copy runs in its own thread, as live migration does. Today it runs in the consumer: a long copy stops every other message to that
+  node, and a handler that holds its message for tens of minutes risks the broker closing the channel and delivering it again.
+- (Found while planning.) Today a restarted worker recovers because the unfinished message is delivered again; a thread acknowledges it
+  at once. So the worker writes the request to a small journal file first, removes it after reporting, and at start resumes what is there.
+  A copy that had already pivoted (the domain's disk is the new volume) is reported as finished, never copied again.
 
 **CLI `host drain`.** `--move-volumes` requires `--target`. Plan per server: move volumes (one at a time, wait until `in-use` with the new
 node; any other outcome fails that server and leaves it where it is), then `live-migrate --host TARGET`. `--dry-run` shows the volumes,
