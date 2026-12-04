@@ -10,9 +10,9 @@ Live migration moves a running server to another compute node without stopping i
 |---|---|
 | Root or data volume on Ceph RBD | Yes. Every compute node opens the image, with its own libvirt secret: the target tells the source its `ceph_secret_uuid` (the one `cloudx-setup-ceph-secret` wrote to its `compute-worker.conf`) and the source puts it into the XML it sends. |
 | LVM volume on another node (the server reaches it over iSCSI) | Yes. The target logs in to the same volume and the source logs out afterwards. |
-| LVM volume on the node the server runs on | Only with `cloudx server live-migrate`: the target then reads the volume over iSCSI from the source node. `cloudx host drain` does **not** move such a server, because the volume stays on the node that is being emptied. It is skipped and listed. |
+| LVM volume on the node the server runs on | Only with `cloudx server live-migrate`: the target then reads the volume over iSCSI from the source node. A plain `cloudx host drain` skips such a server and lists it, because the volume stays on the node that is being emptied. `cloudx host drain --move-volumes --target NODE` copies the volume to NODE first (see *Moving local volumes too*). |
 
-There is no block migration: CloudX never copies a volume over the network. A volume that lives on the node you want to empty has to be moved (or the server stopped and rebuilt elsewhere) before that node can be taken out of service.
+Live migration itself copies no disk (there is no libvirt block migration). A volume that lives on the node you want to empty is copied to another storage node as a separate step before it: an online volume migration, one volume at a time.
 
 Only `ACTIVE` servers can be moved live. Paused, suspended, stopped and other states are refused (`drain` cold-migrates `SHUTOFF` servers and skips the rest).
 
@@ -107,6 +107,26 @@ While it waits, a failed status read is retried: only after 3 failed reads in a 
 
 `--dry-run` prints the same plan and changes nothing. Its exit code predicts the real run: it is non-zero when at least one server would be skipped.
 
+### Moving local volumes too
+
+```bash
+cloudx host drain comp01 --move-volumes --target comp02 --dry-run   # volumes, sizes and what would stay
+cloudx host drain comp01 --move-volumes --target comp02
+```
+
+> This option is covered by unit tests only; it has not been run on a lab.
+
+`comp02` must be a compute node and an LVM storage node (`BLOCK_STORE_LVM_HOSTS`), and the usual live migration prerequisites apply in both directions between the nodes. With the two flags the drain differs in these ways:
+
+- An `ACTIVE` server of the node with local LVM volumes (the root disk included) has them copied to `comp02` while it runs, one at a time (`cloudx volume migrate VOL --backend lvm --node comp02` is the same step for one volume), and is then live-migrated to `comp02`.
+- Every running server of the node goes to `comp02`, also one without local volumes. `SHUTOFF` servers are cold-migrated as before, to a node the scheduler picks.
+- A running server on **another** node that uses a volume of the drained node has that volume copied to `comp02` too (`volumes moved`).
+- A volume that does not move (the API refuses it, or the copy fails) leaves its server where it is. Volumes already copied stay on `comp02`; the server keeps running and reaches them over iSCSI, and running the drain again continues from there.
+- **Not moved:** detached volumes, volumes of stopped or otherwise not running servers, encrypted, multi-attach and replicated volumes, volumes with snapshots, NFS volumes. The drain lists what is still on the node and exits non-zero. A node with such volumes is not empty.
+- `--volume-timeout SECONDS` (default 21600) is how long it waits for each copy. A copy still running after that is `unknown` and the drain stops.
+- Each volume is copied whole over the network (a thin LV arrives as a thick one). Nothing checks free space or the target's placement capacity before copying: a full volume group fails the copy cleanly, and a refused live migration after a successful copy leaves the server running where it was, with its disk on the target.
+- New volumes can still be created on the drained node's volume group while the drain runs; disabling a compute node does not take it out of `BLOCK_STORE_LVM_HOSTS`.
+
 A managed Kubernetes cluster that is deleted while one of its node VMs is `MIGRATING` waits for it: compute-api answers 409 for that VM, `cloudx-k8s-engine-worker` deletes the other VMs and tries the busy one again on its next pass, and removes the cluster once all are gone.
 
 ## Limits and failure handling
@@ -186,10 +206,10 @@ If compute-api logged that the claim could not be put back (`... its placement c
 
 ### Other limits
 
-- No block migration, no TLS for the libvirt connection (the ssh connection is encrypted, the memory stream on 49152-49215 is not), no multi-chassis binding, and `ha-api` never evacuates a `MIGRATING` server on its own (it records it as skipped, with the reason); that case is for an operator.
+- No libvirt block migration (disks are copied as a separate step, see *Moving local volumes too*), no TLS for the libvirt connection (the ssh connection is encrypted, the memory stream on 49152-49215 is not), no multi-chassis binding, and `ha-api` never evacuates a `MIGRATING` server on its own (it records it as skipped, with the reason); that case is for an operator.
 - `host drain` migrates one server at a time; a node with many large servers takes long.
 - The worker's report names the `live_migrate` action it belongs to. compute-api records that action as soon as the server is `MIGRATING`, before it picks a target. A late report of an earlier migration of the same server, which arrives after a newer request has set the server `MIGRATING`, does not change the status or the placement claim of the newer migration. A request that is refused after that point (no valid host, a volume that is not `in-use`, ...) keeps its `live_migrate` action, closed as an error with the reason. The operator finish call above, which gives no action id, closes the newest open `live_migrate` action as before.
-- Servers with a local LV on the drained node are always left behind.
+- Without `--move-volumes`, servers with a local LV on the drained node are left behind.
 
 ## Troubleshooting
 
@@ -209,7 +229,7 @@ sudo virsh -c qemu+ssh://root@comp02/system list               # the URI the wor
 | `live migration failed: Secret not found: no secret with matching uuid ...` | The target's worker is older than the source's and does not send its `ceph_secret_uuid`, so the XML names the source's libvirt secret. Upgrade the target first. Until then give both nodes the same UUID: define the secret on the target with the source's UUID (`virsh secret-define`, same usage name `client.cloudx secret`), run `cloudx-setup-ceph-secret` there (it keeps the UUID and sets the key) and restart `cloudx-compute-worker`. |
 | `... have the same iSCSI initiator name ...` | Two compute nodes share `/etc/iscsi/initiatorname.iscsi` (cloned from one template). Give one a new name (prerequisite 3). |
 | `server is MIGRATING (a migration is in progress) ...` on start, stop, delete and so on | A migration runs. Wait for it to end; if it never does, see *Settling a server that stays `MIGRATING`*. |
-| `drain` exits non-zero but every row says `skipped` | These servers have a local LV on the node, or are `PAUSED`, `SUSPENDED` and so on. Fix them one by one or accept that they stay. |
+| `drain` exits non-zero but every row says `skipped` | These servers have a local LV on the node (see *Moving local volumes too*), or are `PAUSED`, `SUSPENDED` and so on. Fix them one by one or accept that they stay. |
 
 ## What was run on a lab
 
@@ -235,7 +255,7 @@ A drain started from the dashboard (Hypervisors page, 2026-12-01) was run on a n
 ## Dashboard
 
 - The instance page has **Actions > Live migrate…** (running servers): the target node is chosen from the enabled nodes, or left to the scheduler.
-- The **Hypervisors** page shows whether each node is enabled for scheduling, has **Disable** / **Enable**, and **Drain…**. The drain dialog shows
+- The **Hypervisors** page shows whether each node is enabled for scheduling, has **Disable** / **Enable**, and **Drain…**. The drain dialog does not move volumes (use the CLI for that). It shows
   the plan first (the same rules as `cloudx host drain`: running servers move live, stopped ones cold, a server with a local LVM volume on the
   node or in another state is skipped), disables the node, and moves the servers one at a time while the dialog stays open. The node stays
   disabled afterwards. Unlike the CLI, closing the dialog while it runs stops after the move in progress; run the drain again to continue.

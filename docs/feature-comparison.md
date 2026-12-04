@@ -179,7 +179,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Endpoint | Status |
 |---|---|:---:|
 | **Live migration** of an `ACTIVE` server to another compute node (admin; the scheduler picks the target or `--host` names it; RBD disks, and LVM disks that the target reaches over iSCSI; a network pause of about one to three seconds; a failed migration leaves the server `ACTIVE` on the source; code and unit tests only, not run on a lab yet; see docs/live-migration.md) | `POST /servers/{ref}/live-migrate` | ✅ |
-| **Drain a compute node** (`cloudx host drain`: disables the node, live-migrates its `ACTIVE` servers and cold-migrates the `SHUTOFF` ones, one at a time, and skips what cannot move; `cloudx host enable` puts the node back) | CLI over `PUT /os-services/{host}` and the two calls above | ✅ |
+| **Drain a compute node** (`cloudx host drain`: disables the node, live-migrates its `ACTIVE` servers and cold-migrates the `SHUTOFF` ones, one at a time, and skips what cannot move; with `--move-volumes --target NODE` it first copies the local LVM volumes of running servers, root disks included, to NODE (unit tests only, not run on a lab); `cloudx host enable` puts the node back) | CLI over `PUT /os-services/{host}` and the two calls above | ✅ |
 | Cold migration | `POST /servers/{ref}/migrate` | ✅ |
 | List possible target hosts | `GET /servers/{ref}/migration-candidates` | ✅ |
 | Evacuate a server from a failed host | `POST /servers/{ref}/evacuate` | ✅ |
@@ -271,7 +271,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **vfat config drive format** | ISO9660 only |
 | **Trusted image certificates** | None |
 | **Trigger crash dump** | None |
-| **Live migration beyond the basics** | No block migration (a local LVM volume is never copied), no TLS on the libvirt connection (ssh is used), no zero-loss network handover (OVN multi-chassis is not used), no automatic evacuation by `ha-api` |
+| **Live migration beyond the basics** | No libvirt block migration (local LVM volumes are copied as a separate step, only for running servers), no TLS on the libvirt connection (ssh is used), no zero-loss network handover (OVN multi-chassis is not used), no automatic evacuation by `ha-api` |
 
 **Estimated Compute similarity: ~85%**
 
@@ -538,7 +538,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Notes |
 |---|---|
 | **Volume encryption** | Partly: blank data volumes (and clones, snapshots and restores of them) are LUKS-encrypted with a key in key-manager, see docs/storage-backends.md. Extend (detached) and backup (LVM and Ceph) work. Not for volumes from an image, boot disks, backup of NFS volumes, replication or retype |
-| **Online volume migration** | Partly: a data volume of a running server moves LVM <-> Ceph with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; lab-tested on a running guest in both directions, local and over iSCSI. Not done: root volumes, NFS, encrypted volumes, volumes with snapshots or replication, cancelling a running migration |
+| **Online volume migration** | Partly: a data volume of a running server moves LVM <-> Ceph with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; lab-tested on a running guest in both directions, local and over iSCSI. An attached LVM volume, root disks included, can also move to the LVM of another storage node (`--node`; unit tests only). Not done: root volumes between LVM and Ceph, detached volumes between storage nodes, NFS, encrypted volumes, volumes with snapshots or replication, cancelling a running migration |
 | **Volume replication** | Cross-host replica, promote/failover (full copy, not 1:1) |
 | **Generic volume groups** | Consistency groups only |
 | **FC backend** | LVM (with iSCSI), Ceph and NFS only |
