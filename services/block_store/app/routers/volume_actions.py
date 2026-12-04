@@ -86,7 +86,8 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
     clients.cast_to_worker("migrate_volume_online", {
         "volume_id": volume.id, "backend": volume.backend, "path": volume.path, "host": route, "source_host": volume.host,
         "size_gb": volume.size_gb,
-        "target_backend": target, "target_dev": volume.target_device, "node": node, "root": root,
+        "target_backend": target, "node": node, "root": root,
+        "target_dev": "sda" if root else volume.target_device,   # the domain's root disk is sda
         "id": volume.attached_to_server_id, "libvirt_domain_name": server["libvirt_domain_name"],
         "compute_host": None if server["host"] == clients.LEGACY_COMPUTE_HOST else server["host"],
         **{k: v for k, v in volume_qos(db, volume).items() if v},

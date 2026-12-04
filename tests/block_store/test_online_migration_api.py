@@ -289,3 +289,12 @@ def test_a_root_volume_still_cannot_move_to_ceph(two_nodes):
     r = migrate(two_nodes)
 
     assert r.status_code == 409 and "root" in r.json()["detail"].lower() and two_nodes.casts == []
+
+
+def test_a_root_disk_is_always_sda_whatever_the_volume_records(two_nodes):
+    volume(two_nodes, target_device="vda")
+    two_nodes.server["root_volume_id"] = "v1"
+
+    move(two_nodes)
+
+    assert two_nodes.casts[0][1]["target_dev"] == "sda"
