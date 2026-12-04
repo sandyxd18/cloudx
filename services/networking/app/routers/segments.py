@@ -1,5 +1,7 @@
-from fastapi import APIRouter, HTTPException
-from shared.auth_middleware import CurrentUser
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query
+from shared.auth_middleware import CurrentUser, InternalAuth
 from sqlalchemy import select
 
 from .. import routed
@@ -23,6 +25,12 @@ def _segment(db, segment_id: str) -> NetworkSegment:
     if not item:
         raise HTTPException(status_code=404, detail="segment not found")
     return item
+
+
+@router.get("/internal/segment-hosts", dependencies=[InternalAuth])
+def segment_hosts(db: DB, network: Annotated[list[str] | None, Query()] = None, port: Annotated[list[str] | None, Query()] = None):
+    """For compute-api: where a server with these networks (new ports) and ports may run; null when none is routed."""
+    return {"hosts": routed.segment_hosts(db, network or [], port or [])}
 
 
 @router.post("/segments", status_code=201)

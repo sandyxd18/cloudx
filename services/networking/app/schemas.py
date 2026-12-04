@@ -82,6 +82,7 @@ class PortIn(BaseModel):
     qos_burst_kbps: int | None = None
     qos_policy_id: str | None = None  # id or name of a QoS policy the caller can see
     allowed_address_pairs: list[AddressPair] = Field(default_factory=list)
+    host: str | None = None    # routed network: the compute host the port will be on, which picks the subnet
 
 class PortUpdate(BaseModel):
     name: str | None = None

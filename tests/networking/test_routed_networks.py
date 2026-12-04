@@ -131,3 +131,105 @@ def test_a_router_takes_no_interface_on_a_bound_subnet(api):
     assert api.client.post("/routers", json={"name": "r1"}).status_code == 201
 
     refused(api.client.post("/routers/r1/interfaces", json={"subnet": "s1"}), 409)
+
+
+# ── which nodes reach a segment ──────────────────────────────────────────────
+
+def chassis(hostname, mappings):
+    return {"name": hostname, "hostname": hostname, "config": {"ovn-bridge-mappings": mappings}}
+
+
+@pytest.fixture
+def routed(api, monkeypatch):
+    """net-1 with 10.1.0.0/24 on rack1 and 10.2.0.0/24 on rack2; comp03 maps both and so serves neither."""
+    table = [chassis("comp01.lab", "rack1:br1"), chassis("comp02", "rack2:br2"), chassis("comp03", "rack1:br1,rack2:br2")]
+    monkeypatch.setattr(api.ovn_cli, "_chassis_table", lambda: list(table))
+    api.table = table
+    with api.SessionLocal() as db:
+        db.add(api.SecurityGroup(name="default", project_id=None))
+        db.commit()
+    api.one, api.two = seg(api), seg(api, "rack2", 102)
+    for name, cidr, segment in (("r1", "10.1.0.0/24", api.one), ("r2", "10.2.0.0/24", api.two)):
+        r = subnet(api, name, cidr, segment_id=segment)
+        assert r.status_code == 201, r.text
+    api.ids = {n: api.client.get(f"/subnets/{n}").json()["id"] for n in ("r1", "r2")}
+    return api
+
+
+def port(api, name="p1", network="net-1", **body):
+    return api.client.post("/ports", json={"name": name, "network": network, **body})
+
+
+@pytest.mark.parametrize("host,prefix", [("comp01", "10.1.0."), ("comp01.lab", "10.1.0."), ("comp02", "10.2.0.")])
+def test_a_port_gets_an_address_of_the_segment_its_host_reaches(routed, host, prefix):
+    r = port(routed, host=host)
+
+    assert r.status_code == 201, r.text
+    assert r.json()["fixed_ip"].startswith(prefix), r.json()
+
+
+def test_without_a_host_the_subnet_must_be_named(routed):
+    refused(port(routed), 400)
+
+    r = port(routed, fixed_ips=[{"subnet_id": routed.ids["r2"]}])
+    assert r.status_code == 201 and r.json()["fixed_ip"].startswith("10.2.0."), r.text
+
+
+@pytest.mark.parametrize("body", [{"host": "comp03"}, {"host": "unknown"}])
+def test_a_host_that_reaches_no_single_segment_gets_no_port(routed, body):
+    refused(port(routed, **body), 409)
+
+
+def test_a_named_subnet_must_agree_with_the_host(routed):
+    refused(port(routed, host="comp01", fixed_ips=[{"subnet_id": routed.ids["r2"]}]), 409)
+
+
+def test_an_unreadable_southbound_database_is_503_not_a_guess(routed):
+    routed.table.clear()
+
+    refused(port(routed, host="comp01"), 503)
+    refused(routed.client.get("/internal/segment-hosts", params={"network": network_id(routed)}), 503)
+
+
+def test_a_plain_network_needs_neither_a_host_nor_the_southbound_database(routed):
+    routed.table.clear()
+    assert routed.client.post("/networks", json={"name": "plain"}).status_code == 201
+    assert subnet(routed, "p", "10.9.0.0/24", network="plain").status_code == 201
+
+    assert port(routed, "a", "plain").status_code == 201
+    assert port(routed, "b", "plain", host="comp01").status_code == 201
+    assert hosts(routed, network=network_id(routed, "plain")) is None
+
+
+def network_id(api, name="net-1"):
+    return api.client.get(f"/networks/{name}").json()["id"]
+
+
+def hosts(api, **params):
+    r = api.client.get("/internal/segment-hosts", params=params)
+    assert r.status_code == 200, r.text
+    return r.json()["hosts"]
+
+
+def test_the_hosts_of_a_routed_network_are_those_with_a_segment_that_has_a_free_address(routed):
+    assert hosts(routed, network=network_id(routed)) == ["comp01", "comp02"]
+
+    assert routed.client.post("/networks", json={"name": "tiny"}).status_code == 201
+    three = seg(routed, "rack1", 103, network="tiny")
+    assert subnet(routed, "t", "10.3.0.0/30", network="tiny", segment_id=three).status_code == 201
+    assert hosts(routed, network=network_id(routed, "tiny")) == ["comp01", "comp03"]   # comp03 maps one of tiny's segments
+
+    assert port(routed, "full", "tiny", host="comp01").status_code == 201
+    assert hosts(routed, network=network_id(routed, "tiny")) == []
+
+
+def test_the_hosts_of_a_port_are_those_of_its_segment_and_restrictions_intersect(routed):
+    first, second = port(routed, "a", host="comp01").json(), port(routed, "b", host="comp02").json()
+    assert routed.client.post("/networks", json={"name": "plain"}).status_code == 201
+    routed.table.append(chassis("comp04", "rack1:br1"))
+
+    assert hosts(routed, port=first["id"]) == ["comp01", "comp04"]
+    assert hosts(routed, port=[first["id"], second["id"]]) == []
+    assert hosts(routed, network=[network_id(routed), network_id(routed, "plain")]) == ["comp01", "comp02", "comp04"]
+    assert hosts(routed, network=network_id(routed), port=second["id"]) == ["comp02"]
+    assert hosts(routed, network="nope", port="nope") is None
