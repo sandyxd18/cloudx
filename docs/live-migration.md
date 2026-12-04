@@ -210,7 +210,7 @@ If compute-api logged that the claim could not be put back (`... its placement c
 - `host drain` migrates one server at a time; a node with many large servers takes long.
 - The worker's report names the `live_migrate` action it belongs to. compute-api records that action as soon as the server is `MIGRATING`, before it picks a target. A late report of an earlier migration of the same server, which arrives after a newer request has set the server `MIGRATING`, does not change the status or the placement claim of the newer migration. A request that is refused after that point (no valid host, a volume that is not `in-use`, ...) keeps its `live_migrate` action, closed as an error with the reason. The operator finish call above, which gives no action id, closes the newest open `live_migrate` action as before.
 - Without `--move-volumes`, servers with a local LV on the drained node are left behind.
-- A server on a routed network moves only to nodes that reach the segments of its ports ([routed provider networks](networking-rbac-scopes-segments.md#routed-provider-networks-subnets-bound-to-segments)). compute-api asks networking-api on every move; when it gets no answer, the move is refused (503).
+- A server on a routed network moves only to nodes that reach the segments of its ports ([routed provider networks](networking-rbac-scopes-segments.md#routed-provider-networks-subnets-bound-to-segments)). compute-api asks networking-api on every move; when it gets no answer, the move is refused (503). `host drain --move-volumes` asks before it copies anything and skips a server that could not follow its volumes to the target.
 
 ## Troubleshooting
 

@@ -529,3 +529,51 @@ def test_a_dry_run_shows_the_volumes_their_sizes_and_what_would_stay(install):
     assert _posts(fake) == [] and not any(m == "put" for m, _u, _b in fake.calls)
     assert "vol-root-s1" in res.output and "20 GB" in res.output and "vol-spare" in res.output
     assert res.exit_code == 1
+
+
+# --- routed networks: nothing is copied to a target the server could not follow to -----
+
+class SegmentFake(MoveFake):
+    """MoveFake that also answers networking-api's segment-hosts; `reach` is the reply's hosts, or an exception."""
+
+    def __init__(self, reach, *args, **kw):
+        super().__init__(*args, **kw)
+        self.reach, self.asked_ports = reach, []
+
+    def __call__(self, method, url, profile="default", **kw):
+        if url.startswith("http://net.test:8001/internal/segment-hosts"):
+            self.asked_ports.append(kw.get("params"))
+            if isinstance(self.reach, BaseException):
+                raise self.reach
+            return {"hosts": self.reach}
+        return super().__call__(method, url, profile, **kw)
+
+
+def _routed(install, monkeypatch, reach, *args):
+    server = {**_server("s1", "a"), "port_id": "p1", "extra_port_ids": "p2"}
+    fake = install(SegmentFake(reach, [server], [_lv("root-s1", "s1")], after={"s1": [("ACTIVE", "n2")]}))
+    monkeypatch.setitem(host_cmd.DEFAULT_URLS, "network", "http://net.test:8001")
+    return fake, _move(*args)
+
+
+@pytest.mark.parametrize("args", [[], ["--dry-run"]])
+def test_a_target_that_does_not_reach_the_servers_segments_gets_no_volume(install, monkeypatch, args):
+    fake, res = _routed(install, monkeypatch, ["n3.lab"], *args)
+
+    assert res.exit_code == 1, res.output
+    assert _posts(fake) == [] and "segment" in res.output
+    assert fake.asked_ports == [[("port", "p1"), ("port", "p2")]]
+
+
+def test_without_an_answer_about_the_segments_the_server_is_left_alone(install, monkeypatch):
+    fake, res = _routed(install, monkeypatch, SystemExit(1))
+
+    assert res.exit_code == 1 and _posts(fake) == [] and "segment" in res.output, res.output
+
+
+@pytest.mark.parametrize("reach", [None, ["n2.lab", "n3"]])
+def test_a_target_that_reaches_them_is_drained_to(install, monkeypatch, reach):
+    fake, res = _routed(install, monkeypatch, reach)
+
+    assert res.exit_code == 0, res.output
+    assert _posts(fake) == [_node_move("root-s1"), ("C/servers/s1/live-migrate", {"host": "n2"})]

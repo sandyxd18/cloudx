@@ -204,6 +204,28 @@ def host_enable(ctx, node):
     click.echo(f"✓ Host {node} is enabled")
 
 
+def _check_segments(ctx, plan: list[dict], servers: list[dict], target: str) -> list[dict]:
+    """Hold back a server whose volumes would be copied to a target it cannot be live-migrated to: on a routed network the
+    target must reach the segments of the server's ports. Asked before anything is copied."""
+    ports = {s["id"]: [p for p in [s.get("port_id"), *(s.get("extra_port_ids") or "").split(",")] if p] for s in servers}
+    checked = []
+    for entry in plan:
+        mine = ports.get(entry["id"])
+        if entry["action"] == "live-migrate" and entry.get("volumes") and mine:
+            why = None
+            try:
+                hosts = _api("get", f"{DEFAULT_URLS['network']}/internal/segment-hosts", ctx.obj["profile"],
+                             params=[("port", p) for p in mine]).get("hosts")
+                if hosts is not None and target.split(".")[0] not in {h.split(".")[0] for h in hosts}:
+                    why = f"{target} does not reach the network segments of the server"
+            except API_ERRORS:
+                why = "could not ask which nodes reach the network segments of the server"
+            if why:
+                entry = {"server": entry["server"], "id": entry["id"], "action": "skip", "reason": why}
+        checked.append(entry)
+    return checked
+
+
 @host.command("drain")
 @click.argument("node")
 @click.option("--dry-run", is_flag=True, help="Only print the plan: nothing is disabled or migrated")
@@ -242,6 +264,8 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
              ("" if dry_run else f" {enable_hint}"))
         ctx.exit(1)
     plan = plan_drain(node, servers, volumes, target)
+    if target:
+        plan = _check_segments(ctx, plan, servers, target)
     left = left_behind(node, plan, volumes) if target else []
 
     if not plan:
