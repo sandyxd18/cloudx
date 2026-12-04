@@ -3,6 +3,8 @@
 You will build one CloudX cloud on eight nodes: three controllers that run every service and can lose one member, three Ceph nodes, and two compute nodes that serve LVM volumes next to Ceph RBD volumes. CloudX does not ship control plane HA. The pieces below (keepalived, HAProxy, Patroni, a RabbitMQ cluster, OVN raft) are distro packages around unchanged CloudX packages. About a day, mostly waiting for packages and Ceph.
 
 > **Status: run once, on 2026-10-28, with CloudX 1.0.0.** Everything below was done on the lab described in section 1, and the numbers in section 9 are what was measured there, not promises. What was **not** tested is listed in section 10 (among others `ha-watchdog` and TLS between services). Where a step did not work the way you would expect, this page says so (sections 7 and 10). If a step fails for you, please open an issue with the output.
+>
+> Since then the files of section 3 are written by `cloudx-manage ha render` (section 3.0; it needs a `cloudx-common` newer than 1.0.20). On 2026-12-04 its output was compared with the files of a running eight-node HA lab and matched apart from line order and one HAProxy default that the lab writes out. That lab has no separate cluster-ctl network, so the two-network variant is only unit-tested, and a cloud has **not** been installed from scratch with the rendered files.
 
 ## 1. What you need
 
@@ -59,104 +61,65 @@ Copy `ceph.conf` and `ceph.client.cloudx.keyring` from `ceph01` to the controlle
 
 ## 3. The data tier and the entry point
 
-All of this runs on `ctl01-03`. Install `etcd-server etcd-client patroni postgresql-16 rabbitmq-server ovn-central openvswitch-switch haproxy keepalived memcached`, then drop the default cluster (`sudo pg_dropcluster 16 main --stop`) and set `net.ipv4.ip_nonlocal_bind=1` in `/etc/sysctl.d/`.
+All of this runs on `ctl01-03`. Install `etcd-server etcd-client patroni postgresql-16 rabbitmq-server ovn-central openvswitch-switch haproxy keepalived memcached`, then drop the default cluster (`sudo pg_dropcluster 16 main --stop`).
+
+### 3.0 Write the configuration files
+
+The same addresses appear in many of these files, and one that disagrees breaks HA without an error. So they are written from one inventory. Install `cloudx-common` from `~/cloudx-debs` on **all three** controllers now (in `~/cloudx-debs`: `sudo apt install --no-install-recommends ./cloudx-common_*.deb`): it creates the `cloudx` user, and doing it at the same step on each keeps the numeric uid equal. Then, on `ctl01`:
+
+```toml
+# ha.toml
+vip = "172.20.0.151"
+prefix = 16
+interface = "eth0"
+router_id = 151                                  # VRRP; unused by anything else on the network
+clients = ["172.20.0.149", "172.20.0.150"]       # who else may reach PostgreSQL and RabbitMQ on the VIP: compute and storage nodes
+# apis = [...]                                   # unit names, when you run more or fewer than the eleven of section 3.4
+
+[[controller]]
+name = "ctl01"
+address = "172.20.0.138"                         # management
+cluster_address = "192.168.29.1"                 # leave out when there is no separate controller network
+# cluster_host defaults to ctl01-c here, and to ctl01 without a cluster_address
+
+[[controller]]
+name = "ctl02"
+address = "172.20.0.145"
+cluster_address = "192.168.29.2"
+
+[[controller]]
+name = "ctl03"
+address = "172.20.0.146"
+cluster_address = "192.168.29.3"
+```
+
+`secrets.toml` (mode 600) holds two random passwords for Patroni, `replication_password = "..."` and `superuser_password = "..."`. Then:
+
+```bash
+cloudx-manage ha render --inventory ha.toml --secrets secrets.toml --out ha-pack
+```
+
+It writes one folder per controller that mirrors `/`, `hosts.snippet`, and `README.txt` with the `install` command of every file, grouped by the sections below. It runs nothing and touches nothing outside `ha-pack`. The folders hold passwords: copy each to its controller, and delete the copies once installed. The first controller of the inventory creates the OVN clusters and gets the highest VRRP priority. IPv4 and exactly three controllers; Ceph, `cloudx.conf`, the cluster join commands and TLS are not part of the pack. Install the "Before 3.1" sysctl file and run `sudo sysctl --system`.
 
 ### 3.1 etcd and Patroni (PostgreSQL)
 
-etcd listens on the cluster-ctl address only (`/etc/default/etcd`, plain HTTP on a private /29):
-
-```ini
-ETCD_NAME="ctl01"                       # per node
-ETCD_DATA_DIR="/var/lib/etcd/cloudx-ha"
-ETCD_LISTEN_PEER_URLS="http://192.168.29.1:2380"
-ETCD_LISTEN_CLIENT_URLS="http://192.168.29.1:2379,http://127.0.0.1:2379"
-ETCD_INITIAL_ADVERTISE_PEER_URLS="http://192.168.29.1:2380"
-ETCD_ADVERTISE_CLIENT_URLS="http://192.168.29.1:2379"
-ETCD_INITIAL_CLUSTER="ctl01=http://192.168.29.1:2380,ctl02=http://192.168.29.2:2380,ctl03=http://192.168.29.3:2380"
-ETCD_INITIAL_CLUSTER_STATE="new"
-ETCD_INITIAL_CLUSTER_TOKEN="cloudx-ha"
-```
-
-`/etc/patroni/config.yml` (mode 600, owner `postgres`; the lab started `ctl01` first and the others after it was the leader):
-
-```yaml
-scope: cloudx
-name: ctl01
-restapi: {listen: 192.168.29.1:8008, connect_address: 192.168.29.1:8008}
-etcd3: {hosts: "192.168.29.1:2379,192.168.29.2:2379,192.168.29.3:2379"}
-bootstrap:
-  dcs:
-    ttl: 30
-    loop_wait: 10
-    retry_timeout: 10
-    maximum_lag_on_failover: 1048576
-    postgresql:
-      use_pg_rewind: true
-      parameters: {max_connections: 300, shared_buffers: 256MB, wal_level: replica, hot_standby: "on", wal_keep_size: 512MB, max_wal_senders: 10, max_replication_slots: 10}
-  initdb: [{encoding: UTF8}, data-checksums]
-  pg_hba:
-    - local all all peer
-    - host all all 127.0.0.1/32 scram-sha-256
-    - host replication replicator 192.168.29.0/29 scram-sha-256
-    - host all all 192.168.29.0/29 scram-sha-256
-postgresql:
-  listen: 192.168.29.1:5432
-  connect_address: 192.168.29.1:5432
-  data_dir: /var/lib/postgresql/16/cloudx
-  bin_dir: /usr/lib/postgresql/16/bin
-  authentication:
-    replication: {username: replicator, password: "<random>"}
-    superuser: {username: postgres, password: "<random>"}
-  parameters: {unix_socket_directories: /var/run/postgresql}
-```
+Install `etc/default/etcd` and `etc/patroni/config.yml` (mode 600, owner `postgres`), then restart etcd on all three. etcd listens on the cluster-ctl address only, plain HTTP on a private network. `pg_hba.conf` (written by Patroni from this file) admits, besides local connections, only the three controllers. Start Patroni on `ctl01` first and on the others after it is the leader.
 
 Gate: `sudo -u postgres patronictl -c /etc/patroni/config.yml list` shows one Leader and two streaming Replicas with lag 0. On the leader create the user and the databases of [quickstart.md](../quickstart.md) step 2, with a **random** password for `cloudx` (see the warning in 3.5).
 
 ### 3.2 RabbitMQ
 
-Name the nodes after the cluster-ctl address so Erlang distribution uses that network, and bind AMQP to it so HAProxy can own `VIP:5672`:
+Install `etc/rabbitmq/rabbitmq-env.conf`, `rabbitmq.conf` and `advanced.config`, and the `90-cloudx-keepalive.conf` sysctl file (`sudo sysctl --system`). The nodes are named after the cluster-ctl address so Erlang distribution uses that network, and AMQP is bound to it so HAProxy can own `VIP:5672`.
 
-```ini
-# /etc/rabbitmq/rabbitmq-env.conf
-NODENAME=rabbit@ctl01-c
-# /etc/rabbitmq/rabbitmq.conf
-listeners.tcp.1 = 192.168.29.1:5672
-cluster_partition_handling = pause_minority
-```
+`advanced.config` and the sysctl file make the broker drop the connections of a controller that lost power. Without them the broker keeps those connections open for many minutes: the CloudX services use an AMQP heartbeat of 600 seconds (a handler can run for minutes and sends none), and the broker's sockets have no TCP keepalive and no user timeout by default. A message already handed to a consumer behind a dead connection then stays unacknowledged, and the operation that needs it (a volume create, for instance) hangs.
 
-Add two things on all three controllers so that the broker drops the connections of a controller that lost power. Without them the broker keeps those connections open for many minutes: the CloudX services use an AMQP heartbeat of 600 seconds (a handler can run for minutes and sends none), and the broker's sockets have no TCP keepalive and no user timeout by default. A message already handed to a consumer behind a dead connection then stays unacknowledged, and the operation that needs it (a volume create, for instance) hangs.
-
-```erlang
-%% /etc/rabbitmq/advanced.config  (rabbitmq.conf has no key for a raw socket option such as the user timeout in RabbitMQ 3.12;
-%% the whole list lives here and no tcp_listen_options line stays in rabbitmq.conf; having both was not tried)
-[
-  {rabbit, [
-    {tcp_listen_options, [
-      {backlog, 128},
-      {nodelay, true},
-      {linger, {true, 0}},
-      {exit_on_close, false},
-      {keepalive, true},
-      {raw, 6, 18, <<30000:32/native>>}
-    ]}
-  ]}
-].
-```
-
-`raw, 6, 18` sets `TCP_USER_TIMEOUT` (30000 ms): a connection with data the peer never acknowledged is closed after 30 seconds. `keepalive` covers the idle connections, together with a kernel setting (the kernel default waits 2 hours):
-
-```ini
-# /etc/sysctl.d/90-cloudx-keepalive.conf, then: sudo sysctl --system
-net.ipv4.tcp_keepalive_time = 30
-net.ipv4.tcp_keepalive_intvl = 10
-net.ipv4.tcp_keepalive_probes = 3
-```
+The options are in `advanced.config` because `rabbitmq.conf` has no key for a raw socket option such as the user timeout in RabbitMQ 3.12; the whole `tcp_listen_options` list lives there and no such line stays in `rabbitmq.conf` (having both was not tried). There, `raw, 6, 18` sets `TCP_USER_TIMEOUT` (30000 ms): a connection with data the peer never acknowledged is closed after 30 seconds. `keepalive` covers the idle connections, together with the kernel settings of `90-cloudx-keepalive.conf` (the kernel default waits 2 hours).
 
 Restart RabbitMQ one node at a time (wait for three running nodes in `rabbitmqctl cluster_status` before the next) and check `sudo rabbitmqctl environment | grep -A8 tcp_listen_options`: the list must end with `{raw,6,18,<<48,117,0,0>>}`.
 
 Measured on the lab of section 9 on 2026-11-27, `qm stop` of the controller that held the VIP, counting with `rabbitmqctl list_connections peer_host` the connections still listed from its address (25-30 before): with the defaults (section 7, B11) the connections were still listed after at least five minutes and a volume create hung until they were closed by hand; with only the keepalive lines 26 of 30 were gone after 63 seconds, but 4 that had unsent data stayed for about 400 seconds and one for more than 550 seconds (the kernel gives up after about 15 minutes of retransmissions); with keepalive plus the user timeout all were gone after 49 seconds. One run each, so take the numbers as an order of magnitude.
 
-These settings only help for the sockets the broker itself owns. The compute nodes (and every service that uses `rabbitmq_url` with the VIP) reach RabbitMQ through HAProxy, so for them the broker's peer is HAProxy on the VIP holder, not the client: `rabbitmqctl list_connections peer_host` shows every one of those connections coming from the VIP holder's address. When a compute node loses power, HAProxy still holds its sessions, keeps the connection to the broker open, and the broker never learns that the consumer is gone. HAProxy needs its own keepalive and user timeout on that listener, see the `listen rabbitmq` block in section 3.5.
+These settings only help for the sockets the broker itself owns. The compute nodes (and every service that uses `rabbitmq_url` with the VIP) reach RabbitMQ through HAProxy, so for them the broker's peer is HAProxy on the VIP holder, not the client: `rabbitmqctl list_connections peer_host` shows every one of those connections coming from the VIP holder's address. When a compute node loses power, HAProxy still holds its sessions, keeps the connection to the broker open, and the broker never learns that the consumer is gone. HAProxy needs its own keepalive and user timeout on that listener, see `listen rabbitmq` in section 3.5.
 
 Start `ctl01`, copy `/var/lib/rabbitmq/.erlang.cookie` to the others (mode 400, owner `rabbitmq`), then on `ctl02` and `ctl03`: `rabbitmqctl stop_app && rabbitmqctl join_cluster rabbit@ctl01-c && rabbitmqctl start_app`. Then:
 
@@ -170,18 +133,11 @@ CloudX declares durable classic queues over one connection URL, so mirroring nee
 
 ### 3.3 OVN raft
 
-The Ubuntu units read `OVN_CTL_OPTS` from `/etc/default/ovn-central`. Client ports go on the management address (the compute nodes connect there), raft on cluster-ctl. `ctl01` creates the clusters, the others join through it:
-
-```sh
-# ctl01
-OVN_CTL_OPTS="--db-nb-addr=172.20.0.138 --db-nb-create-insecure-remote=yes --db-nb-cluster-local-addr=192.168.29.1 --db-sb-addr=172.20.0.138 --db-sb-create-insecure-remote=yes --db-sb-cluster-local-addr=192.168.29.1 --ovn-northd-nb-db=tcp:172.20.0.138:6641,tcp:172.20.0.145:6641,tcp:172.20.0.146:6641 --ovn-northd-sb-db=tcp:172.20.0.138:6642,tcp:172.20.0.145:6642,tcp:172.20.0.146:6642"
-# ctl02/ctl03: their own addresses, plus
-#   --db-nb-cluster-remote-addr=192.168.29.1 --db-sb-cluster-remote-addr=192.168.29.1
-```
+The Ubuntu units read `OVN_CTL_OPTS` from `/etc/default/ovn-central`; install the rendered file. Client ports are on the management address (the compute nodes connect there), raft on cluster-ctl, and `ctl01` creates the clusters that the others join.
 
 Delete `/var/lib/ovn/ovn{nb,sb}_db.db` first (a standalone database cannot become a cluster member) and start `ovn-ovsdb-server-nb`, `ovn-ovsdb-server-sb`, `ovn-northd`, `ctl01` first.
 
-**The two `--ovn-northd-*-db` options are not optional.** Without them each `ovn-northd` reads only its local socket and only accepts a cluster leader, so northd works only on the node that leads *both* the NB and the SB database. Everything looked fine until the two leaders moved apart; then no northd translated NB changes. And **`systemctl restart ovn-northd` also stops the local NB and SB database servers** on Ubuntu 24.04 (24.03.8). When you change these options, go node by node and restart `ovn-ovsdb-server-nb ovn-ovsdb-server-sb ovn-northd` on one node, wait until `cluster/status` is healthy, then the next. Restarting all three at once took the OVN control plane down for about 1.5 minutes in the lab (the VMs' network kept working).
+**The two `--ovn-northd-*-db` options in that file are not optional.** Without them each `ovn-northd` reads only its local socket and only accepts a cluster leader, so northd works only on the node that leads *both* the NB and the SB database. Everything looked fine until the two leaders moved apart; then no northd translated NB changes. And **`systemctl restart ovn-northd` also stops the local NB and SB database servers** on Ubuntu 24.04 (24.03.8). When you change these options, go node by node and restart `ovn-ovsdb-server-nb ovn-ovsdb-server-sb ovn-northd` on one node, wait until `cluster/status` is healthy, then the next. Restarting all three at once took the OVN control plane down for about 1.5 minutes in the lab (the VMs' network kept working).
 
 `--db-nb-create-insecure-remote=yes` opens `6641` and `6642` on the management address **without authentication or encryption**: anyone on that network can rewrite the virtual network. Restrict both ports to the controller and compute addresses with a firewall (not done or tested in the lab, which relied on a private lab network).
 
@@ -189,7 +145,7 @@ Gate: `ovs-appctl -t /var/run/ovn/ovnnb_db.ctl cluster/status OVN_Northbound` (a
 
 ### 3.4 CloudX on the controllers
 
-Install per service, not with `cloudx-controller`, which pulls all 30 services: `cloudx-common`, `-db`, `-cli`, `-auth-api`, `-compute-api`, `-conductor`, `-placement-api`, `-networking-api`, `-metadata-api`, `-image-api`, `-image-worker`, `-block-store-api`, `-key-manager-api`, `-ha-api`, `-telemetry-api`, `-dashboard`, `-reaper`, with `--no-install-recommends`. Apt adds only `nginx`. Install on `ctl01` first so the package generates the secrets, then copy `/etc/cloudx/cloudx.conf` to the others (mode 600 root:root) **before** installing there. In it, point the shared settings at the VIP:
+Install per service, not with `cloudx-controller`, which pulls all 30 services: `cloudx-common`, `-db`, `-cli`, `-auth-api`, `-compute-api`, `-conductor`, `-placement-api`, `-networking-api`, `-metadata-api`, `-image-api`, `-image-worker`, `-block-store-api`, `-key-manager-api`, `-ha-api`, `-telemetry-api`, `-dashboard`, `-reaper`, with `--no-install-recommends`. Apt adds only `nginx`. Install on `ctl01` first so the package generates the secrets, then copy `/etc/cloudx/cloudx.conf` to the others (mode 600 root:root) **before** installing there. Because section 3.0 already installed `cloudx-common` there, this replaces the file those nodes generated. In it, point the shared settings at the VIP:
 
 ```ini
 rabbitmq_url = amqp://cloudx:<random>@172.20.0.151:5672/
@@ -203,105 +159,19 @@ ovn_sb_db = tcp:172.20.0.138:6642,tcp:172.20.0.145:6642,tcp:172.20.0.146:6642
 
 ### 3.5 HAProxy and keepalived
 
+Install the rest of `README.txt`: HAProxy, keepalived, the nginx listen includes and the drop-ins for the two services that have no nginx in front.
+
 Services that have to be reached on `VIP:port` must not listen on every address, or HAProxy cannot bind that port. Three things do:
 
-- nginx: the package keeps each API's `listen` line in `/etc/cloudx/tls/listen/<unit>.inc` (plain `listen <port>;` by default; it is not a conffile, so an upgrade keeps your edit). Write `listen <this node's management IP>:<port>;` in each include and **restart** nginx; `systemctl reload nginx` keeps the old wildcard sockets open. Packages older than this feature had the line in the snippet itself (`/etc/nginx/conf.d/cloudx-*.conf`, a conffile that kept an edit only with `--force-confold`); see [internal-tls.md](../internal-tls.md) section 4 to move such a node. To put TLS on these ports, see [internal-tls.md](../internal-tls.md).
-- `cloudx-dashboard` (8080) and `cloudx-metadata-api` (8775) bind `0.0.0.0` inside `shared.launcher`, with no setting. The lab replaced their `ExecStart` with a drop-in (`/etc/systemd/system/cloudx-dashboard.service.d/ha-bind.conf`: an empty `ExecStart=` followed by `ExecStart=/usr/local/sbin/cloudx-bind-direct dashboard /opt/cloudx/services/dashboard 8080 1 <this node's management IP>`; the same for `metadata-api`, port 8775, 2 workers) and this wrapper, a copy of `shared.launcher.run_api` that takes the address:
+- nginx: the package keeps each API's `listen` line in `/etc/cloudx/tls/listen/<unit>.inc` (plain `listen <port>;` by default; it is not a conffile, so an upgrade keeps your edit). The rendered includes say `listen <this node's management IP>:<port>;`. **Restart** nginx; `systemctl reload nginx` keeps the old wildcard sockets open. Packages older than this feature had the line in the snippet itself (`/etc/nginx/conf.d/cloudx-*.conf`, a conffile that kept an edit only with `--force-confold`); see [internal-tls.md](../internal-tls.md) section 4 to move such a node. To put TLS on these ports, see [internal-tls.md](../internal-tls.md).
+- `cloudx-dashboard` (8080) and `cloudx-metadata-api` (8775) bind `0.0.0.0` inside `shared.launcher`, with no setting. A drop-in per unit (`ha-bind.conf`) replaces their `ExecStart` with `/usr/local/sbin/cloudx-bind-direct`, a copy of `shared.launcher.run_api` that takes the address. A drop-in survives package upgrades. Run `sudo systemctl daemon-reload` and restart both.
+- RabbitMQ: the cluster-ctl `listeners.tcp.1` line of `rabbitmq.conf` (section 3.2).
 
-```python
-#!/opt/cloudx/venv/bin/python
-import os
-import sys
-from pathlib import Path
+keepalived: priorities 150/100/90 in inventory order, unicast peers are the other controllers' management addresses. All three are `BACKUP` with `nopreempt`, so a recovered controller does not take the VIP back. The pack also adds a drop-in with `Restart=on-failure`: keepalived ships without one, and after a `kill -9` the VIP stayed on the crashed node while another node took it too (section 9, B1b). The drop-in itself was not tested against that.
 
-from shared.config import load_service_config
-from shared.launcher import gunicorn_argv, resolve_workers
+HAProxy: `haproxy.cfg` holds the data tier and its defaults, `conf.d/api.cfg` one `listen` per API, and `/etc/default/haproxy` makes the service read `conf.d`. Ubuntu's stock file defaults to HTTP mode with 50 second timeouts, which would break idle database and AMQP connections, so the rendered file replaces it. Check with `sudo haproxy -c -f /etc/haproxy/haproxy.cfg -f /etc/haproxy/conf.d` before restarting.
 
-name, app_dir, port, workers, address = sys.argv[1:6]
-workers = resolve_workers(name, int(workers), load_service_config(name))
-gunicorn = str(Path(sys.executable).parent / "gunicorn")
-os.execv(gunicorn, [gunicorn, *gunicorn_argv(app_dir, f"{address}:{port}", workers, "direct")])
-```
-
-A drop-in survives package upgrades; the nginx edit does not necessarily (see above).
-- RabbitMQ: the cluster-ctl `listeners.tcp.1` line above.
-
-keepalived (`/etc/keepalived/keepalived.conf`, priorities 150/100/90, peers are the other controllers' management addresses). All three are `BACKUP` with `nopreempt`, so a recovered controller does not take the VIP back:
-
-```
-global_defs { enable_script_security; script_user root }
-vrrp_script chk_haproxy { script "/usr/bin/systemctl is-active --quiet haproxy"; interval 2; fall 2; rise 2 }
-vrrp_instance VI_1 {
-    state BACKUP
-    nopreempt
-    interface eth0
-    virtual_router_id 151
-    priority 150
-    advert_int 1
-    unicast_src_ip 172.20.0.138
-    unicast_peer { 172.20.0.145 172.20.0.146 }
-    virtual_ipaddress { 172.20.0.151/16 dev eth0 }
-    track_script { chk_haproxy }
-}
-```
-
-Consider a drop-in with `Restart=on-failure` for keepalived (not tested): it ships without one, and after a `kill -9` the VIP stayed on the crashed node while another node took it too (section 9, B1b).
-
-HAProxy: replace `/etc/haproxy/haproxy.cfg` with the file below, the data tier and its defaults, and put one `listen` per API in `/etc/haproxy/conf.d/` (`CONFIG="/etc/haproxy/haproxy.cfg"` and `EXTRAOPTS="-f /etc/haproxy/conf.d"` in `/etc/default/haproxy`). Ubuntu's stock file defaults to HTTP mode with 50 second timeouts, which would break idle database and AMQP connections, so keep the `defaults` block:
-
-```
-global
-    log /dev/log local0
-    maxconn 4096
-    user haproxy
-    group haproxy
-    daemon
-
-defaults
-    log global
-    mode tcp
-    option tcplog
-    timeout connect 5s
-    timeout client 30m
-    timeout server 30m
-    timeout check 5s
-
-listen postgres
-    bind 172.20.0.151:5432
-    acl allowed src 172.20.0.138 172.20.0.145 172.20.0.146 172.20.0.149 172.20.0.150 172.20.0.151
-    tcp-request connection reject if !allowed
-    option httpchk GET /primary
-    http-check expect status 200
-    default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions
-    server ctl01 192.168.29.1:5432 check port 8008
-    server ctl02 192.168.29.2:5432 check port 8008
-    server ctl03 192.168.29.3:5432 check port 8008
-listen rabbitmq
-    bind 172.20.0.151:5672 tcp-ut 30s
-    option tcp-check
-    option clitcpka
-    option srvtcpka
-    default-server inter 3s fall 3 rise 2
-    server ctl01 192.168.29.1:5672 check
-    server ctl02 192.168.29.2:5672 check
-    server ctl03 192.168.29.3:5672 check
-# --- /etc/haproxy/conf.d/api.cfg: one listen per API port (8001-8006, 8010, 8014, 8020, 8080, 8775):
-listen api_8005_auth
-    bind 172.20.0.151:8005
-    mode http
-    option httplog
-    option forwardfor
-    timeout client 1h
-    timeout server 1h
-    option httpchk GET /health
-    http-check expect status 200
-    default-server inter 3s fall 3 rise 2
-    server ctl01 172.20.0.138:8005 check
-    server ctl02 172.20.0.145:8005 check
-    server ctl03 172.20.0.146:8005 check
-```
-
-The `acl` lines matter: Patroni and RabbitMQ see every client as a cluster-ctl address, so `pg_hba.conf` cannot tell clients apart, and the database user is a superuser. Without them anything on the management network could reach `VIP:5432`. Use random passwords for the `cloudx` database user and the RabbitMQ user, not `cloudx/cloudx`. The dashboard frontend uses `balance source` because its sessions live in the memcached of the controller that served the login.
+The `acl` lines of `listen postgres` matter: Patroni sees every client as a cluster-ctl address, so `pg_hba.conf` cannot tell clients apart, and the database user is a superuser. Without them anything on the management network could reach `VIP:5432`. They list the controllers, the `clients` of the inventory and the VIP: add a new compute node there. `listen rabbitmq` has no such list; its protection is the RabbitMQ password. Use random passwords for the `cloudx` database user and the RabbitMQ user, not `cloudx/cloudx`. The dashboard frontend uses `balance source` because its sessions live in the memcached of the controller that served the login.
 
 The three extra lines of `listen rabbitmq` matter for a compute node that loses power: `tcp-ut 30s` closes a client connection with data the client never acknowledged after 30 seconds, `clitcpka` and `srvtcpka` turn on TCP keepalive on the client and the broker side (the timing comes from the kernel setting of section 3.2, so the drop-in must be on the controllers too, not only for RabbitMQ). Without them HAProxy kept the sessions of a powered-off compute node for at least three minutes (`timeout client 30m` is the upper bound) and a volume create whose message was already with that node's consumer stayed in `creating`. `systemctl reload haproxy` leaves the connections made before the reload in the old process with the old settings: restart the CloudX workers on the compute nodes afterwards (or `systemctl restart haproxy` in a quiet moment) so their sessions are made again. The `postgres` listener and the API listeners have no keepalive options in this file; whether a powered-off compute node leaves sessions there that matter was not tested.
 
