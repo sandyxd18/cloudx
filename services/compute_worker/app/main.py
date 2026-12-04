@@ -828,6 +828,7 @@ def handle_delete_instance(args: dict) -> None:
 
         # 2. Release volumes via block-store API (use probed URL for host network mode)
         bs_url = _probe_block_store_url(block_store_url)
+        _wait_for_volume_copies(server_id, bs_url)
         released = _http_post(f"{bs_url}/servers/{server_id}/volumes/detach-all", {}) or {}
         for volume in released.get("detached", []):
             _disconnect_volume(volume["id"], volume.get("host"))
@@ -866,6 +867,7 @@ def handle_relocate_out(args: dict) -> None:
     try:
         worker.delete_server(server_id, args)
         bs_url = _probe_block_store_url(block_store_url)
+        _wait_for_volume_copies(server_id, bs_url)
         if root_volume_id:
             _disconnect_volume(root_volume_id, _volume_host(bs_url, root_volume_id))
         _http_post(f"{bs_url}/servers/{server_id}/volumes/detach-all", {})
@@ -1008,16 +1010,85 @@ def handle_attach_volume(args: dict) -> None:
         log.error("attach_volume %s failed: %s", server_id, exc, exc_info=True)
 
 
+# Online volume migrations copying now (or done since): volume id -> (server id, thread).
+_volume_copies: dict[str, tuple[str | None, threading.Thread]] = {}
+_volume_copies_lock = threading.Lock()
+VOLUME_COPY_STOP_SECONDS = 90     # how long a delete waits for the copy of a destroyed guest to give up
+VOLUME_SETTLE_SECONDS = 30        # ... and then for block-store to take the volume out of `migrating`
+
+
 def handle_migrate_attached_volume(args: dict) -> None:
-    """Cast from block-store: move an attached data volume to its new volume while the guest runs."""
+    """Cast from block-store: move an attached volume to its new volume while the guest runs.
+
+    A copy can take hours, so it runs in its own thread: the consumer runs one handler at a time, and the broker redelivers
+    a message that is held too long. The journal lets a restarted worker finish what this one acknowledged."""
+    volume_id = (args.get("volume") or {}).get("volume_id")
     try:
-        volume_manager.migrate_attached_volume(args, _rpc)
+        with _volume_copies_lock:
+            running = _volume_copies.get(volume_id)
+            if running and running[1].is_alive():
+                log.warning("migrate_attached_volume: volume %s is already being copied; ignoring", volume_id)
+                return
+            volume_manager.journal(args)
+            for done in [vid for vid, (_server, thread) in _volume_copies.items() if not thread.is_alive()]:
+                del _volume_copies[done]
+            thread = threading.Thread(target=_copy_volume, args=(args,), name=f"volume-copy-{str(volume_id)[:8]}", daemon=True)
+            _volume_copies[volume_id] = (args.get("id"), thread)
+            thread.start()
     except Exception as exc:
-        log.error("migrate_attached_volume %s failed: %s", args.get("id"), exc, exc_info=True)
+        log.error("migrate_attached_volume %s could not start: %s", args.get("id"), exc, exc_info=True)
         try:
             volume_manager.report_migration_failure(args, _rpc, str(exc))   # else the volume stays `migrating` for ever
         except Exception as report_exc:
             log.error("could not report the failure to block-store: %s", report_exc)
+
+
+def _copy_volume(args: dict) -> None:
+    volume_id = (args.get("volume") or {}).get("volume_id")
+    rpc = RPCClient(RABBITMQ_URL)   # its own client: RPCClient.call holds the client's lock while it waits for a reply
+    try:
+        try:
+            volume_manager.migrate_attached_volume(args, rpc, update_server=conductor_update_server)
+        except Exception as exc:
+            log.error("migrate_attached_volume %s failed: %s", args.get("id"), exc, exc_info=True)
+            if (volume_manager.journaled(volume_id) or {}).get("_pivoting"):
+                # the guest may be on the new volume: an abort would delete it
+                log.error("volume %s: keeping its journal; the worker finishes the migration at its next start", volume_id)
+                return
+            volume_manager.report_migration_failure(args, rpc, str(exc))
+        volume_manager.forget(volume_id)
+    except Exception as report_exc:
+        log.error("could not report the migration of volume %s to block-store: %s", volume_id, report_exc)
+    finally:
+        try:
+            rpc.close()
+        except Exception as exc:  # best-effort: the migration is over either way
+            log.debug("volume migration: closing its RPC client failed: %s", exc)
+
+
+def resume_volume_migrations() -> None:
+    """At worker start: finish the copies a previous run left in the journal."""
+    for entry in volume_manager.pending():
+        log.warning("resuming the migration of volume %s", (entry.get("volume") or {}).get("volume_id"))
+        handle_migrate_attached_volume(entry)
+
+
+def _wait_for_volume_copies(server_id: str, bs_url: str) -> None:
+    """Call after the guest is destroyed and before its volumes are released: its running copies fail by themselves, and
+    releasing a volume that is still `migrating` would race with what they report."""
+    with _volume_copies_lock:
+        copies = [(vid, thread) for vid, (server, thread) in _volume_copies.items() if server == server_id]
+    for volume_id, thread in copies:
+        thread.join(VOLUME_COPY_STOP_SECONDS)
+        deadline = time.monotonic() + VOLUME_SETTLE_SECONDS
+        while time.monotonic() < deadline:
+            try:
+                reply = requests.get(f"{bs_url}/internal/volumes/{volume_id}", headers=internal_headers(), timeout=10)
+                if reply.status_code != 200 or reply.json().get("status") != "migrating":
+                    break
+            except (requests.RequestException, ValueError) as exc:
+                log.warning("could not read volume %s: %s", volume_id, exc)
+            time.sleep(1)
 
 
 def handle_set_disk_qos(args: dict) -> None:
@@ -1205,6 +1276,7 @@ def main():
         sys.exit(1)
 
     recover_migrating_servers()
+    resume_volume_migrations()
 
     threading.Thread(target=sync_power_states_loop, daemon=True).start()
     threading.Thread(target=heartbeat_loop, daemon=True).start()

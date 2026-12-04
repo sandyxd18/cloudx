@@ -284,3 +284,33 @@ def test_the_source_of_a_disk_is_read_from_the_running_domain(make):
     assert libvirt_driver.disk_source("vm-1", "sda") == "/dev/vg/old"
     assert libvirt_driver.disk_source("vm-1", "sdb") == "rbd:volumes/vol-9"
     assert libvirt_driver.disk_source("vm-1", "sdz") is None
+
+
+def test_the_caller_is_told_when_the_copy_is_in_sync_before_the_pivot(make):
+    dom = make()
+    seen = []
+
+    libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0, on_pivot=lambda: seen.append(list(names(dom))))
+
+    assert seen == [["blockCopy"]]   # before the pivot
+
+
+def test_when_the_caller_cannot_note_the_pivot_the_copy_is_aborted_without_one(make):
+    dom = make()
+
+    def broken():
+        raise OSError("disk full")
+
+    with pytest.raises(OSError):
+        libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0, on_pivot=broken)
+
+    assert [c for c in dom.calls if c[0] == "blockJobAbort"] == [("blockJobAbort", "sdb", 0)]
+
+
+def test_saving_a_disk_writes_the_definition_only(make):
+    dom = make()
+
+    libvirt_driver.save_disk("vm-1", "sda", "/dev/vg/new")
+
+    [(_, xml, flags)] = [c for c in dom.calls if c[0] == "updateDeviceFlags"]
+    assert flags == CONFIG and "/dev/vg/new" in xml and 'dev="sda"' in xml and dom.conn.closed

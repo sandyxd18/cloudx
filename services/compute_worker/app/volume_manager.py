@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 from pathlib import Path
@@ -7,7 +8,7 @@ from shared.rpc import host_queue
 from shared import key_client
 
 from . import iscsi, libvirt_driver
-from .config import COMPUTE_HOST
+from .config import COMPUTE_HOST, INSTANCE_DIR
 
 log = logging.getLogger(__name__)
 
@@ -128,14 +129,59 @@ def detach_volume(payload: dict, rpc) -> dict:
 MIGRATION_TIMEOUT = float(os.getenv("VOLUME_MIGRATION_TIMEOUT", "21600"))   # seconds a copy may take to catch up with the guest's writes
 
 
-def migrate_attached_volume(payload: dict, rpc) -> None:
-    """Move the disk of an attached data volume to its new volume while the guest runs, then tell block-store's workers how it went.
+# Copies in progress, one file per volume: what a restarted worker needs to finish them (no secrets: paths, hosts, limits).
+JOURNAL_DIR = Path(os.getenv("VOLUME_MIGRATION_JOURNAL_DIR", str(INSTANCE_DIR.parent / "volume-migrations")))
 
-    block-store made the new volume on the other backend (`new_volume`) and cast this. The copy is libvirt's blockCopy plus a
-    pivot (libvirt_driver.block_copy). On success the worker that owns the old volume deletes it and updates the record
-    (`finish_online_migration`); on failure the worker that owns the new volume deletes that and the old one stays
-    (`abort_online_migration`). A failure after the pivot keeps both and is reported as a warning: the guest may already
-    write to the new one while its saved definition still names the old.
+
+def journal(payload: dict) -> None:
+    """Write the entry of a copy, replacing it whole and durably: after a power cut it decides which volume may be deleted."""
+    JOURNAL_DIR.mkdir(parents=True, exist_ok=True)
+    path = JOURNAL_DIR / f"{payload['volume']['volume_id']}.json"
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w") as handle:
+        json.dump(payload, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    directory = os.open(JOURNAL_DIR, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def journaled(volume_id: str) -> dict | None:
+    try:
+        return json.loads((JOURNAL_DIR / f"{volume_id}.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def forget(volume_id: str) -> None:
+    (JOURNAL_DIR / f"{volume_id}.json").unlink(missing_ok=True)
+
+
+def pending() -> list[dict]:
+    entries = []
+    for path in sorted(JOURNAL_DIR.glob("*.json")):
+        try:
+            entries.append(json.loads(path.read_text()))
+        except (OSError, ValueError) as exc:
+            log.error("cannot read the volume migration journal %s: %s", path.name, exc)
+    return entries
+
+
+def migrate_attached_volume(payload: dict, rpc, update_server=None) -> None:
+    """Move the disk of an attached volume to its new volume while the guest runs, then tell block-store's workers how it went.
+
+    block-store made the new volume (`new_volume`: on the other backend, or an LV on another storage node) and cast this.
+    The copy is libvirt's blockCopy plus a pivot (libvirt_driver.block_copy). On success the worker that owns the old volume
+    deletes it and updates the record (`finish_online_migration`); on failure the worker that owns the new volume deletes
+    that and the old one stays (`abort_online_migration`). A failure after the pivot keeps both and is reported as a
+    warning: the guest may already write to the new one while its saved definition still names the old.
+
+    The journal entry carries `_old_device`, `_old_session` and, from the moment the copy is about to pivot, `_pivoting`
+    and `_dest`. A run that finds that mark and a guest no longer provably on the old disk finishes without copying.
     """
     domain = payload.get("libvirt_domain_name")
     if not domain:
@@ -143,11 +189,16 @@ def migrate_attached_volume(payload: dict, rpc) -> None:
     old, new = payload["volume"], payload["new_volume"]
     volume_id = old["volume_id"]
     target = old.get("target_dev") or _target_dev(volume_id)
-    old_queue = host_queue("block-store", old.get("host") if not _is_rbd(old.get("path")) else None)
-    new_info = {"path": new["path"], "backend": new["backend"], "host": new.get("host")}
+
+    if payload.get("_pivoting") and not _still_on(domain, target, payload.get("_old_device")):
+        _finish_after_restart(payload, rpc, update_server, domain, target)
+        return
 
     # read before the copy: afterwards the domain names the new device
-    old_session = iscsi.session_of(libvirt_driver.disk_source(domain, target) or "") if _is_remote(old) else None
+    old_device = libvirt_driver.disk_source(domain, target)
+    old_session = iscsi.session_of(old_device or "") if _is_remote(old) else None
+    entry = {**payload, "_old_device": old_device, "_old_session": old_session, "_pivoting": False}
+    journal(entry)
     try:
         dest = connect(new, rpc)
     except Exception as exc:
@@ -155,11 +206,11 @@ def migrate_attached_volume(payload: dict, rpc) -> None:
         report_migration_failure(payload, rpc, f"new volume unreachable: {exc}")
         return
     try:
-        libvirt_driver.block_copy(domain, target, dest, timeout=MIGRATION_TIMEOUT, **qos_limits(old))
+        libvirt_driver.block_copy(domain, target, dest, timeout=MIGRATION_TIMEOUT,
+                                  on_pivot=lambda: journal({**entry, "_pivoting": True, "_dest": str(dest)}), **qos_limits(old))
     except libvirt_driver.AfterPivotError as exc:
         log.error("volume %s: failure after the pivot, keeping both volumes: %s", volume_id, exc)
-        rpc.cast(old_queue, "finish_online_migration", {"volume_id": volume_id, "old": old, "new": new_info, "keep_source": True,
-                                                       "warning": f"the guest was switched to the new volume but: {exc}"})
+        _moved_keeping_both(payload, rpc, update_server, dest, f"the guest was switched to the new volume but: {exc}")
         return
     except Exception as exc:
         log.error("online migration of volume %s failed, the guest stays on the old volume: %s", volume_id, exc)
@@ -170,13 +221,70 @@ def migrate_attached_volume(payload: dict, rpc) -> None:
                 log.warning("could not close the session to the new volume of %s: %s", volume_id, cleanup)
         report_migration_failure(payload, rpc, str(exc))
         return
+    _moved(payload, rpc, update_server, dest, old_session)
+    log.info("volume %s of %s moved to %s", volume_id, domain, new["path"])
+
+
+def _still_on(domain: str, target: str, device: str | None) -> bool:
+    """True only when the guest runs and its disk is `device`: then no pivot happened."""
+    try:
+        return (libvirt_driver.domain_state(domain) not in (None, "SHUTOFF", "SUSPENDED")
+                and libvirt_driver.disk_source(domain, target) == device)
+    except Exception as exc:
+        log.warning("cannot tell which disk %s of %s is on: %s", target, domain, exc)
+        return False
+
+
+def _finish_after_restart(payload: dict, rpc, update_server, domain: str, target: str) -> None:
+    """The worker stopped around the pivot. The new volume was a full mirror by then, so the record and the definition go to
+    it; unless the guest is seen on it, the old volume is kept as well."""
+    old, dest = payload["volume"], payload["_dest"]
+    warning = None
+    try:
+        if libvirt_driver.disk_source(domain, target) != dest:
+            warning = "the compute worker restarted around the switch to the new volume and the guest was not seen on it"
+        libvirt_driver.save_disk(domain, target, dest, **qos_limits(old))
+    except Exception as exc:
+        warning = f"the compute worker restarted around the switch to the new volume and could not check the guest: {exc}"
+    if warning:
+        _moved_keeping_both(payload, rpc, update_server, dest, warning)
+        return
+    session = payload.get("_old_session")
+    _moved(payload, rpc, update_server, dest, tuple(session) if session else None)
+
+
+def _old_owner(payload: dict) -> str:
+    old = payload["volume"]
+    return host_queue("block-store", old.get("host") if not _is_rbd(old.get("path")) else None)
+
+
+def _finished(payload: dict, rpc, **extra) -> None:
+    new = payload["new_volume"]
+    rpc.cast(_old_owner(payload), "finish_online_migration", {
+        "volume_id": payload["volume"]["volume_id"], "old": payload["volume"],
+        "new": {"path": new["path"], "backend": new["backend"], "host": new.get("host")}, **extra})
+
+
+def _set_disk_path(payload: dict, update_server, dest) -> None:
+    """Rebuild and unrescue redefine the server with its recorded disk path: a moved root disk changes it."""
+    if payload.get("root") and update_server:
+        update_server(payload["id"], {"disk_path": str(dest)})
+
+
+def _moved(payload: dict, rpc, update_server, dest, old_session: tuple[str, str] | None) -> None:
+    old = payload["volume"]
+    _set_disk_path(payload, update_server, dest)
     if _is_remote(old):
         try:
-            _drop_copy_session(volume_id, old.get("host"), rpc, old_session, other=new)
+            _drop_copy_session(old["volume_id"], old.get("host"), rpc, old_session, other=payload["new_volume"])
         except Exception as exc:
-            log.warning("could not close the session to the old volume of %s: %s", volume_id, exc)
-    rpc.cast(old_queue, "finish_online_migration", {"volume_id": volume_id, "old": old, "new": new_info})
-    log.info("volume %s of %s moved to %s", volume_id, domain, new["path"])
+            log.warning("could not close the session to the old volume of %s: %s", old["volume_id"], exc)
+    _finished(payload, rpc)
+
+
+def _moved_keeping_both(payload: dict, rpc, update_server, dest, warning: str) -> None:
+    _set_disk_path(payload, update_server, dest)
+    _finished(payload, rpc, keep_source=True, warning=warning)
 
 
 def _drop_copy_session(volume_id: str, host: str | None, rpc, session: tuple[str, str] | None, *, other: dict) -> None:

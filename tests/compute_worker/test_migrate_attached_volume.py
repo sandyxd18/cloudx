@@ -24,7 +24,8 @@ class FakeRpc:
 
 
 @pytest.fixture
-def env(monkeypatch):
+def env(monkeypatch, tmp_path):
+    monkeypatch.setattr(volume_manager, "JOURNAL_DIR", tmp_path / "journal")
     monkeypatch.setattr(volume_manager, "COMPUTE_HOST", "comp01")
     state = {"copies": [], "connects": [], "disconnects": [], "copy_error": None}
 
@@ -131,15 +132,22 @@ def test_a_missing_domain_name_is_refused_before_anything_is_touched(env):
     assert env["connects"] == [] and env["rpc"].casts == []
 
 
-def test_the_cast_handler_tells_block_store_when_the_migration_cannot_even_start(monkeypatch):
+def _join(worker_main):
+    for _server, thread in list(worker_main._volume_copies.values()):
+        thread.join(5)
+
+
+def test_the_cast_handler_tells_block_store_when_the_migration_cannot_even_start(monkeypatch, env):
     from services.compute_worker.app import main as worker_main
 
     rpc = FakeRpc()
-    monkeypatch.setattr(worker_main, "_rpc", rpc)
+    rpc.close = lambda: None
+    monkeypatch.setattr(worker_main, "RPCClient", lambda *a, **k: rpc)
     bad = payload(new={"backend": "lvm", "path": "/dev/vg/vol-1", "host": "stor02"})
     del bad["libvirt_domain_name"]
 
     worker_main.handle_migrate_attached_volume(bad)   # must not raise: the volume would stay `migrating` for ever
+    _join(worker_main)
 
     [(queue, method, body)] = rpc.casts
     assert (queue, method) == ("block-store.stor02", "abort_online_migration") and "libvirt domain" in body["error"]
@@ -149,9 +157,11 @@ def test_the_cast_handler_tells_block_store_when_the_migration_cannot_even_start
 def test_the_cast_handler_runs_a_normal_migration(monkeypatch, env):
     from services.compute_worker.app import main as worker_main
 
-    monkeypatch.setattr(worker_main, "_rpc", env["rpc"])
+    env["rpc"].close = lambda: None
+    monkeypatch.setattr(worker_main, "RPCClient", lambda *a, **k: env["rpc"])
 
     worker_main.handle_migrate_attached_volume(payload())
+    _join(worker_main)
 
     assert env["rpc"].casts[0][1] == "finish_online_migration"
 

@@ -916,13 +916,14 @@ def _clear_stale_copy(domain, target_dev: str, name: str) -> None:
 
 
 def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float = 2.0, timeout: float | None = None,
-               max_iops: int | None = None, max_throughput: int | None = None) -> None:
+               max_iops: int | None = None, max_throughput: int | None = None, on_pivot=None) -> None:
     """Move the running guest's disk `target_dev` to the volume at `dest_path` without stopping it.
 
     libvirt's blockCopy mirrors the disk to the (existing) destination while the guest keeps writing; once the copy is in
     sync (`cur == end`) the job is pivoted, which makes the guest use the destination, and the saved definition of the domain
     is pointed at it too. A copy that does not catch up in `timeout` seconds, or whose job ends by itself, is an error and the
-    guest stays on the old disk (the job is aborted without a pivot).
+    guest stays on the old disk (the job is aborted without a pivot). `on_pivot` is called once the copy is in sync, right
+    before the pivot; if it raises, there is no pivot.
     """
     conn, domain = lookup(name)
     try:
@@ -944,6 +945,8 @@ def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float
                 if deadline is not None and time.monotonic() > deadline:
                     raise MigrationError(f"the copy of {target_dev} of {name} did not catch up in {timeout:.0f}s")
                 time.sleep(poll)
+            if on_pivot:
+                on_pivot()
         except BaseException:
             try:
                 domain.blockJobAbort(target_dev, 0)   # keep the old disk; the half-written destination is the caller's to delete
@@ -957,10 +960,23 @@ def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float
                 if time.monotonic() > pivot_deadline:
                     raise MigrationError(f"the pivot of {target_dev} of {name} did not finish")
                 time.sleep(min(poll, 1.0))
-            flags = getattr(libvirt, "VIR_DOMAIN_AFFECT_CONFIG", 2)
-            domain.updateDeviceFlags(disk_device_xml(dest_path, target_dev, "raw", "scsi", max_iops, max_throughput), flags)
+            _save_disk(domain, target_dev, dest_path, max_iops, max_throughput)
         except Exception as exc:
             raise AfterPivotError(str(exc)) from exc
+    finally:
+        conn.close()
+
+
+def _save_disk(domain, target_dev: str, path: str | Path, max_iops: int | None, max_throughput: int | None) -> None:
+    flags = getattr(libvirt, "VIR_DOMAIN_AFFECT_CONFIG", 2)
+    domain.updateDeviceFlags(disk_device_xml(path, target_dev, "raw", "scsi", max_iops, max_throughput), flags)
+
+
+def save_disk(name: str, target_dev: str, path: str | Path, max_iops: int | None = None, max_throughput: int | None = None) -> None:
+    """Point the saved definition of the domain at `path` for the disk `target_dev` (the running guest is not touched)."""
+    conn, domain = lookup(name)
+    try:
+        _save_disk(domain, target_dev, path, max_iops, max_throughput)
     finally:
         conn.close()
 
