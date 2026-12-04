@@ -42,7 +42,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Backup | Full volume backup to object storage + restore (`POST /volumes/{id}/backup`), with schedules | ✅ |
 | Observability | `/metrics` endpoint on all API services (bearer token) | ✅ |
 | Observability | Prometheus scrape config, alert rules and Grafana dashboards (not provided; you run your own) | ✗ |
-| Security | Internal TLS between services: HTTPS on the API ports with one internal CA (`cloudx-manage tls`), opt-in per node; `amqps` and PostgreSQL `sslmode` from the client side ([internal-tls.md](internal-tls.md)) | ✅ |
+| Security | Internal TLS between services: HTTPS on the API ports with one internal CA (`cloudx-manage tls`), opt-in per node; TLS on the RabbitMQ and PostgreSQL servers (`cloudx-manage tls rabbitmq|postgres`, Patroni command printed, not applied), `amqps` and `sslmode` on the clients ([internal-tls.md](internal-tls.md)) | ✅ |
 | Database | Alembic migrations, one history per service, `cloudx-manage db sync` | ✅ |
 | Packaging | OpenStack-style `.deb` packages and a service catalog in `auth-api` | ✅ |
 | CloudX Dashboard | UI in the style of the AWS Console with the Cloudscape Design System | ✅ |
