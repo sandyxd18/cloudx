@@ -1,6 +1,6 @@
 # Design: bind subnets to network segments (routed provider networks)
 
-Date: 2026-12-04. Status: proposed.
+Date: 2026-12-04. Status: approved.
 
 ## Intent
 
@@ -42,7 +42,8 @@ address on a rack2 node.
   subnets (400).
 - All or none: a network's subnets are either all bound or all unbound (409). An existing subnet cannot be bound later.
 - One subnet per segment (409).
-- The bound segments of one network use different physical networks (409), because a node may reach only one of them.
+- The flat and VLAN segments of a routed network, bound or not, use different physical networks (409, on binding and on
+  adding a segment), because each makes a localnet port and a node may reach only one of them.
 - A segment with a bound subnet cannot be deleted (409).
 - A CloudX router cannot take an interface on a bound subnet (409), so there are no floating IPs on these networks.
 - `segment_id` is shown on a subnet to an admin, `null` to others, as `segments` is on a network.
@@ -51,7 +52,7 @@ address on a rack2 node.
 
 networking-api reads the chassis in the OVN southbound database: a node reaches a segment when its
 `ovn-bridge-mappings` names the segment's physical network. A node that maps the physical networks of two segments of one
-network is not used for that network and is logged: OVN does not allow that. Nodes are matched to compute hosts by short
+network (bound or not) is not used for that network and is logged: OVN does not allow that. Nodes are matched to compute hosts by short
 host name.
 
 A new internal endpoint answers, for a list of networks and a list of ports, which hosts satisfy all of them:
