@@ -296,6 +296,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Subnet pools (prefixes, prefix lengths; a subnet takes a free block with `subnetpool_id` and `prefixlen`, or a `cidr` inside the pool) | `/subnetpools`, `POST /subnets` | ✅ |
 | Address scopes (pools of one scope never overlap; a network shows the scope of its subnets) | `/address-scopes`, `address_scope_id` on a pool | ✅ |
 | Network segments (flat and VLAN segments become OVN localnet ports, geneve is a record) | `/segments` (admin) | ✅ |
+| Routed provider networks: an IPv4 subnet bound to a segment, address and scheduling follow the node (unit tests only) | `segment_id` on `POST /subnets` (admin) | ✅ |
 | RBAC policies on networks (`access_as_shared`, `access_as_external`, per project or `*`) | `/rbac-policies` | ✅ |
 | RBAC policies on QoS policies, subnet pools and address scopes (`access_as_shared`, per project or `*`) | `/rbac-policies` (`object_type` `qos_policy`, `subnetpool`, `address_scope`) | ✅ |
 | IPv6 subnets (`ip_version: 6`, RA and address modes, optional gateway; the CLI takes the version from `--cidr`) | `POST /subnets` | ✅ |
@@ -392,7 +393,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **BGP Dynamic Routing** | Advertise and learn (BIRD, eBGP IPv4), not 1:1; see docs/bgp-dynamic-routing.md |
 | **VPN as a Service** | Site-to-site only (strongSwan), see docs/vpn-site-to-site.md |
 | **IPv6 router advertisements (SLAAC)** | A router port on an IPv6 subnet sends them: `ipv6_ra_configs` is set when the interface is added and again when networking-api starts. The mode is the subnet's `--ipv6-ra-mode`, else its `--ipv6-address-mode`, else `dhcpv6-stateful`; the advertisement carries the prefix, the router lifetime, the network's MTU and one DNS server (RDNSS: the first IPv6 address in the subnet's `--dns`, since OVN takes one). On a `slaac` or `dhcpv6-stateless` subnet a port gets the EUI-64 address the guest builds for itself. A VM also gets its address and prefix from the config drive (static, like IPv4), so cloud-init images work; a subnet with no router sends none, and a security group does not filter them |
-| **Network Segment** | Admin API for flat, VLAN and geneve segments, see docs/networking-rbac-scopes-segments.md. A subnet cannot be bound to a segment (no routed provider networks), the physical network needs an `ovn-bridge-mappings` entry on the chassis, and a plain network's own overlay is not listed as a segment |
+| **Network Segment** | Admin API for flat, VLAN and geneve segments, see docs/networking-rbac-scopes-segments.md. An IPv4 subnet can be bound to a segment (routed provider networks, unit tests only), the physical network needs an `ovn-bridge-mappings` entry on the chassis, and a plain network's own overlay is not listed as a segment |
 | **DNS Integration (Designate)** | Per-port `dns_name` only; zones and recordsets are in the separate DNS service (docs/dns.md) |
 | **RBAC policies per object** | Networks, QoS policies, subnet pools and address scopes (not security groups, which have no sharing at all), and the subnets of a network shared this way stay hidden from the other project as they are with the `shared` flag |
 | **Address scopes** | API and checks only: OVN routing does not change between subnets of one scope (no scope-based NAT exemption) |

@@ -51,3 +51,11 @@ def test_dns_nameservers_go_out_as_a_list(monkeypatch):
     assert res.exit_code == 0, res.output
     assert calls[0][2]["dns_nameservers"] == ["1.1.1.1", "8.8.8.8"]
     assert "ipv6_ra_mode" not in calls[0][2]
+
+
+def test_a_subnet_can_be_bound_to_a_segment(monkeypatch):
+    calls = _capture(monkeypatch)
+    base = ["subnet", "create", "s4", "--network", "n", "--cidr", "10.0.0.0/24", "--gateway", "10.0.0.1"]
+    assert CliRunner().invoke(cli, [*base, "--segment", "seg-1"]).exit_code == 0
+    assert CliRunner().invoke(cli, base).exit_code == 0
+    assert calls[0][2]["segment_id"] == "seg-1" and "segment_id" not in calls[1][2]
