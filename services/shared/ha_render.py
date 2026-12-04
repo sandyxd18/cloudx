@@ -258,9 +258,150 @@ def _data_tier(inv: Inventory, node: Controller, secrets: dict[str, str]) -> Fil
     }
 
 
+_HAPROXY_BASE = """global
+    log /dev/log local0
+    maxconn 4096
+    user haproxy
+    group haproxy
+    daemon
+
+# TCP and long timeouts: Ubuntu's stock defaults (HTTP, 50 s) break idle database and AMQP connections.
+defaults
+    log global
+    mode tcp
+    option tcplog
+    timeout connect 5s
+    timeout client 30m
+    timeout server 30m
+    timeout check 5s
+"""
+
+_WRAPPER = """#!/opt/cloudx/venv/bin/python
+\"\"\"shared.launcher.run_api for a 'direct' service, bound to one address so HAProxy can own the same port on the VIP.
+Usage: cloudx-bind-direct NAME APP_DIR PORT WORKERS ADDRESS. Written by `cloudx-manage ha render`.\"\"\"
+import os
+import sys
+from pathlib import Path
+
+from shared.config import load_service_config
+from shared.launcher import gunicorn_argv, resolve_workers, tls_for
+
+name, app_dir, port, workers, address = sys.argv[1:6]
+workers = resolve_workers(name, int(workers), load_service_config(name))
+gunicorn = str(Path(sys.executable).parent / "gunicorn")
+os.execv(gunicorn, [gunicorn, *gunicorn_argv(app_dir, f"{address}:{port}", workers, "direct", tls_for(name, "direct"))])
+"""
+
+
+def _servers(inv: Inventory, port: int, check: str = "check", cluster: bool = False) -> list[str]:
+    return [f"server {c.name} {c.cluster_address if cluster else c.address}:{port} {check}" for c in inv.controllers]
+
+
+def _listen(name: str, body: list[str]) -> str:
+    return f"listen {name}\n" + "".join(f"    {line}\n" for line in body)
+
+
+def _haproxy(inv: Inventory) -> str:
+    allowed = " ".join([*[c.address for c in inv.controllers], *inv.clients, inv.vip])
+    postgres = _listen("postgres", [
+        f"bind {inv.vip}:5432",
+        f"acl allowed src {allowed}",   # the database user is a superuser and pg_hba sees every client as a controller
+        "tcp-request connection reject if !allowed",
+        "option httpchk GET /primary",
+        "http-check expect status 200",
+        "default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions",
+        *_servers(inv, 5432, "check port 8008", cluster=True)])
+    rabbitmq = _listen("rabbitmq", [
+        f"bind {inv.vip}:5672 tcp-ut 30s",   # these three lines close the sessions of a compute node that lost power
+        "option tcp-check",
+        "option clitcpka",
+        "option srvtcpka",
+        "default-server inter 3s fall 3 rise 2",
+        *_servers(inv, 5672, cluster=True)])
+    return _HEAD + _HAPROXY_BASE + "\n" + postgres + "\n" + rabbitmq
+
+
+def _api_listeners(inv: Inventory) -> str:
+    blocks = []
+    for unit in sorted(inv.apis, key=lambda u: APIS[u][1]):
+        _, port, _, frontend = APIS[unit]
+        body = [f"bind {inv.vip}:{port}", "mode http", "option httplog", "option forwardfor",
+                "timeout client 1h", "timeout server 1h"]
+        if unit == "dashboard":
+            body.append("balance source")   # a session lives in the memcached of the controller that served the login
+        if frontend == "nginx":
+            body += ["option httpchk GET /health", "http-check expect status 200"]
+        body += ["default-server inter 3s fall 3 rise 2", *_servers(inv, port)]
+        blocks.append(_listen(f"api_{port}_{unit.removesuffix('-api').replace('-', '_')}", body))
+    return _HEAD + "\n".join(blocks)
+
+
+def _keepalived(inv: Inventory, node: Controller) -> str:
+    priority = (150, 100, 90)[inv.controllers.index(node)]
+    peers = "".join(f"        {c.address}\n" for c in inv.controllers if c != node)
+    return _HEAD.replace("#", "!") + f"""global_defs {{
+    enable_script_security
+    script_user root
+}}
+
+vrrp_script chk_haproxy {{
+    script "/usr/bin/systemctl is-active --quiet haproxy"
+    interval 2
+    fall 2
+    rise 2
+}}
+
+# All three are BACKUP with nopreempt: a recovered controller does not take the VIP back.
+vrrp_instance VI_1 {{
+    state BACKUP
+    nopreempt
+    interface {inv.interface}
+    virtual_router_id {inv.router_id}
+    priority {priority}
+    advert_int 1
+    unicast_src_ip {node.address}
+    unicast_peer {{
+{peers}    }}
+    virtual_ipaddress {{
+        {inv.vip}/{inv.prefix} dev {inv.interface}
+    }}
+    track_script {{
+        chk_haproxy
+    }}
+}}
+"""
+
+
+def _entry_point(inv: Inventory, node: Controller) -> Files:
+    files: Files = {
+        "etc/haproxy/haproxy.cfg": (_haproxy(inv), 0o644),
+        "etc/haproxy/conf.d/api.cfg": (_api_listeners(inv), 0o644),
+        "etc/default/haproxy": (_HEAD + 'ENABLED=1\nCONFIG="/etc/haproxy/haproxy.cfg"\nEXTRAOPTS="-f /etc/haproxy/conf.d"\n', 0o644),
+        "etc/keepalived/keepalived.conf": (_keepalived(inv, node), 0o644),
+        "etc/systemd/system/keepalived.service.d/restart.conf": (_HEAD + "[Service]\nRestart=on-failure\nRestartSec=2\n", 0o644),
+    }
+    for unit in inv.apis:
+        directory, port, workers, frontend = APIS[unit]
+        if frontend == "nginx":
+            files[f"etc/cloudx/tls/listen/{unit}.inc"] = (f"listen {node.address}:{port};\n", 0o644)
+            continue
+        files[f"etc/systemd/system/cloudx-{unit}.service.d/ha-bind.conf"] = (
+            _HEAD + "[Service]\nExecStart=\n"
+            f"ExecStart=/usr/local/sbin/cloudx-bind-direct {unit} /opt/cloudx/services/{directory} {port} {workers} {node.address}\n",
+            0o644)
+        files["usr/local/sbin/cloudx-bind-direct"] = (_WRAPPER, 0o755)
+    return files
+
+
+def _hosts(inv: Inventory) -> str:
+    out = [f"{c.address} {c.name}" for c in inv.controllers]
+    out += [f"{c.cluster_address} {c.cluster_host}" for c in inv.controllers if c.cluster_host != c.name]
+    return _HEAD + "\n".join(out) + "\n"
+
+
 def render(inv: Inventory, secrets: dict[str, str]) -> Files:
-    files: Files = {}
+    files: Files = {"hosts.snippet": (_hosts(inv), 0o644)}
     for node in inv.controllers:
-        for path, entry in _data_tier(inv, node, secrets).items():
+        for path, entry in {**_data_tier(inv, node, secrets), **_entry_point(inv, node)}.items():
             files[f"{node.name}/{path}"] = entry
     return files

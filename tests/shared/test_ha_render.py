@@ -170,3 +170,84 @@ def test_the_two_sysctl_drop_ins(files):
     assert lines(files, "ctl01/etc/sysctl.d/60-nonlocal-bind.conf") == ["net.ipv4.ip_nonlocal_bind=1"]
     assert lines(files, "ctl01/etc/sysctl.d/90-cloudx-keepalive.conf") == [
         "net.ipv4.tcp_keepalive_time = 30", "net.ipv4.tcp_keepalive_intvl = 10", "net.ipv4.tcp_keepalive_probes = 3"]
+
+
+# --- entry point -------------------------------------------------------------------------------------------------------------
+
+def listeners(rendered, path):
+    """name -> stripped lines of each HAProxy `listen` block."""
+    blocks, name = {}, None
+    for line in body(rendered, path).splitlines():
+        if line.startswith("listen "):
+            name = line.split()[1]
+            blocks[name] = []
+        elif name and line.startswith("    "):
+            blocks[name].append(line.strip())
+    return blocks
+
+
+def test_the_data_tier_listeners_use_cluster_backends_and_the_database_is_restricted(split):
+    blocks = listeners(split, "ctl01/etc/haproxy/haproxy.cfg")
+    pg, mq = blocks["postgres"], blocks["rabbitmq"]
+    assert "bind 172.20.0.170:5432" in pg
+    assert "acl allowed src 172.20.0.171 172.20.0.172 172.20.0.173 172.20.0.177 172.20.0.178 172.20.0.170" in pg
+    assert "tcp-request connection reject if !allowed" in pg
+    assert "server ctl02 192.168.29.2:5432 check port 8008" in pg
+    assert "bind 172.20.0.170:5672 tcp-ut 30s" in mq and "option clitcpka" in mq and "option srvtcpka" in mq
+    assert "server ctl03 192.168.29.3:5672 check" in mq
+
+
+def test_the_api_listeners_follow_the_frontend_of_each_unit(split):
+    blocks = listeners(split, "ctl01/etc/haproxy/conf.d/api.cfg")
+    assert len(blocks) == 11
+    auth = blocks["api_8005_auth"]
+    assert "bind 172.20.0.170:8005" in auth and "option httpchk GET /health" in auth
+    assert "server ctl02 172.20.0.172:8005 check" in auth      # API backends stay on the management network
+    assert "balance source" in blocks["api_8080_dashboard"]
+    assert not any("httpchk" in line for line in blocks["api_8080_dashboard"] + blocks["api_8775_metadata"])
+    assert list(blocks) == sorted(blocks, key=lambda n: int(n.split("_")[1]))
+
+
+def test_haproxy_reads_the_conf_d_directory(files):
+    assert 'EXTRAOPTS="-f /etc/haproxy/conf.d"' in lines(files, "ctl01/etc/default/haproxy")
+
+
+def test_keepalived_priorities_differ_and_the_peers_are_the_other_two(files):
+    for number, priority in ((1, 150), (2, 100), (3, 90)):
+        got = lines(files, f"ctl0{number}/etc/keepalived/keepalived.conf")
+        assert f"priority {priority}" in got and "virtual_router_id 170" in got and "nopreempt" in got
+        assert f"unicast_src_ip 172.20.0.17{number}" in got and "172.20.0.170/16 dev eth0" in got
+        peers = got[got.index("unicast_peer {") + 1:][:2]
+        assert peers == [f"172.20.0.17{n}" for n in (1, 2, 3) if n != number]
+    assert "Restart=on-failure" in lines(files, "ctl01/etc/systemd/system/keepalived.service.d/restart.conf")
+    assert 'vrrp_script chk_haproxy {' in lines(files, "ctl01/etc/keepalived/keepalived.conf")
+
+
+def test_nginx_units_get_a_listen_include_and_direct_units_a_drop_in(files):
+    includes = sorted(p.split("/")[-1] for p in files if p.startswith("ctl02/etc/cloudx/tls/listen/"))
+    assert len(includes) == 9 and "dashboard.inc" not in includes and "metadata-api.inc" not in includes
+    assert body(files, "ctl02/etc/cloudx/tls/listen/auth-api.inc") == "listen 172.20.0.172:8005;\n"
+    drop = lines(files, "ctl02/etc/systemd/system/cloudx-metadata-api.service.d/ha-bind.conf")
+    assert drop == ["[Service]", "ExecStart=",
+                    "ExecStart=/usr/local/sbin/cloudx-bind-direct metadata-api /opt/cloudx/services/metadata 8775 2 172.20.0.172"]
+
+
+def test_an_extra_api_gets_a_listener_and_an_include(tmp_path):
+    inv = inventory(tmp_path, 'apis = ["auth-api", "k8s-engine-api"]\n' + LAB)
+    rendered = ha_render.render(inv, SECRETS)
+    assert list(listeners(rendered, "ctl01/etc/haproxy/conf.d/api.cfg")) == ["api_8005_auth", "api_8015_k8s_engine"]
+    assert body(rendered, "ctl01/etc/cloudx/tls/listen/k8s-engine-api.inc") == "listen 172.20.0.171:8015;\n"
+    assert not any("bind-direct" in path or "ha-bind" in path for path in rendered)
+
+
+def test_the_direct_wrapper_is_executable_python_that_keeps_tls(files):
+    text, mode = files["ctl01/usr/local/sbin/cloudx-bind-direct"]
+    assert mode == 0o755 and text.startswith("#!/opt/cloudx/venv/bin/python\n")
+    compile(text, "cloudx-bind-direct", "exec")
+    assert 'tls_for(name, "direct")' in text
+
+
+def test_the_hosts_lines_cover_both_networks(files, split):
+    assert lines(files, "hosts.snippet") == [f"172.20.0.17{n} ctl0{n}" for n in (1, 2, 3)]
+    assert lines(split, "hosts.snippet") == [*[f"172.20.0.17{n} ctl0{n}" for n in (1, 2, 3)],
+                                           *[f"192.168.29.{n} ctl0{n}-c" for n in (1, 2, 3)]]
