@@ -8,7 +8,7 @@ from ..config import log
 from ..db import DB
 from ..lookups import _resolve_volume_type, require_snapshot, require_volume, volume_qos
 from ..models import Snapshot
-from ..service import pick_lvm_host
+from ..service import lvm_hosts, pick_lvm_host
 from ..serializers import obj_to_dict
 
 router = APIRouter()
@@ -25,15 +25,31 @@ def _target_backend(target_host: str, data: dict) -> str:
     return ""
 
 
-def _migrate_attached(db, volume, current: dict, target_host: str, target: str):
-    """Move a data volume of a running server to the other backend (LVM <-> Ceph) without stopping it: block-store's worker
-    makes the new volume, the compute worker of the server's node mirrors the disk to it and pivots (libvirt blockCopy)."""
+def _node_move_refusal(volume, node: str, target: str) -> str | None:
+    """Why the volume cannot move to the LVM of `node`, or None."""
+    if volume.backend != "lvm" or target != "lvm":
+        return "naming a node moves an LVM volume to the LVM of another node; leave `node` out to change the backend"
+    if not volume.host:
+        return "the volume has no storage node recorded"
+    if volume.host == node:
+        return f"the volume is already on {node}"
+    if node not in lvm_hosts():
+        return f"'{node}' is not an LVM storage node (BLOCK_STORE_LVM_HOSTS)"
+    return None
+
+
+def _migrate_attached(db, volume, current: dict, target_host: str, target: str, node: str | None = None):
+    """Move a volume of a running server without stopping it, to the other backend (LVM <-> Ceph, data volumes) or to the LVM
+    of another storage node (`node`, root volumes included): block-store's worker makes the new volume, the compute worker of
+    the server's node mirrors the disk to it and pivots (libvirt blockCopy)."""
+    if node and current.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="only an admin may choose the storage node of a volume")
     reason = None
     if volume.encryption_key_id:
         reason = "online migration of an encrypted volume is not supported"
     elif not volume.attached_to_server_id:
         reason = "the volume is in-use but attached to no server; reset its status first"
-    elif volume.bootable:
+    elif volume.bootable and not node:
         reason = "a boot volume cannot be migrated online"
     elif volume.multiattach:
         reason = "a multi-attach volume cannot be migrated online"
@@ -41,7 +57,9 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str):
         reason = "a volume with replication cannot be migrated online; disable replication first"
     elif volume.backend not in ("lvm", "ceph"):
         reason = f"online migration supports LVM and Ceph volumes, this one is {volume.backend}"
-    elif target not in ("lvm", "ceph") or target == volume.backend:
+    elif node and (refusal := _node_move_refusal(volume, node, target)):
+        reason = refusal
+    elif not node and (target not in ("lvm", "ceph") or target == volume.backend):
         reason = f"the target must be a different backend (lvm or ceph), not '{target or target_host}'"
     elif db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
         reason = "a volume with snapshots cannot be migrated online: the old volume cannot be deleted while they depend on it"
@@ -51,7 +69,8 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str):
     server = clients.server_placement(volume.attached_to_server_id)
     if not server:
         raise HTTPException(status_code=404, detail=f"server '{volume.attached_to_server_id}' not found")
-    if server.get("root_volume_id") == volume.id:
+    root = server.get("root_volume_id") == volume.id
+    if root and not node:
         raise HTTPException(status_code=409, detail="the root volume of a server cannot be migrated online")
     if server.get("status") != "ACTIVE":
         raise HTTPException(status_code=409, detail=f"the server must be ACTIVE for an online migration (it is {server.get('status')}); detach the volume to move it cold")
@@ -63,11 +82,11 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str):
     volume.status = "migrating"   # still attached; not in-use, so detach, delete and extend refuse until the workers are done
     db.commit()
     # "host" routes the message: to the storage node that will own a new LV (picked like a new volume's), else to the one that owns the old LV
-    route = pick_lvm_host(db) if target == "lvm" else volume.host
+    route = node or (pick_lvm_host(db) if target == "lvm" else volume.host)
     clients.cast_to_worker("migrate_volume_online", {
         "volume_id": volume.id, "backend": volume.backend, "path": volume.path, "host": route, "source_host": volume.host,
         "size_gb": volume.size_gb,
-        "target_backend": target, "target_dev": volume.target_device,
+        "target_backend": target, "target_dev": volume.target_device, "node": node, "root": root,
         "id": volume.attached_to_server_id, "libvirt_domain_name": server["libvirt_domain_name"],
         "compute_host": None if server["host"] == clients.LEGACY_COMPUTE_HOST else server["host"],
         **{k: v for k, v in volume_qos(db, volume).items() if v},
@@ -83,6 +102,7 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
 
     - os-migrate_volume: Migrate a volume to a different backend/host.
       Payload: {"os-migrate_volume": {"host": "...", "force_host_copy": false}}
+      With "node" (admin): move an attached LVM volume to the LVM of that storage node.
 
     - os-force_delete: Admin force-delete a volume regardless of state.
       Payload: {"os-force_delete": {}}
@@ -102,8 +122,11 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
         if not target_host:
             raise HTTPException(status_code=400, detail="'host' is required in os-migrate_volume")
         backend = _target_backend(target_host, data)
+        node = data.get("node")
         if volume.status == "in-use":
-            return _migrate_attached(db, volume, current, target_host, backend)
+            return _migrate_attached(db, volume, current, target_host, backend, node)
+        if node:
+            raise HTTPException(status_code=400, detail="`node` is only for a volume attached to a running server")
         # Validate state — a volume that is not attached is moved cold; an attached one goes through _migrate_attached
         if volume.status not in ("available",):
             raise HTTPException(

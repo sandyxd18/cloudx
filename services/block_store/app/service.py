@@ -79,6 +79,11 @@ def resolve_readable_image(ref: str, current: dict) -> str:
     return image_id
 
 
+def lvm_hosts() -> list[str]:
+    """The configured LVM storage nodes (BLOCK_STORE_LVM_HOSTS)."""
+    return list(LVM_HOSTS)
+
+
 def pick_lvm_host(db: Session, hosts: list[str] | None = None) -> str | None:
     """Storage node with the least allocated GB among the configured LVM hosts (None if none are configured)."""
     hosts = LVM_HOSTS if hosts is None else hosts

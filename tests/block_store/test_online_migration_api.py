@@ -203,3 +203,89 @@ def test_a_cold_migration_of_an_lvm_volume_is_left_to_the_node_that_owns_it(bloc
     TestClient(block.app, raise_server_exceptions=False).post("/volumes/v1/action", json={"os-migrate_volume": {"host": "block_store@ceph#ceph"}})
 
     assert "host" not in block.casts[0][1]   # worker_host() falls back to the volume's own host
+
+
+# ── LVM to LVM on a named storage node (emptying a node) ─────────────────────
+
+@pytest.fixture
+def two_nodes(block, monkeypatch):
+    monkeypatch.setattr(sys.modules["services.block_store.app.service"], "LVM_HOSTS", ["stor01", "stor02"])
+    return block
+
+
+def move(svc, node="stor02", **data):
+    return TestClient(svc.app, raise_server_exceptions=False).post(
+        "/volumes/v1/action", json={"os-migrate_volume": {"host": "block_store@lvm#lvm", "backend": "lvm", "node": node, **data}})
+
+
+def test_an_lvm_volume_moves_to_the_lvm_of_the_named_node(two_nodes):
+    r = move(two_nodes)
+
+    assert r.status_code == 200, r.text
+    assert status(two_nodes) == ("migrating", "srv-1")
+    [(method, body)] = two_nodes.casts
+    assert method == "migrate_volume_online"
+    assert body["host"] == "stor02" and body["node"] == "stor02" and body["source_host"] == "stor01"
+    assert body["target_backend"] == "lvm" and body["root"] is False
+
+
+@pytest.mark.parametrize("change,root", [({"bootable": True}, False), ({}, True), ({"bootable": True}, True)])
+def test_a_root_or_boot_volume_may_move_between_lvm_nodes(two_nodes, change, root):
+    volume(two_nodes, **change)
+    if root:
+        two_nodes.server["root_volume_id"] = "v1"
+
+    r = move(two_nodes)
+
+    assert r.status_code == 200, r.text
+    assert two_nodes.casts[0][1]["root"] is root
+
+
+def test_naming_a_node_is_for_admins(two_nodes):
+    two_nodes.app.dependency_overrides[require_auth] = lambda: {"sub": "u", "role": "member", "project_id": "p1", "domain_admin": False}
+
+    r = move(two_nodes)
+
+    assert r.status_code == 403
+    assert two_nodes.casts == [] and status(two_nodes) == ("in-use", "srv-1")
+
+
+@pytest.mark.parametrize("node,change,message", [
+    ("stor09", {}, "not an lvm storage node"),
+    ("stor01", {}, "already on"),
+    ("stor02", {"host": None}, "no storage node"),
+    ("stor02", {"backend": "ceph", "host": None, "path": "rbd:volumes/vol-1"}, "lvm"),
+    ("stor02", {"encryption_key_id": "sec-1"}, "encrypted"),
+    ("stor02", {"multiattach": True}, "multi"),
+])
+def test_a_move_to_a_node_that_cannot_work_is_refused(two_nodes, node, change, message):
+    volume(two_nodes, **change)
+    before = status(two_nodes)
+
+    r = move(two_nodes, node=node)
+
+    assert r.status_code == 409 and message in r.json()["detail"].lower(), r.text
+    assert two_nodes.casts == [] and status(two_nodes) == before
+
+
+def test_a_node_with_a_ceph_target_is_refused(two_nodes):
+    r = move(two_nodes, host="block_store@ceph#ceph", backend="ceph")
+
+    assert r.status_code == 409 and "lvm" in r.json()["detail"].lower() and two_nodes.casts == []
+
+
+def test_a_detached_volume_cannot_be_given_a_node(two_nodes):
+    volume(two_nodes, status="available", attached_to_server_id=None)
+
+    r = move(two_nodes)
+
+    assert r.status_code == 400 and "node" in r.json()["detail"].lower()
+    assert two_nodes.casts == [] and status(two_nodes)[0] == "available"
+
+
+def test_a_root_volume_still_cannot_move_to_ceph(two_nodes):
+    two_nodes.server["root_volume_id"] = "v1"
+
+    r = migrate(two_nodes)
+
+    assert r.status_code == 409 and "root" in r.json()["detail"].lower() and two_nodes.casts == []
