@@ -681,13 +681,26 @@ def _online_error(volume_id: str, error: str) -> None:
     conductor_update_volume(volume_id, {"status": "in-use", "error_message": f"online migration failed: {error}"})
 
 
+def _node_move_refusal(args: dict, lv: str) -> str | None:
+    """Why this node cannot make the new LV of an LVM -> LVM move, or None."""
+    if args.get("node") != BLOCK_STORE_HOST or args.get("source_host") in (None, BLOCK_STORE_HOST):
+        return "the target must be a different backend (lvm or ceph), or another storage node named in `node`"
+    if lvm.exists(lv):   # lvm.create removes a same-named LV, and this one may be the copy kept after an earlier failure
+        return f"{BLOCK_STORE_HOST} already has an LV {lv}; check that nothing uses it and remove it first"
+    return None
+
+
 def handle_migrate_volume_online(args: dict) -> None:
     volume_id = args["volume_id"]
     source, target = args.get("backend", "lvm"), args.get("target_backend", "")
     size_gb = int(args["size_gb"])
     lv = _lv_name(volume_id)   # the standard name on the new backend, so delete, extend and export find it later
-    if target not in ("lvm", "ceph") or target == source:
-        _online_error(volume_id, f"the target must be a different backend (lvm or ceph), not '{target}'")
+    if source == target == "lvm":
+        refusal = _node_move_refusal(args, lv)
+    else:
+        refusal = None if target in ("lvm", "ceph") and target != source else f"the target must be a different backend (lvm or ceph), not '{target}'"
+    if refusal:
+        _online_error(volume_id, refusal)
         return
     try:
         if target == "ceph":
@@ -706,6 +719,7 @@ def handle_migrate_volume_online(args: dict) -> None:
                        "target_dev": args.get("target_dev"),
                        **{k: args[k] for k in ("max_iops", "max_throughput") if args.get(k)}},
             "new_volume": {"volume_id": volume_id, "path": path, "backend": target, "host": host},
+            "root": bool(args.get("root")),
         })
     except Exception as exc:
         log.error("Online migration of %s could not start: %s", volume_id, exc, exc_info=True)

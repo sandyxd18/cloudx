@@ -27,6 +27,7 @@ def env(monkeypatch):
     monkeypatch.setattr(worker, "conductor_update_volume", lambda vid, fields: seen["updates"].append((vid, fields)))
     monkeypatch.setattr(lvm, "create", lambda name, size, **kw: seen["calls"].append(("lvm.create", name, size)) or f"/dev/vg/{name}")
     monkeypatch.setattr(lvm, "delete", lambda name: seen["calls"].append(("lvm.delete", name)))
+    monkeypatch.setattr(lvm, "exists", lambda name: False)
     monkeypatch.setattr(ceph, "create", lambda name, size: seen["calls"].append(("ceph.create", name, size)) or f"rbd:volumes/{name}")
     monkeypatch.setattr(ceph, "delete", lambda name: seen["calls"].append(("ceph.delete", name)))
     monkeypatch.setattr(ceph, "set_qos", lambda image, max_iops=None, max_throughput_mbps=None: seen["calls"].append(("ceph.set_qos", image, max_iops, max_throughput_mbps)))
@@ -81,6 +82,39 @@ def test_when_the_new_volume_cannot_be_made_the_record_goes_back_to_in_use_and_n
 
     assert env["rpc"].casts == []
     assert env["updates"] == [(VOLUME_ID, {"status": "in-use", "error_message": "online migration failed: pool full"})]
+
+
+# ── LVM to the LVM of another node ───────────────────────────────────────────
+
+def node_args(**kw):
+    return start_args(**{"target_backend": "lvm", "host": "stor01", "node": "stor01", "source_host": "stor02", "root": True, **kw})
+
+
+def test_the_named_node_makes_the_lv_and_passes_on_that_it_is_a_root_disk(env):
+    worker.handle_migrate_volume_online(node_args())
+
+    assert env["calls"] == [("lvm.create", NAME, 3)]
+    [(queue, method, body)] = env["rpc"].casts
+    assert (queue, method) == ("compute.comp01", "migrate_attached_volume")
+    assert body["volume"]["host"] == "stor02" and body["new_volume"]["host"] == "stor01" and body["new_volume"]["backend"] == "lvm"
+    assert body["root"] is True
+
+
+@pytest.mark.parametrize("change", [{"node": None}, {"node": "stor03"}, {"source_host": "stor01"}, {"source_host": None}])
+def test_lvm_to_lvm_is_refused_unless_this_is_the_named_node_and_another_node_holds_the_volume(env, change):
+    worker.handle_migrate_volume_online(node_args(**change))   # stor01 holding the volume itself would remove its own LV
+
+    assert env["calls"] == [] and env["rpc"].casts == []
+    assert env["updates"][0][1]["status"] == "in-use"
+
+
+def test_an_lv_of_that_name_already_on_the_node_is_not_removed(env, monkeypatch):
+    monkeypatch.setattr(lvm, "exists", lambda name: True)
+
+    worker.handle_migrate_volume_online(node_args())
+
+    assert env["calls"] == [] and env["rpc"].casts == []
+    assert env["updates"][0][1]["status"] == "in-use" and NAME in env["updates"][0][1]["error_message"]
 
 
 # ── finished ──────────────────────────────────────────────────────────────────
