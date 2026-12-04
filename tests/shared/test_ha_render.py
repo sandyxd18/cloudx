@@ -315,3 +315,11 @@ def test_manage_ha_render_explains_a_bad_inventory(tmp_path):
         manage.main(["ha", "render", "--inventory", str(tmp_path / "ha.toml"), "--secrets", str(tmp_path / "secrets.toml"),
                      "--out", str(tmp_path / "out")])
     assert not (tmp_path / "out").exists()
+
+
+def test_the_inventory_shown_in_the_tutorial_renders(tmp_path):
+    page = (ROOT / "docs/tutorials/ha-control-plane.md").read_text()
+    example = page.split("```toml\n# ha.toml")[1].split("```")[0]
+    rendered = ha_render.render(inventory(tmp_path, "# ha.toml" + example), SECRETS)
+    assert "bind 172.20.0.151:5432" in body(rendered, "ctl01/etc/haproxy/haproxy.cfg")
+    assert lines(rendered, "ctl01/etc/rabbitmq/rabbitmq-env.conf") == ["NODENAME=rabbit@ctl01-c"]

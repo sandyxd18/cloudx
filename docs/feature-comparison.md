@@ -36,8 +36,8 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|---|:---:|
 | Infrastructure | Adaptive multi-node deployment (Control Plane / Compute / Storage) | ✅ |
 | Infrastructure | Instance HA: host monitor, evacuation, self-fencing watchdog, second `ha-api`; servers on LVM, Ceph and NFS volumes (see docs/ha.md) | ✅ |
-| Infrastructure | HA for the control plane's own RabbitMQ and PostgreSQL (not provided; use your distro's tooling) | ✗ |
-| Infrastructure | HAProxy multi-backend round-robin + Keepalived VIP in front of the APIs (not provided) | ✗ |
+| Infrastructure | HA for the control plane's own RabbitMQ and PostgreSQL (not provided; use your distro's tooling; `cloudx-manage ha render` writes its configuration files) | ✗ |
+| Infrastructure | HAProxy multi-backend round-robin + Keepalived VIP in front of the APIs (not provided; `cloudx-manage ha render` writes their configuration files) | ✗ |
 | Backup | PostgreSQL backup job for CloudX's own databases (not provided; schedule `pg_dump` yourself) | ✗ |
 | Backup | Full volume backup to object storage + restore (`POST /volumes/{id}/backup`), with schedules | ✅ |
 | Observability | `/metrics` endpoint on all API services (bearer token) | ✅ |
