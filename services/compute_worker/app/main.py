@@ -1066,11 +1066,48 @@ def _copy_volume(args: dict) -> None:
             log.debug("volume migration: closing its RPC client failed: %s", exc)
 
 
+def _server_hosts() -> dict[str, str | None] | None:
+    """Server id -> host, from compute-api; None when it does not answer."""
+    for _attempt in range(30):
+        try:
+            resp = requests.get(f"{catalog.url('compute').rstrip('/')}/internal/servers", headers=internal_headers(), timeout=5)
+            if resp.status_code == 200:
+                return {s["id"]: s.get("host") for s in resp.json().get("servers", [])}
+            log.warning("compute-api answered %s", resp.status_code)
+        except Exception as exc:
+            log.warning("cannot ask compute-api about its servers: %s", exc)
+        time.sleep(2)
+    return None
+
+
 def resume_volume_migrations() -> None:
-    """At worker start: finish the copies a previous run left in the journal."""
-    for entry in volume_manager.pending():
-        log.warning("resuming the migration of volume %s", (entry.get("volume") or {}).get("volume_id"))
-        handle_migrate_attached_volume(entry)
+    """At worker start: finish the copies a previous run left in the journal.
+
+    Only for servers that are still here. One that was evacuated meanwhile was rebuilt from the old volume: switching its
+    record to the new one would hand it a stale disk."""
+    entries = volume_manager.pending()
+    if not entries:
+        return
+    hosts = _server_hosts()
+    if hosts is None:
+        log.error("%d volume migration(s) are not resumed: compute-api does not answer; restart this worker once it does", len(entries))
+        return
+    for entry in entries:
+        volume_id, server_id = (entry.get("volume") or {}).get("volume_id"), entry.get("id")
+        if server_id in hosts and hosts[server_id] in (None, COMPUTE_HOST, "single-node"):
+            log.warning("resuming the migration of volume %s", volume_id)
+            handle_migrate_attached_volume(entry)
+            continue
+        try:
+            if entry.get("_pivoting"):
+                log.error("volume %s: server %s is no longer on this node, and the copy may have switched; leaving the record "
+                          "and both volumes as they are (old %s, new %s)", volume_id, server_id,
+                          entry["volume"].get("path"), entry["new_volume"].get("path"))
+            else:
+                volume_manager.report_migration_failure(entry, _rpc, f"server {server_id} is no longer on {COMPUTE_HOST}")
+            volume_manager.forget(volume_id)
+        except Exception as exc:
+            log.error("could not settle the journal of volume %s: %s", volume_id, exc)
 
 
 def _wait_for_volume_copies(server_id: str, bs_url: str) -> None:

@@ -211,7 +211,66 @@ def test_a_report_that_fails_after_the_pivot_keeps_the_journal_and_deletes_nothi
     assert volume_manager.pending()[0]["_pivoting"] is True
 
 
-def test_at_worker_start_what_the_journal_holds_is_resumed_and_a_broken_entry_is_skipped(handler, caplog):
+@pytest.fixture
+def api(handler, monkeypatch):
+    """compute-api's list of servers, as a restarting worker reads it."""
+    handler["servers"] = [{"id": "srv-1", "host": "comp02"}]
+
+    class Reply:
+        status_code = 200
+
+        def json(self):
+            return {"servers": handler["servers"]}
+
+    def get(url, **k):
+        if isinstance(handler["servers"], Exception):
+            raise handler["servers"]
+        return Reply()
+
+    monkeypatch.setattr(main.requests, "get", get)
+    monkeypatch.setattr(main.catalog, "url", lambda name: "http://compute")
+    monkeypatch.setattr(main, "COMPUTE_HOST", "comp02")
+    monkeypatch.setattr(main, "_rpc", handler["rpc"])
+    monkeypatch.setattr(main.time, "sleep", lambda s: None)
+    return handler
+
+
+@pytest.mark.parametrize("servers", [[{"id": "srv-1", "host": "comp09"}], []])
+def test_a_pivoted_copy_of_a_server_that_left_this_node_changes_nothing(api, servers, caplog):
+    volume_manager.journal(resumed())
+    api["servers"] = servers   # evacuated (rebuilt from the old volume) or deleted
+
+    main.resume_volume_migrations()
+    join()
+
+    assert api["rpc"].casts == [] and api["copies"] == [] and api["saved"] == []
+    assert volume_manager.pending() == [] and VOLUME_ID in caplog.text
+
+
+def test_an_unpivoted_copy_of_a_server_that_left_this_node_is_given_up(api):
+    volume_manager.journal(payload(_old_device=OLD_DEVICE, _pivoting=False))
+    api["servers"] = [{"id": "srv-1", "host": "comp09"}]
+
+    main.resume_volume_migrations()
+    join()
+
+    [(queue, method, _body)] = api["rpc"].casts
+    assert (queue, method) == ("block-store.comp02", "abort_online_migration")
+    assert api["copies"] == [] and volume_manager.pending() == []
+
+
+def test_without_an_answer_from_compute_api_nothing_is_resumed_and_the_journal_stays(api):
+    volume_manager.journal(resumed())
+    api["servers"] = main.requests.ConnectionError("down")
+
+    main.resume_volume_migrations()
+    join()
+
+    assert api["rpc"].casts == [] and len(volume_manager.pending()) == 1
+
+
+def test_at_worker_start_what_the_journal_holds_is_resumed_and_a_broken_entry_is_skipped(api, caplog):
+    handler = api
     volume_manager.journal(resumed())
     (volume_manager.JOURNAL_DIR / "broken.json").write_text("{not json")
     handler["source"] = NEW_DEVICE

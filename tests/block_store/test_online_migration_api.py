@@ -298,3 +298,34 @@ def test_a_root_disk_is_always_sda_whatever_the_volume_records(two_nodes):
     move(two_nodes)
 
     assert two_nodes.casts[0][1]["target_dev"] == "sda"
+
+
+# ── no snapshot of a volume that is moving ───────────────────────────────────
+
+@pytest.mark.parametrize("path,body", [
+    ("/volumes/v1/snapshots", {"name": "s"}),
+    ("/volumes/v1/upload-image", {"image_name": "img"}),
+])
+def test_a_migrating_volume_cannot_be_snapshotted(block, path, body):
+    volume(block, status="migrating")   # the old volume is deleted when the copy ends, and an LVM snapshot would go with it
+
+    r = TestClient(block.app, raise_server_exceptions=False).post(path, json=body)
+
+    assert r.status_code == 409 and "migrating" in r.json()["detail"], r.text
+    assert block.casts == []
+    with block.SessionLocal() as db:
+        assert db.query(block.Snapshot).count() == 0
+
+
+def test_a_group_with_a_migrating_volume_cannot_be_snapshotted(block):
+    volume(block, status="migrating")
+    with block.SessionLocal() as db:
+        db.add(block.ConsistencyGroup(id="g1", name="g", status="available", project_id="p1", volume_ids='["v1"]'))
+        db.commit()
+
+    r = TestClient(block.app, raise_server_exceptions=False).post("/cgsnapshots", json={"name": "s", "consistency_group_id": "g1"})
+
+    assert r.status_code == 409 and "migrating" in r.json()["detail"], r.text
+    assert block.casts == []
+    with block.SessionLocal() as db:
+        assert db.query(block.CGSnapshot).count() == 0
