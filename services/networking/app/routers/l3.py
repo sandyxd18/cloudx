@@ -157,6 +157,8 @@ def add_router_interface(ref: str, payload: RouterInterfaceIn, current: CurrentU
     router = require_owned(current, db, Router, ref, "router")
     subnet = require_owned(current, db, Subnet, payload.subnet, "subnet")
     network = db.get(Network, subnet.network_id)
+    if subnet.segment_id:
+        raise HTTPException(status_code=409, detail="a segment-bound subnet is routed by the physical network, not by a CloudX router")
     existing = db.scalar(select(RouterInterface).where(RouterInterface.router_id == router.id, RouterInterface.subnet_id == subnet.id))
     if existing:
         raise HTTPException(status_code=409, detail="router interface already exists")

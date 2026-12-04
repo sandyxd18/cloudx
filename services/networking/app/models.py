@@ -64,6 +64,7 @@ class Subnet(Base):
     ipv6_ra_mode: Mapped[str | None] = mapped_column(String, nullable=True)      # slaac | dhcpv6-stateful | dhcpv6-stateless
     ipv6_address_mode: Mapped[str | None] = mapped_column(String, nullable=True) # slaac | dhcpv6-stateful | dhcpv6-stateless
     subnetpool_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)  # pool the CIDR was taken from
+    segment_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)     # routed network: the segment it lives on
     project_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 

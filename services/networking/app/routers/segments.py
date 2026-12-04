@@ -2,10 +2,11 @@ from fastapi import APIRouter, HTTPException
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
 
+from .. import routed
 from .. import segments as seg
 from ..access import is_admin
 from ..db import DB
-from ..models import Network, NetworkSegment
+from ..models import Network, NetworkSegment, Subnet
 from ..schemas import SegmentIn, SegmentUpdate
 from ..serializers import get_by_ref
 
@@ -32,6 +33,7 @@ def create_segment(payload: SegmentIn, current: CurrentUser, db: DB):
         raise HTTPException(status_code=404, detail="network not found")
     seg.check_fields(payload.network_type, payload.physical_network, payload.segmentation_id)
     seg.check_free(db, payload.network_type, payload.physical_network, payload.segmentation_id)
+    routed.check_new_segment(db, network, payload.network_type, payload.physical_network)
     item = NetworkSegment(name=payload.name, network_id=network.id, network_type=payload.network_type,
                           physical_network=payload.physical_network, segmentation_id=payload.segmentation_id)
     db.add(item)
@@ -73,6 +75,8 @@ def update_segment(segment_id: str, payload: SegmentUpdate, current: CurrentUser
 def delete_segment(segment_id: str, current: CurrentUser, db: DB):
     _admin(current)
     item = _segment(db, segment_id)
+    if db.scalar(select(Subnet.id).where(Subnet.segment_id == item.id).limit(1)):
+        raise HTTPException(status_code=409, detail="a subnet is bound to this segment; delete it first")
     network = db.get(Network, item.network_id)
     if network:
         seg.delete_port(network, item)

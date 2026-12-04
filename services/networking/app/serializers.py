@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .access import is_admin
 from .models import (
     FloatingIP,
     Network,
@@ -136,7 +137,7 @@ def subnet_to_os_dict(db: Session, subnet: Subnet, current: dict | None = None) 
         "project_id": subnet.project_id,
         "revision_number": 0,
         "router:external": bool(network.external) if network else False,
-        "segment_id": None,
+        "segment_id": subnet.segment_id if current and is_admin(current) else None,
         "service_types": [],
         "subnetpool_id": subnet.subnetpool_id,
         "tags": [],

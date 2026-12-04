@@ -26,6 +26,7 @@ class SubnetIn(BaseModel):
     ip_version: int = 4                # 4 | 6
     ipv6_ra_mode: str | None = None    # slaac | dhcpv6-stateful | dhcpv6-stateless
     ipv6_address_mode: str | None = None
+    segment_id: str | None = None      # admin: bind the subnet to a flat or vlan segment of the network
 
 class RouterIn(BaseModel):
     name: str

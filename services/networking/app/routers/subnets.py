@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException
 from shared.auth_middleware import CurrentUser, UserOrInternal
 from sqlalchemy import select
 
-from .. import ovn_cli
+from .. import ovn_cli, routed
 from ..access import require_owned, scope
 from ..db import DB
 from ..ipam import AUTO_ADDRESS_MODES
@@ -84,6 +84,7 @@ def create_subnet(payload: SubnetIn, current: CurrentUser, db: DB):
     nameservers = payload.dns_nameservers or default_nameservers(ip_version)
     dns = ",".join(nameservers)
     dhcp_id = None
+    routed.check_subnet(db, network, payload.segment_id, ip_version, current)
 
     if payload.enable_dhcp:
         if ip_version == 4:
@@ -108,6 +109,7 @@ def create_subnet(payload: SubnetIn, current: CurrentUser, db: DB):
         ipv6_ra_mode=payload.ipv6_ra_mode,
         ipv6_address_mode=payload.ipv6_address_mode,
         subnetpool_id=pool.id if pool else None,
+        segment_id=payload.segment_id,
         project_id=current.get("project_id"),
     )
     db.add(subnet)
