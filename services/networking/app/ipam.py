@@ -132,8 +132,33 @@ def external_addresses_in_use(db: Session, network: Network) -> set[str]:
     return used
 
 
+def lock_external_network(db: Session, network: Network) -> None:
+    """Serialize address allocation on one external network across gunicorn workers and controllers (floating IPs, router
+    gateways, VPN gateways, BGP speakers): without it two requests at once read the same free address. Released at the
+    caller's commit or rollback, so the row holding the address must be added before that."""
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"external:{network.id}"})
+
+
+def check_external_address(db: Session, network: Network, address: str) -> str:
+    """An address asked for by hand: it must be in the external network and held by nothing else."""
+    lock_external_network(db, network)
+    subnet, _, _, gw = _external_pool(db, network)
+    cidr = (subnet.cidr if subnet and subnet.cidr else None) or network.provider_cidr
+    try:
+        inside = ipaddress.ip_address(address) in ipaddress.ip_network(cidr, strict=False)
+    except ValueError:
+        inside = False
+    if not inside:
+        raise HTTPException(status_code=400, detail=f"{address} is not an address of external network '{network.name}'")
+    if address == gw or address in external_addresses_in_use(db, network):
+        raise HTTPException(status_code=409, detail=f"{address} is already in use on external network '{network.name}'")
+    return address
+
+
 def allocate_external_ip(db: Session, network: Network, what: str = "floating IPs") -> str:
     """The first free address of the external network's pool; floating IPs and router gateways take theirs here."""
+    lock_external_network(db, network)
     _, start, end, gw = _external_pool(db, network)
     current, end_ip = ipaddress.ip_address(start), ipaddress.ip_address(end)
     used = {ipaddress.ip_address(ip) for ip in external_addresses_in_use(db, network)}
