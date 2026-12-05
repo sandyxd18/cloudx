@@ -88,3 +88,21 @@ def test_without_an_answer_from_networking_nothing_is_made(env, monkeypatch):
     r = create(env)
 
     assert r.status_code == 503 and net_ports(env.net) == {}
+
+
+def test_a_networking_api_without_segment_hosts_counts_as_nothing_routed(env, monkeypatch):
+    """During a rolling upgrade networking-api may be older than container-api: no routed network there either."""
+    online(env, "node3")
+    real = env.m._net
+
+    def older(method, path, *a, **kw):
+        if path.startswith("/internal/segment-hosts"):
+            response = type("R", (), {"status_code": 404, "json": lambda self: {"detail": "Not Found"}})()
+            raise requests.HTTPError("404", response=response)
+        return real(method, path, *a, **kw)
+
+    monkeypatch.setattr(env.m, "_net", older)
+
+    r = env.client.post("/containers", json={"name": "web", "image": "nginx:1.27", "network_id": "net-shared"})
+
+    assert r.status_code == 201, r.text

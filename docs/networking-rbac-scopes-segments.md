@@ -96,7 +96,8 @@ Other services that place a port on a node do the same:
   segments reach the VIP through the physical network's router; this was not tested.
 
 These services ask networking-api `GET /internal/segment-hosts` (`network`, `subnet` or `port`), which answers null for a
-network that is not routed, so plain networks are placed as before.
+network that is not routed, so plain networks are placed as before. A networking-api without that route (older than these
+services during a rolling upgrade) has no routed networks either, and its 404 counts as nothing routed.
 
 Which node reaches what is read from the OVN southbound database. When it cannot be read, or compute-api cannot ask
 networking-api, the operation is refused (503). This applies to every server create and move, routed or not, because

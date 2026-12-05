@@ -158,7 +158,7 @@ def _get(db: Session, ref: str, current: dict, write: bool = False) -> Container
 def _segment_hosts(network: str, subnet_id: str | None, caller: dict) -> list[str] | None:
     """The nodes that reach the segment of the network (or of the named subnet), None when it is not routed."""
     params = [("subnet", subnet_id)] if subnet_id else [("network", _net("GET", f"/networks/{network}", caller=caller)["id"])]
-    return _net("GET", "/internal/segment-hosts", params=params).get("hosts")
+    return segments.ask(_net, params)
 
 
 def _pick_host(db: Session, reach: list[str] | None = None) -> str:

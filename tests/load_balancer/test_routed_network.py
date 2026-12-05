@@ -4,6 +4,7 @@ import importlib
 from datetime import datetime, timedelta
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 from shared.auth_middleware import require_auth
 from tests.networking_peer import OTHER, make_routed, net_ports, networking_peer
@@ -87,3 +88,22 @@ def test_an_alb_fails_over_only_to_a_node_of_its_segment(env):
     with env.m.SessionLocal() as db:
         row = db.get(env.m.LoadBalancer, lb["id"])
         assert row.host == "node1" and row.operating_status == "ERROR"   # node2 and node3 are on no segment of its VIP
+
+
+def test_a_networking_api_without_segment_hosts_counts_as_nothing_routed(env, monkeypatch):
+    """During a rolling upgrade networking-api may be older than load-balancer-api: no routed network there either."""
+    alive(env, "node3")
+    real = env.m._net
+
+    def older(method, path, *a, **kw):
+        if path.startswith("/internal/segment-hosts"):
+            response = type("R", (), {"status_code": 404, "json": lambda self: {"detail": "Not Found"}})()
+            raise requests.HTTPError("404", response=response)
+        return real(method, path, *a, **kw)
+
+    monkeypatch.setattr(env.m, "_net", older)
+
+    r = env.client.post("/load-balancers", json={"name": "web", "lb_type": "ALB", "vip_network_id": "shared-net"})
+
+    assert r.status_code == 201, r.text
+    assert r.json()["host"] == "node3"

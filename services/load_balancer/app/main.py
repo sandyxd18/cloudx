@@ -449,7 +449,7 @@ def _sync_alb_failover(db_session: Session | None = None):
             if lb.host not in alive_hosts:
                 old_host = lb.host
                 try:   # on a routed network the VIP keeps its address, so only a node of its segment can take it
-                    reach = _net("GET", "/internal/segment-hosts", params=[("port", lb.vip_port_id)]).get("hosts") if lb.vip_port_id else None
+                    reach = segments.ask(_net, [("port", lb.vip_port_id)]) if lb.vip_port_id else None
                 except Exception as exc:
                     log.warning("ALB %s: cannot ask networking which nodes reach its VIP, failover waits: %s", lb.id, exc)
                     continue
@@ -550,7 +550,7 @@ def _segment_hosts(network: str, subnet_id: str | None, caller: dict) -> list[st
     """The nodes that reach the segment of the VIP's network (or of its named subnet), None when it is not routed. The
     network is looked up as the caller: its name is only unique in the caller's project."""
     params = [("subnet", subnet_id)] if subnet_id else [("network", _net("GET", f"/networks/{network}", caller=caller)["id"])]
-    return _net("GET", "/internal/segment-hosts", params=params).get("hosts")
+    return segments.ask(_net, params)
 
 
 def _allocate_vip(network_id: str, subnet_id: str | None, current: dict, host: str | None = None) -> dict:
