@@ -141,10 +141,11 @@ def clear_router_gateway(ref: str, current: CurrentUser, db: DB):
         raise HTTPException(status_code=400, detail="router has no external gateway")
     if db.scalar(select(FloatingIP.id).where(FloatingIP.router_id == router.id).limit(1)):
         raise HTTPException(status_code=409, detail="floating IPs are associated through this router; disassociate them first")
-    router_ip = _router_external_ip(db, network)
     qos_ovn.clear_router_qos(db, router)  # its rows hang on the external switch; the policy stays for the next gateway
     lrp, lsp = ovn_cli.router_external_port_names(router.ovn_name)
-    ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "snat", router_ip, check=False)
+    # every snat row of a router is one of its subnets going out through the gateway; ovn-nbctl matches an snat
+    # row by its logical ip, so the gateway address would match none of them
+    ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "snat", check=False)
     ovn_cli.ovn("--if-exists", "lr-route-del", router.ovn_name, "0.0.0.0/0", check=False)
     ovn_cli.ovn("--if-exists", "lsp-del", lsp)
     ovn_cli.ovn("--if-exists", "lrp-del", lrp)
@@ -208,6 +209,9 @@ def remove_router_interface(ref: str, subnet_ref: str, current: CurrentUser, db:
     delete_peering_routes_for_subnet(db, router, subnet)
     ovn_cli.ovn("--if-exists", "lsp-del", iface.switch_port_name)
     ovn_cli.ovn("--if-exists", "lrp-del", iface.router_port_name)
+    if router.external_network_id:   # the subnet no longer goes out through the gateway (snat rows match by logical ip)
+        cidr = str(ipaddress.ip_interface(iface.ip_address).network)
+        ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "snat", cidr, check=False)
     db.delete(iface)
     db.commit()
     return {"status": "deleted", "router": router.name, "subnet": subnet.name, "network": network.name}

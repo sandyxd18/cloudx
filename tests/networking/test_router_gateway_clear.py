@@ -47,7 +47,8 @@ def test_clearing_the_gateway_removes_its_ports_nat_and_route_from_ovn(api):
     assert r.status_code == 200, r.text
     assert api.ovn.has("lrp-del", "lrp-r1-external")
     assert api.ovn.has("lsp-del", "lsp-r1-external")
-    assert api.ovn.has("lr-nat-del", "r1", "snat", "203.0.113.1")
+    # every snat row of the router goes: ovn-nbctl matches an snat row by its logical ip, never the gateway address
+    assert ["--if-exists", "lr-nat-del", "r1", "snat"] in [list(c) for c in api.ovn.calls]
     assert api.ovn.has("lr-route-del", "r1", "0.0.0.0/0")
 
 
