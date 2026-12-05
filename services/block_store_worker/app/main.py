@@ -35,6 +35,7 @@ import requests
 from shared import catalog  # noqa: E402
 from shared.internal import internal_headers  # noqa: E402
 from shared.proc import run  # noqa: E402
+from shared import iscsi_initiator  # noqa: E402
 from shared.rpc import RPCClient, RPCConsumer, host_queue  # noqa: E402
 
 from .drivers import lvm, ceph, nfs, nfs_fence, iscsi  # noqa: E402
@@ -738,6 +739,93 @@ def _delete_backing(backend: str, volume_id: str) -> None:
         raise RuntimeError(f"cannot delete a volume of backend '{backend}'")
 
 
+DROP_CHECKS = 12          # reads of the volume's record before the source keeps its old LV
+DROP_CHECK_SECONDS = 5
+
+
+def _copy_seconds(size_gb: int) -> int:
+    return max(3600, size_gb * 120)   # 120 s per GB: about 8 MB/s at the slowest before the copy counts as hung
+
+
+def handle_move_volume_to_node(args: dict) -> None:
+    """Make a detached LVM volume's LV here, a copy of the one on `source_host`: the source exports it to this node over
+    iSCSI, this node copies it, then the record names this node and the source is told to drop its LV. On any failure the
+    new LV goes and the volume stays where it was (`available`, with the reason)."""
+    volume_id, source = args["volume_id"], args["source_host"]
+    size_gb, lv = int(args["size_gb"]), _lv_name(volume_id)
+    if lvm.exists(lv):   # lvm.create would remove it, and it may be the copy kept after an earlier failure
+        conductor_update_volume(volume_id, {"status": "available", "error_message":
+                                f"move failed: {BLOCK_STORE_HOST} already has an LV {lv}; check that nothing uses it and remove it first"})
+        return
+    me, info, dev, path, error = None, None, None, None, None
+    try:
+        me = iscsi_initiator.initiator_iqn()
+        info = _rpc.call(host_queue("block-store", source), "export_volume", {"volume_id": volume_id, "initiator_iqn": me}, timeout=120)
+        if info.get("error"):
+            raise RuntimeError(f"{source} did not export the volume: {info['error']}")
+        dev = iscsi_initiator.login(info["portal"], info["target_iqn"], info.get("lun", 0))
+        path = lvm.create(lv, size_gb)
+        log.info("Moving volume %s from %s: copying %s to %s", volume_id, source, dev, path)
+        run(["dd", f"if={dev}", f"of={path}", "bs=4M", "conv=fsync", "status=none"], timeout=_copy_seconds(size_gb))
+    except Exception as exc:
+        error = str(exc) or type(exc).__name__
+        log.error("Moving volume %s from %s failed: %s", volume_id, source, error, exc_info=True)
+        if path:
+            try:
+                lvm.delete(lv)
+            except Exception as del_exc:
+                log.warning("Could not remove the new LV %s after the failed move: %s", lv, del_exc)
+    finally:
+        if dev:
+            iscsi_initiator.logout(info["portal"], info["target_iqn"])
+        if info and not info.get("error"):
+            try:
+                _rpc.call(host_queue("block-store", source), "unexport_volume", {"volume_id": volume_id, "initiator_iqn": me}, timeout=120)
+            except Exception as exc:
+                log.warning("Volume %s: %s kept its export to %s: %s", volume_id, source, me, exc)
+    if error:
+        conductor_update_volume(volume_id, {"status": "available", "error_message": f"move to {BLOCK_STORE_HOST} failed: {error}"})
+        return
+    conductor_update_volume(volume_id, {"status": "available", "host": BLOCK_STORE_HOST, "path": path, "error_message": None})
+    _rpc.cast(host_queue("block-store", source), "drop_moved_volume",
+              {"volume_id": volume_id, "new_host": BLOCK_STORE_HOST, "new_path": path})
+    log.info("Volume %s moved from %s to %s", volume_id, source, BLOCK_STORE_HOST)
+
+
+def _volume_record(volume_id: str) -> dict | None:
+    """block-store's record of the volume, or None when it cannot be read."""
+    try:
+        r = requests.get(f"{catalog.url('volume').rstrip('/')}/internal/volumes/{volume_id}", headers=internal_headers(), timeout=10)
+        r.raise_for_status()
+        return r.json()
+    except Exception as exc:
+        log.warning("Cannot read the record of volume %s: %s", volume_id, exc)
+        return None
+
+
+def handle_drop_moved_volume(args: dict) -> None:
+    """On the node a volume left: remove its old LV, but only once block-store's record names the new node and path (the
+    record is updated by a cast that can arrive later). Never the LV the record says is this node's."""
+    volume_id, new_host, new_path = args["volume_id"], args["new_host"], args["new_path"]
+    if new_host == BLOCK_STORE_HOST:
+        log.error("Volume %s: asked to drop the LV of a volume that moved to this node itself; nothing removed", volume_id)
+        return
+    for attempt in range(DROP_CHECKS):
+        record = _volume_record(volume_id)
+        if record and record.get("host") == new_host and record.get("path") == new_path:
+            break
+        time.sleep(DROP_CHECK_SECONDS)
+    else:
+        log.warning("Volume %s: its record does not name %s yet; the old LV %s is kept here, remove it by hand once it "
+                    "does", volume_id, new_host, _lv_name(volume_id))
+        return
+    try:
+        _delete_backing("lvm", volume_id)
+        log.info("Volume %s moved to %s: old LV removed", volume_id, new_host)
+    except Exception as exc:
+        log.warning("Volume %s moved to %s, but the old LV was not removed: %s", volume_id, new_host, exc)
+
+
 def handle_finish_online_migration(args: dict) -> None:
     """The guest writes to the new volume: the record follows it, then the old volume is deleted (unless a failure after the
     pivot left its name in the guest's saved definition, `keep_source`)."""
@@ -1106,6 +1194,8 @@ def handle_replica_delete(args: dict) -> None:
 HANDLERS = {
     "export_volume":    handle_export_volume,
     "pool_stats":       handle_pool_stats,
+    "move_volume_to_node": handle_move_volume_to_node,
+    "drop_moved_volume":   handle_drop_moved_volume,
     "unexport_volume":  handle_unexport_volume,
     "fence_volume":     handle_fence_volume,
     "set_volume_qos":   handle_set_volume_qos,

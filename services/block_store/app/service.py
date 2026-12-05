@@ -278,6 +278,14 @@ def _reconcile_orphan_volumes(db: DB):
         db.rollback()
 
 
+def refuse_while_moving(volume: Volume, action: str) -> None:
+    """A `migrating` volume is being copied to another backend or node, and the copy ends by deleting one of the two:
+    attaching, extending or deleting it meanwhile would act on the copy that goes (os-force_delete and os-reset_status
+    stay for an admin when a move is stuck)."""
+    if volume.status == "migrating":
+        raise HTTPException(status_code=409, detail=f"volume '{volume.name or volume.id}' is migrating; {action} it when that is done")
+
+
 def refuse_if_migrating(volume: Volume) -> None:
     """A migration deletes the old volume when it is done, and `lvremove` takes an LV's snapshots with it."""
     if volume.status == "migrating":

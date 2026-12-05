@@ -51,6 +51,13 @@ def _cannot_move(volume: dict) -> str | None:
     return None
 
 
+def _detached_movable(volume: dict, node: str) -> bool:
+    """A detached LVM volume of `node` that block-store can copy to another node (os-migrate_volume with `node`)."""
+    return (_is_local(volume, node) and volume.get("backend") == "lvm" and not volume.get("attached_to_server_id")
+            and volume.get("status") == "available" and not volume.get("multiattach")
+            and (volume.get("replication_status") or "disabled") == "disabled")
+
+
 def _label(volume: dict) -> str:
     return volume.get("name") or volume["id"]
 
@@ -70,7 +77,8 @@ def plan_drain(node: str, servers: list[dict], volumes: list[dict], target: str 
     """What a drain does with each server: {"server", "id", "action", "reason"}, where action is live-migrate, cold-migrate,
     move-volumes or skip. A server on `node` is held back (skip) when it is not ACTIVE or SHUTOFF, or when it is ACTIVE and
     one of its volumes is local to `node`. With a `target` those volumes are moved there first (the entry carries them in
-    "volumes"), and a running server of another node that uses a volume of `node` gets a move-volumes entry."""
+    "volumes"), a running server of another node that uses a volume of `node` gets a move-volumes entry, and so does each
+    detached LVM volume of `node` that can move (named "volume <name>", after the servers)."""
     plan = []
     for s in servers:
         here, status = s.get("host") == node, s.get("status")
@@ -98,6 +106,9 @@ def plan_drain(node: str, servers: list[dict], volumes: list[dict], target: str 
             continue
         plan.append({**entry, "action": action, "volumes": local,
                      "reason": f"moves {_listed(local)} to {target}" + (" first" if here else "")})
+    if target:   # after the servers, so that they come first when the target's space runs short
+        plan += [{"server": f"volume {_label(v)}", "id": v["id"], "action": "move-volumes", "volumes": [v], "detached": True,
+                  "reason": f"detached: moves {_listed([v])} to {target}"} for v in volumes if _detached_movable(v, node)]
     return plan
 
 
@@ -207,7 +218,7 @@ def _wait_for_volume(ctx, target: str, volume: dict, timeout: int) -> tuple[str,
             if max(waited, time.monotonic() - started) >= timeout:
                 return "unknown", f"volume {_label(volume)} is still migrating after {timeout}s"
             continue
-        if status == "in-use" and where == target:
+        if status in ("in-use", "available") and where == target:   # available: a detached volume, copied cold
             if error:
                 _say(ctx, f"warning: volume {_label(volume)}: {error}")
             return "moved", ""
@@ -284,9 +295,9 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
 
     With --move-volumes, the local LVM volumes of running servers are first copied to a target node (both a compute and
     an LVM storage node), then those servers are live-migrated there; volumes of NODE used by running servers elsewhere
-    are copied too. The target is --target, or else the enabled LVM node with the most free space. Only the volumes that
-    fit in the target's free space are moved; the servers of the others are skipped. Detached volumes and those of
-    stopped servers are not moved: they are listed."""
+    are copied too, and so are the detached LVM volumes of NODE (after the servers). The target is --target, or else the
+    enabled LVM node with the most free space. Only the volumes that fit in the target's free space are moved; the servers
+    of the others are skipped. The volumes of stopped servers are not moved: they are listed."""
     if target and not move_volumes:
         raise click.UsageError("--target goes with --move-volumes")
     if target == node:
@@ -404,5 +415,7 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
     if target and left:
         _say(ctx, f"The servers moved, but {len(left)} volume(s) are still on {node}. {enable_hint}")
         ctx.exit(1)
-    _say(ctx, f"All {len(rows)} server(s) moved off {node}. {enable_hint}")
+    detached = sum(1 for entry in plan if entry.get("detached"))
+    _say(ctx, f"All {len(rows) - detached} server(s)" + (f" and {detached} detached volume(s)" if detached else "") +
+         f" moved off {node}. {enable_hint}")
     ctx.exit(0)

@@ -26,14 +26,19 @@ class PoolFake(MoveFake):
         return super().__call__(method, url, profile, **kw)
 
 
-@pytest.fixture
-def install(monkeypatch):
+def installer(monkeypatch):
+    """What the `install` fixture returns: put a fake API in place of the CLI's (other test modules use it too)."""
     def _install(fake):
         monkeypatch.setattr(host_cmd, "_api", fake)
         monkeypatch.setattr(host_cmd, "DEFAULT_URLS", {"compute": C, "volume": V})
         monkeypatch.setattr(host_cmd.time, "sleep", lambda s: fake.sleeps.append(s))
         return fake
     return _install
+
+
+@pytest.fixture
+def install(monkeypatch):
+    return installer(monkeypatch)
 
 
 SERVICES = {"n1": "enabled", "n2": "enabled", "n3": "enabled", "n4": "disabled", "n5": "down"}
