@@ -6,7 +6,7 @@ Single containers on compute nodes, each with its own IP on a tenant network. Cl
 
 - `container-api` (controller, port 8018): tables `ct_containers` and `ct_hosts`.
 - `container-worker` (every compute node, root): polls `GET /internal/ct-agent/<host>` every 5 seconds, reconciles with Docker, then reports to `POST /internal/ct-agent/<host>/report` (status, error, the last 200 log lines).
-- The host is chosen at create: a live node (heartbeat < 30 seconds) with the fewest containers. None alive: 503.
+- The host is chosen at create: a live node (heartbeat < 30 seconds) with the fewest containers. None alive: 503. On a [routed network](networking-rbac-scopes-segments.md#routed-provider-networks-subnets-bound-to-segments) only nodes that reach a segment of it count (with `subnet_id`, the segment of that subnet), and the container takes its address from the segment of the node it runs on; when no live node reaches one, the create is refused (409) before anything is made. When networking-api cannot say which nodes reach the network, the create is refused (503).
 - Networking: containers run with `--network none`. The API creates an OVN port through networking-api (security groups apply), and the worker plugs an OVS internal port on `br-int` into the container's netns. After a restart the plumbing is redone because the PID changes. No NAT.
 - Docker is forced to `iptables:false`, `bridge:none` (`/etc/docker/daemon.json`) so the router NAT is not touched.
 

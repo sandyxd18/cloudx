@@ -40,7 +40,7 @@ from shared.schema import require_schema
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.catalog_http import install_catalog_error_handler
 from shared.cors import cors_origins
-from shared import catalog, dns_names
+from shared import catalog, dns_names, segments
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
@@ -448,7 +448,12 @@ def _sync_alb_failover(db_session: Session | None = None):
         for lb in albs:
             if lb.host not in alive_hosts:
                 old_host = lb.host
-                new_host = _pick_host(db, exclude_host=old_host)
+                try:   # on a routed network the VIP keeps its address, so only a node of its segment can take it
+                    reach = segments.ask(_net, [("port", lb.vip_port_id)]) if lb.vip_port_id else None
+                except Exception as exc:
+                    log.warning("ALB %s: cannot ask networking which nodes reach its VIP, failover waits: %s", lb.id, exc)
+                    continue
+                new_host = _pick_host(db, exclude_host=old_host, reach=reach)
                 if new_host:
                     lb.host = new_host
                     log.info("ALB %s failed over from host %s to host %s", lb.id, old_host, new_host)
@@ -522,13 +527,14 @@ def _net(method: str, path: str, caller: dict | None = None, **kw) -> dict:
 
 
 def _refused(exc: Exception) -> HTTPException | None:
-    """Networking's own 404 (`<label> not found`) for a name the caller may not use, passed on as is."""
+    """Networking's own refusal, passed on as is: 404 (`<label> not found`) for a name the caller may not use, 400 and 409 for
+    a port it will not make (on a routed network: no subnet named, or a node that does not reach the segment)."""
     response = getattr(exc, "response", None)
-    if isinstance(exc, requests.HTTPError) and response is not None and response.status_code == 404:
+    if isinstance(exc, requests.HTTPError) and response is not None and response.status_code in (400, 404, 409):
         try:
-            return HTTPException(404, response.json().get("detail", "not found"))
+            return HTTPException(response.status_code, response.json().get("detail", "refused by networking"))
         except ValueError:
-            return HTTPException(404, "not found")
+            return HTTPException(response.status_code, "not found" if response.status_code == 404 else "refused by networking")
     return None
 
 
@@ -540,10 +546,20 @@ def _check_subnet(network: str, subnet_id: str, caller: dict) -> None:
         raise HTTPException(404, "subnet not found")
 
 
-def _allocate_vip(network_id: str, subnet_id: str | None, current: dict) -> dict:
-    """Allocate the VIP port as the caller and look up what the data plane needs to answer for it (switch, mask, gateway)."""
+def _segment_hosts(network: str, subnet_id: str | None, caller: dict) -> list[str] | None:
+    """The nodes that reach the segment of the VIP's network (or of its named subnet), None when it is not routed. The
+    network is looked up as the caller: its name is only unique in the caller's project."""
+    params = [("subnet", subnet_id)] if subnet_id else [("network", _net("GET", f"/networks/{network}", caller=caller)["id"])]
+    return segments.ask(_net, params)
+
+
+def _allocate_vip(network_id: str, subnet_id: str | None, current: dict, host: str | None = None) -> dict:
+    """Allocate the VIP port as the caller and look up what the data plane needs to answer for it (switch, mask, gateway).
+    `host`, the node of an ALB: on a routed network the VIP takes the subnet of the segment that node reaches."""
     try:
         payload = {"name": f"lb-vip-{new_id()}", "network": network_id, "device_owner": "cloudx:loadbalancer"}
+        if host:
+            payload["host"] = host
         if subnet_id:
             _check_subnet(network_id, subnet_id, current)
             payload["fixed_ips"] = [{"subnet_id": subnet_id}]
@@ -692,8 +708,9 @@ def _member_to_dict(m: Member) -> dict:
     }
 
 
-def _pick_host(db: Session | None = None, exclude_host: str | None = None) -> str | None:
-    """Compute node that will run an ALB's haproxy: the first enabled and alive host."""
+def _pick_host(db: Session | None = None, exclude_host: str | None = None, reach: list[str] | None = None) -> str | None:
+    """Compute node that will run an ALB's haproxy: the first enabled and alive host; on a routed network one of `reach`,
+    the nodes that reach the segment of the VIP."""
     alive_hosts = _get_alive_hosts(db) if db else None
 
     compute_hosts = []
@@ -714,6 +731,7 @@ def _pick_host(db: Session | None = None, exclude_host: str | None = None) -> st
 
     if alive_hosts is not None and len(alive_hosts) > 0:
         candidates = [h for h in candidates if h in alive_hosts]
+    candidates = segments.reaching(candidates, reach)
 
     return candidates[0] if candidates else None
 
@@ -758,7 +776,22 @@ def _apply_lb_state(db: Session, lb: LoadBalancer):
 def create_load_balancer(payload: LoadBalancerIn, current: CurrentUser, db: DB):
     project_id = _project_id(current)
 
-    vip = _allocate_vip(payload.vip_network_id, payload.vip_subnet_id, current)
+    host = None
+    if payload.lb_type == "ALB":   # the node first: on a routed network it decides the VIP's subnet
+        try:
+            if payload.vip_subnet_id:
+                _check_subnet(payload.vip_network_id, payload.vip_subnet_id, current)
+            reach = _segment_hosts(payload.vip_network_id, payload.vip_subnet_id, current)
+        except (requests.RequestException, catalog.CatalogError, KeyError) as exc:
+            if (refused := _refused(exc)) is not None:
+                raise refused from None
+            raise HTTPException(status_code=503, detail=f"cannot ask networking which nodes reach the network: {exc}") from None
+        host = _pick_host(db, reach=reach)
+        if not host:
+            raise HTTPException(status_code=409 if reach is not None else 503,
+                                detail="no enabled compute node with a live lb-worker reaches a segment of this routed network"
+                                if reach is not None else "no enabled compute node to run the ALB on")
+    vip = _allocate_vip(payload.vip_network_id, payload.vip_subnet_id, current, host)
     lb = LoadBalancer(
         name=payload.name,
         project_id=project_id,
@@ -771,13 +804,10 @@ def create_load_balancer(payload: LoadBalancerIn, current: CurrentUser, db: DB):
         vip_switch=vip["switch"],
         vip_prefix=vip["prefix"],
         vip_gateway=vip["gateway"],
-        host=_pick_host(db) if payload.lb_type == "ALB" else None,
+        host=host,
         provisioning_status="ACTIVE",
         operating_status="ONLINE",
     )
-    if payload.lb_type == "ALB" and not lb.host:
-        _release_vip(lb.__class__(vip_port_id=vip["id"]))
-        raise HTTPException(status_code=503, detail="no enabled compute node to run the ALB on")
     db.add(lb)
     db.commit()
     if payload.floating_network:

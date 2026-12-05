@@ -5,6 +5,7 @@ URL is handed to a TestClient of the real networking app (own sqlite database, r
 service under test and networking apply their rules to the same call. The headers a service sends reach networking as sent.
 """
 import json
+from urllib.parse import urlencode
 
 import requests
 from fastapi.testclient import TestClient
@@ -64,6 +65,8 @@ def networking_peer(monkeypatch, tmp_path):
 
     def fake_request(method, url, headers=None, json=None, timeout=None, **kw):
         if url.startswith(NET_URL):
+            if kw.get("params"):
+                url += "?" + urlencode(kw["params"], doseq=True)
             return to_networking(method, url, headers, json)
         return real_request(method, url, headers=headers, json=json, timeout=timeout, **kw)
 
@@ -86,3 +89,19 @@ def net_ports(net):
 def net_floating_ips(net):
     with net.db.SessionLocal() as db:
         return db.query(net.models.FloatingIP).count()
+
+
+def make_routed(net, monkeypatch, network="net-p2"):
+    """Make `network` routed: its subnet (10.3.0.0/24) on segment rack1, which node1 reaches, and a second subnet
+    sub-<network>-b (10.9.0.0/24) on rack2, which node2 reaches. node3 reaches neither."""
+    m = net.models
+    with net.db.SessionLocal() as db:
+        db.add_all([m.NetworkSegment(id="seg-1", network_id=network, network_type="vlan", physical_network="rack1", segmentation_id=101),
+                    m.NetworkSegment(id="seg-2", network_id=network, network_type="vlan", physical_network="rack2", segmentation_id=102)])
+        db.get(m.Subnet, f"sub-{network}").segment_id = "seg-1"
+        db.add(m.Subnet(id=f"sub-{network}-b", name=f"sub-{network}-b", network_id=network, cidr="10.9.0.0/24",
+                        gateway="10.9.0.1", ip_version=4, segment_id="seg-2"))
+        db.commit()
+    table = [{"name": n, "hostname": n, "config": {"ovn-bridge-mappings": maps}}
+             for n, maps in (("node1", "rack1:br1"), ("node2.lab", "rack2:br2"), ("node3", "other:br3"))]
+    monkeypatch.setattr(net.ovn_cli, "_chassis_table", lambda: list(table))

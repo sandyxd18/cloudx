@@ -273,3 +273,13 @@ def test_the_hosts_of_a_port_are_those_of_its_segment_and_restrictions_intersect
     assert hosts(routed, network=[network_id(routed), network_id(routed, "plain")]) == ["comp01", "comp02", "comp04"]
     assert hosts(routed, network=network_id(routed), port=second["id"]) == ["comp02"]
     assert hosts(routed, network="nope", port="nope") is None
+
+
+def test_the_hosts_that_reach_a_subnet_are_asked_by_subnet(routed):
+    """Services that place a port on a node (containers, ALBs) ask which nodes reach the subnet the user named."""
+    r = routed.client.get("/internal/segment-hosts", params=[("subnet", routed.ids["r2"])])
+
+    assert r.status_code == 200 and r.json()["hosts"] == ["comp02"]
+    assert routed.client.post("/networks", json={"name": "plain"}).status_code == 201
+    plain = routed.client.post("/subnets", json={"name": "p", "network": "plain", "cidr": "10.7.0.0/24", "gateway": "10.7.0.1"}).json()
+    assert routed.client.get("/internal/segment-hosts", params=[("subnet", plain["id"])]).json()["hosts"] is None

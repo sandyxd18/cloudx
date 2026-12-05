@@ -95,14 +95,15 @@ def test_an_internal_caller_allocates_on_any_network_without_an_identity(env):
         assert "X-Caller-Claims" not in headers and headers["X-Internal-Token"] == TOKEN
 
 
-def test_networking_is_asked_as_the_caller_for_the_port_only(env):
+def test_networking_is_asked_as_the_caller_for_the_network_and_the_port_only(env):
+    """The network is looked up as the caller too: its name is only unique in the caller's project."""
     env.as_(OTHER)
 
     assert create(env, network="net-p2").status_code == 201
 
     claims = on_behalf_headers(OTHER)["X-Caller-Claims"]
     for method, url, headers in env.seen["calls"]:
-        if (method, url) == ("POST", "/ports"):
+        if (method, url) in (("POST", "/ports"), ("GET", "/networks/net-p2")):
             assert headers["X-Caller-Claims"] == claims
         else:
             assert "X-Caller-Claims" not in headers, url
