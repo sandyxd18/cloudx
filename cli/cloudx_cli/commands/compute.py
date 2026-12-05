@@ -1,4 +1,5 @@
 import os
+import secrets
 import sys
 
 import click
@@ -287,7 +288,9 @@ def server_port_add(ctx, server_ref, network, port_ref, subnet):
     if subnet and not network:
         raise click.UsageError("--subnet goes with --network")
     if network:
-        body = {"name": f"{server_ref}-port", "network": network}
+        # a name of its own, so a server can get more than one; not "...-port", which floating-ip association by server
+        # name takes for a port compute-api made
+        body = {"name": f"{server_ref}-port-{secrets.token_hex(4)}", "network": network}
         if subnet:  # by ID: the API skips a subnet of fixed_ips it does not find
             found = _api("get", f"{DEFAULT_URLS['network']}/subnets/{subnet}", ctx.obj["profile"])
             body["fixed_ips"] = [{"subnet_id": found["id"]}]
@@ -297,8 +300,8 @@ def server_port_add(ctx, server_ref, network, port_ref, subnet):
                     ctx.obj["profile"], json={"port": port_ref})
     except SystemExit:
         if network:  # not deleted here: a failed answer does not prove the server did not take it; `port delete` checks
-            click.echo(f"Port {port_ref} was made but the attach failed. Remove it before trying again: "
-                       f"cloudx port delete {port_ref}", err=True)
+            click.echo(f"Port {port_ref} was made but the attach failed. Remove it with: cloudx port delete {port_ref}",
+                       err=True)
         raise
     _output(data, ctx.obj["fmt"])
 

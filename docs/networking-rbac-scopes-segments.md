@@ -80,7 +80,7 @@ cloudx server port add SERVER --network net1 --subnet net1-r1
 ```
 
 A subnet of another segment is refused at the attach (409). The port made for it stays: remove it with
-`cloudx port delete`, as the command says, before trying again.
+`cloudx port delete`, as the command says.
 
 Which node reaches what is read from the OVN southbound database. When it cannot be read, or compute-api cannot ask
 networking-api, the operation is refused (503). This applies to every server create and move, routed or not, because

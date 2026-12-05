@@ -1,3 +1,4 @@
+import re
 import sys
 from pathlib import Path
 
@@ -32,6 +33,14 @@ def add(*args):
     return CliRunner().invoke(cli, ["server", "port", "add", "vm1", *args])
 
 
+def made(calls):
+    """The bodies of the ports the command asked for, their random names checked and taken out."""
+    bodies = [dict(c[2]) for c in calls if c[1] == f"{NET}/ports"]
+    for body in bodies:
+        assert re.fullmatch(r"vm1-port-[0-9a-f]{8}", body.pop("name"))
+    return bodies
+
+
 def test_a_new_port_takes_its_address_from_the_named_subnet(monkeypatch):
     # the API looks a subnet of fixed_ips up by ID only and skips one it does not find, so a name is resolved first
     calls = _capture(monkeypatch)
@@ -39,11 +48,10 @@ def test_a_new_port_takes_its_address_from_the_named_subnet(monkeypatch):
     res = add("--network", "net1", "--subnet", "rack2")
 
     assert res.exit_code == 0, res.output
-    assert calls == [
-        ("get", f"{NET}/subnets/rack2", None),
-        ("post", f"{NET}/ports", {"name": "vm1-port", "network": "net1", "fixed_ips": [{"subnet_id": "sub-2"}]}),
-        ("post", f"{COMPUTE}/servers/vm1/ports", {"port": "port-9"}),
-    ]
+    assert [c[:2] for c in calls] == [
+        ("get", f"{NET}/subnets/rack2"), ("post", f"{NET}/ports"), ("post", f"{COMPUTE}/servers/vm1/ports")]
+    assert made(calls) == [{"network": "net1", "fixed_ips": [{"subnet_id": "sub-2"}]}]
+    assert calls[-1][2] == {"port": "port-9"}
 
 
 def test_without_a_subnet_the_request_is_as_before(monkeypatch):
@@ -51,8 +59,21 @@ def test_without_a_subnet_the_request_is_as_before(monkeypatch):
 
     assert add("--network", "net1").exit_code == 0
 
-    assert calls[0] == ("post", f"{NET}/ports", {"name": "vm1-port", "network": "net1"})
+    assert made(calls) == [{"network": "net1"}]
     assert len(calls) == 2
+
+
+def test_each_new_port_has_a_name_of_its_own(monkeypatch):
+    # a fixed name let a server get one port this way: the second was refused with "port already exists"
+    calls = _capture(monkeypatch)
+
+    assert add("--network", "net1").exit_code == 0
+    assert add("--network", "net2").exit_code == 0
+
+    names = [c[2]["name"] for c in calls if c[1] == f"{NET}/ports"]
+    assert len(set(names)) == 2, names
+    # floating-ip association by server name matches "<server>-%-port", the ports compute-api makes at server create
+    assert not [n for n in names if n.endswith("-port")]
 
 
 def test_an_unknown_subnet_makes_no_port(monkeypatch):
@@ -74,7 +95,7 @@ def test_a_subnet_goes_with_a_new_port_only(monkeypatch):
 
 
 def test_a_port_made_but_not_attached_is_named_so_it_can_be_removed(monkeypatch):
-    # it keeps the name <server>-port, so the next try would answer "port already exists"
+    # the port holds an address and counts against the quota
     calls = _capture(monkeypatch, refuse="/servers/vm1/ports")
 
     res = add("--network", "net1", "--subnet", "rack2")
