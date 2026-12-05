@@ -31,6 +31,7 @@ from ..schemas import (
     VPNSiteConnectionIn,
     VPNSiteConnectionOut,
 )
+from .. import ipam
 from ..ipam import router_external_ip
 from ..serializers import require_by_ref
 
@@ -82,6 +83,7 @@ def _allocate_outer_ip(db: Session, network: Network) -> str:
         raise HTTPException(status_code=400, detail="external network missing provider cidr / allocation_start")
     net = ipaddress.ip_network(network.provider_cidr, strict=False)
     
+    ipam.lock_external_network(db, network)   # released when the caller commits the gateway or speaker row
     used_ips = set()
     # Exclude network gateway, router gateway IPs, floating IPs, and existing vpn gateway outer ips
     for r in db.scalars(select(Router).where(Router.external_network_id == network.id)).all():

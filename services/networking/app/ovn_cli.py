@@ -388,6 +388,20 @@ def exempt_metadata_from_nat(router_name: str) -> None:
         log.warning("metadata NAT exemption for %s skipped: %s", router_name, exc)
 
 
+def router_snat_logical_ips(router_name: str) -> list[str]:
+    """The logical IPs (subnets) of the router's snat rows, read from its NAT records."""
+    uuids = [u.strip() for u in ovn("get", "logical_router", router_name, "nat", check=False).strip("[] \n").split(",") if u.strip()]
+    if not uuids:
+        return []
+    out = ovn("--bare", "--columns=type,logical_ip", "list", "nat", *uuids, check=False)
+    found = []
+    for record in out.strip().split("\n\n"):   # --bare: a column per line, a blank line between records
+        lines = [line.strip() for line in record.strip().splitlines()]
+        if len(lines) >= 2 and lines[0] == "snat":
+            found.append(lines[1])
+    return found
+
+
 def nat_rule_args(router_name: str, external_ip: str, logical_ip: str) -> list[str]:
     return ["--may-exist", "lr-nat-add", router_name, "dnat_and_snat", external_ip, logical_ip]
 
