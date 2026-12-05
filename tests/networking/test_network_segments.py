@@ -169,3 +169,23 @@ def test_a_member_does_not_see_the_segments_of_a_network(api):
     seg(api)
     api.who["role"] = "member"
     assert api.client.get("/networks/net-1").json()["segments"] is None
+
+
+def test_a_segment_can_be_shown_renamed_and_deleted_by_its_name(api):
+    s = seg(api, name="rack-a").json()
+
+    assert api.client.get("/segments/rack-a").json()["id"] == s["id"]
+    assert api.client.patch("/segments/rack-a", json={"name": "rack-b"}).status_code == 200
+    r = api.client.delete("/segments/rack-b")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == s["id"]
+    assert api.client.get(f"/segments/{s['id']}").status_code == 404
+
+
+def test_a_segment_name_used_twice_must_be_given_as_an_id(api):
+    one = seg(api, name="rack", segmentation_id=101).json()
+    seg(api, name="rack", segmentation_id=102)
+
+    assert api.client.delete("/segments/rack").status_code == 409
+    assert api.client.get(f"/segments/{one['id']}").status_code == 200

@@ -539,9 +539,10 @@ def network_segment_list(ctx, network):
 
 
 @network_segment.command("delete")
-@click.argument("segment_id")
+@click.argument("segment_id", metavar="SEGMENT")
 @click.pass_context
 def network_segment_delete(ctx, segment_id):
+    """Delete a segment, by id or by name."""
     _api("delete", f"{DEFAULT_URLS['network']}/segments/{segment_id}", ctx.obj["profile"])
     click.echo(f"✓ Segment {segment_id} deleted")
 
