@@ -274,13 +274,14 @@ def test_a_node_with_a_ceph_target_is_refused(two_nodes):
     assert r.status_code == 409 and "lvm" in r.json()["detail"].lower() and two_nodes.casts == []
 
 
-def test_a_detached_volume_cannot_be_given_a_node(two_nodes):
+def test_a_detached_volume_given_a_node_is_moved_cold_by_the_target_node(two_nodes):
+    """Detached volumes have their own path (test_node_move_detached.py): the target node's worker copies it."""
     volume(two_nodes, status="available", attached_to_server_id=None)
 
     r = move(two_nodes)
 
-    assert r.status_code == 400 and "node" in r.json()["detail"].lower()
-    assert two_nodes.casts == [] and status(two_nodes)[0] == "available"
+    assert r.status_code == 200 and r.json()["online"] is False
+    assert [method for method, _ in two_nodes.casts] == ["move_volume_to_node"] and status(two_nodes)[0] == "migrating"
 
 
 def test_a_root_volume_still_cannot_move_to_ceph(two_nodes):

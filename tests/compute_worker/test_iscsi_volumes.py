@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 from services.block_store_worker.app import main as block_worker
 from services.compute_worker.app import iscsi, volume_manager
+from shared import iscsi_initiator  # the initiator side, shared with block-store-worker
 
 VOLUME_ID = "11111111-2222-3333-4444-555555555555"
 LV = "vol-111111112222333344445555"
@@ -35,7 +36,7 @@ def test_initiator_name_is_read_from_the_open_iscsi_file(monkeypatch, tmp_path):
     monkeypatch.undo()
     file = tmp_path / "initiatorname.iscsi"
     file.write_text("## comment\nInitiatorName=iqn.1993-08.org.debian:01:abc\n")
-    monkeypatch.setattr(iscsi, "INITIATOR_FILE", file)
+    monkeypatch.setattr(iscsi_initiator, "INITIATOR_FILE", file)
     assert iscsi.initiator_iqn() == "iqn.1993-08.org.debian:01:abc"
     file.write_text("# nothing here\n")
     with pytest.raises(RuntimeError, match="open-iscsi"):
@@ -201,7 +202,7 @@ def test_login_tolerates_an_existing_record_and_waits_for_the_device(monkeypatch
         device.write_bytes(b"") if cmd[-1] == "--login" else None
         return Result(15 if cmd[-1] == "new" else 0)  # 15 = record already exists
 
-    monkeypatch.setattr(iscsi, "run", fake_run)
-    monkeypatch.setattr(iscsi, "device_path", lambda portal, iqn, lun=0: device)
+    monkeypatch.setattr(iscsi_initiator, "run", fake_run)
+    monkeypatch.setattr(iscsi_initiator, "device_path", lambda portal, iqn, lun=0: device)
     assert iscsi.login(PORTAL, IQN) == device
     assert commands == ["new", "--login"]

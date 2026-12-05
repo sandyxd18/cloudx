@@ -1,7 +1,7 @@
 # Drain limits: target choice, free space, offline volume moves
 
-Date: 2026-12-05 (overnight run). Status: part 1 implemented on branch feat/drain-capacity-target; part 2 is a design
-only, not built. Decisions in this document are Claude's, under the overnight rules Sandy set on 2026-12-05 (design
+Date: 2026-12-05 (overnight run). Status: part 1 implemented on branch feat/drain-capacity-target; part 2 detached
+volumes implemented on branch feat/offline-volume-move (2026-12-06, same night); part 2 stopped servers is a design only. Decisions in this document are Claude's, under the overnight rules Sandy set on 2026-12-05 (design
 calls allowed; large or risky work stops at the design).
 
 ## Why
@@ -45,9 +45,15 @@ copy; checking placement up front would need the placement candidates per server
 
 ## Part 2 (design only): offline volume moves
 
-### Detached volumes
+### Detached volumes (built on feat/offline-volume-move)
 
-`os-migrate_volume` with `node` today answers 400 for a volume that is not attached to a running server. Proposed:
+As built: as below, plus the source node removes its old LV only after it reads block-store's record naming the new node
+and path (up to 12 reads, 5 s apart), because the record is updated by a conductor cast that can arrive later; otherwise
+it keeps the LV and logs it. Encrypted volumes are allowed (the bytes are copied as they are). The initiator code moved to
+`shared/iscsi_initiator.py` so compute-worker and block-store-worker share it. The drain copies detached LVM volumes
+after the servers, counted against the target's free space.
+
+`os-migrate_volume` with `node` answered 400 for a volume that is not attached to a running server. Proposed:
 
 - API: an `available` LVM volume (not encrypted, no snapshots, no replication) may take `node` (admin). block-store sets
   it `migrating` and casts `migrate_volume_to_node` to the **target** node's worker with the source host.

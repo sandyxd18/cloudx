@@ -96,6 +96,30 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
     return {"migration_status": "migrating", "online": True, "volume_id": volume.id, "target_backend": target}
 
 
+def _move_detached(db, volume, current: dict, target: str, node: str):
+    """Copy a detached LVM volume to the LVM of another storage node (admin): the target node's worker pulls it from the
+    source over iSCSI. The volume is `migrating` meanwhile, so nothing attaches or deletes it."""
+    if current.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="only an admin may choose the storage node of a volume")
+    reason = _node_move_refusal(volume, node, target)
+    if not reason and volume.status != "available":
+        reason = f"the volume must be available or attached to a running server to move to another node (it is {volume.status})"
+    elif not reason and volume.multiattach:
+        reason = "a multi-attach volume cannot be moved to another node"
+    elif not reason and (volume.replication_status or "disabled") != "disabled":
+        reason = "a volume with replication cannot be moved to another node; disable replication first"
+    elif not reason and db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
+        reason = "a volume with snapshots cannot be moved to another node: its snapshots stay on the old node's LVM"
+    if reason:
+        raise HTTPException(status_code=409, detail=reason)
+    volume.status = "migrating"
+    db.commit()
+    clients.cast_to_worker("move_volume_to_node", {"host": node, "volume_id": volume.id, "size_gb": volume.size_gb,
+                                                   "source_host": volume.host})
+    log.info("Detached volume move dispatched: %s %s -> %s", volume.id, volume.host, node)
+    return {"migration_status": "migrating", "online": False, "volume_id": volume.id, "node": node}
+
+
 @router.post("/volumes/{ref}/action")
 def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
     """
@@ -127,7 +151,7 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
         if volume.status == "in-use":
             return _migrate_attached(db, volume, current, target_host, backend, node)
         if node:
-            raise HTTPException(status_code=400, detail="`node` is only for a volume attached to a running server")
+            return _move_detached(db, volume, current, backend, node)
         # Validate state — a volume that is not attached is moved cold; an attached one goes through _migrate_attached
         if volume.status not in ("available",):
             raise HTTPException(
