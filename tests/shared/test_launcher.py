@@ -247,3 +247,13 @@ def test_nginx_socket_stays_connectable_by_nginx_workers_under_the_unit_umask(as
             proc.kill()
             proc.wait()
         shutil.rmtree(run_dir, ignore_errors=True)
+
+
+def test_tls_for_is_what_run_api_uses_so_a_custom_wrapper_can_use_it_too(tls_node):
+    tmp, _ = tls_node
+
+    assert launcher.tls_for("dashboard", "direct") == (str(tmp / "node.crt"), str(tmp / "node.key"))
+    assert launcher.tls_for("metadata-api", "direct") is None
+    assert launcher.tls_for("dashboard", "nginx") is None
+    (tmp / "enabled").unlink()
+    assert launcher.tls_for("dashboard", "direct") is None

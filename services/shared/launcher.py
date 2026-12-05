@@ -46,6 +46,13 @@ def gunicorn_argv(app_dir: str, bind: str, workers: int, frontend: str, tls: tup
     return argv
 
 
+def tls_for(name: str, frontend: str) -> tuple[str, str] | None:
+    """Certificate and key a direct service should serve, or None. A wrapper of your own (the HA tutorial has one) passes this to gunicorn_argv."""
+    if frontend == "direct" and name in TLS_DIRECT and (TLS_DIR / "enabled").exists():   # `cloudx-manage tls enable` made the marker
+        return str(TLS_DIR / "node.crt"), str(TLS_DIR / "node.key")
+    return None
+
+
 def run_api(name: str, app_dir: str, port: int, workers: int, frontend: str) -> NoReturn:
     config = load_service_config(name)
     try:
@@ -54,9 +61,7 @@ def run_api(name: str, app_dir: str, port: int, workers: int, frontend: str) -> 
         print(e, file=sys.stderr)
         sys.exit(2)
     bind = f"unix:/run/cloudx/{name}.sock" if frontend == "nginx" else f"0.0.0.0:{port}"
-    tls = None
-    if frontend == "direct" and name in TLS_DIRECT and (TLS_DIR / "enabled").exists():   # `cloudx-manage tls enable` made the marker
-        tls = (str(TLS_DIR / "node.crt"), str(TLS_DIR / "node.key"))
+    tls = tls_for(name, frontend)
     gunicorn = str(Path(sys.executable).parent / "gunicorn")
     os.execv(gunicorn, [gunicorn, *gunicorn_argv(app_dir, bind, workers, frontend, tls)])
 

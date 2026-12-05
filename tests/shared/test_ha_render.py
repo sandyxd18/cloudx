@@ -1,5 +1,7 @@
 """`cloudx-manage ha render`: the HA data tier and entry point of three controllers, written from one inventory."""
+import os
 import stat
+import sys
 import tomllib
 from pathlib import Path
 
@@ -339,3 +341,22 @@ def test_a_toml_syntax_error_names_the_file(tmp_path, loader, name):
     path.write_text("vip = \n")
     with pytest.raises(ValueError, match=name):
         loader(path)
+
+
+def test_the_direct_service_wrapper_runs_against_the_launcher_it_ships_beside(tmp_path, monkeypatch):
+    """cloudx-bind-direct is written out as text, so only running it shows that what it imports from shared exists."""
+    from shared import config, launcher
+
+    for name in ("node.crt", "node.key", "enabled"):
+        (tmp_path / name).write_text("x")
+    execs = []
+    monkeypatch.setattr(launcher, "TLS_DIR", tmp_path)
+    monkeypatch.setattr(config, "load_service_config", lambda name: {})
+    monkeypatch.setattr(os, "execv", lambda path, argv: execs.append(argv))
+    monkeypatch.setattr(sys, "argv", ["cloudx-bind-direct", "dashboard", "/opt/cloudx/services/dashboard", "8080", "1", "10.0.0.11"])
+
+    exec(compile(ha_render._WRAPPER, "cloudx-bind-direct", "exec"), {"__name__": "__main__"})
+
+    argv = execs[0]
+    assert argv[argv.index("--bind") + 1] == "10.0.0.11:8080"
+    assert argv[argv.index("--certfile") + 1] == str(tmp_path / "node.crt")   # `tls enable` reaches a bound-address dashboard too
