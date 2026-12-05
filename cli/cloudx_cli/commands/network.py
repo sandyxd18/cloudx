@@ -91,9 +91,10 @@ def subnet(ctx):
               help="IPv6 only: how routers advertise the prefix")
 @click.option("--ipv6-address-mode", type=click.Choice(["slaac", "dhcpv6-stateful", "dhcpv6-stateless"]),
               help="IPv6 only: how instances get their address")
+@click.option("--segment", help="Admin: bind the subnet to this segment id of the network (routed network, IPv4 only)")
 @click.pass_context
 def subnet_create(ctx, name, network, cidr, gateway, ip_version, dhcp, dns, allocation_start, allocation_end,
-                  ipv6_ra_mode, ipv6_address_mode):
+                  ipv6_ra_mode, ipv6_address_mode, segment):
     """Create a subnet. --gateway is required for IPv4; an IPv6 subnet may go without one."""
     payload = {"name": name, "network": network, "cidr": cidr, "enable_dhcp": dhcp,
                "ip_version": int(ip_version or (6 if ":" in cidr else 4))}
@@ -103,6 +104,7 @@ def subnet_create(ctx, name, network, cidr, gateway, ip_version, dhcp, dns, allo
     if dns:               payload["dns_nameservers"] = list(dns)  # the API field is a list; a joined string was a 422
     if allocation_start:  payload["allocation_start"] = allocation_start
     if allocation_end:    payload["allocation_end"] = allocation_end
+    if segment:           payload["segment_id"] = segment
     data = _api("post", f"{DEFAULT_URLS['network']}/subnets", ctx.obj["profile"], json=payload)
     _output(data, ctx.obj["fmt"])
 

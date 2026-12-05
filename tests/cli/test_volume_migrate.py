@@ -40,3 +40,21 @@ def test_only_lvm_and_ceph_are_offered(monkeypatch):
     res = CliRunner().invoke(cli, ["volume", "migrate", "data1", "--backend", "nfs"])
 
     assert res.exit_code != 0 and "ceph" in res.output
+
+
+def test_a_node_is_named_in_the_body(monkeypatch):
+    calls = _capture(monkeypatch, {"migration_status": "migrating", "online": True, "volume_id": "v1", "node": "comp02"})
+
+    res = CliRunner().invoke(cli, ["volume", "migrate", "data1", "--backend", "lvm", "--node", "comp02"])
+
+    assert res.exit_code == 0, res.output
+    assert calls[0][2] == {"os-migrate_volume": {"host": "block_store@lvm#lvm", "backend": "lvm", "node": "comp02"}}
+    assert "comp02" in res.output
+
+
+def test_a_node_with_the_ceph_backend_is_a_usage_error(monkeypatch):
+    calls = _capture(monkeypatch)
+
+    res = CliRunner().invoke(cli, ["volume", "migrate", "data1", "--backend", "ceph", "--node", "comp02"])
+
+    assert res.exit_code == 2 and "--node" in res.output and calls == []

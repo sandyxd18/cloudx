@@ -70,13 +70,18 @@ def volume_extend(ctx, ref, size):
 @volume.command("migrate")
 @click.argument("ref")
 @click.option("--backend", required=True, type=click.Choice(["lvm", "ceph"]), help="Backend to move the volume to")
+@click.option("--node", help="With --backend lvm: move an attached LVM volume to the LVM of this storage node (admin)")
 @click.pass_context
-def volume_migrate(ctx, ref, backend):
-    """Move a volume to the other backend. A volume attached to a running server is copied while the guest runs (data volumes only)"""
-    out = _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/action", ctx.obj["profile"],
-               json={"os-migrate_volume": {"host": f"block_store@{backend}#{backend}", "backend": backend}})
+def volume_migrate(ctx, ref, backend, node):
+    """Move a volume to the other backend, or an LVM volume to another storage node (--node). A volume attached to a running
+    server is copied while the guest runs (data volumes; root disks only with --node)"""
+    if node and backend != "lvm":
+        raise click.UsageError("--node goes with --backend lvm")
+    body = {"host": f"block_store@{backend}#{backend}", "backend": backend, **({"node": node} if node else {})}
+    out = _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/action", ctx.obj["profile"], json={"os-migrate_volume": body})
     kind = "Online migration" if out.get("online") else "Migration"
-    click.echo(f"✓ {kind} of volume {ref} to {backend} started (status: {out.get('migration_status', 'migrating')}); `cloudx volume show {ref}` shows when it is done")
+    to = f"{backend} on {node}" if node else backend
+    click.echo(f"✓ {kind} of volume {ref} to {to} started (status: {out.get('migration_status', 'migrating')}); `cloudx volume show {ref}` shows when it is done")
 
 
 @volume.command("attach")

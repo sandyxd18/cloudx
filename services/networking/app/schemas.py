@@ -26,6 +26,7 @@ class SubnetIn(BaseModel):
     ip_version: int = 4                # 4 | 6
     ipv6_ra_mode: str | None = None    # slaac | dhcpv6-stateful | dhcpv6-stateless
     ipv6_address_mode: str | None = None
+    segment_id: str | None = None      # admin: bind the subnet to a flat or vlan segment of the network
 
 class RouterIn(BaseModel):
     name: str
@@ -81,6 +82,7 @@ class PortIn(BaseModel):
     qos_burst_kbps: int | None = None
     qos_policy_id: str | None = None  # id or name of a QoS policy the caller can see
     allowed_address_pairs: list[AddressPair] = Field(default_factory=list)
+    host: str | None = None    # routed network: the compute host the port will be on, which picks the subnet
 
 class PortUpdate(BaseModel):
     name: str | None = None

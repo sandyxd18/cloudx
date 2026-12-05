@@ -9,6 +9,10 @@ pytest.importorskip("fastapi")
 from services.compute_worker.app import libvirt_driver, volume_manager  # noqa: E402
 
 VOLUME_ID = "11111111-2222-3333-4444-555555555555"
+IQN = "iqn.2026-10.io.cloudx:vol-111111112222333344445555"
+OLD_PORTAL, NEW_PORTAL = "192.168.10.11:3260", "192.168.10.12:3260"
+OLD_DEVICE = f"/dev/disk/by-path/ip-{OLD_PORTAL}-iscsi-{IQN}-lun-0"
+NEW_DEVICE = f"/dev/disk/by-path/ip-{NEW_PORTAL}-iscsi-{IQN}-lun-0"
 
 
 class FakeRpc:
@@ -20,13 +24,16 @@ class FakeRpc:
 
 
 @pytest.fixture
-def env(monkeypatch):
+def env(monkeypatch, tmp_path):
+    monkeypatch.setattr(volume_manager, "JOURNAL_DIR", tmp_path / "journal")
     monkeypatch.setattr(volume_manager, "COMPUTE_HOST", "comp01")
     state = {"copies": [], "connects": [], "disconnects": [], "copy_error": None}
 
     def fake_connect(volume, rpc):
         state["connects"].append(volume)
-        return Path(volume["path"]) if not volume["path"].startswith("rbd:") else volume["path"]
+        if volume["path"].startswith("rbd:"):
+            return volume["path"]
+        return Path(NEW_DEVICE) if volume.get("host") not in (None, "comp01") else Path(volume["path"])
 
     def fake_copy(domain, target, dest, **kw):
         state["copies"].append((domain, target, str(dest), kw))
@@ -34,8 +41,15 @@ def env(monkeypatch):
             raise state["copy_error"]
 
     monkeypatch.setattr(volume_manager, "connect", fake_connect)
-    monkeypatch.setattr(volume_manager, "disconnect", lambda vid, host, rpc: state["disconnects"].append((vid, host)))
+    def fake_disconnect(vid, host, rpc, session=None):
+        state["disconnects"].append((vid, host))
+        state["logouts"].append(session)
+
+    monkeypatch.setattr(volume_manager, "disconnect", fake_disconnect)
     monkeypatch.setattr(libvirt_driver, "block_copy", fake_copy)
+    state["source"] = OLD_DEVICE   # what the domain's disk points at before the copy
+    state["logouts"] = []
+    monkeypatch.setattr(libvirt_driver, "disk_source", lambda domain, target: state["source"])
     state["rpc"] = FakeRpc()
     return state
 
@@ -118,15 +132,22 @@ def test_a_missing_domain_name_is_refused_before_anything_is_touched(env):
     assert env["connects"] == [] and env["rpc"].casts == []
 
 
-def test_the_cast_handler_tells_block_store_when_the_migration_cannot_even_start(monkeypatch):
+def _join(worker_main):
+    for _server, thread in list(worker_main._volume_copies.values()):
+        thread.join(5)
+
+
+def test_the_cast_handler_tells_block_store_when_the_migration_cannot_even_start(monkeypatch, env):
     from services.compute_worker.app import main as worker_main
 
     rpc = FakeRpc()
-    monkeypatch.setattr(worker_main, "_rpc", rpc)
+    rpc.close = lambda: None
+    monkeypatch.setattr(worker_main, "RPCClient", lambda *a, **k: rpc)
     bad = payload(new={"backend": "lvm", "path": "/dev/vg/vol-1", "host": "stor02"})
     del bad["libvirt_domain_name"]
 
     worker_main.handle_migrate_attached_volume(bad)   # must not raise: the volume would stay `migrating` for ever
+    _join(worker_main)
 
     [(queue, method, body)] = rpc.casts
     assert (queue, method) == ("block-store.stor02", "abort_online_migration") and "libvirt domain" in body["error"]
@@ -136,8 +157,43 @@ def test_the_cast_handler_tells_block_store_when_the_migration_cannot_even_start
 def test_the_cast_handler_runs_a_normal_migration(monkeypatch, env):
     from services.compute_worker.app import main as worker_main
 
-    monkeypatch.setattr(worker_main, "_rpc", env["rpc"])
+    env["rpc"].close = lambda: None
+    monkeypatch.setattr(worker_main, "RPCClient", lambda *a, **k: env["rpc"])
 
     worker_main.handle_migrate_attached_volume(payload())
+    _join(worker_main)
 
+    assert env["rpc"].casts[0][1] == "finish_online_migration"
+
+
+# ── two storage nodes export the same target name ────────────────────────────
+
+def lvm_to_lvm():
+    return payload(new={"backend": "lvm", "path": "/dev/vg/vol-1", "host": "stor02"})
+
+
+def test_after_the_copy_the_session_the_disk_was_on_is_closed_not_the_first_one_of_that_name(env, monkeypatch):
+    monkeypatch.setattr(volume_manager, "connect", lambda volume, rpc: Path(NEW_DEVICE))
+
+    volume_manager.migrate_attached_volume(lvm_to_lvm(), env["rpc"])
+
+    assert env["disconnects"] == [(VOLUME_ID, "stor01")] and env["logouts"] == [(OLD_PORTAL, IQN)]
+
+
+def test_after_a_failed_copy_only_the_session_to_the_new_volume_is_closed(env, monkeypatch):
+    monkeypatch.setattr(volume_manager, "connect", lambda volume, rpc: Path(NEW_DEVICE))
+    env["copy_error"] = libvirt_driver.MigrationError("did not catch up")
+
+    volume_manager.migrate_attached_volume(lvm_to_lvm(), env["rpc"])
+
+    assert env["disconnects"] == [(VOLUME_ID, "stor02")] and env["logouts"] == [(NEW_PORTAL, IQN)]
+
+
+def test_when_the_old_session_cannot_be_told_apart_nothing_is_logged_out(env, monkeypatch):
+    monkeypatch.setattr(volume_manager, "connect", lambda volume, rpc: Path(NEW_DEVICE))
+    env["source"] = None
+
+    volume_manager.migrate_attached_volume(lvm_to_lvm(), env["rpc"])
+
+    assert env["disconnects"] == []   # picking one by name could cut the disk the guest now uses
     assert env["rpc"].casts[0][1] == "finish_online_migration"

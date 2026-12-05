@@ -43,7 +43,55 @@ OVN refuses, nothing is stored. Deleting a segment or its network removes the po
 `segments` to an admin and `null` to everyone else.
 
 The physical network must have an `ovn-bridge-mappings` entry on the chassis that should reach it; a segment does not create
-the mapping. A subnet cannot be bound to a segment (routed provider networks are not supported).
+the mapping.
+
+## Routed provider networks (subnets bound to segments)
+
+A network can span separate L2 domains (racks, rooms), each with its own VLAN or flat segment and its own IPv4 subnet. A
+server gets an address of the segment its compute node reaches. The physical network routes between the segments; the
+gateway of each subnet is a router there.
+
+```bash
+cloudx network create net1
+cloudx network-segment create --network net1 --type vlan --physical-network rack1 --segmentation-id 101
+cloudx network-segment create --network net1 --type vlan --physical-network rack2 --segmentation-id 102
+cloudx subnet create net1-r1 --network net1 --cidr 10.1.0.0/24 --gateway 10.1.0.1 --segment SEGMENT_1_ID
+cloudx subnet create net1-r2 --network net1 --cidr 10.2.0.0/24 --gateway 10.2.0.1 --segment SEGMENT_2_ID
+```
+
+Prerequisite: each compute node has an `ovn-bridge-mappings` entry for the physical network of exactly one segment of the
+network. A node that maps two of them is not used for this network (networking-api logs it).
+
+Rules (admin only):
+
+- The segment belongs to the network and is `flat` or `vlan`; the network is not external; IPv4 only.
+- A network's subnets are all bound or all unbound, one per segment, and an existing subnet cannot be bound later.
+- The flat and VLAN segments of a routed network use different physical networks.
+- A segment with a subnet cannot be deleted. A CloudX router takes no interface on a bound subnet, so there are no
+  floating IPs and no metadata route: servers are configured from the config drive.
+
+Placement: creating, cold migrating, live migrating, evacuating and unshelving a server choose only nodes that reach the
+segments of all its ports, and the address never changes. Attaching a port to a running server whose node does not reach
+the port's segment is refused. A port made by hand names its subnet (`fixed_ips`); an administrator may name a `host`
+instead, which picks the subnet.
+
+Which node reaches what is read from the OVN southbound database. When it cannot be read, or compute-api cannot ask
+networking-api, the operation is refused (503). This applies to every server create and move, routed or not, because
+compute-api cannot know without asking.
+
+Upgrade: install the new `cloudx-networking-api` and run its database migration (`cloudx-manage db sync`) before
+upgrading compute-api.
+
+Not covered: IPv6, more than one subnet per segment, changing a server's address to move it to another segment, address
+counts in placement, a check that the physical network really routes, and a dashboard form.
+
+Lab-tested 2026-12-04 with OVN 24.03 and two compute nodes. The segments were simulated with OVS bridges inside the compute
+nodes, joined by VXLAN, with a network namespace as the router; no real VLAN on a switch was used. Passed: the rules above,
+the address per node and from the config drive, traffic between segments, cold and live migration refused across segments and
+allowed within one, `host drain --move-volumes` skipping a server before copying, ports made by hand and attached to a
+running server, a segment no node reaches, and moves refused while networking-api was down (the message can then be the load
+balancer's own 503, because an earlier request to networking-api fails first). Not tested: evacuation, instance HA, unshelve,
+a flat segment, and a southbound database that cannot be read.
 
 ## RBAC policies
 

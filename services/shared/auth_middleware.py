@@ -143,6 +143,12 @@ def _internal_token_matches(request: Request, token: str) -> bool:
     return token_matches(request.headers.get("X-Internal-Token", ""), token)
 
 
+def is_service_call(request: Request) -> bool:
+    """Whether the request carries INTERNAL_TOKEN: a service is calling, for itself or on behalf of a user (X-Caller-Claims)."""
+    token = os.getenv("INTERNAL_TOKEN", "")
+    return bool(token) and _internal_token_matches(request, token)
+
+
 def require_internal(request: Request) -> None:
     """Service-to-service routes (/internal/*): `X-Internal-Token: $INTERNAL_TOKEN`, or an admin JWT.
 

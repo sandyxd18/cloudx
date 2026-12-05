@@ -322,10 +322,14 @@ def _run(args: dict, rpc, update_server, notify) -> None:
     volumes = args.get("_volumes") or []
     log.info("live migration of %s (%s): %s -> %s", server_id, domain, COMPUTE_HOST, target)
 
+    moved_root_path = None  # the root disk's path on the target, when it differs from the one here
     migrating = False  # set once migrate_domain is entered: from then on the guest may have left this node
     try:
         prepared = _call(rpc, target, "live_migrate_prepare", args, PREPARE_TIMEOUT)
         mapping = _disk_mapping(server_id, volumes, prepared.get("disk_paths") or {})
+        root = next((v for v in volumes if v.get("target_dev") == "sda"), None)
+        if root:
+            moved_root_path = mapping.get(_source_disk_path(root))
         dest_xml = libvirt_driver.rewrite_ceph_secret(
             libvirt_driver.rewrite_disk_sources(libvirt_driver.domain_xml_for_migration(domain), mapping),
             prepared.get("ceph_secret_uuid"),
@@ -397,5 +401,9 @@ def _run(args: dict, rpc, update_server, notify) -> None:
         message = "migrated, but cleanup failed: " + "; ".join(failures)
         if finish_failed:
             message += (f"; the guest's network may be down until an operator re-binds its ports on {target}")
-    _report(server_id, {"host": target, "status": "ACTIVE", "error_message": None}, "success", message,
+    fields = {"host": target, "status": "ACTIVE", "error_message": None}
+    # rebuild and unrescue redefine the server with its recorded disk path: here, the one the target opens the root disk at
+    if moved_root_path:
+        fields["disk_path"] = moved_root_path
+    _report(server_id, fields, "success", message,
             update_server, notify, target_host=target, **_with_action_id(args))

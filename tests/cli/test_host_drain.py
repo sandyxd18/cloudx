@@ -385,3 +385,195 @@ def test_a_migrate_request_without_an_answer_stops_the_drain(install):
     assert not any(c[1] == "C/servers/s1" for c in fake.calls)              # no polling of an unknown request
     assert "drain stopped: the state of a is unknown" in res.output and "no answer" in res.output
     assert "cloudx host enable n1" in res.output
+
+
+# --- moving local volumes (--move-volumes --target) ------------------------------------
+
+def _lv(vid, server=None, host="n1", size=10, **kw):
+    return {"id": vid, "name": f"vol-{vid}", "host": host, "backend": "lvm", "status": "in-use" if server else "available",
+            "attached_to_server_id": server, "size_gb": size, "encrypted": False, "multiattach": False,
+            "replication_status": "disabled", **kw}
+
+
+class MoveFake(Fake):
+    """Also answers the volume actions and GET /volumes/{id}; `moves` maps a volume id to the (status, host, error) series
+    its polls return (default: moved to the node named in the request)."""
+
+    def __init__(self, servers, volumes=(), moves=None, **kw):
+        super().__init__(servers, volumes, **kw)
+        self.moves = {k: list(v) for k, v in (moves or {}).items()}
+        self.asked = {}
+
+    def __call__(self, method, url, profile="default", **kw):
+        if method == "post" and url.startswith(f"{V}/volumes/"):
+            vid = url.split("/")[-2]
+            self.calls.append((method, url.replace(V, "V"), kw.get("json")))
+            if vid in self.refuse:
+                raise SystemExit(1)
+            self.asked[vid] = kw["json"]["os-migrate_volume"]["node"]
+            return {"online": True}
+        if method == "get" and url.startswith(f"{V}/volumes/"):
+            vid = url.rsplit("/", 1)[1]
+            self.calls.append((method, url.replace(V, "V"), None))
+            series = self.moves.get(vid) or [("in-use", self.asked[vid], None)]
+            status, node, error = series.pop(0) if len(series) > 1 else series[0]
+            for volume in self.volumes:
+                if volume["id"] == vid:
+                    volume.update(status=status, host=node)
+            return {"id": vid, "status": status, "host": node, "error_message": error}
+        return super().__call__(method, url, profile, **kw)
+
+
+def _move(*args):
+    return _drain("--move-volumes", "--target", "n2", *args)
+
+
+def _posts(fake):
+    return [(url, body) for method, url, body in fake.calls if method == "post"]
+
+
+def _node_move(vid):
+    return (f"V/volumes/{vid}/action", {"os-migrate_volume": {"host": "block_store@lvm#lvm", "backend": "lvm", "node": "n2"}})
+
+
+@pytest.mark.parametrize("args", [["--move-volumes"], ["--target", "n2"], ["--move-volumes", "--target", "n1"]])
+def test_moving_volumes_needs_both_flags_and_another_node(install, args):
+    fake = install(MoveFake([_server("s1", "a")]))
+
+    res = _drain(*args)
+
+    assert res.exit_code == 2 and fake.calls == []
+
+
+def test_the_plan_with_a_target_covers_local_disks_and_volumes_used_from_other_nodes():
+    servers = [_server("s1", "a"), _server("s2", "b", host="n3"), _server("s3", "c", status="SHUTOFF"), _server("s4", "d")]
+    volumes = [_lv("root-s1", "s1"), _lv("d1", "s1"), _lv("d2", "s2"), _lv("root-s2", "s2", host="n3"),
+               _lv("root-s3", "s3"), _lv("root-s4", "s4", encrypted=True), _lv("spare")]
+
+    plan = {p["server"]: p for p in host_cmd.plan_drain("n1", servers, volumes, target="n2")}
+
+    assert plan["a"]["action"] == "live-migrate" and [v["id"] for v in plan["a"]["volumes"]] == ["root-s1", "d1"]
+    assert plan["b"]["action"] == "move-volumes" and [v["id"] for v in plan["b"]["volumes"]] == ["d2"]
+    assert plan["c"]["action"] == "cold-migrate" and "volumes" not in plan["c"]
+    assert plan["d"]["action"] == "skip" and "vol-root-s4" in plan["d"]["reason"] and "volumes" not in plan["d"]
+    left = host_cmd.left_behind("n1", list(plan.values()), volumes)
+    assert sorted(v["volume"] for v in left) == ["vol-root-s3", "vol-root-s4", "vol-spare"]
+
+
+def test_volumes_move_one_at_a_time_and_then_the_server_is_live_migrated_to_the_target(install):
+    fake = install(MoveFake([_server("s1", "a")], [_lv("root-s1", "s1"), _lv("d1", "s1")],
+                            moves={"root-s1": [("migrating", "n1", None), ("in-use", "n2", None)]},
+                            after={"s1": [("ACTIVE", "n2")]}))
+
+    res = _move()
+
+    assert res.exit_code == 0, res.output
+    assert _posts(fake) == [_node_move("root-s1"), _node_move("d1"), ("C/servers/s1/live-migrate", {"host": "n2"})]
+    urls = [url for _m, url, _b in fake.calls]
+    assert urls.index("V/volumes/d1/action") > urls.index("V/volumes/root-s1")   # waited for the first before the second
+
+
+def test_a_running_server_without_local_volumes_goes_to_the_target_too(install):
+    fake = install(MoveFake([_server("s1", "a")], after={"s1": [("ACTIVE", "n2")]}))
+
+    res = _move()
+
+    assert res.exit_code == 0, res.output
+    assert _posts(fake) == [("C/servers/s1/live-migrate", {"host": "n2"})]
+
+
+def test_a_volume_that_does_not_move_leaves_its_server_where_it_is(install):
+    fake = install(MoveFake([_server("s1", "a")], [_lv("root-s1", "s1")],
+                            moves={"root-s1": [("in-use", "n1", "online migration failed: no space")]}))
+
+    res = _move()
+
+    assert res.exit_code == 1
+    assert _posts(fake) == [_node_move("root-s1")]
+    assert "no space" in res.output and "vol-root-s1" in res.output
+
+
+def test_a_server_on_another_node_only_has_its_volume_moved(install):
+    fake = install(MoveFake([_server("s2", "b", host="n3")], [_lv("d2", "s2")]))
+
+    res = _move()
+
+    assert res.exit_code == 0, res.output
+    assert _posts(fake) == [_node_move("d2")]
+
+
+def test_a_volume_still_migrating_at_the_timeout_stops_the_drain(install):
+    fake = install(MoveFake([_server("s1", "a"), _server("s2", "b")], [_lv("root-s1", "s1")],
+                            moves={"root-s1": [("migrating", "n1", None)]}))
+
+    res = _move("--volume-timeout", "15")
+
+    assert res.exit_code == 1 and _posts(fake) == [_node_move("root-s1")]
+    assert "unknown" in res.output and "not started" in res.output
+
+
+def test_what_stays_on_the_node_is_named_and_the_drain_does_not_claim_success(install):
+    install(MoveFake([_server("s1", "a")], [_lv("root-s1", "s1"), _lv("spare", size=7)], after={"s1": [("ACTIVE", "n2")]}))
+
+    res = _move()
+
+    assert res.exit_code == 1
+    assert "vol-spare" in res.output and "7 GB" in res.output and "All" not in res.output
+
+
+def test_a_dry_run_shows_the_volumes_their_sizes_and_what_would_stay(install):
+    fake = install(MoveFake([_server("s1", "a")], [_lv("root-s1", "s1", size=20), _lv("spare", size=7)]))
+
+    res = _move("--dry-run")
+
+    assert _posts(fake) == [] and not any(m == "put" for m, _u, _b in fake.calls)
+    assert "vol-root-s1" in res.output and "20 GB" in res.output and "vol-spare" in res.output
+    assert res.exit_code == 1
+
+
+# --- routed networks: nothing is copied to a target the server could not follow to -----
+
+class SegmentFake(MoveFake):
+    """MoveFake that also answers networking-api's segment-hosts; `reach` is the reply's hosts, or an exception."""
+
+    def __init__(self, reach, *args, **kw):
+        super().__init__(*args, **kw)
+        self.reach, self.asked_ports = reach, []
+
+    def __call__(self, method, url, profile="default", **kw):
+        if url.startswith("http://net.test:8001/internal/segment-hosts"):
+            self.asked_ports.append(kw.get("params"))
+            if isinstance(self.reach, BaseException):
+                raise self.reach
+            return {"hosts": self.reach}
+        return super().__call__(method, url, profile, **kw)
+
+
+def _routed(install, monkeypatch, reach, *args):
+    server = {**_server("s1", "a"), "port_id": "p1", "extra_port_ids": "p2"}
+    fake = install(SegmentFake(reach, [server], [_lv("root-s1", "s1")], after={"s1": [("ACTIVE", "n2")]}))
+    monkeypatch.setitem(host_cmd.DEFAULT_URLS, "network", "http://net.test:8001")
+    return fake, _move(*args)
+
+
+@pytest.mark.parametrize("args", [[], ["--dry-run"]])
+def test_a_target_that_does_not_reach_the_servers_segments_gets_no_volume(install, monkeypatch, args):
+    fake, res = _routed(install, monkeypatch, ["n3.lab"], *args)
+
+    assert res.exit_code == 1, res.output
+    assert _posts(fake) == [] and "segment" in res.output
+    assert fake.asked_ports == [[("port", "p1"), ("port", "p2")]]
+
+
+def test_without_an_answer_about_the_segments_the_server_is_left_alone(install, monkeypatch):
+    fake, res = _routed(install, monkeypatch, SystemExit(1))
+
+    assert res.exit_code == 1 and _posts(fake) == [] and "segment" in res.output, res.output
+
+
+@pytest.mark.parametrize("reach", [None, ["n2.lab", "n3"]])
+def test_a_target_that_reaches_them_is_drained_to(install, monkeypatch, reach):
+    fake, res = _routed(install, monkeypatch, reach)
+
+    assert res.exit_code == 0, res.output
+    assert _posts(fake) == [_node_move("root-s1"), ("C/servers/s1/live-migrate", {"host": "n2"})]

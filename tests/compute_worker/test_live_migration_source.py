@@ -631,3 +631,11 @@ def test_the_report_names_the_action_row_compute_api_sent(fakes, fail):
     live_migration.run(args, fakes.rpc, update_server=fakes.update_server, notify=fakes.notify)
 
     assert fakes.action_ids == ["act-7"]
+
+
+def test_after_a_migration_the_disk_path_is_the_one_the_target_opens_the_root_disk_at(fakes):
+    root = {"volume_id": "v-root", "host": "node-a", "path": "/dev/vg/volume-v-root", "backend": "lvm", "target_dev": "sda"}
+
+    _run(fakes, _args(fakes, volumes=[root]))
+
+    assert _updates(fakes) == [{"host": "node-b", "status": "ACTIVE", "error_message": None, "disk_path": DISK_PATHS["v-root"]}]

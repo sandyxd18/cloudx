@@ -28,7 +28,7 @@ from ..schemas import (
     VolumeAttachIn,
 )
 from ..serializers import obj_to_dict
-from ..service import comma_list, format_comma_list, release_allocation, server_worker_payload
+from ..service import comma_list, format_comma_list, release_allocation, require_reach, segment_hosts, server_worker_payload
 
 router = APIRouter()
 
@@ -337,6 +337,7 @@ def add_server_port(ref: str, payload: ServerPortIn, current: CurrentUser, db: D
     for other in db.scalars(select(Server).where(Server.id != server.id, Server.status != "DELETED")):
         if port["id"] == other.port_id or port["id"] in comma_list(other.extra_port_ids):
             raise HTTPException(status_code=409, detail="port is in use")
+    require_reach(segment_hosts(port_ids=[port["id"]]), server.host)
     # Update DB immediately, cast hotplug to worker
     server.extra_port_ids = format_comma_list([*comma_list(server.extra_port_ids), port["id"]])
     db.commit()

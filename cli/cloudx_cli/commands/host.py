@@ -31,31 +31,87 @@ def _all_servers(compute: str, profile: str) -> list[dict]:
         marker = page[-1]["id"]
 
 
-def plan_drain(node: str, servers: list[dict], volumes: list[dict]) -> list[dict]:
-    """What a drain does with each server on `node`: {"server", "id", "action", "reason"}, where action is
-    live-migrate, cold-migrate or skip. A server is held back (skip) when it is not ACTIVE or SHUTOFF, or when it is
-    ACTIVE and one of its volumes (root or attached) is a local LV on `node`: that disk cannot follow it live."""
+def _is_local(volume: dict, node: str) -> bool:
+    """A volume whose data is on `node` itself (an RBD image is on no node)."""
+    return volume.get("host") == node and volume.get("backend") != "ceph"
+
+
+def _cannot_move(volume: dict) -> str | None:
+    """Why the volume cannot be copied to another node while its server runs, or None. Snapshots are not in the volume
+    list: the API refuses those, and the drain reports it."""
+    if volume.get("backend") != "lvm":
+        return f"is on {volume.get('backend')}"
+    if volume.get("status") != "in-use":
+        return f"is {volume.get('status')}"
+    for flag, what in (("encrypted", "encrypted"), ("multiattach", "multi-attach")):
+        if volume.get(flag):
+            return f"is {what}"
+    if (volume.get("replication_status") or "disabled") != "disabled":
+        return "is replicated"
+    return None
+
+
+def _label(volume: dict) -> str:
+    return volume.get("name") or volume["id"]
+
+
+def _listed(volumes: list[dict]) -> str:
+    return ", ".join(f"{_label(v)} ({v.get('size_gb')} GB)" for v in volumes)
+
+
+def _volumes_of(server: dict, node: str, volumes: list[dict]) -> list[dict]:
+    """The server's volumes (root or attached) that are on `node`, the root one first."""
+    mine = [v for v in volumes
+            if (v.get("attached_to_server_id") == server["id"] or v.get("id") == server.get("root_volume_id")) and _is_local(v, node)]
+    return sorted(mine, key=lambda v: v.get("id") != server.get("root_volume_id"))
+
+
+def plan_drain(node: str, servers: list[dict], volumes: list[dict], target: str | None = None) -> list[dict]:
+    """What a drain does with each server: {"server", "id", "action", "reason"}, where action is live-migrate, cold-migrate,
+    move-volumes or skip. A server on `node` is held back (skip) when it is not ACTIVE or SHUTOFF, or when it is ACTIVE and
+    one of its volumes is local to `node`. With a `target` those volumes are moved there first (the entry carries them in
+    "volumes"), and a running server of another node that uses a volume of `node` gets a move-volumes entry."""
     plan = []
     for s in servers:
-        if s.get("host") != node:
-            continue
-        status = s.get("status")
+        here, status = s.get("host") == node, s.get("status")
+        local = _volumes_of(s, node, volumes)
         entry = {"server": s.get("name") or s["id"], "id": s["id"]}
+        if not here and not (target and local and status == "ACTIVE"):
+            continue
         if status == "SHUTOFF":
             plan.append({**entry, "action": "cold-migrate", "reason": "stopped: moved cold"})
             continue
         if status != "ACTIVE":
             plan.append({**entry, "action": "skip", "reason": f"status is {status}, only ACTIVE and SHUTOFF servers are moved"})
             continue
-        local = [v for v in volumes
-                 if (v.get("attached_to_server_id") == s["id"] or v.get("id") == s.get("root_volume_id"))
-                 and v.get("host") == node and v.get("backend") != "ceph"]
-        if local:
-            names = ", ".join(v.get("name") or v["id"] for v in local)
+        action = "live-migrate" if here else "move-volumes"
+        if not local:
+            plan.append({**entry, "action": action, "reason": "running, no local volume on the node"})
+            continue
+        names = ", ".join(_label(v) for v in local)
+        if not target:
             plan.append({**entry, "action": "skip", "reason": f"volume {names} is a local LV on {node}"})
-        else:
-            plan.append({**entry, "action": "live-migrate", "reason": "running, no local volume on the node"})
+            continue
+        stuck = [f"volume {_label(v)} {why}" for v in local if (why := _cannot_move(v))]
+        if stuck:
+            plan.append({**entry, "action": "skip", "reason": f"{'; '.join(stuck)}: it cannot be moved while the server runs"})
+            continue
+        plan.append({**entry, "action": action, "volumes": local,
+                     "reason": f"moves {_listed(local)} to {target}" + (" first" if here else "")})
     return plan
+
+
+def left_behind(node: str, plan: list[dict], volumes: list[dict]) -> list[dict]:
+    """The volumes of `node` that the plan does not move: {"volume", "size_gb", "reason"}."""
+    moving = {v["id"] for entry in plan for v in entry.get("volumes", [])}
+    return [{"volume": _label(v), "size_gb": v.get("size_gb"),
+             "reason": "attached to a server that is not moved" if v.get("attached_to_server_id") else "not attached to a server"}
+            for v in volumes if _is_local(v, node) and v["id"] not in moving]
+
+
+def _report_left(ctx, node: str, left: list[dict]) -> None:
+    for v in left:
+        _say(ctx, f"stays on {node}: volume {v['volume']} ({v['size_gb']} GB): {v['reason']}")
 
 
 def _say(ctx, message: str) -> None:
@@ -92,6 +148,53 @@ def _wait_for_move(ctx, node: str, entry: dict, timeout: int) -> tuple[str, str]
             return "failed", f"timed out after {timeout}s, status {status}"
 
 
+def _wait_for_volume(ctx, target: str, volume: dict, timeout: int) -> tuple[str, str]:
+    """Poll the volume until its online migration is over: ("moved"|"failed"|"unknown", why). "unknown" means the copy may
+    still be running."""
+    url = f"{DEFAULT_URLS['volume']}/volumes/{volume['id']}"
+    started, waited, failures = time.monotonic(), 0, 0
+    while True:
+        time.sleep(POLL_SECONDS)
+        waited += POLL_SECONDS
+        try:
+            current = _api("get", url, ctx.obj["profile"])
+        except API_ERRORS as exc:
+            failures += 1
+            if failures >= POLL_FAILURES:
+                why = "see the message above" if isinstance(exc, SystemExit) else str(exc)
+                return "unknown", f"could not read volume {_label(volume)} {failures} times in a row ({why})"
+            continue
+        failures = 0
+        status, where, error = current.get("status"), current.get("host"), current.get("error_message")
+        if status == "migrating":
+            if max(waited, time.monotonic() - started) >= timeout:
+                return "unknown", f"volume {_label(volume)} is still migrating after {timeout}s"
+            continue
+        if status == "in-use" and where == target:
+            if error:
+                _say(ctx, f"warning: volume {_label(volume)}: {error}")
+            return "moved", ""
+        return "failed", f"volume {_label(volume)} did not move: {error or f'it is {status} on {where}'}"
+
+
+def _move_volumes(ctx, target: str, entry: dict, timeout: int) -> tuple[str, str]:
+    """Move the entry's volumes to `target`, one at a time: ("moved"|"failed"|"unknown", why). The first one that does not
+    move ends it; those already moved stay on the target, which is a working state."""
+    for volume in entry.get("volumes", []):
+        body = {"os-migrate_volume": {"host": "block_store@lvm#lvm", "backend": "lvm", "node": target}}
+        try:
+            _api("post", f"{DEFAULT_URLS['volume']}/volumes/{volume['id']}/action", ctx.obj["profile"], json=body)
+        except SystemExit:
+            return "failed", f"the API refused to move volume {_label(volume)} (see the message above)"
+        except requests.RequestException as exc:
+            return "unknown", f"no answer to the request to move volume {_label(volume)} ({exc})"
+        click.echo(f"{entry['server']}: moving volume {_label(volume)} ({volume.get('size_gb')} GB) to {target}", err=True)
+        result, why = _wait_for_volume(ctx, target, volume, timeout)
+        if result != "moved":
+            return result, why
+    return "moved", ""
+
+
 @host.command("enable")
 @click.argument("node")
 @click.pass_context
@@ -101,19 +204,53 @@ def host_enable(ctx, node):
     click.echo(f"✓ Host {node} is enabled")
 
 
+def _check_segments(ctx, plan: list[dict], servers: list[dict], target: str) -> list[dict]:
+    """Hold back a server whose volumes would be copied to a target it cannot be live-migrated to: on a routed network the
+    target must reach the segments of the server's ports. Asked before anything is copied."""
+    ports = {s["id"]: [p for p in [s.get("port_id"), *(s.get("extra_port_ids") or "").split(",")] if p] for s in servers}
+    checked = []
+    for entry in plan:
+        mine = ports.get(entry["id"])
+        if entry["action"] == "live-migrate" and entry.get("volumes") and mine:
+            why = None
+            try:
+                hosts = _api("get", f"{DEFAULT_URLS['network']}/internal/segment-hosts", ctx.obj["profile"],
+                             params=[("port", p) for p in mine]).get("hosts")
+                if hosts is not None and target.split(".")[0] not in {h.split(".")[0] for h in hosts}:
+                    why = f"{target} does not reach the network segments of the server"
+            except API_ERRORS:
+                why = "could not ask which nodes reach the network segments of the server"
+            if why:
+                entry = {"server": entry["server"], "id": entry["id"], "action": "skip", "reason": why}
+        checked.append(entry)
+    return checked
+
+
 @host.command("drain")
 @click.argument("node")
 @click.option("--dry-run", is_flag=True, help="Only print the plan: nothing is disabled or migrated")
 @click.option("--timeout", type=int, default=2400, show_default=True,
               help="Seconds to wait for each migration before it counts as failed")
+@click.option("--move-volumes", is_flag=True, help="Copy the local LVM volumes of running servers to --target while they run (admin)")
+@click.option("--target", help="With --move-volumes: the node that receives the volumes and the live-migrated servers")
+@click.option("--volume-timeout", type=int, default=21600, show_default=True,
+              help="Seconds to wait for each volume copy before its state counts as unknown")
 @click.pass_context
-def host_drain(ctx, node, dry_run, timeout):
+def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout):
     """Disable NODE and move its servers away, one at a time.
 
     Running servers are live-migrated and stopped ones cold-migrated. A server that cannot move (not ACTIVE or
     SHUTOFF, or a local LV on NODE) is skipped. The command exits non-zero when anything was skipped or failed.
     The node stays disabled either way; `cloudx host enable NODE` puts it back in service. Running it again only
-    handles the servers still on NODE."""
+    handles the servers still on NODE.
+
+    With --move-volumes --target OTHER (both compute and LVM storage nodes), the local LVM volumes of running servers are
+    first copied to OTHER, then those servers are live-migrated to OTHER; volumes of NODE used by running servers elsewhere
+    are copied too. Detached volumes and those of stopped servers are not moved: they are listed."""
+    if move_volumes != bool(target):
+        raise click.UsageError("--move-volumes and --target go together")
+    if target == node:
+        raise click.UsageError("--target must be another node")
     compute, profile = DEFAULT_URLS["compute"], ctx.obj["profile"]
     enable_hint = f"{node} stays disabled. Run `cloudx host enable {node}` to put it back in service."
     if not dry_run:
@@ -126,18 +263,24 @@ def host_drain(ctx, node, dry_run, timeout):
         _say(ctx, f"could not list the servers and volumes{detail}; nothing was migrated." +
              ("" if dry_run else f" {enable_hint}"))
         ctx.exit(1)
-    plan = plan_drain(node, servers, volumes)
+    plan = plan_drain(node, servers, volumes, target)
+    if target:
+        plan = _check_segments(ctx, plan, servers, target)
+    left = left_behind(node, plan, volumes) if target else []
 
     if not plan:
+        _report_left(ctx, node, left)
         _say(ctx, f"no servers on {node}" + ("" if dry_run else f". {enable_hint}"))
-        ctx.exit(0)
+        ctx.exit(1 if left else 0)
 
     if dry_run:
         _output(plan, ctx.obj["fmt"], ["server", "action", "reason"])
         skipped = sum(p["action"] == "skip" for p in plan)
+        _report_left(ctx, node, left)
+        held = ([f"{skipped} server(s) would be skipped"] if skipped else []) + ([f"{len(left)} volume(s) would stay"] if left else [])
         _say(ctx, f"dry run: nothing was changed. " +
-             (f"{skipped} server(s) would be skipped, so a real drain would exit non-zero." if skipped else "Every server can move."))
-        ctx.exit(1 if skipped else 0)
+             (f"{' and '.join(held)}, so a real drain would exit non-zero." if held else "Every server can move."))
+        ctx.exit(1 if held else 0)
 
     rows, stopped = [], None
     for entry in plan:
@@ -147,9 +290,20 @@ def host_drain(ctx, node, dry_run, timeout):
         if entry["action"] == "skip":
             rows.append({"server": entry["server"], "result": "skipped", "reason": entry["reason"]})
             continue
+        if entry.get("volumes"):
+            result, reason = _move_volumes(ctx, target, entry, volume_timeout)
+            if result != "moved":
+                rows.append({"server": entry["server"], "result": result, "reason": reason})
+                if result == "unknown":
+                    stopped = entry["server"]
+                continue
+        if entry["action"] == "move-volumes":
+            rows.append({"server": entry["server"], "result": "volumes moved", "reason": f"now on {target}"})
+            continue
         path = "live-migrate" if entry["action"] == "live-migrate" else "migrate"
+        body = {"json": {"host": target}} if target and path == "live-migrate" else {}
         try:
-            _api("post", f"{compute}/servers/{entry['id']}/{path}", profile)
+            _api("post", f"{compute}/servers/{entry['id']}/{path}", profile, **body)
         except SystemExit:  # _api printed the refusal; go on with the next server
             rows.append({"server": entry["server"], "result": "failed", "reason": "the API refused the request (see the message above)"})
             continue
@@ -169,9 +323,20 @@ def host_drain(ctx, node, dry_run, timeout):
                   f"further migration was started. Check it with `cloudx server show {stopped}`, then run the drain "
                   f"again. {enable_hint}")
         ctx.exit(1)
-    bad = [r for r in rows if r["result"] != "migrated"]
+    bad = [r for r in rows if r["result"] not in ("migrated", "volumes moved")]
     if bad:
-        _say(ctx, f"{len(bad)} of {len(rows)} server(s) were skipped or failed and are still on {node}. {enable_hint}")
+        _say(ctx, f"{len(bad)} of {len(rows)} server(s) were skipped or failed and still depend on {node}. {enable_hint}")
+    if target:   # read again: what is on the node now, not what the plan expected
+        try:
+            left = left_behind(node, [], _api("get", f"{DEFAULT_URLS['volume']}/volumes", profile).get("items", []))
+        except API_ERRORS:
+            _say(ctx, f"could not check which volumes are still on {node}. {enable_hint}")
+            ctx.exit(1)
+        _report_left(ctx, node, left)
+    if bad:
+        ctx.exit(1)
+    if target and left:
+        _say(ctx, f"The servers moved, but {len(left)} volume(s) are still on {node}. {enable_hint}")
         ctx.exit(1)
     _say(ctx, f"All {len(rows)} server(s) moved off {node}. {enable_hint}")
     ctx.exit(0)

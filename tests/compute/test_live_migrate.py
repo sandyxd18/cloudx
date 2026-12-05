@@ -96,7 +96,7 @@ def test_a_live_migrate_casts_to_the_source_worker_and_marks_the_server_migratin
         {"volume_id": "vol-data", "host": "store-1", "path": "/dev/cinder-volumes/vol-data", "backend": "lvm",
          "target_dev": "sdb"},
     ]
-    assert state["claims"] == [{"server_id": "srv1", "host": "node-2", "avoid": ("node-1",)}]
+    assert state["claims"] == [{"server_id": "srv1", "host": "node-2", "avoid": ("node-1",), "reach": None}]
     assert _status(svc) == "MIGRATING"
     assert _host(svc) == "node-1", "the worker moves the host once the domain runs on the target"
     actions = client.get("/servers/srv1/os-instance-actions").json()["instanceActions"]
@@ -112,7 +112,7 @@ def test_without_a_host_the_scheduler_picks_one_away_from_the_source(wired):
 
     assert r.status_code == 202, r.text
     assert r.json()["to"] == "node-3"
-    assert state["claims"] == [{"server_id": "srv1", "host": None, "avoid": ("node-1",)}]
+    assert state["claims"] == [{"server_id": "srv1", "host": None, "avoid": ("node-1",), "reach": None}]
     assert state["casts"][0][1]["_target_host"] == "node-3"
 
 

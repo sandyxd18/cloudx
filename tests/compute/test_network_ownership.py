@@ -177,10 +177,8 @@ def test_create_server_refuses_an_extra_network_of_another_project(env, extra):
     r = create(env, network="net-p2", networks=["net-p2b", extra])
 
     assert r.status_code == 404 and "not found" in r.json()["detail"]
-    assert len(env.seen["claims"]) == 1, "the extra networks are looked up after the placement claim"
+    assert env.seen["claims"] == [], "every network is looked up before the placement claim"
     assert_nothing_was_created(env)
-    deleted = [url for method, url, _ in env.seen["net_calls"] if method == "DELETE"]
-    assert len(deleted) == 2, "the ports made for the earlier networks are removed again"
 
 
 def test_create_server_refuses_an_extra_network_of_another_project_with_ipv6(env):
@@ -397,9 +395,11 @@ def test_add_server_port_asks_networking_as_the_caller(env):
 
     env.client.post("/servers/srv1/ports", json={"port": "port-free"})
 
-    (_, url, headers), = env.seen["net_calls"]
+    (_, url, headers), (_, hosts_url, hosts_headers) = env.seen["net_calls"]
     assert url == "/ports/port-free"
     assert headers["X-Caller-Claims"] == on_behalf_headers(OTHER)["X-Caller-Claims"]
+    # then, as compute itself, which hosts reach the port's segment
+    assert hosts_url.startswith("/internal/segment-hosts") and "X-Caller-Claims" not in hosts_headers
 
 
 def test_add_server_port_refuses_a_port_another_live_server_lists_as_an_extra_port(env):

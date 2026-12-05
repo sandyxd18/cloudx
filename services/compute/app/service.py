@@ -4,6 +4,7 @@ import os
 import shutil
 from shared.domain import check_domain_caps
 from datetime import datetime
+from urllib.parse import urlencode
 
 import requests
 from fastapi import HTTPException
@@ -83,8 +84,35 @@ def schedule_host(db: Session, hosts: list[str] | None = None) -> str | None:
     return min(hosts, key=lambda h: counts.get(h, 0))  # min() keeps the first host on ties
 
 
-def _constraints(db: Session, flavor, group=None, az=None, host=None, avoid=()) -> tuple[list[str], list[str] | None]:
-    """(exclude, only) host lists from disabled services, AZ, flavor extra_specs vs aggregate metadata, server group."""
+def segment_hosts(network_ids=(), port_ids=()) -> set[str] | None:
+    """Compute hosts that reach the segments of these networks (for new ports) and of these ports, or None when none of
+    them is routed. A server must not be placed blindly: no answer from networking-api is a 503."""
+    query = urlencode([("network", n) for n in network_ids] + [("port", p) for p in port_ids])
+    try:
+        body = clients.api_get(f"{networking_api_url()}/internal/segment-hosts?{query}")
+    except HTTPException as exc:
+        if exc.status_code == 404:   # a networking-api from before routed networks: there are none
+            return None
+        raise HTTPException(status_code=503, detail=f"cannot ask networking-api which nodes reach the network segments: {exc.detail}") from exc
+    if body.get("hosts") is None:
+        return None
+    reached = {h.split(".")[0] for h in body["hosts"]}   # chassis and compute host names may differ in the domain part
+    return {h for h in compute_hosts() if h.split(".")[0] in reached}
+
+
+def server_port_ids(server: Server) -> list[str]:
+    return [p for p in [server.port_id, *comma_list(server.extra_port_ids)] if p]
+
+
+def require_reach(reach: set[str] | None, host: str | None) -> None:
+    """409 when `host` is named and does not reach the network segments (`reach` from segment_hosts)."""
+    if reach is not None and host and host not in reach:
+        raise HTTPException(status_code=409, detail=f"host {host} does not reach the network segments of this server")
+
+
+def _constraints(db: Session, flavor, group=None, az=None, host=None, avoid=(), reach=None) -> tuple[list[str], list[str] | None]:
+    """(exclude, only) host lists from disabled services, AZ, flavor extra_specs vs aggregate metadata, server group and
+    the nodes that reach the network segments (`reach`)."""
     exclude = set(avoid) | {s.host for s in db.scalars(select(ComputeService)) if s.disabled or s.forced_down}
     only = set(COMPUTE_HOSTS) if COMPUTE_HOSTS else None
     wanted = {k.split(":", 1)[1]: v for k, v in json.loads(flavor.extra_specs or "{}").items()
@@ -107,6 +135,8 @@ def _constraints(db: Session, flavor, group=None, az=None, host=None, avoid=()) 
             exclude |= set(used)
         elif group.policy == "affinity" and used:
             only = {used[0]} if only is None else only & {used[0]}
+    if reach is not None:
+        only = set(reach) if only is None else only & reach
     if host:
         only = {host} if only is None else only & {host}
     if only is not None:
@@ -125,10 +155,10 @@ def fallback_host(db: Session, flavor, **kw) -> str | None:
 
 def claim_host(db: Session, server_id: str, project_id: str, flavor: Flavor, disk_gb: int = 0,
                group: "ServerGroup | None" = None, az: str | None = None, host: str | None = None,
-               avoid: tuple = ()) -> str | None:
+               avoid: tuple = (), reach: set[str] | None = None) -> str | None:
     """Placement picks a node and records the allocation. Returns the host, or None to use the legacy
     least-servers path (placement down, or no node has reported inventory yet)."""
-    exclude, only = _constraints(db, flavor, group, az, host, avoid)
+    exclude, only = _constraints(db, flavor, group, az, host, avoid, reach)
     resources = {"VCPU": flavor.vcpus, "MEMORY_MB": flavor.ram_mb}
     try:
         r = requests.post(f"{placement_api_url()}/internal/claim", headers=internal_headers(), timeout=10, json={

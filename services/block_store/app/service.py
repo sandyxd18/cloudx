@@ -79,6 +79,11 @@ def resolve_readable_image(ref: str, current: dict) -> str:
     return image_id
 
 
+def lvm_hosts() -> list[str]:
+    """The configured LVM storage nodes (BLOCK_STORE_LVM_HOSTS)."""
+    return list(LVM_HOSTS)
+
+
 def pick_lvm_host(db: Session, hosts: list[str] | None = None) -> str | None:
     """Storage node with the least allocated GB among the configured LVM hosts (None if none are configured)."""
     hosts = LVM_HOSTS if hosts is None else hosts
@@ -273,10 +278,17 @@ def _reconcile_orphan_volumes(db: DB):
         db.rollback()
 
 
+def refuse_if_migrating(volume: Volume) -> None:
+    """A migration deletes the old volume when it is done, and `lvremove` takes an LV's snapshots with it."""
+    if volume.status == "migrating":
+        raise HTTPException(status_code=409, detail=f"volume '{volume.name or volume.id}' is migrating; snapshot it when that is done")
+
+
 def _do_create_snapshot(db: Session, volume_ref: str, snap_name: str, upload_image: dict | None = None) -> dict:
     if get_snapshot(db, snap_name):
         raise HTTPException(status_code=409, detail="snapshot already exists")
     source = require_volume(db, volume_ref)
+    refuse_if_migrating(source)
 
     snapshot_id = new_id()
     import math

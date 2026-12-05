@@ -23,6 +23,8 @@ def cloud(monkeypatch, tmp_path: Path):
     seen = {"ports": [], "volumes": []}
 
     def fake_get(url, **kw):
+        if "/internal/segment-hosts" in url:
+            return {"hosts": None}
         if "/images/" in url:
             return {"id": "image-id", "name": "cirros"}
         if "/subnets/" in url:

@@ -169,6 +169,25 @@ def test_find_session_matches_the_volumes_target(monkeypatch):
     assert iscsi.find_session("99999999-0000-0000-0000-000000000000") is None
 
 
+def test_the_session_of_a_by_path_device_is_read_from_its_name():
+    assert iscsi.session_of(iscsi.device_path(PORTAL, IQN)) == (PORTAL, IQN)
+    assert iscsi.session_of(str(iscsi.device_path(PORTAL, IQN, 2))) == (PORTAL, IQN)
+    assert iscsi.session_of("/dev/vg-cloudx/" + LV) is None
+    assert iscsi.session_of("rbd:volumes/" + LV) is None
+
+
+def test_disconnect_closes_the_session_it_is_given_without_looking_one_up(monkeypatch):
+    rpc = FakeRpc({})
+    logouts = []
+    monkeypatch.setattr(iscsi, "find_session", lambda vid: pytest.fail("two sessions may carry this name"))
+    monkeypatch.setattr(iscsi, "logout", lambda portal, iqn: logouts.append((portal, iqn)))
+
+    volume_manager.disconnect(VOLUME_ID, "node-b", rpc, session=("10.0.0.9:3260", IQN))
+
+    assert logouts == [("10.0.0.9:3260", IQN)]
+    assert rpc.calls[0][:2] == ("block-store.node-b", "unexport_volume")
+
+
 def test_login_tolerates_an_existing_record_and_waits_for_the_device(monkeypatch, tmp_path):
     device = tmp_path / "ip-x-iscsi-t-lun-0"
     commands = []

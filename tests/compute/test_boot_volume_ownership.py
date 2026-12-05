@@ -55,6 +55,8 @@ def env(monkeypatch, tmp_path):
     current_volume = {"value": volume()}
 
     def fake_get(url, headers=None, timeout=None, **kw):
+        if "/internal/segment-hosts" in url:
+            return Reply(200, {"hosts": None})
         if "/networks/" in url:
             return Reply(200, {"id": "net1", "name": "private-net"})
         if "/ports/" in url:
