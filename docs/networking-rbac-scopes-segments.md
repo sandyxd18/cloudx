@@ -72,7 +72,8 @@ Rules (admin only):
 
 Placement: creating, cold migrating, live migrating, evacuating and unshelving a server choose only nodes that reach the
 segments of all its ports, and the address never changes. Attaching a port to a running server whose node does not reach
-the port's segment is refused. A port made by hand names its subnet (`fixed_ips`) or a `host`.
+the port's segment is refused. A port made by hand names its subnet (`fixed_ips`); an administrator may name a `host`
+instead, which picks the subnet.
 
 Which node reaches what is read from the OVN southbound database. When it cannot be read, or compute-api cannot ask
 networking-api, the operation is refused (503). This applies to every server create and move, routed or not, because

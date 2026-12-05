@@ -1,13 +1,13 @@
 import json
 
-from fastapi import APIRouter, HTTPException
-from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal
+from fastapi import APIRouter, HTTPException, Request
+from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal, is_service_call
 from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
 from .. import ovn_cli
 from ..config import log
-from ..access import own, require_owned, scope
+from ..access import is_admin, own, require_owned, scope
 from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
@@ -55,7 +55,11 @@ def _default_security_group(db: Session, current: dict) -> SecurityGroup:
 
 
 @router.post("/ports", status_code=201)
-def create_port(payload: PortIn, current: UserOrInternal, db: DB):
+def create_port(payload: PortIn, current: UserOrInternal, request: Request, db: DB):
+    # compute-api names the node it picked, on behalf of the user. By hand it is admin only: else a user could ask node by node
+    # which segment each one reaches.
+    if payload.host and not (is_admin(current) or is_service_call(request)):
+        raise HTTPException(status_code=403, detail="only an administrator can name the host of a port")
     if get_by_ref(db, Port, payload.name, current=current):
         raise HTTPException(status_code=409, detail="port already exists")
     check_quota(db, current.get("project_id"), Port, "ports")

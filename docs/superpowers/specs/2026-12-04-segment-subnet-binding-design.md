@@ -61,7 +61,9 @@ a free address. For a port it is the segment of the port's subnet.
 
 ### Ports
 
-`POST /ports` takes an optional `host`. On a network with bound subnets:
+`POST /ports` takes an optional `host`. Only an administrator, or a service holding the internal token (compute-api,
+acting for the user), may name it: 403 otherwise, so a user cannot ask node by node which segment each one reaches
+(added 2026-12-05). On a network with bound subnets:
 
 - with `host`, the subnet is the one of the segment that host reaches; none reachable is 409;
 - without `host`, a subnet must be named in `fixed_ips` (400 otherwise);

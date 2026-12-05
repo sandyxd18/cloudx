@@ -84,7 +84,7 @@ def port_subnet(db: Session, network: Network, named: Subnet | None, host: str |
     """The subnet of a new port on a routed network: that of the segment `host` reaches, else the one named."""
     if not host:
         if not named:
-            raise HTTPException(status_code=400, detail="this network is routed: name a subnet in fixed_ips, or the host")
+            raise HTTPException(status_code=400, detail="this network is routed: name a subnet in fixed_ips (an administrator can name the host instead)")
         return named
     subnet = reach(db, network.id).get(host.split(".")[0])
     if not subnet:

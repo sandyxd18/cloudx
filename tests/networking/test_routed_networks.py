@@ -184,6 +184,46 @@ def test_a_named_subnet_must_agree_with_the_host(routed):
     refused(port(routed, host="comp01", fixed_ips=[{"subnet_id": routed.ids["r2"]}]), 409)
 
 
+@pytest.mark.parametrize("host", ["comp01", "no-such-node"])
+def test_only_an_administrator_names_the_host_of_a_port_by_hand(routed, host):
+    """Else a user could ask node by node which segment each one reaches."""
+    assert routed.client.post("/networks", json={"name": "plain"}).status_code == 201
+    routed.who.update(MEMBER)
+
+    refused(port(routed, host=host), 403)                      # the same answer whether or not the node reaches a segment
+    refused(port(routed, "p2", "plain", host=host), 403)       # and whether or not the network is routed
+    refused(port(routed, "p3", host=host, fixed_ips=[{"subnet_id": routed.ids["r1"]}]), 403)
+    assert port(routed, "p4", fixed_ips=[{"subnet_id": routed.ids["r1"]}]).status_code == 201
+
+
+@pytest.mark.parametrize("token,status", [("s3cret", 201), ("wrong", 401)])
+def test_compute_api_names_the_host_on_behalf_of_a_member(routed, monkeypatch, token, status):
+    """compute-api creates a server's ports as the user (X-Caller-Claims) with the node it picked."""
+    from shared.auth_middleware import require_auth, require_user_or_internal
+    from shared.internal import on_behalf_headers
+
+    monkeypatch.setenv("INTERNAL_TOKEN", token)
+    headers = on_behalf_headers({"sub": "u1", **MEMBER})       # what compute-api sends
+    monkeypatch.setenv("INTERNAL_TOKEN", "s3cret")              # what networking-api holds
+    routed.app.dependency_overrides.pop(require_user_or_internal)
+    routed.app.dependency_overrides.pop(require_auth)
+
+    r = routed.client.post("/ports", json={"name": "srv-port", "network": "net-1", "host": "comp02"}, headers=headers)
+
+    assert r.status_code == status, r.text
+    if status == 201:
+        assert r.json()["fixed_ips"][0]["ip_address"].startswith("10.2.0.")
+
+
+def test_a_user_who_sends_a_wrong_internal_token_is_still_a_user(routed, monkeypatch):
+    monkeypatch.setenv("INTERNAL_TOKEN", "s3cret")
+    routed.who.update(MEMBER)
+
+    r = routed.client.post("/ports", json={"name": "p1", "network": "net-1", "host": "comp01"}, headers={"X-Internal-Token": "guess"})
+
+    refused(r, 403)
+
+
 def test_an_unreadable_southbound_database_is_503_not_a_guess(routed):
     routed.table.clear()
 
