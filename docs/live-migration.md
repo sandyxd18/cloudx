@@ -112,12 +112,17 @@ While it waits, a failed status read is retried: only after 3 failed reads in a 
 ```bash
 cloudx host drain comp01 --move-volumes --target comp02 --dry-run   # volumes, sizes and what would stay
 cloudx host drain comp01 --move-volumes --target comp02
+cloudx host drain comp01 --move-volumes --dry-run   # no --target: the enabled LVM node with the most free space
 ```
 
 > Lab-tested 2026-12-04 with two LVM storage nodes and CirrOS guests: a root disk and data volumes (up to 20 GB) moved while
 > the guest wrote to them, with identical checksums; drain there and back; stop, start and reboot afterwards; a compute worker
 > restarted during a copy; a server deleted during a copy; a snapshot refused during a copy. Not tested: a worker restart at
 > the moment of the switch, and two iSCSI sessions of one target on one node (needs a third storage node).
+
+Without `--target` the drain picks the node itself, before it disables anything: among the compute nodes that are enabled and not forced down, the LVM storage nodes other than the drained one, the one with the most free space in its volume group. It prints its pick (`target: comp02 (78 GB free), ...`). When no node qualifies, or block-store does not say how much space is free, it changes nothing and asks for `--target`. A `--target` that is not an LVM storage node is refused the same way.
+
+The free space comes from `GET /scheduler-stats/get_pools` on block-store (admin only, as in Cinder): each storage node's worker reports the size and the free space of its volume group (`vgs`), and block-store adds what it placed there (`allocated_capacity_gb`). A node that does not answer is listed with `error` and no capacity.
 
 `comp02` must be a compute node and an LVM storage node (`BLOCK_STORE_LVM_HOSTS`), and the usual live migration prerequisites apply in both directions between the nodes. With the two flags the drain differs in these ways:
 
@@ -127,7 +132,7 @@ cloudx host drain comp01 --move-volumes --target comp02
 - A volume that does not move (the API refuses it, or the copy fails) leaves its server where it is. Volumes already copied stay on `comp02`; the server keeps running and reaches them over iSCSI, and running the drain again continues from there.
 - **Not moved:** detached volumes, volumes of stopped or otherwise not running servers, encrypted, multi-attach and replicated volumes, volumes with snapshots, NFS volumes. The drain lists what is still on the node and exits non-zero. A node with such volumes is not empty.
 - `--volume-timeout SECONDS` (default 21600) is how long it waits for each copy. A copy still running after that is `unknown` and the drain stops.
-- Each volume is copied whole over the network (a thin LV arrives as a thick one). Nothing checks free space or the target's placement capacity before copying: a full volume group fails the copy cleanly, and a refused live migration after a successful copy leaves the server running where it was, with its disk on the target.
+- Each volume is copied whole over the network (a thin LV arrives as a thick one), so it needs its full size free on the target. The drain reads the target's free space once, before it starts, and goes through the servers in plan order: a server whose volumes no longer fit in what is left is skipped with the sizes in the reason (`does not fit: ... take 40 GB, 30 GB left of the 70 GB free on comp02`). When the free space cannot be read for a given `--target`, the drain says so and copies without the check; a full volume group then fails the copy cleanly. Volumes created on the target by others during the drain are not counted. The target's placement capacity (CPU, RAM) is not checked: a refused live migration after a successful copy leaves the server running where it was, with its disk on the target.
 - New volumes can still be created on the drained node's volume group while the drain runs; disabling a compute node does not take it out of `BLOCK_STORE_LVM_HOSTS`.
 
 A managed Kubernetes cluster that is deleted while one of its node VMs is `MIGRATING` waits for it: compute-api answers 409 for that VM, `cloudx-k8s-engine-worker` deletes the other VMs and tries the busy one again on its next pass, and removes the cluster once all are gone.

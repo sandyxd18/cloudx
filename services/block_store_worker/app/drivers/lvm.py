@@ -295,6 +295,12 @@ def extend(volume_name: str, new_size_gb: int, resize_fs: bool = True) -> None:
         _try_resize_fs(f"/dev/{vg}/{volume_name}")
 
 
+def capacity() -> dict:
+    """Size and free space of the volume group in GB: where a new (thick) LV of a volume goes."""
+    out = _run(["vgs", "--noheadings", "--nosuffix", "--units", "g", "-o", "vg_size,vg_free", vg_name()]).split()
+    return {"total_gb": float(out[0]), "free_gb": float(out[1])}
+
+
 def device_path(volume_name: str) -> str:
     return f"/dev/{vg_name()}/{volume_name}"
 
