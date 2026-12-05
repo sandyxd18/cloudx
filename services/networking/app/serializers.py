@@ -284,7 +284,7 @@ def port_to_os_dict(db: Session, port: Port, current: dict | None = None) -> dic
         "fixed_ip": ip_addr,
         "ipv6_address": port.ipv6_address,
         "logical_switch_name": port.logical_switch_name or (network.name if network else port.network_id),
-        "logical_port_name": port.logical_port_name or port.name,
+        "logical_port_name": port.ovn_name,
         "cidr": subnet.cidr if subnet else None,
         "gateway_ip": (subnet.gateway_ip or subnet.gateway) if subnet else None,
         "dns_nameservers": ([s.strip() for s in subnet.dns_nameservers.split(",") if s.strip()] if subnet and subnet.dns_nameservers else []),

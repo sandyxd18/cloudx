@@ -12,7 +12,7 @@ from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
 from ..ipam import allocate_eui64_address, allocate_fixed_ip, format_id_list, parse_id_list, uses_eui64
-from ..models import FloatingIP, Network, Port, QosPolicy, Router, SecurityGroup, Subnet, mac
+from ..models import FloatingIP, Network, Port, QosPolicy, Router, SecurityGroup, Subnet, mac, new_id
 from .. import qos_ovn, routed
 from ..ovn_cli import _ovn_register_dns, apply_security_groups, port_group_name
 from ..schemas import PortIn, PortSecurityGroupsIn, PortUpdate
@@ -90,7 +90,8 @@ def create_port(payload: PortIn, current: UserOrInternal, request: Request, db: 
     fixed_ip = allocate_fixed_ip(db, subnet, requested_ip) if subnet else requested_ip
     port_mac = mac()
     logical_switch_name = network.name
-    logical_port_name = payload.name
+    port_id = new_id()
+    logical_port_name = f"port-{port_id}"   # nothing of the user's: see Port.ovn_name
     if payload.security_group_ids:
         groups = [require_owned(current, db, SecurityGroup, group_id, "security-group") for group_id in payload.security_group_ids]
     else:
@@ -115,6 +116,7 @@ def create_port(payload: PortIn, current: UserOrInternal, request: Request, db: 
             port_mac, ipv6_address = _allocate_ipv6(db, ipv6_subnet, None, port_mac)
 
     port = Port(
+        id=port_id,
         name=payload.name,
         network_id=network.id,
         subnet_id=(subnet or ipv6_subnet).id if (subnet or ipv6_subnet) else None,
@@ -135,21 +137,21 @@ def create_port(payload: PortIn, current: UserOrInternal, request: Request, db: 
         allowed_address_pairs=_pairs_json(payload.allowed_address_pairs),
         project_id=current.get("project_id"),
     )
-    ovn_cli.ovn("--may-exist", "lsp-add", network.name, port.name)
-    ovn_cli.ovn("set", "logical_switch_port", port.name, "external_ids:cloudx=true")
+    ovn_cli.ovn("--may-exist", "lsp-add", network.name, port.ovn_name)
+    ovn_cli.ovn("set", "logical_switch_port", port.ovn_name, "external_ids:cloudx=true")
     if payload.device_id:
-        ovn_cli.ovn("set", "logical_switch_port", port.name, f"external_ids:device_id={payload.device_id}")
+        ovn_cli.ovn("set", "logical_switch_port", port.ovn_name, f"external_ids:device_id={payload.device_id}")
     if payload.device_owner:
-        ovn_cli.ovn("set", "logical_switch_port", port.name, f"external_ids:device_owner={payload.device_owner}")
+        ovn_cli.ovn("set", "logical_switch_port", port.ovn_name, f"external_ids:device_owner={payload.device_owner}")
 
     # Build OVN address string — include both IPv4 and IPv6 if dual-stack
-    ovn_cli.ovn("lsp-set-addresses", port.name, *_lsp_addresses(port))
+    ovn_cli.ovn("lsp-set-addresses", port.ovn_name, *_lsp_addresses(port))
 
     if subnet and subnet.dhcp_options_id:
-        ovn_cli.ovn("lsp-set-dhcpv4-options", port.name, subnet.ovn_dhcp_options_uuid or subnet.dhcp_options_id)
+        ovn_cli.ovn("lsp-set-dhcpv4-options", port.ovn_name, subnet.ovn_dhcp_options_uuid or subnet.dhcp_options_id)
     if ipv6_address and ipv6_subnet and (ipv6_subnet.ovn_dhcp_options_uuid or ipv6_subnet.dhcp_options_id):
         # best effort: the address is already in the port's addresses, DHCPv6 only lets a client ask for it
-        ovn_cli.ovn("lsp-set-dhcpv6-options", port.name, ipv6_subnet.ovn_dhcp_options_uuid or ipv6_subnet.dhcp_options_id, check=False)
+        ovn_cli.ovn("lsp-set-dhcpv6-options", port.ovn_name, ipv6_subnet.ovn_dhcp_options_uuid or ipv6_subnet.dhcp_options_id, check=False)
 
     # Register DNS entry in OVN NB DB if dns_name provided
     # This enables VM-to-VM hostname resolution within the network.
@@ -241,7 +243,7 @@ def update_port(ref: str, payload: PortUpdate, current: CurrentUser, db: DB):
         port.qos_policy_id, qos_changed = (policy.id if policy else None), True
     if payload.allowed_address_pairs is not None:
         port.allowed_address_pairs = _pairs_json(payload.allowed_address_pairs)
-        ovn_cli.ovn("lsp-set-addresses", port.name, *_lsp_addresses(port))
+        ovn_cli.ovn("lsp-set-addresses", port.ovn_name, *_lsp_addresses(port))
     if qos_changed:
         qos_ovn.apply_port_qos(db, port)  # before the commit: when OVN refuses, the new limit is not stored either
     db.commit()
@@ -272,7 +274,7 @@ def delete_port(ref: str, current: UserOrInternal, db: DB):
     apply_security_groups(db, port)
     if qos_ovn.has_qos(db, port):
         qos_ovn.clear_port_qos(port)
-    ovn_cli.ovn("--if-exists", "lsp-del", port.name)
+    ovn_cli.ovn("--if-exists", "lsp-del", port.ovn_name)
     db.delete(port)
     db.commit()
     return {"status": "deleted", "id": port.id, "name": port.name}
@@ -316,7 +318,7 @@ def _delete_port_record(db: Session, port: Port) -> dict:
     apply_security_groups(db, port)
     if qos_ovn.has_qos(db, port):
         qos_ovn.clear_port_qos(port)
-    ovn_cli.ovn("--if-exists", "lsp-del", port.name)
+    ovn_cli.ovn("--if-exists", "lsp-del", port.ovn_name)
     db.delete(port)
     db.commit()
     return {"status": "deleted", "id": port.id, "name": port.name}

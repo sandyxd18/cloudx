@@ -100,6 +100,18 @@ def test_networking_is_asked_as_the_caller_for_the_port_and_the_floating_ip_only
             assert "X-Caller-Claims" not in headers, url
 
 
+def test_the_vip_is_bound_by_the_name_of_its_logical_port(env):
+    env.as_(OTHER)
+
+    r = create(env, network="net-p2")
+
+    assert r.status_code == 201, r.text
+    (port,) = net_ports(env.net).values()
+    with env.m.SessionLocal() as db:
+        lb = db.get(env.m.LoadBalancer, r.json()["id"])
+        assert lb.vip_port_name == port.logical_port_name != port.name
+
+
 def test_the_floating_ip_belongs_to_the_callers_project(env):
     env.as_(OTHER)
 

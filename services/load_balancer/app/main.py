@@ -765,7 +765,7 @@ def create_load_balancer(payload: LoadBalancerIn, current: CurrentUser, db: DB):
         vip_address=vip["ip"],
         vip_network_id=payload.vip_network_id,
         vip_port_id=vip["id"],
-        vip_port_name=vip["name"],
+        vip_port_name=vip.get("logical_port_name") or vip["name"],
         vip_mac=vip["mac_address"],
         vip_switch=vip["switch"],
         vip_prefix=vip["prefix"],

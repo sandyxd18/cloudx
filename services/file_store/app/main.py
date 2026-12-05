@@ -193,7 +193,7 @@ def create_share_network(body: ShareNetworkIn, current: CurrentUser, db: DB):
         log.error("share network port allocation failed: %s", exc)
         raise HTTPException(502, f"Port allocation failed: {exc}") from None
     n = ShareNetwork(name=body.name, project_id=_pid(current), network_id=body.network_id, subnet_id=fixed["subnet_id"],
-                     port_id=port["id"], port_name=port["name"], ip=fixed["ip_address"], mac=port["mac_address"],
+                     port_id=port["id"], port_name=port.get("logical_port_name") or port["name"], ip=fixed["ip_address"], mac=port["mac_address"],
                      prefix=int(subnet["cidr"].split("/")[1]), gateway=subnet.get("gateway_ip"), switch=net["name"], host=HOST)
     db.add(n)
     db.commit()

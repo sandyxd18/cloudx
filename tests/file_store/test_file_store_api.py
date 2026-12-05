@@ -18,7 +18,7 @@ def fs(monkeypatch, tmp_path):
     def fake_net(method, path, **kw):
         calls.append((method, path))
         if method == "POST" and path == "/ports":
-            return {"id": "port1", "name": "fs-port1", "mac_address": "fa:16:3e:00:00:01", "network_id": "n1",
+            return {"id": "port1", "name": "fs-port1", "logical_port_name": "port-1111", "mac_address": "fa:16:3e:00:00:01", "network_id": "n1",
                     "fixed_ips": [{"subnet_id": "s1", "ip_address": "10.0.0.50"}]}
         if path.startswith("/subnets/"):
             return {"cidr": "10.0.0.0/24", "gateway_ip": "10.0.0.1"}
@@ -43,6 +43,12 @@ def mk_net(c):
 
 def activate(c, nid):
     c.post("/internal/fs-agent/node1/report", json={"share_networks": {nid: "active"}})
+
+
+def test_the_agent_binds_the_logical_port_of_a_share_network(fs):
+    mk_net(fs)
+
+    assert fs.get("/internal/fs-agent/node1").json()["share_networks"][0]["port_name"] == "port-1111"
 
 
 def test_flow_create_access_extend_delete(fs):

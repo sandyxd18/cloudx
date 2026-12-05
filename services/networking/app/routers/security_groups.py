@@ -193,7 +193,7 @@ def security_group_ovn_show(ref: str, current: CurrentUser, db: DB):
     members = []
     for port in db.scalars(select(Port).where(Port.security_group_ids.is_not(None)).order_by(Port.created_at)).all():
         if group.id in parse_id_list(port.security_group_ids) and port.port_security_enabled:
-            members.append(port.logical_port_name or port.name)
+            members.append(port.ovn_name)
     rules = db.scalars(select(SecurityGroupRule).where(SecurityGroupRule.security_group_id == group.id).order_by(SecurityGroupRule.created_at)).all()
     translated = [
         {

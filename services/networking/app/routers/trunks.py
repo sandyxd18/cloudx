@@ -127,7 +127,7 @@ def add_subports(trunk_ref: str, payload: TrunkSubPortsPayload, current: Current
 
         # Apply VLAN tag in OVN: set tag on the logical switch port
         # OVN uses 'tag' column on the Logical_Switch_Port for VLAN tagging
-        ovn_cli.ovn("set", "Logical_Switch_Port", sub_port.name,
+        ovn_cli.ovn("set", "Logical_Switch_Port", sub_port.ovn_name,
             f"tag={sp_in.segmentation_id}", check=False)
 
         added.append({
@@ -158,7 +158,7 @@ def remove_subports(trunk_ref: str, payload: TrunkSubPortsPayload, current: Curr
         if sp_record:
             db.delete(sp_record)
             # Clear OVN VLAN tag
-            ovn_cli.ovn("clear", "Logical_Switch_Port", sub_port.name, "tag", check=False)
+            ovn_cli.ovn("clear", "Logical_Switch_Port", sub_port.ovn_name, "tag", check=False)
             removed.append({"port_id": sub_port.id})
 
     db.commit()

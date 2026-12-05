@@ -107,6 +107,12 @@ class Port(Base):
     dns_name: Mapped[str | None] = mapped_column(String, nullable=True)      # DNS hostname for OVN DNS
     logical_switch_name: Mapped[str | None] = mapped_column(String, nullable=True)
     logical_port_name: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    @property
+    def ovn_name(self) -> str:
+        """The logical port in OVN, fixed at creation. OVN has one namespace for all projects and `name` is unique in
+        its project only (and can be changed), so every OVN operation goes by this, never by `name`."""
+        return self.logical_port_name or self.name   # ports made before have the name they were made with
     device_id: Mapped[str | None] = mapped_column(String, nullable=True)
     device_owner: Mapped[str | None] = mapped_column(String, nullable=True)
     security_group_ids: Mapped[str | None] = mapped_column(String, nullable=True)
