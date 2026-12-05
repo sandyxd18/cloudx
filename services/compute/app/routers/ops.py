@@ -1,4 +1,5 @@
 """Nova operator surface: instance actions, os-services, limits, cold migrate, live migrate, evacuate."""
+import time
 from datetime import datetime, timedelta
 from typing import Annotated
 
@@ -256,8 +257,49 @@ def place_and_build(db, server, status: str, target_status: str, host: str | Non
     return target, old_payload, build
 
 
-def _relocate(ref: str, host: str | None, current: dict, db, evacuate: bool) -> dict:
+MOVE_SECONDS_PER_GB = 120   # the build's wait for copied volumes: about 8 MB/s at the slowest, plus MOVE_SLACK_SECONDS
+MOVE_SLACK_SECONDS = 600
+MOVE_MIN_SECONDS = 3600
+
+
+def _short(host: str | None) -> str:
+    return (host or "").split(".")[0]
+
+
+def plan_volume_moves(server, host: str) -> tuple[list[dict], list[dict]]:
+    """For migrate with move_volumes: (volumes that go to `host`, [{"id", "reason"}] of those that stay). The candidates
+    are the server's LVM volumes on its own node; block-store checks each (dry run) before anything changes. 503 when
+    block-store does not answer."""
+    mine = [v for v in clients.block_get("/volumes").get("items", [])
+            if v.get("attached_to_server_id") == server.id or v.get("id") == server.root_volume_id]
+    mine.sort(key=lambda v: v["id"] != server.root_volume_id)
+    moving, staying = [], []
+    for volume in mine:
+        if volume.get("backend") != "lvm" or _short(volume.get("host")) != _short(server.host):
+            continue
+        try:
+            clients.block_post(f"/internal/volumes/{volume['id']}/move-to-node",
+                               {"node": host, "server_id": server.id, "dry_run": True})
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise HTTPException(status_code=503, detail=f"block-store did not say whether volume {volume['id']} can "
+                                                            f"move ({exc.detail}); nothing was changed") from None
+            staying.append({"id": volume["id"], "reason": exc.detail})
+            continue
+        moving.append(volume)
+    return moving, staying
+
+
+def _relocate(ref: str, host: str | None, current: dict, db, evacuate: bool, move_volumes: bool = False) -> dict:
     server = require_server(db, ref, current)
+    moving, staying = [], []
+    if move_volumes:
+        if server.status != "SHUTOFF":
+            raise HTTPException(status_code=409, detail=f"move_volumes is for a SHUTOFF server (it is {server.status}); "
+                                                        "the volumes of a running one move with live-migrate")
+        if not host or _short(host) == _short(server.host):
+            raise HTTPException(status_code=400, detail="move_volumes needs `host`, another node, to move the volumes to")
+        moving, staying = plan_volume_moves(server, host)
     # Evacuate also takes a MIGRATING server: it only runs once the source is forced down (checked below), and then
     # nothing else can take the server out of MIGRATING.
     ok = {"ACTIVE", "SHUTOFF", "ERROR", "MIGRATING"} if evacuate else {"ACTIVE", "SHUTOFF"}
@@ -278,14 +320,22 @@ def _relocate(ref: str, host: str | None, current: dict, db, evacuate: bool) -> 
         clients.release_server_volumes(server.id)
         clients.cast_to_worker("build_instance", build)
     else:  # source worker tears the domain down, then casts the build to the target (keeps the order)
-        clients.cast_to_worker("relocate_out", {**old_payload, "_build": build, "_target_host": target,
-                                                "_root_volume_id": server.root_volume_id, "_block_store_url": build["_block_store_url"]})
-    return {"server_id": server.id, "from": old, "to": target, "status": server.status}
+        out = {**old_payload, "_build": build, "_target_host": target,
+               "_root_volume_id": server.root_volume_id, "_block_store_url": build["_block_store_url"]}
+        if move_volumes:   # the source asks block-store to move these once released; the build waits for the copies
+            out["_move_volumes"], out["_move_node"] = [v["id"] for v in moving], host
+            copy = sum(v.get("size_gb") or 0 for v in moving) * MOVE_SECONDS_PER_GB + MOVE_SLACK_SECONDS
+            build["_volume_wait_deadline"] = time.time() + max(MOVE_MIN_SECONDS, copy)
+        clients.cast_to_worker("relocate_out", out)
+    result = {"server_id": server.id, "from": old, "to": target, "status": server.status}
+    if move_volumes:
+        result.update(moving_volumes=[v["id"] for v in moving], staying_volumes=staying)
+    return result
 
 
 @router.post("/servers/{ref}/migrate", status_code=202)
 def migrate(ref: str, current: Annotated[dict, Depends(policy.require("compute:server:migrate"))], db: DB, payload: MoveIn | None = None):
-    return _relocate(ref, payload.host if payload else None, current, db, False)
+    return _relocate(ref, payload.host if payload else None, current, db, False, move_volumes=bool(payload and payload.move_volumes))
 
 
 @router.post("/servers/{ref}/evacuate", status_code=202)

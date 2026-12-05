@@ -68,6 +68,7 @@ class ServiceUpdateIn(BaseModel):
 
 class MoveIn(BaseModel):
     host: str | None = None
+    move_volumes: bool = False   # migrate of a SHUTOFF server: its LVM volumes on its node go to `host` too
 
 
 class KeypairIn(BaseModel):
