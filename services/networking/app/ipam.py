@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from .models import FloatingIP, Network, Port, Router, Subnet
+from .models import BGPSpeaker, FloatingIP, Network, Port, Router, Subnet, VPNGateway
 from .schemas import FloatingIPAssociateIn
 from .serializers import require_by_ref
 
@@ -80,8 +80,8 @@ def allocation_bounds_for_network(cidr_value: str, gateway_value: str | None, st
         raise HTTPException(status_code=400, detail="invalid allocation range")
     return str(start), str(end)
 
-def allocate_floating_ip(db: Session, network: Network) -> str:
-    # Prefer subnet associated with the external network
+def _external_pool(db: Session, network: Network) -> tuple[Subnet | None, str, str, str | None]:
+    """The external network's first subnet, and the bounds and upstream gateway of its pool."""
     subnet = db.scalar(
         select(Subnet).where(Subnet.network_id == network.id).order_by(Subnet.created_at)
     )
@@ -91,25 +91,61 @@ def allocate_floating_ip(db: Session, network: Network) -> str:
     gw = (subnet.gateway_ip if subnet and subnet.gateway_ip else None) or (subnet.gateway if subnet and subnet.gateway else None) or network.gateway_ip
     start = (subnet.allocation_start if subnet and subnet.allocation_start else None) or network.allocation_start
     end = (subnet.allocation_end if subnet and subnet.allocation_end else None) or network.allocation_end
-
     start, end = allocation_bounds_for_network(cidr, gw, start, end)
-    current = ipaddress.ip_address(start)
-    end_ip = ipaddress.ip_address(end)
-    used = {
-        ipaddress.ip_address(ip)
-        for ip in db.scalars(select(FloatingIP.floating_ip)).all()
-        if ip
-    }
-    used.update(
-        ipaddress.ip_address(ip)
-        for ip in db.scalars(select(FloatingIP.floating_ip_address)).all()
-        if ip
-    )
+    return subnet, start, end, gw
+
+
+def shared_router_ip(db: Session, network: Network) -> str | None:
+    """The address every router took on this network before routers got their own: just below the subnet's pool, or
+    with no pool the upstream gateway address (a single-node setup where the router stands in for it)."""
+    sub = db.scalar(select(Subnet).where(Subnet.network_id == network.id))
+    if sub and sub.allocation_start:
+        return str(ipaddress.ip_address(sub.allocation_start) - 1)
+    return network.gateway_ip
+
+
+def has_pool(db: Session, network: Network) -> bool:
+    return bool(db.scalar(select(Subnet.id).where(Subnet.network_id == network.id, Subnet.allocation_start.is_not(None)).limit(1)))
+
+
+def router_external_ip(db: Session, router: Router) -> str | None:
+    """The router's address on its external network; routers whose gateway an older release set have none stored and
+    keep the shared one."""
+    if not router.external_network_id:
+        return None
+    if router.external_ip:
+        return router.external_ip
+    network = db.get(Network, router.external_network_id)
+    return shared_router_ip(db, network) if network else None
+
+
+def external_addresses_in_use(db: Session, network: Network) -> set[str]:
+    """Addresses held on an external network: floating IPs, router gateways, VPN gateways and BGP speakers."""
+    used = {ip for ip in db.scalars(select(FloatingIP.floating_ip)).all() if ip}
+    used.update(ip for ip in db.scalars(select(FloatingIP.floating_ip_address)).all() if ip)
+    for r in db.scalars(select(Router).where(Router.external_network_id == network.id)).all():
+        ip = router_external_ip(db, r)
+        if ip:
+            used.add(ip)
+    for model in (VPNGateway, BGPSpeaker):
+        used.update(ip for ip in db.scalars(select(model.outer_ip).where(model.outer_network_id == network.id)).all() if ip)
+    return used
+
+
+def allocate_external_ip(db: Session, network: Network, what: str = "floating IPs") -> str:
+    """The first free address of the external network's pool; floating IPs and router gateways take theirs here."""
+    _, start, end, gw = _external_pool(db, network)
+    current, end_ip = ipaddress.ip_address(start), ipaddress.ip_address(end)
+    used = {ipaddress.ip_address(ip) for ip in external_addresses_in_use(db, network)}
     while current <= end_ip:
         if str(current) != gw and current not in used:
             return str(current)
         current += 1
-    raise HTTPException(status_code=409, detail=f"no available floating IPs in external network '{network.name}'")
+    raise HTTPException(status_code=409, detail=f"no available {what} in external network '{network.name}'")
+
+
+def allocate_floating_ip(db: Session, network: Network) -> str:
+    return allocate_external_ip(db, network)
 
 def find_router_for_fip(db: Session, router_ref: str | None) -> Router:
     if router_ref:

@@ -417,8 +417,8 @@ def sync_bgp_config(peer_id: str, current: CurrentUser, db: DB):
     if not ext_net:
         raise HTTPException(status_code=409, detail="external network not found")
 
-    from .l3 import _router_external_ip
-    router_ext_ip = _router_external_ip(db, ext_net)
+    from ..ipam import router_external_ip, shared_router_ip
+    router_ext_ip = router_external_ip(db, rtr) or shared_router_ip(db, ext_net)
     local_subnets = [str(n) for n in _router_subnets(db, rtr.id)]
 
     peer_dict = {

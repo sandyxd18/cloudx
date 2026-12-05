@@ -58,6 +58,11 @@ class Ovn:
 
 @pytest.fixture
 def api(networking, monkeypatch):
+    return ovn_api(networking, monkeypatch)
+
+
+def ovn_api(networking, monkeypatch):
+    """networking-api on the OVN stand-in, as admin; other test modules build their fixture on it."""
     from shared.auth_middleware import require_auth, require_user_or_internal
 
     who = dict(ADMIN)

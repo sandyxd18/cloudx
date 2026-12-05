@@ -11,7 +11,7 @@ from ..access import require_owned, scope
 from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
-from ..ipam import subnet_ip_with_prefix
+from ..ipam import allocate_external_ip, has_pool, router_external_ip, shared_router_ip, subnet_ip_with_prefix
 from ..models import FloatingIP, Network, QosPolicy, Router, RouterInterface, Subnet, mac, new_id
 from ..ovn_cli import ensure_router_gateway_ovn
 from ..schemas import RouterGatewayIn, RouterIn, RouterInterfaceIn, RouterUpdate
@@ -20,13 +20,14 @@ from ..serializers import get_by_ref, network_mtu, obj_to_dict, router_to_os_dic
 router = APIRouter()
 
 
-def _router_external_ip(db, network: Network) -> str:
-    # ponytail: gateway_ip is the upstream next-hop, so the router takes the address just below
-    # the subnet's allocation pool; with no pool, falls back to gateway_ip (legacy, no default route).
-    sub = db.scalar(select(Subnet).where(Subnet.network_id == network.id))
-    if sub and sub.allocation_start:
-        return str(ipaddress.ip_address(sub.allocation_start) - 1)
-    return network.gateway_ip
+def _gateway_address(db, router: Router, network: Network) -> str | None:
+    """The address the router takes on `network` for its gateway: the one it has there already (set-gateway again changes
+    nothing), else a free one of the pool; a network without a pool keeps the shared address (see ipam.shared_router_ip)."""
+    if router.external_network_id == network.id:
+        return router_external_ip(db, router)
+    if not has_pool(db, network):
+        return shared_router_ip(db, network)
+    return allocate_external_ip(db, network, "addresses for a router gateway")
 
 
 def _snat(router_name: str, router_ip: str, port_ip: str) -> None:
@@ -121,8 +122,10 @@ def set_router_gateway(ref: str, payload: RouterGatewayIn, current: CurrentUser,
     network = require_owned(current, db, Network, network_ref, "network")
     if not network.external:
         raise HTTPException(status_code=400, detail="router gateway requires an external network")
-    router_ip = _router_external_ip(db, network)
+    router_ip = _gateway_address(db, router, network)
     ensure_router_gateway_ovn(router, network, router_ip)
+    if router.external_network_id != network.id:
+        router.external_ip = router_ip if has_pool(db, network) else None
     router.external_network_id = network.id
     if router.qos_policy_id:
         qos_ovn.apply_router_qos(db, router)  # the limit of the gateway address starts with the gateway
@@ -151,6 +154,7 @@ def clear_router_gateway(ref: str, current: CurrentUser, db: DB):
     ovn_cli.ovn("--if-exists", "lrp-del", lrp)
     ovn_cli.ovn("--if-exists", "remove", "logical_router", router.ovn_name, "external_ids", "external_network", check=False)
     router.external_network_id = None
+    router.external_ip = None   # back to the pool
     db.commit()
     return {"router": router.name, "external_network": None, "status": "DOWN"}
 
@@ -186,7 +190,7 @@ def add_router_interface(ref: str, payload: RouterInterfaceIn, current: CurrentU
     from .routing import sync_peering_routes
     sync_peering_routes(db, router)
     if router.external_network_id:
-        _snat(router.ovn_name, _router_external_ip(db, db.get(Network, router.external_network_id)), port_ip)
+        _snat(router.ovn_name, router_external_ip(db, router), port_ip)
     # Add OVN static route for metadata service (169.254.169.254 → host)
     # Requires PROVIDER_HOST_IP to be set so OVN knows the nexthop.
     # On the host, iptables redirects :80 to metadata-proxy (default :8776).
