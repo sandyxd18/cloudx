@@ -18,7 +18,7 @@ from sqlalchemy import JSON, DateTime, Float, Integer, String, Text, UniqueConst
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from shared import catalog
+from shared import catalog, segments
 from shared.auth_middleware import CurrentUser, InternalAuth
 from shared.cors import cors_origins
 from shared.ct_validate import check_data_path, check_env, check_image, check_limits
@@ -116,13 +116,14 @@ def _net(method: str, path: str, caller: dict | None = None, **kw) -> dict:
 
 
 def _refused(exc: Exception) -> HTTPException | None:
-    """Networking's own 404 (`<label> not found`) for a name the caller may not use, passed on as is."""
+    """Networking's own refusal, passed on as is: 404 (`<label> not found`) for a name the caller may not use, 400 and 409 for
+    a port it will not make (on a routed network: no subnet named, or a node that does not reach the segment)."""
     response = getattr(exc, "response", None)
-    if isinstance(exc, requests.HTTPError) and response is not None and response.status_code == 404:
+    if isinstance(exc, requests.HTTPError) and response is not None and response.status_code in (400, 404, 409):
         try:
-            return HTTPException(404, response.json().get("detail", "not found"))
+            return HTTPException(response.status_code, response.json().get("detail", "refused by networking"))
         except ValueError:
-            return HTTPException(404, "not found")
+            return HTTPException(response.status_code, "not found" if response.status_code == 404 else "refused by networking")
     return None
 
 
@@ -154,10 +155,19 @@ def _get(db: Session, ref: str, current: dict, write: bool = False) -> Container
         raise HTTPException(403, "Not allowed")
     return c
 
-def _pick_host(db: Session) -> str:
+def _segment_hosts(network: str, subnet_id: str | None, caller: dict) -> list[str] | None:
+    """The nodes that reach the segment of the network (or of the named subnet), None when it is not routed."""
+    params = [("subnet", subnet_id)] if subnet_id else [("network", _net("GET", f"/networks/{network}", caller=caller)["id"])]
+    return _net("GET", "/internal/segment-hosts", params=params).get("hosts")
+
+
+def _pick_host(db: Session, reach: list[str] | None = None) -> str:
     live = [h.host for h in db.scalars(select(Host).where(Host.seen_at > now() - HOST_TTL))]
     if not live:
         raise HTTPException(503, "No container host is online")
+    live = segments.reaching(live, reach)
+    if not live:
+        raise HTTPException(409, "no online container host reaches a segment of this routed network")
     load = {h: 0 for h in live}
     for host, n in db.execute(select(Container.host, func.count()).where(Container.want != "deleting").group_by(Container.host)):
         if host in load:
@@ -212,15 +222,22 @@ def _check(body: ContainerIn) -> None:
 @app.post("/containers", status_code=201)
 def create_container(body: ContainerIn, current: CurrentUser, db: DB):
     _check(body)
-    host = _pick_host(db)
-    payload = {"name": f"ct-{new_id()}", "network": body.network_id, "device_owner": "cloudx:container"}
+    try:
+        if body.subnet_id:
+            _check_subnet(body.network_id, body.subnet_id, current)
+        reach = _segment_hosts(body.network_id, body.subnet_id, current)
+    except (requests.RequestException, catalog.CatalogError, KeyError) as exc:
+        if (refused := _refused(exc)) is not None:
+            raise refused from None
+        raise HTTPException(503, f"cannot ask networking which nodes reach the network: {exc}") from None
+    host = _pick_host(db, reach)
+    # the node names the subnet on a routed network (networking picks the one of its segment); elsewhere it changes nothing
+    payload = {"name": f"ct-{new_id()}", "network": body.network_id, "device_owner": "cloudx:container", "host": host}
     if body.subnet_id:
         payload["fixed_ips"] = [{"subnet_id": body.subnet_id}]
     if body.security_group_ids:
         payload["security_group_ids"] = body.security_group_ids
     try:
-        if body.subnet_id:
-            _check_subnet(body.network_id, body.subnet_id, current)
         port = _net("POST", "/ports", caller=current, json=payload)
         fixed = port["fixed_ips"][0]
         subnet = _net("GET", f"/subnets/{fixed['subnet_id']}")

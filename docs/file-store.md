@@ -9,7 +9,7 @@ NFS shares that VMs mount over the tenant network. It covers Manila's core featu
 | `cloudx-file-store-api` | controller | API (port 8017): share networks, shares, access rules |
 | `cloudx-file-store-worker` | storage (`file_store_host`) | one LV + ext4 per share, one NFS-Ganesha per share network in the netns `qfs-<id>` |
 
-A share network is an OVN port on the tenant subnet. Its address becomes the mount target. VM traffic is not NATed, so per-VM ACLs apply. Ganesha is NFSv4 only, without rpcbind, on port 2049.
+A share network is an OVN port on the tenant subnet. Its address becomes the mount target. On a [routed network](networking-rbac-scopes-segments.md#routed-provider-networks-subnets-bound-to-segments) the port takes its address from the segment that the file store node (`FILE_STORE_HOST`) reaches; a `subnet_id` of another segment, or a node that reaches none, is refused with networking-api's reason (409). VM traffic is not NATed, so per-VM ACLs apply. Ganesha is NFSv4 only, without rpcbind, on port 2049.
 
 ## Configuration (`/etc/cloudx/cloudx.conf`)
 
