@@ -42,9 +42,13 @@ class Ovn:
             for ports in self.routers.values():
                 ports.discard(rest[0])
         elif command == "lr-nat-add":
-            self.nat.add((rest[0], rest[1], rest[2]))
-        elif command == "lr-nat-del":
-            self.nat = {n for n in self.nat if n[:len(rest[:3])] != tuple(rest[:3])}
+            self.nat.add((rest[0], rest[1], rest[2], rest[3]))   # router, type, external ip, logical ip
+        elif command == "lr-nat-del":                             # as ovn-nbctl: an snat row is matched by its
+            def hit(n):                                           # logical ip, the others by the external one
+                if n[0] != rest[0] or (len(rest) > 1 and n[1] != rest[1]):
+                    return False
+                return len(rest) < 3 or rest[2] == (n[3] if n[1] == "snat" else n[2])
+            self.nat = {n for n in self.nat if not hit(n)}
         elif command == "lr-route-add":
             self.routes.add((rest[0], rest[1]))
         elif command == "lr-route-del":
@@ -54,6 +58,11 @@ class Ovn:
 
 @pytest.fixture
 def api(networking, monkeypatch):
+    return ovn_api(networking, monkeypatch)
+
+
+def ovn_api(networking, monkeypatch):
+    """networking-api on the OVN stand-in, as admin; other test modules build their fixture on it."""
     from shared.auth_middleware import require_auth, require_user_or_internal
 
     who = dict(ADMIN)
@@ -205,3 +214,31 @@ def test_rows_made_before_keep_the_ovn_objects_named_after_them(api):
     assert api.ovn.routers["old-r"] == {"lrp-old-r-s-old"}
     ok(api.client.delete("/routers/r-old"))
     assert "old-r" not in api.ovn.routers
+
+
+def test_removing_an_interface_drops_the_snat_of_its_subnet(api):
+    as_(api, ADMIN)
+    ext = ok(api.client.post("/networks", json={"name": "public", "external": True}))
+    one, two, rtr = network(api, ONE), network(api, ONE, "db", "10.2.0.0/24"), router(api, ONE)
+    ok(api.client.post(f"/routers/{rtr['id']}/gateway", json={"external_network": ext["id"]}))
+    for net in (one, two):
+        ok(api.client.post(f"/routers/{rtr['id']}/interfaces", json={"subnet": net["subnets"][0]}))
+    assert {n[3] for n in api.ovn.nat} == {"10.1.0.0/24", "10.2.0.0/24"}
+
+    ok(api.client.delete(f"/routers/{rtr['id']}/interfaces/{two['subnets'][0]}"))
+
+    assert {n[3] for n in api.ovn.nat} == {"10.1.0.0/24"}
+
+
+def test_clearing_the_gateway_drops_the_snat_of_every_subnet(api):
+    as_(api, ADMIN)
+    ext = ok(api.client.post("/networks", json={"name": "public", "external": True}))
+    one, two, rtr = network(api, ONE), network(api, ONE, "db", "10.2.0.0/24"), router(api, ONE)
+    for net in (one, two):
+        ok(api.client.post(f"/routers/{rtr['id']}/interfaces", json={"subnet": net["subnets"][0]}))
+    ok(api.client.post(f"/routers/{rtr['id']}/gateway", json={"external_network": ext["id"]}))
+    assert len(api.ovn.nat) == 2
+
+    ok(api.client.delete(f"/routers/{rtr['id']}/gateway"))
+
+    assert api.ovn.nat == set()

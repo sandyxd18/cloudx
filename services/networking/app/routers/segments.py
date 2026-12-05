@@ -20,8 +20,8 @@ def _admin(current: dict) -> None:
         raise HTTPException(status_code=403, detail="admin role required for network segments")
 
 
-def _segment(db, segment_id: str) -> NetworkSegment:
-    item = db.get(NetworkSegment, segment_id)
+def _segment(db, current: dict, ref: str) -> NetworkSegment:
+    item = get_by_ref(db, NetworkSegment, ref, current=current)   # an id, or a name used by one segment (409 if more)
     if not item:
         raise HTTPException(status_code=404, detail="segment not found")
     return item
@@ -65,14 +65,14 @@ def list_segments(current: CurrentUser, db: DB, network: str | None = None):
 @router.get("/segments/{segment_id}")
 def show_segment(segment_id: str, current: CurrentUser, db: DB):
     _admin(current)
-    return seg.segment_dict(_segment(db, segment_id))
+    return seg.segment_dict(_segment(db, current, segment_id))
 
 
 @router.put("/segments/{segment_id}")
 @router.patch("/segments/{segment_id}")
 def update_segment(segment_id: str, payload: SegmentUpdate, current: CurrentUser, db: DB):
     _admin(current)
-    item = _segment(db, segment_id)
+    item = _segment(db, current, segment_id)
     if payload.name is not None:
         item.name = payload.name
     db.commit()
@@ -82,7 +82,7 @@ def update_segment(segment_id: str, payload: SegmentUpdate, current: CurrentUser
 @router.delete("/segments/{segment_id}")
 def delete_segment(segment_id: str, current: CurrentUser, db: DB):
     _admin(current)
-    item = _segment(db, segment_id)
+    item = _segment(db, current, segment_id)
     if db.scalar(select(Subnet.id).where(Subnet.segment_id == item.id).limit(1)):
         raise HTTPException(status_code=409, detail="a subnet is bound to this segment; delete it first")
     network = db.get(Network, item.network_id)
@@ -90,4 +90,4 @@ def delete_segment(segment_id: str, current: CurrentUser, db: DB):
         seg.delete_port(network, item)
     db.delete(item)
     db.commit()
-    return {"status": "deleted", "id": segment_id}
+    return {"status": "deleted", "id": item.id}

@@ -91,6 +91,9 @@ class Router(Base):
         its project only, so every OVN operation goes by this. Rows made before are named as the object is."""
         return self._ovn_name or self.name
     external_network_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    # its address on the external network, from the pool; NULL with a gateway: set by an older release, see
+    # ipam.router_external_ip
+    external_ip: Mapped[str | None] = mapped_column(String, nullable=True)
     routes: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON [{"destination","nexthop"}]
     qos_policy_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)  # limits the SNAT traffic of the gateway address
     project_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)

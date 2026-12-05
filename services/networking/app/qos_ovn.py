@@ -165,9 +165,8 @@ def fip_target(db: Session, fip: FloatingIP) -> Target | None:
 def router_target(db: Session, router: Router) -> Target | None:
     if not router.external_network_id:
         return None
-    from .routers.l3 import _router_external_ip  # imported here: routers.l3 imports this module
-    network = db.get(Network, router.external_network_id)
-    return _router_target(db, router, _router_external_ip(db, network)) if network else None
+    from .ipam import router_external_ip  # imported here: ipam imports serializers, which may import this module
+    return _router_target(db, router, router_external_ip(db, router))
 
 
 def _router_target(db: Session, router: Router, address: str | None) -> Target | None:

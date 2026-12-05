@@ -198,9 +198,11 @@ the bridge address and the `MASQUERADE` source in the same stanza, and update `p
 `provider_allocation_start` and `provider_allocation_end` in `/etc/cloudx/networking-api/networking-api.conf` on every node
 that has the file. The `public-net` and `public-subnet` rows keep the old values and there is no API to edit an external
 subnet: when no router, port or floating IP uses the network, update `networking_networks` and `networking_subnets` in one SQL
-transaction, otherwise delete and recreate `public-net`; then restart `cloudx-networking-api`. The router's own external
-address is the one just below the allocation pool (`.99` for a pool starting at `.100`), not `provider_gateway`, which is
-only the next hop.
+transaction, otherwise delete and recreate `public-net`; then restart `cloudx-networking-api`. Each router's own external
+address comes from the allocation pool, like a floating IP; it is `external_gateway_info.external_fixed_ips` in
+`GET /routers/<id>`. `provider_gateway` is only the next hop. Routers whose gateway was set before database migration
+`networking_0013` all share the address just below the pool (`.99` for a pool starting at `.100`), see
+[floating-ip.md](floating-ip.md#router-gateway-address).
 
 ### VM has no outbound access (floating IP or router SNAT)
 

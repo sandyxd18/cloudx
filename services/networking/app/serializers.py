@@ -156,8 +156,8 @@ def router_to_os_dict(db: Session, router: Router, current: dict | None = None) 
         if ext_net:
             ext_subnet = db.scalar(select(Subnet).where(Subnet.network_id == ext_net.id).order_by(Subnet.created_at))
         if ext_subnet:
-            # Find the gateway port (lrp external port) via RouterInterface or directly from network's gateway_ip
-            ext_ip = ext_net.gateway_ip if ext_net else None
+            from .ipam import router_external_ip   # imported here: ipam imports this module
+            ext_ip = router_external_ip(db, router)   # the router's own address, not the upstream gateway
         ext_gateway_info = {
             "network_id": router.external_network_id,
             "external_fixed_ips": (

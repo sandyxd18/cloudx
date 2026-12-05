@@ -27,9 +27,9 @@ def get_bgp_agent_config(host: str, db: DB):
         if not ext_net:
             continue
 
-        # router_ext_ip from external network subnet allocation_start or gateway_ip
-        from .l3 import _router_external_ip
-        router_ext_ip = _router_external_ip(db, ext_net)
+        # the router's own address on its external network (as an older release: the shared one, without a gateway)
+        from ..ipam import router_external_ip, shared_router_ip
+        router_ext_ip = router_external_ip(db, rtr) or shared_router_ip(db, ext_net)
 
         # outer_prefixlen from ext_net provider_cidr
         outer_prefixlen = 24

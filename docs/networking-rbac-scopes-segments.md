@@ -147,6 +147,7 @@ cloudx rbac create --qos-policy gold --target-project PROJECT_ID      # also --s
 cloudx rbac list
 ```
 
-`cloudx subnet-pool delete`, `network-segment delete` and `rbac delete` take the id of the object. Subnets are made from a pool with the
+`cloudx subnet-pool delete` and `rbac delete` take the id of the object; `network-segment delete` takes the id or the
+name (a name two segments share is refused with 409: use the id). Subnets are made from a pool with the
 API (`subnetpool_id`); the dashboard and `cloudx subnet create` do not offer that yet.
 

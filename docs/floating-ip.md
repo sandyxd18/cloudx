@@ -35,3 +35,22 @@ Laptop host -> 192.168.56.100 -> OVN NAT -> 10.10.0.5
 ```
 
 The floating IP is not configured inside the VM.
+
+## Router gateway address
+
+`router set-gateway` gives the router an address of its own from the external network's allocation pool, the pool
+floating IPs come from; floating IPs, router gateways, VPN gateways and BGP speakers never get an address another one
+holds. `GET /routers/<id>` shows it in `external_gateway_info.external_fixed_ips`, and the router's SNAT traffic leaves
+with it. `router clear-gateway` gives it back. Setting the gateway again on the same network keeps the address.
+
+Routers whose gateway was set before database migration `networking_0013` share one address, just below the pool
+(`.99` for a pool starting at `.100`), and keep it on upgrade. Two such routers on one external network answer for the
+same address, so the SNAT replies of one can reach the other. Move each of them to an address of its own when its
+floating IPs can be detached for a moment (`clear-gateway` refuses while floating IPs use the router):
+
+```bash
+cloudx router clear-gateway router1
+cloudx router set-gateway router1 public-net
+```
+
+An external network without an allocation pool keeps the old behaviour: the router takes the upstream gateway address.

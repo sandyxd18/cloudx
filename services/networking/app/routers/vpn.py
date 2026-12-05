@@ -31,6 +31,7 @@ from ..schemas import (
     VPNSiteConnectionIn,
     VPNSiteConnectionOut,
 )
+from ..ipam import router_external_ip
 from ..serializers import require_by_ref
 
 router = APIRouter()
@@ -83,10 +84,10 @@ def _allocate_outer_ip(db: Session, network: Network) -> str:
     
     used_ips = set()
     # Exclude network gateway, router gateway IPs, floating IPs, and existing vpn gateway outer ips
-    for r in db.scalars(select(Router)).all():
-        if r.external_network_id == network.id:
-            # check router external port IP or _router_external_ip
-            pass
+    for r in db.scalars(select(Router).where(Router.external_network_id == network.id)).all():
+        ip = router_external_ip(db, r)   # a router's gateway address
+        if ip:
+            used_ips.add(ip)
     for fip in db.scalars(select(FloatingIP).where(FloatingIP.external_network_id == network.id)).all():
         if fip.floating_ip or fip.floating_ip_address:
             used_ips.add(fip.floating_ip or fip.floating_ip_address)
