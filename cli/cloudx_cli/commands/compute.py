@@ -279,15 +279,27 @@ def server_port():
 @click.argument("server_ref")
 @click.option("--network", help="Create a new port on this network and attach it")
 @click.option("--port", "port_ref", help="Attach an existing port")
+@click.option("--subnet", help="With --network: the subnet of the new port (a routed network needs it)")
 @click.pass_context
-def server_port_add(ctx, server_ref, network, port_ref):
+def server_port_add(ctx, server_ref, network, port_ref, subnet):
     if bool(network) == bool(port_ref):
         raise click.UsageError("give exactly one of --network or --port")
+    if subnet and not network:
+        raise click.UsageError("--subnet goes with --network")
     if network:
-        port_ref = _api("post", f"{DEFAULT_URLS['network']}/ports", ctx.obj["profile"],
-                        json={"name": f"{server_ref}-port", "network": network})["id"]
-    data = _api("post", f"{DEFAULT_URLS['compute']}/servers/{server_ref}/ports",
-                ctx.obj["profile"], json={"port": port_ref})
+        body = {"name": f"{server_ref}-port", "network": network}
+        if subnet:  # by ID: the API skips a subnet of fixed_ips it does not find
+            found = _api("get", f"{DEFAULT_URLS['network']}/subnets/{subnet}", ctx.obj["profile"])
+            body["fixed_ips"] = [{"subnet_id": found["id"]}]
+        port_ref = _api("post", f"{DEFAULT_URLS['network']}/ports", ctx.obj["profile"], json=body)["id"]
+    try:
+        data = _api("post", f"{DEFAULT_URLS['compute']}/servers/{server_ref}/ports",
+                    ctx.obj["profile"], json={"port": port_ref})
+    except SystemExit:
+        if network:  # not deleted here: a failed answer does not prove the server did not take it; `port delete` checks
+            click.echo(f"Port {port_ref} was made but the attach failed. Remove it before trying again: "
+                       f"cloudx port delete {port_ref}", err=True)
+        raise
     _output(data, ctx.obj["fmt"])
 
 

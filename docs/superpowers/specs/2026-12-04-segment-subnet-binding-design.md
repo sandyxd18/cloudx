@@ -93,7 +93,8 @@ from the config drive.
 
 ### CLI and dashboard
 
-`cloudx subnet create --segment ID`, and `segment_id` in `subnet show`. The dashboard does not change.
+`cloudx subnet create --segment ID`, `segment_id` in `subnet show`, and `cloudx server port add --network N --subnet S`
+(added 2026-12-05: a new port on a routed network needs a subnet). The dashboard does not change.
 
 ### Upgrade
 

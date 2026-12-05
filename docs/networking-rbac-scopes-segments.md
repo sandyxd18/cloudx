@@ -73,7 +73,14 @@ Rules (admin only):
 Placement: creating, cold migrating, live migrating, evacuating and unshelving a server choose only nodes that reach the
 segments of all its ports, and the address never changes. Attaching a port to a running server whose node does not reach
 the port's segment is refused. A port made by hand names its subnet (`fixed_ips`); an administrator may name a `host`
-instead, which picks the subnet.
+instead, which picks the subnet. To add a NIC to a running server, name a subnet of the segment its node reaches:
+
+```bash
+cloudx server port add SERVER --network net1 --subnet net1-r1
+```
+
+A subnet of another segment is refused at the attach (409). The port made for it stays: remove it with
+`cloudx port delete`, as the command says, before trying again.
 
 Which node reaches what is read from the OVN southbound database. When it cannot be read, or compute-api cannot ask
 networking-api, the operation is refused (503). This applies to every server create and move, routed or not, because
