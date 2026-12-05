@@ -14,6 +14,7 @@ def fs(monkeypatch, tmp_path):
     m = importlib.reload(m)
     m.Base.metadata.create_all(bind=m.engine)
     calls = []
+    fs_ovn_name = {}
 
     def fake_net(method, path, **kw):
         calls.append((method, path))
@@ -23,7 +24,7 @@ def fs(monkeypatch, tmp_path):
         if path.startswith("/subnets/"):
             return {"cidr": "10.0.0.0/24", "gateway_ip": "10.0.0.1"}
         if path.startswith("/networks/"):
-            return {"name": "private-net"}
+            return {"name": "private-net", **fs_ovn_name}
         return {}
 
     monkeypatch.setattr(m, "_net", fake_net)
@@ -31,7 +32,7 @@ def fs(monkeypatch, tmp_path):
     m.app.dependency_overrides[require_auth] = lambda: who
     m.app.dependency_overrides[require_internal] = lambda: None
     c = TestClient(m.app)
-    c.who, c.calls = who, calls
+    c.who, c.calls, c.ovn_name, c.m = who, calls, fs_ovn_name, m
     return c
 
 
@@ -43,6 +44,16 @@ def mk_net(c):
 
 def activate(c, nid):
     c.post("/internal/fs-agent/node1/report", json={"share_networks": {nid: "active"}})
+
+
+@pytest.mark.parametrize("network,switch", [({"ovn_name": "net-1111"}, "net-1111"), ({}, "private-net")])
+def test_a_share_network_records_the_logical_switch_of_its_network(fs, network, switch):
+    # an older networking-api shows no ovn_name: its switches are named as the network
+    fs.ovn_name.update(network)
+    made = mk_net(fs)
+
+    with fs.m.SessionLocal() as db:
+        assert db.get(fs.m.ShareNetwork, made["id"]).switch == switch
 
 
 def test_the_agent_binds_the_logical_port_of_a_share_network(fs):

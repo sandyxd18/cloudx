@@ -66,7 +66,7 @@ ovn-nbctl find QoS external_ids:cloudx_port=<port id>
 ```
 
 A floating IP and a router put their rows on the logical switch of the external network, where their traffic passes the router's
-gateway port `lsp-<router>-external`, tagged `external_ids:cloudx_fip=<id>` / `cloudx_router=<id>`:
+gateway port `lsp-<router>-external` (`<router>` is the router's `ovn_name`), tagged `external_ids:cloudx_fip=<id>` / `cloudx_router=<id>`:
 
 ```
   from-lport  1000 (inport == "lsp-r1-external" && ip4.src == 203.0.113.10)   rate=800

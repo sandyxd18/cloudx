@@ -135,7 +135,7 @@ def update_bgp_agent_status(host: str, payload: dict, db: DB):
         # If status != established, pull ALL learned routes for this peer
         if new_status != "established":
             for prefix, r_obj in existing_map.items():
-                ovn_cli.ovn("--if-exists", "lr-route-del", rtr.name, prefix, r_obj.nexthop, check=False)
+                ovn_cli.ovn("--if-exists", "lr-route-del", rtr.ovn_name, prefix, r_obj.nexthop, check=False)
                 db.delete(r_obj)
             db.commit()
             continue
@@ -185,20 +185,20 @@ def update_bgp_agent_status(host: str, payload: dict, db: DB):
         for pfx, nh in reported_map.items():
             if pfx not in existing_map:
                 # Add via OVN
-                ovn_cli.ovn("--may-exist", "lr-route-add", rtr.name, pfx, nh, check=False)
+                ovn_cli.ovn("--may-exist", "lr-route-add", rtr.ovn_name, pfx, nh, check=False)
                 new_r = BGPLearnedRoute(peer_id=peer.id, prefix=pfx, nexthop=nh)
                 db.add(new_r)
             else:
                 existing_r = existing_map[pfx]
                 if existing_r.nexthop != nh:
-                    ovn_cli.ovn("--if-exists", "lr-route-del", rtr.name, pfx, existing_r.nexthop, check=False)
-                    ovn_cli.ovn("--may-exist", "lr-route-add", rtr.name, pfx, nh, check=False)
+                    ovn_cli.ovn("--if-exists", "lr-route-del", rtr.ovn_name, pfx, existing_r.nexthop, check=False)
+                    ovn_cli.ovn("--may-exist", "lr-route-add", rtr.ovn_name, pfx, nh, check=False)
                     existing_r.nexthop = nh
 
         # Remove missing/withdrawn routes
         for pfx, r_obj in existing_map.items():
             if pfx not in reported_map:
-                ovn_cli.ovn("--if-exists", "lr-route-del", rtr.name, pfx, r_obj.nexthop, check=False)
+                ovn_cli.ovn("--if-exists", "lr-route-del", rtr.ovn_name, pfx, r_obj.nexthop, check=False)
                 db.delete(r_obj)
 
         db.commit()

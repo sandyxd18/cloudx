@@ -76,7 +76,7 @@ def bootstrap_metadata_nat_exemption() -> None:
     and every networking-api instance does it)."""
     db = SessionLocal()
     try:
-        for name in db.scalars(select(Router.name)).all():
-            exempt_metadata_from_nat(name)
+        for router in db.scalars(select(Router)).all():
+            exempt_metadata_from_nat(router.ovn_name)
     finally:
         db.close()

@@ -8,7 +8,7 @@ from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
 from ..ipam import allocation_bounds_for_network
-from ..models import Network, NetworkSegment, Port, QosPolicy, RbacPolicy, Subnet
+from ..models import Network, NetworkSegment, Port, QosPolicy, RbacPolicy, Subnet, new_id
 from ..ovn_cli import ensure_provider_ovn, external_network_defaults
 from ..schemas import NetworkIn, NetworkUpdate
 from ..serializers import get_by_ref, network_to_os_dict, obj_to_dict
@@ -28,7 +28,10 @@ def create_network(payload: NetworkIn, current: CurrentUser, db: DB):
     allocation_end = provider_defaults.get("allocation_end")
     if payload.external:
         allocation_start, allocation_end = allocation_bounds_for_network(provider_defaults["provider_cidr"], provider_defaults["gateway_ip"], allocation_start, allocation_end)
+    network_id = new_id()
     network = Network(
+        id=network_id,
+        _ovn_name=f"net-{network_id}",
         name=payload.name,
         external=payload.external,
         provider=provider_defaults.get("provider", False),
@@ -44,10 +47,10 @@ def create_network(payload: NetworkIn, current: CurrentUser, db: DB):
         mtu=payload.mtu,
     )
     if payload.external:
-        ensure_provider_ovn(payload.name, provider_defaults["physical_network"], provider_defaults["provider_bridge"])
+        ensure_provider_ovn(network.ovn_name, provider_defaults["physical_network"], provider_defaults["provider_bridge"])
     else:
-        ovn_cli.ovn("--may-exist", "ls-add", payload.name)
-        ovn_cli.ovn("set", "logical_switch", payload.name, "external_ids:cloudx=true")
+        ovn_cli.ovn("--may-exist", "ls-add", network.ovn_name)
+        ovn_cli.ovn("set", "logical_switch", network.ovn_name, "external_ids:cloudx=true")
     db.add(network)
     db.commit()
     db.refresh(network)
@@ -89,7 +92,7 @@ def delete_network(ref: str, current: CurrentUser, db: DB):
         raise HTTPException(status_code=409, detail="network still has subnets; delete them first")
     if db.scalar(select(Port.id).where(Port.network_id == network.id).limit(1)):
         raise HTTPException(status_code=409, detail="network still has ports; delete them first")
-    ovn_cli.ovn("--if-exists", "ls-del", network.name)
+    ovn_cli.ovn("--if-exists", "ls-del", network.ovn_name)
     for segment in db.scalars(select(NetworkSegment).where(NetworkSegment.network_id == network.id)):
         db.delete(segment)  # SQLite does not cascade without foreign keys on; the localnet ports went with the switch
     for entry in db.scalars(select(RbacPolicy).where(RbacPolicy.object_type == "network", RbacPolicy.object_id == network.id)):

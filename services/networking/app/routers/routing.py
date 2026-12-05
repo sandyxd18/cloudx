@@ -121,7 +121,7 @@ def sync_peering_routes(db: Session, router: Router) -> None:
 
         r_subnets = _router_subnets(db, router.id)
         for sub in r_subnets:
-            ovn_cli.ovn("--may-exist", "lr-route-add", other_router.name, str(sub), my_transit_ip)
+            ovn_cli.ovn("--may-exist", "lr-route-add", other_router.ovn_name, str(sub), my_transit_ip)
 
 
 def delete_peering_routes_for_subnet(db: Session, router: Router, subnet: Subnet) -> None:
@@ -137,7 +137,7 @@ def delete_peering_routes_for_subnet(db: Session, router: Router, subnet: Subnet
         if not other_router:
             continue
         if subnet and subnet.cidr:
-            ovn_cli.ovn("--if-exists", "lr-route-del", other_router.name, subnet.cidr)
+            ovn_cli.ovn("--if-exists", "lr-route-del", other_router.ovn_name, subnet.cidr)
 
 
 @router.post("/routers/{ref}/peering", response_model=VPCPeeringOut, status_code=201)
@@ -217,8 +217,8 @@ def _apply_peering_ovn(db: Session, peering: VPCPeering) -> None:
     acc_ip = str(hosts[1])
 
     # Create router ports on both routers with peer=
-    ovn_cli.ovn("--may-exist", "lrp-add", req_router.name, req_port_name, req_mac, f"{req_ip}/{net_obj.prefixlen}", f"peer={acc_port_name}")
-    ovn_cli.ovn("--may-exist", "lrp-add", acc_router.name, acc_port_name, acc_mac, f"{acc_ip}/{net_obj.prefixlen}", f"peer={req_port_name}")
+    ovn_cli.ovn("--may-exist", "lrp-add", req_router.ovn_name, req_port_name, req_mac, f"{req_ip}/{net_obj.prefixlen}", f"peer={acc_port_name}")
+    ovn_cli.ovn("--may-exist", "lrp-add", acc_router.ovn_name, acc_port_name, acc_mac, f"{acc_ip}/{net_obj.prefixlen}", f"peer={req_port_name}")
 
     # Sync routes for both directions
     sync_peering_routes(db, req_router)
@@ -254,11 +254,11 @@ def delete_vpc_peering(peering_id: str, current: CurrentUser, db: DB):
         for iface in db.scalars(select(RouterInterface).where(RouterInterface.router_id == req_router.id)).all():
             subnet = db.get(Subnet, iface.subnet_id)
             if subnet:
-                ovn_cli.ovn("--if-exists", "lr-route-del", acc_router.name, subnet.cidr)
+                ovn_cli.ovn("--if-exists", "lr-route-del", acc_router.ovn_name, subnet.cidr)
         for iface in db.scalars(select(RouterInterface).where(RouterInterface.router_id == acc_router.id)).all():
             subnet = db.get(Subnet, iface.subnet_id)
             if subnet:
-                ovn_cli.ovn("--if-exists", "lr-route-del", req_router.name, subnet.cidr)
+                ovn_cli.ovn("--if-exists", "lr-route-del", req_router.ovn_name, subnet.cidr)
         # Remove peer ports
         ovn_cli.ovn("--if-exists", "lrp-del", f"{port_prefix}-req")
         ovn_cli.ovn("--if-exists", "lrp-del", f"{port_prefix}-acc")
@@ -294,7 +294,7 @@ def create_bgp_peer(payload: BGPPeerIn, current: CurrentUser, db: DB):
 
     from .vpn import _get_router_host, _allocate_outer_ip
 
-    host = _get_router_host(router.name)
+    host = _get_router_host(router.ovn_name)
 
     if not speaker:
         outer_ip = _allocate_outer_ip(db, ext_net)
@@ -314,7 +314,7 @@ def create_bgp_peer(payload: BGPPeerIn, current: CurrentUser, db: DB):
     lsp_out_name = f"lsp-bgp-{short}-out"
 
     try:
-        ovn_cli.ovn("--may-exist", "lsp-add", ext_net.name, lsp_out_name)
+        ovn_cli.ovn("--may-exist", "lsp-add", ext_net.ovn_name, lsp_out_name)
         ovn_cli.ovn("set", "logical_switch_port", lsp_out_name, "external_ids:cloudx=true", f"external_ids:bgp_speaker={speaker.id}")
         ovn_cli.ovn("lsp-set-addresses", lsp_out_name, f"{speaker.outer_mac} {speaker.outer_ip}")
     except Exception as exc: # best-effort: rollback speaker LSP on OVN failure
@@ -379,7 +379,7 @@ def delete_bgp_peer(peer_id: str, current: CurrentUser, db: DB):
     learned_routes = db.scalars(select(BGPLearnedRoute).where(BGPLearnedRoute.peer_id == peer.id)).all()
     for lr in learned_routes:
         if rtr:
-            ovn_cli.ovn("--if-exists", "lr-route-del", rtr.name, lr.prefix, lr.nexthop, check=False)
+            ovn_cli.ovn("--if-exists", "lr-route-del", rtr.ovn_name, lr.prefix, lr.nexthop, check=False)
         db.delete(lr)
 
     speaker_id = peer.speaker_id

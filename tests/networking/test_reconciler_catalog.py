@@ -55,3 +55,19 @@ def test_reconciler_survives_a_catalog_failure(monkeypatch, caplog):
     monkeypatch.setattr(catalog, "url", down)
     reconciler.reconcile_networks()
     assert "cannot resolve service 'network'" in caplog.text
+
+
+@pytest.mark.parametrize("kind,table", [("networks", "Logical_Switch"), ("routers", "Logical_Router")])
+def test_the_reconciler_looks_up_the_ovn_object_by_its_ovn_name(monkeypatch, kind, table):
+    # new networks and routers are named by id in OVN; looked up by name, they would be marked as missing
+    monkeypatch.setattr(catalog, "url", lambda service, interface="internal": "http://catalog-host:8001")
+    rows = [{"id": "a", "name": "web", "ovn_name": f"x-{kind}-a", "status": "ACTIVE"},
+            {"id": "b", "name": "old", "status": "ACTIVE"}]   # from a networking-api that shows no ovn_name
+    monkeypatch.setattr(reconciler.requests, "get", lambda *a, **k: type("R", (), {
+        "raise_for_status": lambda self: None, "json": lambda self: {kind: rows}})())
+    asked = []
+    monkeypatch.setattr(reconciler, "_ovn_exists", lambda t, name: asked.append((t, name)) or True)
+
+    (reconciler.reconcile_networks if kind == "networks" else reconciler.reconcile_routers)()
+
+    assert asked == [(table, f"x-{kind}-a"), (table, "old")]

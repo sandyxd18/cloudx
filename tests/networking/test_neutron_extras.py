@@ -48,12 +48,13 @@ def test_router_routes_add_and_remove(api):
     sub = api.client.post("/subnets", json={"name": "rs", "network": "net", "cidr": "10.0.0.0/24", "gateway_ip": "10.0.0.1"}).json()["id"]
     assert api.client.post("/routers/r/interfaces", json={"subnet": sub}).status_code in (200, 201)
     assert api.client.patch("/routers/r", json={"routes": [{"destination": "192.168.9.0/24", "nexthop": "172.99.0.9"}]}).status_code == 400
+    lr = api.client.get("/routers/r").json()["ovn_name"]
     api.calls.clear()
     res = api.client.patch("/routers/r", json={"routes": [{"destination": "192.168.9.0/24", "nexthop": "10.0.0.9"}]})
     assert res.status_code == 200 and res.json()["routes"] == [{"destination": "192.168.9.0/24", "nexthop": "10.0.0.9"}]
-    assert ("--may-exist", "lr-route-add", "r", "192.168.9.0/24", "10.0.0.9") in api.calls
+    assert ("--may-exist", "lr-route-add", lr, "192.168.9.0/24", "10.0.0.9") in api.calls
     api.client.patch("/routers/r", json={"routes": []})
-    assert ("--if-exists", "lr-route-del", "r", "192.168.9.0/24", "10.0.0.9") in api.calls
+    assert ("--if-exists", "lr-route-del", lr, "192.168.9.0/24", "10.0.0.9") in api.calls
     assert api.client.get("/routers/r").json()["routes"] == []
     assert api.client.patch("/routers/r", json={"routes": [{"destination": "x", "nexthop": "y"}]}).status_code == 422
 

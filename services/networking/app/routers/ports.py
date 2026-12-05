@@ -89,7 +89,7 @@ def create_port(payload: PortIn, current: UserOrInternal, request: Request, db: 
     qos_policy = require_owned(current, db, QosPolicy, payload.qos_policy_id, "qos-policy") if payload.qos_policy_id else None
     fixed_ip = allocate_fixed_ip(db, subnet, requested_ip) if subnet else requested_ip
     port_mac = mac()
-    logical_switch_name = network.name
+    logical_switch_name = network.ovn_name
     port_id = new_id()
     logical_port_name = f"port-{port_id}"   # nothing of the user's: see Port.ovn_name
     if payload.security_group_ids:
@@ -137,7 +137,7 @@ def create_port(payload: PortIn, current: UserOrInternal, request: Request, db: 
         allowed_address_pairs=_pairs_json(payload.allowed_address_pairs),
         project_id=current.get("project_id"),
     )
-    ovn_cli.ovn("--may-exist", "lsp-add", network.name, port.ovn_name)
+    ovn_cli.ovn("--may-exist", "lsp-add", network.ovn_name, port.ovn_name)
     ovn_cli.ovn("set", "logical_switch_port", port.ovn_name, "external_ids:cloudx=true")
     if payload.device_id:
         ovn_cli.ovn("set", "logical_switch_port", port.ovn_name, f"external_ids:device_id={payload.device_id}")
@@ -157,7 +157,7 @@ def create_port(payload: PortIn, current: UserOrInternal, request: Request, db: 
     # This enables VM-to-VM hostname resolution within the network.
     # Future: a Designate-like service can read these records via the API.
     if payload.dns_name and fixed_ip:
-        _ovn_register_dns(network.name, payload.dns_name, fixed_ip)
+        _ovn_register_dns(network.ovn_name, payload.dns_name, fixed_ip)
 
     db.add(port)
     if qos_ovn.has_qos(db, port):
@@ -300,7 +300,7 @@ def _disassociate_floating_ips_for_port(db: Session, port: Port) -> list[str]:
     for fip in fips:
         router = db.get(Router, fip.router_id) if fip.router_id else None
         if router and fip.floating_ip:
-            ovn_cli.ovn("--if-exists", "lr-nat-del", router.name, "dnat_and_snat", fip.floating_ip, check=False)
+            ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "dnat_and_snat", fip.floating_ip, check=False)
         fip.fixed_port_id = None
         fip.port_id = None
         fip.fixed_ip_address = None
@@ -371,7 +371,7 @@ def purge_orphaned_ports(db: DB):
             continue
         router = db.get(Router, fip.router_id) if fip.router_id else None
         if router and fip.floating_ip:
-            ovn_cli.ovn("--if-exists", "lr-nat-del", router.name, "dnat_and_snat", fip.floating_ip, check=False)
+            ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "dnat_and_snat", fip.floating_ip, check=False)
         fip.fixed_port_id = None
         fip.port_id = None
         fip.fixed_ip_address = None

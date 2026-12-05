@@ -146,7 +146,7 @@ def _apply_vpn_gateway_ovn(db: Session, gw: VPNGateway, router: Router, network:
     ovn_cli.ovn("set", "logical_switch", ls_name, "external_ids:cloudx=true", f"external_ids:vpn_gateway={gw.id}")
 
     # 2. Router port on transit LS (distinct LRP MAC)
-    ovn_cli.ovn("--may-exist", "lrp-add", router.name, lrp_name, lrp_mac, f"{router_transit_ip}/{net_obj.prefixlen}")
+    ovn_cli.ovn("--may-exist", "lrp-add", router.ovn_name, lrp_name, lrp_mac, f"{router_transit_ip}/{net_obj.prefixlen}")
     ovn_cli.ovn("set", "logical_router_port", lrp_name, "external_ids:cloudx=true")
 
     # 2b. LSP peer for LRP on transit LS
@@ -158,7 +158,7 @@ def _apply_vpn_gateway_ovn(db: Session, gw: VPNGateway, router: Router, network:
     ovn_cli.ovn("lsp-set-addresses", lsp_in_name, f"{gw.inner_mac} {ns_transit_ip}")
 
     # 4. LSP out (connected to external network LS)
-    ovn_cli.ovn("--may-exist", "lsp-add", network.name, lsp_out_name)
+    ovn_cli.ovn("--may-exist", "lsp-add", network.ovn_name, lsp_out_name)
     ovn_cli.ovn("set", "logical_switch_port", lsp_out_name, "external_ids:cloudx=true", f"external_ids:vpn_out={gw.id}")
     ovn_cli.ovn("lsp-set-addresses", lsp_out_name, f"{gw.outer_mac} {gw.outer_ip}")
 
@@ -311,7 +311,7 @@ def create_vpn_site_connection(payload: VPNSiteConnectionIn, current: CurrentUse
     created_gw_here = False
 
     if not gw:
-        host = _get_router_host(router_obj.name)
+        host = _get_router_host(router_obj.ovn_name)
         transit_cidr = _allocate_vpn_transit_cidr(db)
         outer_ip = _allocate_outer_ip(db, ext_net)
         gw_id = f"vpngw-{uuid.uuid4().hex[:12]}" if hasattr(uuid, 'uuid4') else f"vpngw-{uuid.uuid4().hex[:12]}"
@@ -340,10 +340,10 @@ def create_vpn_site_connection(payload: VPNSiteConnectionIn, current: CurrentUse
             net_obj = ipaddress.ip_network(gw.transit_cidr)
             ns_transit_ip = str(list(net_obj.hosts())[1])
             for p_net in new_cidrs:
-                ovn_cli.ovn("--may-exist", "lr-route-add", router_obj.name, str(p_net), ns_transit_ip)
+                ovn_cli.ovn("--may-exist", "lr-route-add", router_obj.ovn_name, str(p_net), ns_transit_ip)
         except Exception:
             db.rollback()
-            _rollback_vpn_gateway_ovn(gw.id, router_obj.name, ext_net.name)
+            _rollback_vpn_gateway_ovn(gw.id, router_obj.ovn_name, ext_net.ovn_name)
             raise
 
     else:
@@ -352,11 +352,11 @@ def create_vpn_site_connection(payload: VPNSiteConnectionIn, current: CurrentUse
         ns_transit_ip = str(list(net_obj.hosts())[1])
         try:
             for p_net in new_cidrs:
-                ovn_cli.ovn("--may-exist", "lr-route-add", router_obj.name, str(p_net), ns_transit_ip)
+                ovn_cli.ovn("--may-exist", "lr-route-add", router_obj.ovn_name, str(p_net), ns_transit_ip)
         except Exception:
             if created_gw_here:
                 db.rollback()
-                _rollback_vpn_gateway_ovn(gw.id, router_obj.name, ext_net.name)
+                _rollback_vpn_gateway_ovn(gw.id, router_obj.ovn_name, ext_net.ovn_name)
             raise
 
     conn = VPNSiteConnection(
@@ -451,7 +451,7 @@ def delete_vpn_site_connection(conn_id: str, current: CurrentUser, db: DB):
         try:
             peer_cidrs = json.loads(conn.peer_cidrs_json)
             for pc in peer_cidrs:
-                ovn_cli.ovn("--if-exists", "lr-route-del", router_obj.name, pc, check=False)
+                ovn_cli.ovn("--if-exists", "lr-route-del", router_obj.ovn_name, pc, check=False)
         except Exception: # best-effort: ignore route deletion failure
             pass
 
@@ -464,7 +464,7 @@ def delete_vpn_site_connection(conn_id: str, current: CurrentUser, db: DB):
         if not remaining_conns:
             # Delete gateway OVN objects and gateway record
             ext_net = db.get(Network, gw.outer_network_id)
-            _rollback_vpn_gateway_ovn(gw.id, router_obj.name if router_obj else None, ext_net.name if ext_net else None)
+            _rollback_vpn_gateway_ovn(gw.id, router_obj.ovn_name if router_obj else None, ext_net.ovn_name if ext_net else None)
             db.delete(gw)
 
     db.commit()

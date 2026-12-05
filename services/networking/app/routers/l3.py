@@ -12,7 +12,7 @@ from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
 from ..ipam import subnet_ip_with_prefix
-from ..models import FloatingIP, Network, QosPolicy, Router, RouterInterface, Subnet, mac
+from ..models import FloatingIP, Network, QosPolicy, Router, RouterInterface, Subnet, mac, new_id
 from ..ovn_cli import ensure_router_gateway_ovn
 from ..schemas import RouterGatewayIn, RouterIn, RouterInterfaceIn, RouterUpdate
 from ..serializers import get_by_ref, network_mtu, obj_to_dict, router_to_os_dict
@@ -40,9 +40,10 @@ def create_router(payload: RouterIn, current: CurrentUser, db: DB):
     if get_by_ref(db, Router, payload.name, current=current):
         raise HTTPException(status_code=409, detail="router already exists")
     check_quota(db, current.get("project_id"), Router, "routers")
-    router = Router(name=payload.name, project_id=current.get("project_id"))
-    ovn_cli.ovn("--may-exist", "lr-add", payload.name)
-    ovn_cli.ovn("set", "logical_router", payload.name, "external_ids:cloudx=true")
+    router_id = new_id()
+    router = Router(id=router_id, _ovn_name=f"router-{router_id}", name=payload.name, project_id=current.get("project_id"))
+    ovn_cli.ovn("--may-exist", "lr-add", router.ovn_name)
+    ovn_cli.ovn("set", "logical_router", router.ovn_name, "external_ids:cloudx=true")
     db.add(router)
     db.commit()
     db.refresh(router)
@@ -70,9 +71,9 @@ def update_router(ref: str, payload: RouterUpdate, current: CurrentUser, db: DB)
         old = {(r["destination"], r["nexthop"]) for r in json.loads(router.routes or "[]")}
         new = {(r.destination, r.nexthop) for r in payload.routes}
         for dest, hop in old - new:
-            ovn_cli.ovn("--if-exists", "lr-route-del", router.name, dest, hop)
+            ovn_cli.ovn("--if-exists", "lr-route-del", router.ovn_name, dest, hop)
         for dest, hop in new - old:
-            ovn_cli.ovn("--may-exist", "lr-route-add", router.name, dest, hop)
+            ovn_cli.ovn("--may-exist", "lr-route-add", router.ovn_name, dest, hop)
         router.routes = json.dumps([r.model_dump() for r in payload.routes]) if payload.routes else None
     db.commit()
     db.refresh(router)
@@ -103,7 +104,7 @@ def delete_router(ref: str, current: CurrentUser, db: DB):
     db.flush()  # apply interface deletes before router delete
 
     # ── 2. Remove the logical router from OVN (also removes its gateway port) ─
-    ovn_cli.ovn("--if-exists", "lr-del", router.name)
+    ovn_cli.ovn("--if-exists", "lr-del", router.ovn_name)
 
     # ── 3. Delete router record ───────────────────────────────────────────────
     db.delete(router)
@@ -128,8 +129,8 @@ def set_router_gateway(ref: str, payload: RouterGatewayIn, current: CurrentUser,
     db.commit()
     db.refresh(router)
     for i in db.scalars(select(RouterInterface).where(RouterInterface.router_id == router.id)).all():
-        _snat(router.name, router_ip, i.ip_address)
-    ovn_cli.ovn("set", "logical_router", router.name, f"external_ids:external_network={network.name}")
+        _snat(router.ovn_name, router_ip, i.ip_address)
+    ovn_cli.ovn("set", "logical_router", router.ovn_name, f"external_ids:external_network={network.ovn_name}")
     return {"router": router.name, "external_network": network.name, "status": "ACTIVE"}
 
 @router.delete("/routers/{ref}/gateway")
@@ -142,12 +143,12 @@ def clear_router_gateway(ref: str, current: CurrentUser, db: DB):
         raise HTTPException(status_code=409, detail="floating IPs are associated through this router; disassociate them first")
     router_ip = _router_external_ip(db, network)
     qos_ovn.clear_router_qos(db, router)  # its rows hang on the external switch; the policy stays for the next gateway
-    lrp, lsp = ovn_cli.router_external_port_names(router.name)
-    ovn_cli.ovn("--if-exists", "lr-nat-del", router.name, "snat", router_ip, check=False)
-    ovn_cli.ovn("--if-exists", "lr-route-del", router.name, "0.0.0.0/0", check=False)
+    lrp, lsp = ovn_cli.router_external_port_names(router.ovn_name)
+    ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "snat", router_ip, check=False)
+    ovn_cli.ovn("--if-exists", "lr-route-del", router.ovn_name, "0.0.0.0/0", check=False)
     ovn_cli.ovn("--if-exists", "lsp-del", lsp)
     ovn_cli.ovn("--if-exists", "lrp-del", lrp)
-    ovn_cli.ovn("--if-exists", "remove", "logical_router", router.name, "external_ids", "external_network", check=False)
+    ovn_cli.ovn("--if-exists", "remove", "logical_router", router.ovn_name, "external_ids", "external_network", check=False)
     router.external_network_id = None
     db.commit()
     return {"router": router.name, "external_network": None, "status": "DOWN"}
@@ -165,14 +166,14 @@ def add_router_interface(ref: str, payload: RouterInterfaceIn, current: CurrentU
     if not (subnet.gateway_ip or subnet.gateway):
         # an IPv6 subnet may be made without one; the router port's address is the gateway, and "/64" is no address
         raise HTTPException(status_code=400, detail=f"subnet {subnet.name} has no gateway_ip, and a router port takes its address from it; subnets cannot be edited, so create the subnet again with --gateway")
-    lrp = f"lrp-{router.name}-{subnet.name}"
-    lsp = f"lsp-{router.name}-{subnet.name}"
+    lrp = f"lrp-{router.ovn_name}-{subnet.id}"   # by id: OVN has one namespace, a subnet's name is unique in its project only
+    lsp = f"lsp-{router.ovn_name}-{subnet.id}"
     port_mac = mac()
     port_ip = subnet_ip_with_prefix(subnet)
-    ovn_cli.ovn("--may-exist", "lrp-add", router.name, lrp, port_mac, port_ip)
+    ovn_cli.ovn("--may-exist", "lrp-add", router.ovn_name, lrp, port_mac, port_ip)
     ovn_cli.ovn("set", "logical_router_port", lrp, "external_ids:cloudx=true")
     ovn_cli.ensure_router_port_ra(lrp, subnet, network_mtu(network))
-    ovn_cli.ovn("--may-exist", "lsp-add", network.name, lsp)
+    ovn_cli.ovn("--may-exist", "lsp-add", network.ovn_name, lsp)
     ovn_cli.ovn("set", "logical_switch_port", lsp, "external_ids:cloudx=true")
     ovn_cli.ovn("lsp-set-type", lsp, "router")
     ovn_cli.ovn("lsp-set-addresses", lsp, "router")
@@ -184,12 +185,12 @@ def add_router_interface(ref: str, payload: RouterInterfaceIn, current: CurrentU
     from .routing import sync_peering_routes
     sync_peering_routes(db, router)
     if router.external_network_id:
-        _snat(router.name, _router_external_ip(db, db.get(Network, router.external_network_id)), port_ip)
+        _snat(router.ovn_name, _router_external_ip(db, db.get(Network, router.external_network_id)), port_ip)
     # Add OVN static route for metadata service (169.254.169.254 → host)
     # Requires PROVIDER_HOST_IP to be set so OVN knows the nexthop.
     # On the host, iptables redirects :80 to metadata-proxy (default :8776).
     if PROVIDER_HOST_IP_RAW:
-        ovn_cli.ovn("--may-exist", "lr-route-add", router.name,
+        ovn_cli.ovn("--may-exist", "lr-route-add", router.ovn_name,
             f"{METADATA_LINK_LOCAL}/32", PROVIDER_HOST_IP_RAW, check=False)
         print(f"metadata route: {METADATA_LINK_LOCAL}/32 → {PROVIDER_HOST_IP_RAW} on {router.name}", flush=True)
     return obj_to_dict(iface)

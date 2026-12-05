@@ -4,7 +4,8 @@
 
 The logical switch port is named `port-<port id>`, shown as `logical_port_name` by `GET /ports`. A port's `name` is
 unique only within its project and can be changed, so it is not what OVN knows the port by. Ports made by earlier
-releases keep the logical switch port named after them. To find a port in OVN, use its `logical_port_name`:
+releases keep the logical switch port named after them. Networks and routers are named by ID too, see
+[ovn.md](ovn.md#names-in-ovn). To find a port in OVN, use its `logical_port_name`:
 
 ```bash
 ovn-nbctl lsp-get-addresses <logical_port_name>
