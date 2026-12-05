@@ -17,7 +17,7 @@ def ct(monkeypatch, tmp_path):
     def fake_net(method, path, **kw):
         calls.append((method, path, kw.get("json")))
         if method == "POST" and path == "/ports":
-            return {"id": "port1", "name": "ct-port1", "mac_address": "fa:16:3e:00:00:02", "network_id": "n1",
+            return {"id": "port1", "name": "ct-port1", "logical_port_name": "port-1111", "mac_address": "fa:16:3e:00:00:02", "network_id": "n1",
                     "fixed_ips": [{"subnet_id": "s1", "ip_address": "10.0.0.60"}]}
         if path.startswith("/subnets/"):
             return {"cidr": "10.0.0.0/24", "gateway_ip": "10.0.0.1", "dns_nameservers": ["172.20.0.118"]}
@@ -53,6 +53,7 @@ def test_flow(ct):
     assert port_call[2]["device_owner"] == "cloudx:container"
     assert ct.post("/containers", json=BODY).status_code == 409
     want = beat(ct)["containers"][0]
+    assert want["port_name"] == "port-1111"   # the worker binds its interface to the logical port, not to the port's name
     assert want["want"] == "running" and want["dns"] == ["172.20.0.118"] and want["mac"] == "fa:16:3e:00:00:02"
     ct.post("/internal/ct-agent/node1/report", json={"containers": {c["id"]: {"state": "running", "logs": "hello"}}})
     assert ct.get(f"/containers/{c['id']}").json()["status"] == "running"

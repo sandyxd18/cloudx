@@ -551,7 +551,8 @@ def _allocate_vip(network_id: str, subnet_id: str | None, current: dict) -> dict
         fixed = port["fixed_ips"][0]
         subnet = _net("GET", f"/subnets/{fixed['subnet_id']}")
         net = _net("GET", f"/networks/{port['network_id']}")
-        return {**port, "ip": fixed["ip_address"], "switch": net["name"],
+        # the logical switch; an older networking-api shows no ovn_name, and its switches are named as the network
+        return {**port, "ip": fixed["ip_address"], "switch": net.get("ovn_name") or net["name"],
                 "prefix": int(subnet["cidr"].split("/")[1]), "gateway": subnet.get("gateway_ip")}
     except HTTPException:
         raise
@@ -765,7 +766,7 @@ def create_load_balancer(payload: LoadBalancerIn, current: CurrentUser, db: DB):
         vip_address=vip["ip"],
         vip_network_id=payload.vip_network_id,
         vip_port_id=vip["id"],
-        vip_port_name=vip["name"],
+        vip_port_name=vip.get("logical_port_name") or vip["name"],
         vip_mac=vip["mac_address"],
         vip_switch=vip["switch"],
         vip_prefix=vip["prefix"],

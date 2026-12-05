@@ -20,6 +20,22 @@ sudo journalctl -u ovn-controller -f         # compute and gateway nodes
 
 On the controller itself the `--db` option can be dropped; `ovn-nbctl show` talks to the local socket.
 
+## Names in OVN
+
+OVN has one namespace for the whole cloud, while the names users give networks, routers and ports are unique within
+their project only. CloudX therefore names the OVN objects by ID:
+
+| CloudX object | OVN object | Shown as |
+|---|---|---|
+| network | logical switch `net-<id>` | `ovn_name` in `GET /networks/<id>` |
+| router | logical router `router-<id>`, gateway ports `lrp-/lsp-router-<id>-external` | `ovn_name` in `GET /routers/<id>` |
+| router interface | `lrp-/lsp-<router ovn_name>-<subnet id>` | |
+| port | logical switch port `port-<id>` | `logical_port_name` in `GET /ports/<id>` |
+
+Networks, routers, router interfaces and ports made before database migration `networking_0012` keep the OVN objects
+named after them (the name of the network, router or port, and the subnet name for an interface). Where the commands
+below say `<router>`, use the router's `ovn_name`.
+
 From the installed CLI:
 
 ```bash

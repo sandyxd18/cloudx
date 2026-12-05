@@ -49,8 +49,8 @@ def create_floating_ip(payload: FloatingIPIn, current: UserOrInternal, db: DB):
             router = find_router_for_fip(db, None)
             fixed_ip = port.fixed_ip or port.ip_address
             if router and fixed_ip:
-                ovn_cli.ovn(*nat_rule_args(router.name, floating_ip, fixed_ip))
-                ovn_cli.exempt_metadata_from_nat(router.name)
+                ovn_cli.ovn(*nat_rule_args(router.ovn_name, floating_ip, fixed_ip))
+                ovn_cli.exempt_metadata_from_nat(router.ovn_name)
         except Exception as exc:
             log.warning("Could not setup OVN NAT for new FIP: %s", exc)
 
@@ -103,8 +103,8 @@ def associate_floating_ip(ref: str, payload: FloatingIPAssociateIn, current: Use
     fixed_ip = port.fixed_ip or port.ip_address
     if not fixed_ip:
         raise HTTPException(status_code=400, detail="port has no fixed IP")
-    ovn_cli.ovn(*nat_rule_args(router.name, fip.floating_ip, fixed_ip))
-    ovn_cli.exempt_metadata_from_nat(router.name)
+    ovn_cli.ovn(*nat_rule_args(router.ovn_name, fip.floating_ip, fixed_ip))
+    ovn_cli.exempt_metadata_from_nat(router.ovn_name)
     fip.fixed_port_id = port.id
     fip.port_id = port.id
     fip.fixed_ip_address = fixed_ip
@@ -126,7 +126,7 @@ def disassociate_floating_ip(ref: str, current: UserOrInternal, db: DB):
     old_server_id = fip.server_id
     router = db.get(Router, fip.router_id) if fip.router_id else None
     if router and fip.floating_ip:
-        ovn_cli.ovn("--if-exists", "lr-nat-del", router.name, "dnat_and_snat", fip.floating_ip, check=False)
+        ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "dnat_and_snat", fip.floating_ip, check=False)
     qos_ovn.clear_fip_qos(db, fip)  # while the router is still known: the rows hang on its external switch
     fip.fixed_port_id = None
     fip.port_id = None
@@ -148,7 +148,7 @@ def delete_floating_ip(ref: str, current: UserOrInternal, db: DB):
     if fip.router_id and fip.floating_ip:
         router = db.get(Router, fip.router_id)
         if router:
-            ovn_cli.ovn("--if-exists", "lr-nat-del", router.name, "dnat_and_snat", fip.floating_ip, check=False)
+            ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "dnat_and_snat", fip.floating_ip, check=False)
     db.delete(fip)
     db.commit()
     dns_names.unregister(f"floating_ip:{fip.id}")

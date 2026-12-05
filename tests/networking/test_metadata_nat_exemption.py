@@ -31,7 +31,7 @@ class FakeOvn:
                 return ""
             self.address_set = AS_UUID
             return AS_UUID
-        if args[:3] == ("get", "logical_router", "r1"):
+        if args[:2] == ("get", "logical_router") and args[3:4] == ("nat",):   # any router: new ones are named by id
             return self.nat_rows
         return ""
 
@@ -143,14 +143,13 @@ def test_setting_the_gateway_exempts_the_snat_rows(networking, cloud):
 
 def test_startup_exempts_the_nat_rows_of_routers_that_already_exist(networking, cloud):
     client, fake = cloud
-    client.post("/routers", json={"name": "r1"})
-    client.post("/routers", json={"name": "r2"})
+    made = [client.post("/routers", json={"name": name}).json()["id"] for name in ("r1", "r2")]
     fake.calls.clear()
 
     networking.bootstrap.bootstrap_metadata_nat_exemption()
 
     got = [a for a, _ in fake.calls if a[:2] == ("get", "logical_router")]
-    assert sorted(a[2] for a in got) == ["r1", "r2"]
+    assert sorted(a[2] for a in got) == sorted(f"router-{r}" for r in made)
 
 
 def _fip_cloud(networking, client):

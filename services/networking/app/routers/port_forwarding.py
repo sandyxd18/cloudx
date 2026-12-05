@@ -36,13 +36,13 @@ def _apply_pf_ovn_rule(fip: FloatingIP, pf: PortForwarding, delete: bool = False
         external_ip = fip.floating_ip_address or fip.floating_ip
         if delete:
             ovn_cli.ovn(
-                "--if-exists", "lr-nat-del", router.name, "dnat",
+                "--if-exists", "lr-nat-del", router.ovn_name, "dnat",
                 f"{external_ip}:{pf.external_port}",
                 check=False,
             )
         else:
             ovn_cli.ovn(
-                "--may-exist", "lr-nat-add", router.name, "dnat",
+                "--may-exist", "lr-nat-add", router.ovn_name, "dnat",
                 f"{external_ip}:{pf.external_port}",
                 f"{pf.internal_ip_address}:{pf.internal_port}",
                 f"--protocol={pf.protocol}",

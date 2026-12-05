@@ -231,7 +231,7 @@ def create_container(body: ContainerIn, current: CurrentUser, db: DB):
         raise HTTPException(502, f"Port allocation failed: {exc}") from None
     c = Container(name=body.name, project_id=_pid(current), image=body.image, command=body.command, env=body.env,
                   cpu=body.cpu, memory_mb=body.memory_mb, network_id=body.network_id, subnet_id=fixed["subnet_id"],
-                  port_id=port["id"], port_name=port["name"], ip=fixed["ip_address"], mac=port["mac_address"],
+                  port_id=port["id"], port_name=port.get("logical_port_name") or port["name"], ip=fixed["ip_address"], mac=port["mac_address"],
                   prefix=int(subnet["cidr"].split("/")[1]), gateway=subnet.get("gateway_ip"),
                   dns=subnet.get("dns_nameservers") or [], data_path=body.data_path, host=host)
     db.add(c)

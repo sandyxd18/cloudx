@@ -56,7 +56,7 @@ def test_the_router_port_sends_advertisements_in_the_subnets_mode(lab, modes, ad
     sub = _subnet(client, "s6", "v6net", "fd42:7:7::/64", "fd42:7:7::1", **modes)
     assert client.post("/routers/r/interfaces", json={"subnet": sub}).status_code == 201
     (lrp, config, _), = _ra(calls)
-    assert lrp == "lrp-r-s6"
+    assert lrp == f"lrp-{client.get('/routers/r').json()['ovn_name']}-{sub}"   # the router and the subnet by id
     assert config["address_mode"] == f'"{address_mode}"'
     assert config["send_periodic"] == '"true"'
 
@@ -101,7 +101,7 @@ def test_router_ports_that_exist_get_advertisements_when_networking_api_starts(l
     calls.clear()                                     # what was set when the ports were made does not count
     networking.bootstrap.bootstrap_router_advertisements()
     (lrp, config, _), = _ra(calls)
-    assert lrp == "lrp-r-old6" and config["address_mode"] == '"slaac"'
+    assert lrp == f"lrp-{client.get('/routers/r').json()['ovn_name']}-{s6}" and config["address_mode"] == '"slaac"'
     calls.clear()
     networking.bootstrap.bootstrap_router_advertisements()      # a restart does it again; setting a value twice is harmless
     assert len(_ra(calls)) == 1

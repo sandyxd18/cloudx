@@ -12,7 +12,7 @@ GENEVE_VNI_MAX = 2 ** 24 - 1
 
 
 def port_name(network: Network, segment: NetworkSegment) -> str:
-    return f"{network.name}-seg-{segment.id[:8]}"
+    return f"{network.ovn_name}-seg-{segment.id[:8]}"
 
 
 def check_fields(network_type: str, physical_network: str | None, segmentation_id: int | None) -> None:
@@ -56,7 +56,7 @@ def create_port(network: Network, segment: NetworkSegment) -> None:
     if segment.segmentation_id is not None:
         sets.insert(0, f"tag_request={segment.segmentation_id}")
     try:
-        ovn_cli.ovn("--may-exist", "lsp-add", network.name, name)
+        ovn_cli.ovn("--may-exist", "lsp-add", network.ovn_name, name)
         ovn_cli.ovn("lsp-set-type", name, "localnet")
         ovn_cli.ovn("lsp-set-addresses", name, "unknown")
         ovn_cli.ovn("lsp-set-options", name, f"network_name={segment.physical_network}")

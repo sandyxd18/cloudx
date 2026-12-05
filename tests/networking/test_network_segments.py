@@ -33,6 +33,11 @@ def seg(api, **body):
     return api.client.post("/segments", json=body)
 
 
+def switch(api):
+    """net-1's logical switch, named by its id."""
+    return api.client.get("/networks/net-1").json()["ovn_name"]
+
+
 def lsps(api):
     return [c for c in api.calls if "lsp-add" in c]
 
@@ -43,8 +48,8 @@ def test_a_vlan_segment_makes_a_tagged_localnet_port(api):
     assert r.status_code == 201, r.text
     s = r.json()
     assert (s["network_type"], s["physical_network"], s["segmentation_id"], s["name"]) == ("vlan", "physnet1", 100, "vlan-100")
-    port = f"net-1-seg-{s['id'][:8]}"
-    assert ["--may-exist", "lsp-add", "net-1", port] in api.calls
+    port = f"{switch(api)}-seg-{s['id'][:8]}"
+    assert ["--may-exist", "lsp-add", switch(api), port] in api.calls
     assert ["lsp-set-type", port, "localnet"] in api.calls
     assert ["lsp-set-addresses", port, "unknown"] in api.calls
     assert ["lsp-set-options", port, "network_name=physnet1"] in api.calls
@@ -55,7 +60,7 @@ def test_a_vlan_segment_makes_a_tagged_localnet_port(api):
 def test_a_flat_segment_has_no_tag(api):
     s = seg(api, network_type="flat", segmentation_id=None).json()
     assert not [c for c in api.calls if any(a.startswith("tag_request") for a in c)]
-    assert ["lsp-set-options", f"net-1-seg-{s['id'][:8]}", "network_name=physnet1"] in api.calls
+    assert ["lsp-set-options", f"{switch(api)}-seg-{s['id'][:8]}", "network_name=physnet1"] in api.calls
 
 
 def test_a_geneve_segment_is_only_a_record(api):
@@ -138,7 +143,7 @@ def test_deleting_a_segment_removes_its_port(api):
 
     assert api.client.delete(f"/segments/{s['id']}").status_code == 200
 
-    assert ["--if-exists", "lsp-del", f"net-1-seg-{s['id'][:8]}"] in api.calls
+    assert ["--if-exists", "lsp-del", f"{switch(api)}-seg-{s['id'][:8]}"] in api.calls
     assert api.client.get(f"/segments/{s['id']}").status_code == 404
 
 

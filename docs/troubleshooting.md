@@ -123,7 +123,8 @@ sudo scripts/bootstrap-provider-network.sh --dry-run
 
 The router's external port is pinned to one OVN gateway chassis. That chassis must have `ovn-cms-options=enable-chassis-as-gw`
 and an `ovn-bridge-mappings` entry for the provider network (`physnet1:br-ex`), which on a multi-node install means the
-infra nodes and not the compute nodes. Check where a router's gateway is and which chassis can carry it:
+infra nodes and not the compute nodes. Check where a router's gateway is and which chassis can carry it (`<router>` is
+the router's `ovn_name` from `GET /routers/<id>`, see [ovn.md](ovn.md#names-in-ovn)):
 
 ```bash
 sudo ovn-nbctl lrp-get-gateway-chassis lrp-<router>-external

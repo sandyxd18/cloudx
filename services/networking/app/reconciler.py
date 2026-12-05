@@ -176,7 +176,7 @@ def reconcile_networks() -> None:
         if db_status not in ("ACTIVE", "ERROR", "DELETING"):
             continue
 
-        ovn_exists = _ovn_exists("Logical_Switch", net_name)
+        ovn_exists = _ovn_exists("Logical_Switch", net.get("ovn_name") or net_name)   # new ones are named by id
         if ovn_exists is None:
             continue  # OVN not queryable this pass; do not touch the record
 
@@ -287,7 +287,7 @@ def reconcile_routers() -> None:
         if db_status not in ("ACTIVE", "ERROR", "DELETING"):
             continue
 
-        ovn_exists = _ovn_exists("Logical_Router", router_name)
+        ovn_exists = _ovn_exists("Logical_Router", router.get("ovn_name") or router_name)   # new ones are named by id
         if ovn_exists is None:
             continue  # OVN not queryable this pass; do not touch the record
 

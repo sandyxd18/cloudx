@@ -174,7 +174,7 @@ def _router_target(db: Session, router: Router, address: str | None) -> Target |
     network = db.get(Network, router.external_network_id) if router.external_network_id else None
     if not network or not address:
         return None
-    return Target(network.name, ovn_cli.router_external_port_names(router.name)[1], address)
+    return Target(network.ovn_name, ovn_cli.router_external_port_names(router.ovn_name)[1], address)
 
 
 def _target_matches(target: Target) -> dict[str, str]:

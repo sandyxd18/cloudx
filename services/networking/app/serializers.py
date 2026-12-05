@@ -92,6 +92,7 @@ def network_to_os_dict(db: Session, network: Network, current: dict | None = Non
         "is_vlan_transparent": False,
         "mtu": network_mtu(network),
         "name": network.name,
+        "ovn_name": network.ovn_name,   # the logical switch, for operators: not the name, which is unique in its project only
         "port_security_enabled": True,
         "project_id": network.project_id,
         "provider:network_type": network.network_type or ("flat" if network.external else "geneve"),
@@ -194,6 +195,7 @@ def router_to_os_dict(db: Session, router: Router, current: dict | None = None) 
         "id": router.id,
         "interfaces_info": interfaces_info,
         "name": router.name,
+        "ovn_name": router.ovn_name,    # the logical router, for operators
         "project_id": router.project_id,
         "qos_policy_id": router.qos_policy_id,
         "revision_number": 4,
@@ -284,7 +286,7 @@ def port_to_os_dict(db: Session, port: Port, current: dict | None = None) -> dic
         "fixed_ip": ip_addr,
         "ipv6_address": port.ipv6_address,
         "logical_switch_name": port.logical_switch_name or (network.name if network else port.network_id),
-        "logical_port_name": port.logical_port_name or port.name,
+        "logical_port_name": port.ovn_name,
         "cidr": subnet.cidr if subnet else None,
         "gateway_ip": (subnet.gateway_ip or subnet.gateway) if subnet else None,
         "dns_nameservers": ([s.strip() for s in subnet.dns_nameservers.split(",") if s.strip()] if subnet and subnet.dns_nameservers else []),

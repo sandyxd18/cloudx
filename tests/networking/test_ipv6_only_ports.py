@@ -139,7 +139,8 @@ def test_every_value_with_a_colon_in_the_dhcpv6_row_is_quoted(lab):
 def test_a_port_is_bound_to_the_dhcpv6_options_without_failing_when_ovn_refuses(lab, monkeypatch):
     networking, client, calls = lab
     _subnet(client, "s6", "v6only", "fd42:7:7::/64", ip_version=6)
-    assert _port(client, "p1", "v6only").status_code == 201
+    made = _port(client, "p1", "v6only")
+    assert made.status_code == 201
     bind = [(a, k) for a, k in calls if a[:1] == ("lsp-set-dhcpv6-options",)]
-    assert bind == [(("lsp-set-dhcpv6-options", "p1", "dhcp-uuid-1"), {"check": False})]
+    assert bind == [(("lsp-set-dhcpv6-options", made.json()["logical_port_name"], "dhcp-uuid-1"), {"check": False})]
     assert [a for a, _ in calls if a[:1] == ("lsp-set-addresses",)][-1][2].endswith("fd42:7:7::1")  # no gateway to skip

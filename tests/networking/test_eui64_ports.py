@@ -42,7 +42,7 @@ def test_a_port_gets_the_eui64_address_of_its_own_mac(lab, mode):
     expected = _eui64("fd42:9:1::/64", port["mac_address"])
     assert port["ipv6_address"] == expected
     assert port["fixed_ips"] == [{"ip_address": expected, "ip_version": 6}]
-    assert ((("lsp-set-addresses", "p1", f"{port['mac_address']} {expected}"), {})) in calls   # OVN knows the same address
+    assert ((("lsp-set-addresses", port["logical_port_name"], f"{port['mac_address']} {expected}"), {})) in calls   # OVN knows the same address
 
 
 def test_two_ports_get_two_different_addresses(lab):

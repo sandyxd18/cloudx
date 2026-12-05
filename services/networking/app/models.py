@@ -28,6 +28,14 @@ class Network(Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(String, index=True)
+
+    _ovn_name: Mapped[str | None] = mapped_column("ovn_name", String, nullable=True)
+
+    @property
+    def ovn_name(self) -> str:
+        """The object in OVN: `net-<id>` for new ones. OVN has one namespace for all projects and `name` is unique in
+        its project only, so every OVN operation goes by this. Rows made before are named as the object is."""
+        return self._ovn_name or self.name
     external: Mapped[bool] = mapped_column(Boolean, default=False)
     shared: Mapped[bool] = mapped_column(Boolean, default=False)
     provider: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -74,6 +82,14 @@ class Router(Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(String, index=True)
+
+    _ovn_name: Mapped[str | None] = mapped_column("ovn_name", String, nullable=True)
+
+    @property
+    def ovn_name(self) -> str:
+        """The object in OVN: `router-<id>` for new ones. OVN has one namespace for all projects and `name` is unique in
+        its project only, so every OVN operation goes by this. Rows made before are named as the object is."""
+        return self._ovn_name or self.name
     external_network_id: Mapped[str | None] = mapped_column(String, nullable=True)
     routes: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON [{"destination","nexthop"}]
     qos_policy_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)  # limits the SNAT traffic of the gateway address
@@ -107,6 +123,12 @@ class Port(Base):
     dns_name: Mapped[str | None] = mapped_column(String, nullable=True)      # DNS hostname for OVN DNS
     logical_switch_name: Mapped[str | None] = mapped_column(String, nullable=True)
     logical_port_name: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    @property
+    def ovn_name(self) -> str:
+        """The logical port in OVN, fixed at creation. OVN has one namespace for all projects and `name` is unique in
+        its project only (and can be changed), so every OVN operation goes by this, never by `name`."""
+        return self.logical_port_name or self.name   # ports made before have the name they were made with
     device_id: Mapped[str | None] = mapped_column(String, nullable=True)
     device_owner: Mapped[str | None] = mapped_column(String, nullable=True)
     security_group_ids: Mapped[str | None] = mapped_column(String, nullable=True)
