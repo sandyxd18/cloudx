@@ -458,10 +458,10 @@ def test_the_plan_with_a_target_covers_local_disks_and_volumes_used_from_other_n
 
     assert plan["a"]["action"] == "live-migrate" and [v["id"] for v in plan["a"]["volumes"]] == ["root-s1", "d1"]
     assert plan["b"]["action"] == "move-volumes" and [v["id"] for v in plan["b"]["volumes"]] == ["d2"]
-    assert plan["c"]["action"] == "cold-migrate" and "volumes" not in plan["c"]
+    assert plan["c"]["action"] == "cold-migrate" and [v["id"] for v in plan["c"]["volumes"]] == ["root-s3"]   # stopped: copied cold
     assert plan["d"]["action"] == "skip" and "vol-root-s4" in plan["d"]["reason"] and "volumes" not in plan["d"]
     left = host_cmd.left_behind("n1", list(plan.values()), volumes)
-    assert sorted(v["volume"] for v in left) == ["vol-root-s3", "vol-root-s4", "vol-spare"]
+    assert sorted(v["volume"] for v in left) == ["vol-root-s4", "vol-spare"]
 
 
 def test_volumes_move_one_at_a_time_and_then_the_server_is_live_migrated_to_the_target(install):

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException
 from shared import policy
-from shared.auth_middleware import CurrentUser
+from shared.auth_middleware import CurrentUser, InternalAuth
 from sqlalchemy import select
 
 from .. import clients, keys
@@ -96,28 +96,65 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
     return {"migration_status": "migrating", "online": True, "volume_id": volume.id, "target_backend": target}
 
 
-def _move_detached(db, volume, current: dict, target: str, node: str):
-    """Copy a detached LVM volume to the LVM of another storage node (admin): the target node's worker pulls it from the
-    source over iSCSI. The volume is `migrating` meanwhile, so nothing attaches or deletes it."""
-    if current.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="only an admin may choose the storage node of a volume")
-    reason = _node_move_refusal(volume, node, target)
-    if not reason and volume.status != "available":
-        reason = f"the volume must be available or attached to a running server to move to another node (it is {volume.status})"
-    elif not reason and volume.multiattach:
-        reason = "a multi-attach volume cannot be moved to another node"
-    elif not reason and (volume.replication_status or "disabled") != "disabled":
-        reason = "a volume with replication cannot be moved to another node; disable replication first"
-    elif not reason and db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
-        reason = "a volume with snapshots cannot be moved to another node: its snapshots stay on the old node's LVM"
+def _cold_move_refusal(db, volume, node: str, server_id: str | None = None) -> str | None:
+    """Why the volume cannot be copied cold to the LVM of `node`, or None. It must be `available`, or (with `server_id`)
+    still attached to that server, which is about to release it."""
+    reason = _node_move_refusal(volume, node, "lvm")
     if reason:
-        raise HTTPException(status_code=409, detail=reason)
+        return reason
+    if volume.status == "migrating":
+        return "the volume is migrating already"
+    if server_id and volume.status == "in-use":
+        if volume.attached_to_server_id != server_id:
+            return f"the volume is attached to server {volume.attached_to_server_id}, not {server_id}"
+    elif volume.status != "available":
+        return f"the volume must be available or attached to a running server to move to another node (it is {volume.status})"
+    if volume.multiattach:
+        return "a multi-attach volume cannot be moved to another node"
+    if (volume.replication_status or "disabled") != "disabled":
+        return "a volume with replication cannot be moved to another node; disable replication first"
+    if db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
+        return "a volume with snapshots cannot be moved to another node: its snapshots stay on the old node's LVM"
+    return None
+
+
+def _start_cold_move(db, volume, node: str) -> None:
+    """The target node's worker pulls the volume from its node over iSCSI; the volume is `migrating` meanwhile, so nothing
+    attaches or deletes it."""
     volume.status = "migrating"
     db.commit()
     clients.cast_to_worker("move_volume_to_node", {"host": node, "volume_id": volume.id, "size_gb": volume.size_gb,
                                                    "source_host": volume.host})
-    log.info("Detached volume move dispatched: %s %s -> %s", volume.id, volume.host, node)
+    log.info("Volume move to another node dispatched: %s %s -> %s", volume.id, volume.host, node)
+
+
+def _move_detached(db, volume, current: dict, target: str, node: str):
+    """Copy a detached LVM volume to the LVM of another storage node (admin)."""
+    if current.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="only an admin may choose the storage node of a volume")
+    reason = _node_move_refusal(volume, node, target) or _cold_move_refusal(db, volume, node)
+    if reason:
+        raise HTTPException(status_code=409, detail=reason)
+    _start_cold_move(db, volume, node)
     return {"migration_status": "migrating", "online": False, "volume_id": volume.id, "node": node}
+
+
+@router.post("/internal/volumes/{ref}/move-to-node", dependencies=[InternalAuth])
+def move_to_node_internal(ref: str, payload: dict, db: DB):
+    """A stopped server's volume goes with the server to `node` (cold migration with move_volumes): compute-api asks with
+    `dry_run` before the migration starts, the source compute worker asks for real once the server has released it."""
+    volume = require_volume(db, ref)
+    node, server_id, dry_run = payload.get("node"), payload.get("server_id"), bool(payload.get("dry_run"))
+    if not node:
+        raise HTTPException(status_code=400, detail="node is required")
+    reason = _cold_move_refusal(db, volume, node, server_id)
+    if not reason and not dry_run and volume.status != "available":
+        reason = f"the volume is {volume.status}; it moves once the server has released it"
+    if reason:
+        raise HTTPException(status_code=409, detail=reason)
+    if not dry_run:
+        _start_cold_move(db, volume, node)
+    return {"volume_id": volume.id, "node": node, "dry_run": dry_run}
 
 
 @router.post("/volumes/{ref}/action")

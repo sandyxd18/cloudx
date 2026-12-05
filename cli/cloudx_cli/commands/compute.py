@@ -171,6 +171,26 @@ def server_live_migrate(ctx, ref, node):
                f"Check `cloudx server show {ref}`: the status returns to ACTIVE when it is done.")
 
 
+@server.command("migrate")
+@click.argument("ref")
+@click.option("--host", "node", help="Compute node to move the server to (the scheduler picks one when left out)")
+@click.option("--move-volumes", is_flag=True,
+              help="A SHUTOFF server: copy its LVM volumes on its node to --host as well (admin)")
+@click.pass_context
+def server_migrate(ctx, ref, node, move_volumes):
+    """Move a server to another node cold: it is rebuilt there from its volumes and keeps its status (ACTIVE or SHUTOFF)."""
+    if move_volumes and not node:
+        raise click.UsageError("--move-volumes needs --host, the node the volumes go to")
+    payload = ({"host": node} if node else {}) | ({"move_volumes": True} if move_volumes else {})
+    data = _api("post", f"{DEFAULT_URLS['compute']}/servers/{ref}/migrate", ctx.obj["profile"], json=payload or None)
+    click.echo(f"✓ Server {ref} is migrating from {data.get('from')} to {data.get('to')}. "
+               f"Check `cloudx server show {ref}`: the status returns when it is done.")
+    if data.get("moving_volumes"):
+        click.echo(f"  volumes copied to {data.get('to')}: {', '.join(data['moving_volumes'])}")
+    for staying in data.get("staying_volumes") or []:
+        click.echo(f"  volume {staying['id']} stays where it is: {staying['reason']}")
+
+
 @server.command("rebuild")
 @click.argument("ref")
 @click.option("--image", required=True)
