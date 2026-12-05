@@ -8,8 +8,8 @@ from tests.stack import fresh_service
 ADMIN = {"sub": "u", "role": "admin", "project_id": "p1", "domain_admin": False}
 
 
-@pytest.fixture
-def block(monkeypatch, tmp_path):
+def make_block(monkeypatch, tmp_path):
+    """block-store with one detached LVM volume v1 on stor01 and casts recorded (other test modules use it too)."""
     monkeypatch.setenv("BLOCK_STORE_LVM_HOSTS", "stor01,stor02")
     svc = fresh_service("block_store", monkeypatch, tmp_path)
     who = dict(ADMIN)
@@ -21,6 +21,11 @@ def block(monkeypatch, tmp_path):
     svc.casts, svc.who = [], who
     monkeypatch.setattr(svc.clients, "cast_to_worker", lambda method, payload: svc.casts.append((method, payload)))
     return svc
+
+
+@pytest.fixture
+def block(monkeypatch, tmp_path):
+    return make_block(monkeypatch, tmp_path)
 
 
 def move(svc, node="stor02"):

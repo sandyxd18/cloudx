@@ -8,7 +8,7 @@ from ..config import log
 from ..db import DB
 from ..lookups import _resolve_volume_type, require_snapshot, require_volume, volume_qos
 from ..models import Snapshot
-from ..service import lvm_hosts, pick_lvm_host
+from ..service import lvm_hosts, pick_lvm_host, refuse_while_moving
 from ..serializers import obj_to_dict
 
 router = APIRouter()
@@ -205,6 +205,7 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
         new_size = payload["os-extend_volume"].get("new_size")
         if not new_size or new_size <= volume.size_gb:
             raise HTTPException(status_code=400, detail=f"new_size must be > current size ({volume.size_gb} GB)")
+        refuse_while_moving(volume, "extend")
         if volume.status == "in-use":
             raise HTTPException(status_code=409, detail="cannot extend an attached volume")
         volume.status = "extending"

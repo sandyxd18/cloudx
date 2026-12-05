@@ -24,6 +24,7 @@ from ..service import (
     _list_volumes_query,
     _reconcile_orphan_volumes,
     resolve_readable_image,
+    refuse_while_moving,
 )
 
 router = APIRouter()
@@ -212,6 +213,7 @@ def show_volume(ref: str, current: UserOrInternal, db: DB):
 @router.delete("/volumes/{ref}")
 def delete_volume(ref: str, current: UserOrInternal, db: DB):
     volume = require_volume(db, ref, current)
+    refuse_while_moving(volume, "delete")
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="detach volume before delete")
     _refuse_if_snapshots(db, volume)
@@ -231,6 +233,7 @@ def delete_volume(ref: str, current: UserOrInternal, db: DB):
 @router.post("/volumes/{ref}/extend")
 def extend_volume(ref: str, payload: dict, current: CurrentUser, db: DB):
     volume = require_volume(db, ref, current)
+    refuse_while_moving(volume, "extend")
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="cannot extend an attached volume")
     new_size = payload.get("new_size") or payload.get("new_size_gb")
@@ -314,6 +317,7 @@ def force_detach_volume(
 def attach_volume(ref: str, payload: AttachIn, current: CurrentUser, db: DB):
     """Hotplug attach via compute-api → compute-worker (hotplug path)."""
     volume = require_volume(db, ref, current)
+    refuse_while_moving(volume, "attach")
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="volume is already attached")
     server = get_server(payload.server)
