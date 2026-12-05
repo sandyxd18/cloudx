@@ -872,6 +872,11 @@ def handle_restore_backup(args: dict) -> None:
             Path(tmp).unlink(missing_ok=True)
 
 
+def handle_pool_stats(args: dict) -> dict:
+    """RPC call from block-store: size and free space of this node's volume group."""
+    return {"host": BLOCK_STORE_HOST, "backend": "lvm", **lvm.capacity()}
+
+
 def handle_export_volume(args: dict) -> dict:
     """RPC call from a compute-worker: let its iSCSI initiator log in to the volume. Returns the connection info."""
     if not ISCSI_EXPORT:
@@ -1100,6 +1105,7 @@ def handle_replica_delete(args: dict) -> None:
 
 HANDLERS = {
     "export_volume":    handle_export_volume,
+    "pool_stats":       handle_pool_stats,
     "unexport_volume":  handle_unexport_volume,
     "fence_volume":     handle_fence_volume,
     "set_volume_qos":   handle_set_volume_qos,
