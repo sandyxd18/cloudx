@@ -171,7 +171,7 @@ def pending() -> list[dict]:
     return entries
 
 
-def migrate_attached_volume(payload: dict, rpc, update_server=None) -> None:
+def migrate_attached_volume(payload: dict, rpc, update_server=None, should_stop=None) -> None:
     """Move the disk of an attached volume to its new volume while the guest runs, then tell block-store's workers how it went.
 
     block-store made the new volume (`new_volume`: on the other backend, or an LV on another storage node) and cast this.
@@ -182,6 +182,9 @@ def migrate_attached_volume(payload: dict, rpc, update_server=None) -> None:
 
     The journal entry carries `_old_device`, `_old_session` and, from the moment the copy is about to pivot, `_pivoting`
     and `_dest`. A run that finds that mark and a guest no longer provably on the old disk finishes without copying.
+
+    `should_stop` (a cancel on request) is asked before the new volume is reached and during the copy, never after the
+    pivot mark; a cancelled copy is reported like a failure, marked `cancelled`.
     """
     domain = payload.get("libvirt_domain_name")
     if not domain:
@@ -199,6 +202,10 @@ def migrate_attached_volume(payload: dict, rpc, update_server=None) -> None:
     old_session = iscsi.session_of(old_device or "") if _is_remote(old) else None
     entry = {**payload, "_old_device": old_device, "_old_session": old_session, "_pivoting": False}
     journal(entry)
+    if should_stop and should_stop():
+        log.info("online migration of volume %s cancelled before the copy started", volume_id)
+        report_migration_failure(payload, rpc, "cancelled on request before the copy started", cancelled=True)
+        return
     try:
         dest = connect(new, rpc)
     except Exception as exc:
@@ -206,7 +213,7 @@ def migrate_attached_volume(payload: dict, rpc, update_server=None) -> None:
         report_migration_failure(payload, rpc, f"new volume unreachable: {exc}")
         return
     try:
-        libvirt_driver.block_copy(domain, target, dest, timeout=MIGRATION_TIMEOUT,
+        libvirt_driver.block_copy(domain, target, dest, timeout=MIGRATION_TIMEOUT, should_stop=should_stop,
                                   on_pivot=lambda: journal({**entry, "_pivoting": True, "_dest": str(dest)}), **qos_limits(old))
     except libvirt_driver.AfterPivotError as exc:
         log.error("volume %s: failure after the pivot, keeping both volumes: %s", volume_id, exc)
@@ -219,7 +226,7 @@ def migrate_attached_volume(payload: dict, rpc, update_server=None) -> None:
                 _drop_copy_session(volume_id, new.get("host"), rpc, iscsi.session_of(dest), other=old)
             except Exception as cleanup:
                 log.warning("could not close the session to the new volume of %s: %s", volume_id, cleanup)
-        report_migration_failure(payload, rpc, str(exc))
+        report_migration_failure(payload, rpc, str(exc), cancelled=isinstance(exc, libvirt_driver.MigrationCancelled))
         return
     _moved(payload, rpc, update_server, dest, old_session)
     log.info("volume %s of %s moved to %s", volume_id, domain, new["path"])
@@ -296,11 +303,13 @@ def _drop_copy_session(volume_id: str, host: str | None, rpc, session: tuple[str
     disconnect(volume_id, host, rpc, session=session)
 
 
-def report_migration_failure(payload: dict, rpc, error: str) -> None:
-    """Tell the block-store worker that owns the new volume to delete it and put the record back (the old volume was never touched)."""
+def report_migration_failure(payload: dict, rpc, error: str, cancelled: bool = False) -> None:
+    """Tell the block-store worker that owns the new volume to delete it and put the record back (the old volume was never touched).
+    `cancelled`: the copy was stopped on request, not by a failure."""
     old, new = payload.get("volume") or {}, payload.get("new_volume") or {}
     queue = host_queue("block-store", new.get("host") if not _is_rbd(new.get("path")) else None)
     rpc.cast(queue, "abort_online_migration", {
         "volume_id": old.get("volume_id") or new.get("volume_id"), "old": old,
         "new": {"path": new.get("path"), "backend": new.get("backend"), "host": new.get("host")}, "error": error,
+        **({"cancelled": True} if cancelled else {}),
     })

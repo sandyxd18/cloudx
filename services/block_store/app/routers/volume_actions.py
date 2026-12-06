@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from shared import policy
 from shared.auth_middleware import CurrentUser, InternalAuth
 from sqlalchemy import select
@@ -105,6 +106,22 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
     return {"migration_status": "migrating", "online": True, "volume_id": volume.id, "target_backend": target}
 
 
+def _cancel_online_move(volume):
+    """Ask the compute worker of the server's node to stop the copy of an online move before its pivot. The workers put the
+    record back (`in-use`, the new volume deleted) once the copy has stopped; a copy already at its pivot finishes."""
+    if volume.status != "migrating":
+        raise HTTPException(status_code=409, detail=f"the volume is not migrating (it is {volume.status})")
+    if not volume.attached_to_server_id:
+        raise HTTPException(status_code=409, detail="only an online move (a volume attached to a running server) can be "
+                                                    "cancelled; a cold move runs to its end")
+    server = clients.server_placement(volume.attached_to_server_id)
+    if not server or not server.get("host"):
+        raise HTTPException(status_code=409, detail="the server of the volume has no compute host recorded")
+    clients.cast_to_compute(server["host"], "cancel_volume_migration", {"volume_id": volume.id, "id": server["id"]})
+    log.info("Cancel of the online migration of %s sent to %s", volume.id, server["host"])
+    return JSONResponse(status_code=202, content={"cancel": "requested", "volume_id": volume.id})
+
+
 def _cold_move_refusal(db, volume, node: str, server_id: str | None = None) -> str | None:
     """Why the volume cannot be copied cold to the LVM of `node`, or None. It must be `available`, or (with `server_id`)
     still attached to that server, which is about to release it."""
@@ -175,6 +192,9 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
       Payload: {"os-migrate_volume": {"host": "...", "force_host_copy": false}}
       With "node" (admin): the LVM of that storage node takes the volume (attached LVM or Ceph, detached LVM).
 
+    - os-migrate_volume_cancel: Stop an online migration before its pivot (the volume stays where it was).
+      Payload: {"os-migrate_volume_cancel": {}}. Answers 202; the volume is `in-use` again once the copy has stopped.
+
     - os-force_delete: Admin force-delete a volume regardless of state.
       Payload: {"os-force_delete": {}}
 
@@ -221,6 +241,10 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
         })
         log.info("Volume migration dispatched: %s → %s", volume.id, target_host)
         return {"migration_status": "migrating", "volume_id": volume.id, "target_host": target_host}
+
+    # ── os-migrate_volume_cancel ───────────────────────────────────────────
+    if "os-migrate_volume_cancel" in payload:
+        return _cancel_online_move(volume)
 
     # ── os-force_delete ────────────────────────────────────────────────────
     elif "os-force_delete" in payload:

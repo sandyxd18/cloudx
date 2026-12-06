@@ -50,6 +50,8 @@ def env(monkeypatch, tmp_path):
             state["gate"].wait(5)
         if state["copy_error"]:
             raise state["copy_error"]
+        if kw.get("should_stop") and kw["should_stop"]():
+            raise libvirt_driver.MigrationCancelled("the copy of sda of mini-os-vm-1 was cancelled")
         on_pivot()
         state["seen_journal"].append(volume_manager.pending())
         state["source"] = str(dest)
@@ -72,8 +74,9 @@ def payload(**kw):
             "new_volume": {"volume_id": VOLUME_ID, "path": NEW_DEVICE, "backend": "lvm", "host": "comp02"}, **kw}
 
 
-def run(env, args):
-    volume_manager.migrate_attached_volume(args, env["rpc"], update_server=lambda sid, fields: env["updates"].append((sid, fields)))
+def run(env, args, **kw):
+    volume_manager.migrate_attached_volume(args, env["rpc"], update_server=lambda sid, fields: env["updates"].append((sid, fields)),
+                                           **kw)
 
 
 # ── a normal run ──────────────────────────────────────────────────────────────
@@ -96,6 +99,43 @@ def test_a_data_disk_leaves_the_disk_path_alone(env):
     run(env, payload())
 
     assert env["updates"] == []
+
+
+# ── a cancel ──────────────────────────────────────────────────────────────────
+
+def aborted(env):
+    [(queue, method, body)] = env["rpc"].casts
+    assert method == "abort_online_migration"
+    return body
+
+
+def test_a_copy_cancelled_before_it_starts_reaches_neither_the_new_volume_nor_libvirt(env, monkeypatch):
+    connected = []
+    monkeypatch.setattr(volume_manager, "connect", lambda volume, rpc: connected.append(volume) or Path(volume["path"]))
+
+    run(env, payload(), should_stop=lambda: True)
+
+    assert env["copies"] == [] and connected == []
+    body = aborted(env)
+    assert body["cancelled"] is True and body["new"]["path"] == NEW_DEVICE
+
+
+def test_a_copy_cancelled_while_it_runs_asks_block_store_to_delete_the_new_volume(env):
+    asked = []
+
+    run(env, payload(), should_stop=lambda: asked.append(1) or len(asked) > 1)   # no at the start, yes during the copy
+
+    assert env["copies"] == [NEW_DEVICE] and env["saved"] == [] and env["updates"] == []
+    body = aborted(env)
+    assert body["cancelled"] is True and "cancel" in body["error"]
+
+
+def test_a_failure_that_is_not_a_cancel_is_not_reported_as_one(env):
+    env["copy_error"] = libvirt_driver.MigrationError("did not catch up")
+
+    run(env, payload())
+
+    assert not aborted(env).get("cancelled")
 
 
 # ── after a restart ───────────────────────────────────────────────────────────
@@ -338,3 +378,56 @@ def test_a_journal_entry_is_replaced_whole(env):
     volume_manager.forget(VOLUME_ID)
     volume_manager.forget(VOLUME_ID)   # twice is fine
     assert volume_manager.pending() == []
+
+
+# ── cancel messages ───────────────────────────────────────────────────────────
+
+def test_a_cancel_message_stops_the_running_copy(handler):
+    handler["gate"] = threading.Event()
+    main.handle_migrate_attached_volume(payload())
+    assert handler["entered"].wait(5)
+
+    main.handle_cancel_volume_migration({"volume_id": VOLUME_ID})
+    handler["gate"].set()
+    join()
+
+    assert [c[1] for c in handler["rpc"].casts] == ["abort_online_migration"]
+    assert handler["rpc"].casts[0][2]["cancelled"] is True and volume_manager.pending() == []
+
+
+def test_a_cancel_that_arrives_before_the_copy_stops_it_at_its_start(handler):
+    main.handle_cancel_volume_migration({"volume_id": VOLUME_ID})
+
+    main.handle_migrate_attached_volume(payload())
+    join()
+
+    assert handler["copies"] == [] and handler["rpc"].casts[0][2]["cancelled"] is True
+
+
+def test_a_used_cancel_does_not_stop_the_next_move_of_the_volume(handler):
+    main.handle_cancel_volume_migration({"volume_id": VOLUME_ID})
+    main.handle_migrate_attached_volume(payload())
+    join()
+    handler["rpc"].casts.clear()
+
+    main.handle_migrate_attached_volume(payload())
+    join()
+
+    assert [c[1] for c in handler["rpc"].casts] == ["finish_online_migration"]
+
+
+def test_a_cancel_older_than_an_hour_is_dropped(handler, monkeypatch):
+    main.handle_cancel_volume_migration({"volume_id": VOLUME_ID})
+    later = main.time.monotonic() + main.CANCEL_KEEP_SECONDS + 1
+    monkeypatch.setattr(main.time, "monotonic", lambda: later)
+
+    main.handle_migrate_attached_volume(payload())
+    join()
+
+    assert [c[1] for c in handler["rpc"].casts] == ["finish_online_migration"]
+
+
+def test_a_cancel_without_a_volume_id_is_ignored(handler):
+    main.handle_cancel_volume_migration({})
+
+    assert main._cancelled_copies == {}

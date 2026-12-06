@@ -1029,6 +1029,31 @@ _volume_copies: dict[str, tuple[str | None, threading.Thread]] = {}
 _volume_copies_lock = threading.Lock()
 VOLUME_COPY_STOP_SECONDS = 90     # how long a delete waits for the copy of a destroyed guest to give up
 VOLUME_SETTLE_SECONDS = 30        # ... and then for block-store to take the volume out of `migrating`
+CANCEL_KEEP_SECONDS = 3600        # a cancel that no copy has picked up by then is dropped
+# Online volume migrations cancelled on request: volume id -> time.monotonic() of the request. A copy asks at every poll
+# and drops the entry when it ends, so the next move of the volume is not touched.
+_cancelled_copies: dict[str, float] = {}
+
+
+def handle_cancel_volume_migration(args: dict) -> None:
+    """Cast from block-store (`os-migrate_volume_cancel`): stop the copy of this volume before its pivot. The copy may not
+    have started yet (block-store's worker is still making the new volume); it then stops at its start."""
+    volume_id = args.get("volume_id")
+    if not volume_id:
+        log.warning("cancel_volume_migration without a volume_id; ignored")
+        return
+    with _volume_copies_lock:
+        _cancelled_copies[volume_id] = time.monotonic()
+    log.info("cancel requested for the online migration of volume %s", volume_id)
+
+
+def _cancel_requested(volume_id: str) -> bool:
+    with _volume_copies_lock:
+        asked = _cancelled_copies.get(volume_id)
+        if asked is not None and time.monotonic() - asked > CANCEL_KEEP_SECONDS:
+            del _cancelled_copies[volume_id]
+            return False
+        return asked is not None
 
 
 def handle_migrate_attached_volume(args: dict) -> None:
@@ -1062,7 +1087,8 @@ def _copy_volume(args: dict) -> None:
     rpc = RPCClient(RABBITMQ_URL)   # its own client: RPCClient.call holds the client's lock while it waits for a reply
     try:
         try:
-            volume_manager.migrate_attached_volume(args, rpc, update_server=conductor_update_server)
+            volume_manager.migrate_attached_volume(args, rpc, update_server=conductor_update_server,
+                                                   should_stop=lambda: _cancel_requested(volume_id))
         except Exception as exc:
             log.error("migrate_attached_volume %s failed: %s", args.get("id"), exc, exc_info=True)
             if (volume_manager.journaled(volume_id) or {}).get("_pivoting"):
@@ -1074,6 +1100,8 @@ def _copy_volume(args: dict) -> None:
     except Exception as report_exc:
         log.error("could not report the migration of volume %s to block-store: %s", volume_id, report_exc)
     finally:
+        with _volume_copies_lock:
+            _cancelled_copies.pop(volume_id, None)
         try:
             rpc.close()
         except Exception as exc:  # best-effort: the migration is over either way
@@ -1294,6 +1322,7 @@ HANDLERS = {
     "attach_volume":    handle_attach_volume,
     "detach_volume":    handle_detach_volume,
     "migrate_attached_volume": handle_migrate_attached_volume,
+    "cancel_volume_migration": handle_cancel_volume_migration,
     "set_disk_qos":     handle_set_disk_qos,
     "attach_port":      handle_attach_port,
     "detach_port":      handle_detach_port,

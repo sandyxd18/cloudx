@@ -836,6 +836,10 @@ def attach_disk(name: str, path: str | Path, target_dev: str = "sdb", disk_forma
         conn.close()
 
 
+class MigrationCancelled(MigrationError):
+    """The copy was cancelled on request before the pivot: the guest stays on the old volume, as after any failure before it."""
+
+
 class AfterPivotError(MigrationError):
     """Something failed after the pivot was asked for: the guest may already be writing to the new volume, so the caller must
     not delete it (and must not delete the old one either, the saved definition may still name it)."""
@@ -927,14 +931,15 @@ def _clear_stale_copy(domain, target_dev: str, name: str) -> None:
 
 
 def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float = 2.0, timeout: float | None = None,
-               max_iops: int | None = None, max_throughput: int | None = None, on_pivot=None) -> None:
+               max_iops: int | None = None, max_throughput: int | None = None, on_pivot=None, should_stop=None) -> None:
     """Move the running guest's disk `target_dev` to the volume at `dest_path` without stopping it.
 
     libvirt's blockCopy mirrors the disk to the (existing) destination while the guest keeps writing; once the copy is in
     sync (`cur == end`) the job is pivoted, which makes the guest use the destination, and the saved definition of the domain
     is pointed at it too. A copy that does not catch up in `timeout` seconds, or whose job ends by itself, is an error and the
     guest stays on the old disk (the job is aborted without a pivot). `on_pivot` is called once the copy is in sync, right
-    before the pivot; if it raises, there is no pivot.
+    before the pivot; if it raises, there is no pivot. `should_stop` is asked at every poll and once more before `on_pivot`;
+    True stops the copy the same way (MigrationCancelled). It is not asked once `on_pivot` has run.
     """
     conn, domain = lookup(name)
     try:
@@ -951,6 +956,8 @@ def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float
                 info = domain.blockJobInfo(target_dev, 0)
                 if not info:
                     raise MigrationError(f"the copy of {target_dev} of {name} ended before it was in sync")
+                if should_stop and should_stop():
+                    raise MigrationCancelled(f"the copy of {target_dev} of {name} was cancelled")
                 if info.get("end") and info.get("cur") == info.get("end"):
                     break
                 if deadline is not None and time.monotonic() > deadline:

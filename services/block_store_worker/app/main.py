@@ -843,12 +843,17 @@ def handle_finish_online_migration(args: dict) -> None:
 
 
 def handle_abort_online_migration(args: dict) -> None:
-    """The copy failed and the guest is still on the old volume: delete the new one and put the record back."""
+    """The copy failed, or was cancelled on request (`cancelled`), and the guest is still on the old volume: delete the new
+    one and put the record back."""
     volume_id, new = args["volume_id"], args.get("new") or {}
     try:
         _delete_backing(new.get("backend", ""), volume_id)
     except Exception as exc:
         log.warning("Could not delete the new volume of the failed migration of %s: %s", volume_id, exc)
+    if args.get("cancelled"):
+        log.info("Online migration of %s cancelled on request; the new volume is deleted", volume_id)
+        conductor_update_volume(volume_id, {"status": "in-use", "error_message": "online migration cancelled on request"})
+        return
     _online_error(volume_id, args.get("error", "unknown error"))
 
 

@@ -175,6 +175,15 @@ def test_a_failed_copy_deletes_the_new_volume_and_puts_the_record_back(env):
     assert env["updates"] == [(VOLUME_ID, {"status": "in-use", "error_message": "online migration failed: did not catch up"})]
 
 
+def test_a_cancelled_copy_deletes_the_new_volume_and_says_it_was_cancelled(env):
+    worker.handle_abort_online_migration({"volume_id": VOLUME_ID, "old": {"backend": "lvm"},
+                                          "new": {"path": f"rbd:volumes/{NAME}", "backend": "ceph", "host": None},
+                                          "error": "the copy of sda was cancelled", "cancelled": True})
+
+    assert env["calls"] == [("ceph.delete", NAME)]
+    assert env["updates"] == [(VOLUME_ID, {"status": "in-use", "error_message": "online migration cancelled on request"})]
+
+
 def test_a_new_lvm_volume_is_deleted_with_lvremove_after_its_export_is_removed(env, monkeypatch):
     monkeypatch.setattr(worker, "ISCSI_EXPORT", True)
     monkeypatch.setattr(worker.iscsi, "remove", lambda lv: env["calls"].append(("iscsi.remove", lv)))
