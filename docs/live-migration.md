@@ -97,7 +97,7 @@ cloudx host enable comp01              # after the maintenance
 1. It disables the node (`disabled_reason` is `drain`), so the scheduler places nothing new on it. With `--dry-run` nothing is disabled.
 2. It lists the servers on the node (it reads every page of the server list, 1000 servers per request) and moves them **one at a time**:
    - `ACTIVE` server: live migration, then it waits until the server is `ACTIVE` on another host. The server is skipped, with the reason, when one of its volumes is a local LV on the node being drained (that disk cannot be live-migrated away);
-   - `SHUTOFF` server: cold migration;
+   - `SHUTOFF` server: cold migration. The server is defined on the new node but not started, so it stays off until someone starts it (before 2026-12-06 the build booted the guest there and powered it off about a minute later; evacuating a `SHUTOFF` server did the same);
    - any other status: skipped, with the reason.
 3. It prints a table of what happened to each server and exits non-zero when any server was skipped or failed.
 

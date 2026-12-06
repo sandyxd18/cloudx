@@ -429,6 +429,16 @@ def _image_locked(exc: Exception) -> bool:
     return "Is another process using the image" in str(exc)
 
 
+def define(xml: str) -> None:
+    """Define a persistent domain without starting it: a stopped server rebuilt on another node stays off until started."""
+    conn = connect()
+    try:
+        if conn.defineXML(xml) is None:
+            raise RuntimeError("libvirt defineXML returned no domain")
+    finally:
+        conn.close()
+
+
 def define_and_start(xml: str) -> None:
     conn = connect()
     try:

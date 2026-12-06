@@ -784,13 +784,8 @@ def handle_build_instance(args: dict) -> None:
                 except Exception as exc:
                     log.error("Failed to reattach data volume %s to VM %s: %s", vol_id, server_id, exc)
 
-        # Preserve original status if SHUTOFF requested
+        # A SHUTOFF server was only defined (spawn_server does not start it), so there is nothing to power off here
         target_status = args.get("_target_status", "ACTIVE")
-        if target_status == "SHUTOFF" and result.get("libvirt_domain_name"):
-            try:
-                libvirt_driver.stop(result["libvirt_domain_name"])
-            except Exception as exc:
-                log.warning("Could not stop VM %s for target status SHUTOFF: %s", server_id, exc)
 
         # Set status via conductor
         update_fields["status"] = target_status
