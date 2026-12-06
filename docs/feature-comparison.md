@@ -271,7 +271,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **vfat config drive format** | ISO9660 only |
 | **Trusted image certificates** | None |
 | **Trigger crash dump** | None |
-| **Live migration beyond the basics** | No libvirt block migration (local LVM volumes are copied as a separate step, only for running servers), no TLS on the libvirt connection (ssh is used), no zero-loss network handover (OVN multi-chassis is not used), no automatic evacuation by `ha-api` |
+| **Live migration beyond the basics** | No libvirt block migration (local LVM volumes are copied as a separate step: online for a running server, with a cold migration for a stopped one), no TLS on the libvirt connection (ssh is used), no zero-loss network handover (OVN multi-chassis is not used), no automatic evacuation by `ha-api` |
 
 **Estimated Compute similarity: ~85%**
 
@@ -463,7 +463,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Detach all volumes from a server | `POST /servers/{id}/volumes/detach-all` | ✅ |
 | **Extend volume** (resize) | `POST /volumes/{ref}/extend` | ✅ |
 | **Multi-attach** (when created with `multiattach=true`) | `POST /volumes/{ref}/attach` | ✅ |
-| **Migrate volume** (cold, `available` volumes only) | `POST /volumes/{ref}/action` (`os-migrate_volume`) | ✅ |
+| **Migrate volume**: an `available` volume is copied cold, a volume of a running server online (LVM <-> Ceph, or to the LVM of another node with `--node`); see docs/storage-backends.md | `POST /volumes/{ref}/action` (`os-migrate_volume`) | ✅ |
 | **Volume actions** (reset status, force delete) | `POST /volumes/{ref}/action` | ✅ |
 
 #### Backup
@@ -694,7 +694,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|:---:|
 | Instances — Cloudscape Table with multi-select, filter, pagination | ✅ |
 | Bulk instance state actions (start/stop/reboot/delete) | ✅ |
-| Actions dropdown: pause/resume/suspend/rescue/shelve/lock/resize confirm-revert | ✅ |
+| Actions dropdown: pause/resume/suspend/unsuspend/rescue/shelve/lock/resize confirm-revert | ✅ |
 | Launch instance modal (flavor/image/network/keypair select) | ✅ |
 | Instance detail tabs: Details / Networking / Storage / Console | ✅ |
 | **noVNC console** embedded (modal + detail tab + full page); loaded from port 6080 of the server's compute node, or through the dashboard when `console_base_url` is set | ✅ |

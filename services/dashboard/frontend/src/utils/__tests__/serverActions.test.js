@@ -1,0 +1,31 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { canRun } from '../serverActions.js'
+
+test('a suspended server can be unsuspended, not resumed', () => {
+  assert.equal(canRun('unsuspend', 'SUSPENDED'), true)
+  assert.equal(canRun('resume', 'SUSPENDED'), false)
+})
+
+test('unsuspend is offered only for a suspended server', () => {
+  for (const status of ['ACTIVE', 'PAUSED', 'SHUTOFF', 'SHELVED_OFFLOADED', undefined]) {
+    assert.equal(canRun('unsuspend', status), false, status)
+  }
+})
+
+test('a paused server is resumed', () => {
+  assert.equal(canRun('resume', 'PAUSED'), true)
+})
+
+test('the actions keep the states they had', () => {
+  assert.equal(canRun('suspend', 'ACTIVE'), true)
+  assert.equal(canRun('start', 'SHUTOFF'), true)
+  assert.equal(canRun('shelve', 'SHUTOFF'), true)
+  assert.equal(canRun('unshelve', 'SHELVED_OFFLOADED'), true)
+  assert.equal(canRun('confirmResize', 'VERIFY_RESIZE'), true)
+  assert.equal(canRun('liveMigrate', 'SHUTOFF'), false)
+})
+
+test('an action with no status rule is always offered', () => {
+  assert.equal(canRun('lock', 'ERROR'), true)
+})

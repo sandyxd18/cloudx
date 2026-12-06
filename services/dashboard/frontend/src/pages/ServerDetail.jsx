@@ -21,6 +21,7 @@ import { useToast } from '../context.jsx'
 import { ComputeStatus, PageLoading, TableEmpty, fmtDate, timeAgo, shortId } from '../components/common.jsx'
 import InstanceMonitoring from '../components/InstanceMonitoring.jsx'
 import LiveMigrateModal from '../components/LiveMigrateModal.jsx'
+import { canRun } from '../utils/serverActions'
 
 // Attach-volume modal — picks an existing 'available' volume to hotplug.
 function AttachVolumeModal({ server, onDismiss, onAttach }) {
@@ -184,10 +185,7 @@ export default function ServerDetail() {
   if (!server) return <Alert type="error" header="Instance not found">The requested instance does not exist or is not visible in this project.</Alert>
 
   const isActive  = server.status === 'ACTIVE'
-  const isShutoff = server.status === 'SHUTOFF'
-  const isPaused  = server.status === 'PAUSED'
-  const isShelved = server.status === 'SHELVED_OFFLOADED'
-  const isVerify  = server.status === 'VERIFY_RESIZE'
+  const off = (action) => !canRun(action, server.status)
 
   const addresses = server.addresses || {}
   const allIPs = Object.values(addresses).flat()
@@ -206,18 +204,19 @@ export default function ServerDetail() {
               <Button onClick={loadLogs}>Console log</Button>
               <ButtonDropdown
                 items={[
-                  { id: 'start',   text: 'Start',   disabled: !isShutoff },
-                  { id: 'stop',    text: 'Stop',    disabled: !isActive },
-                  { id: 'reboot',  text: 'Reboot',  disabled: !isActive },
-                  { id: 'pause',   text: 'Pause',   disabled: !isActive },
-                  { id: 'resume',  text: 'Resume',   disabled: !isPaused },
-                  { id: 'suspend', text: 'Suspend', disabled: !isActive },
-                  { id: 'rescue',  text: 'Rescue',  disabled: !isActive },
-                  { id: 'shelve',   text: 'Shelve',   disabled: !(isActive || isShutoff) },
-                  { id: 'unshelve', text: 'Unshelve', disabled: !isShelved },
-                  { id: 'confirmResize', text: 'Confirm resize', disabled: !isVerify },
-                  { id: 'revertResize',  text: 'Revert resize',  disabled: !isVerify },
-                  { id: 'liveMigrate', text: 'Live migrate…', disabled: !isActive },
+                  { id: 'start',   text: 'Start',   disabled: off('start') },
+                  { id: 'stop',    text: 'Stop',    disabled: off('stop') },
+                  { id: 'reboot',  text: 'Reboot',  disabled: off('reboot') },
+                  { id: 'pause',   text: 'Pause',   disabled: off('pause') },
+                  { id: 'resume',  text: 'Resume',  disabled: off('resume') },
+                  { id: 'suspend', text: 'Suspend', disabled: off('suspend') },
+                  { id: 'unsuspend', text: 'Unsuspend', disabled: off('unsuspend') },
+                  { id: 'rescue',  text: 'Rescue',  disabled: off('rescue') },
+                  { id: 'shelve',   text: 'Shelve',   disabled: off('shelve') },
+                  { id: 'unshelve', text: 'Unshelve', disabled: off('unshelve') },
+                  { id: 'confirmResize', text: 'Confirm resize', disabled: off('confirmResize') },
+                  { id: 'revertResize',  text: 'Revert resize',  disabled: off('revertResize') },
+                  { id: 'liveMigrate', text: 'Live migrate…', disabled: off('liveMigrate') },
                   { id: 'lock',   text: 'Lock' },
                   { id: 'unlock', text: 'Unlock' },
                   { id: 'delete', text: 'Delete' },
