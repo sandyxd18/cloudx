@@ -51,6 +51,20 @@ def _cannot_move(volume: dict) -> str | None:
     return None
 
 
+def _cold_movable(volume: dict) -> bool:
+    """A volume of a stopped server that goes with it (migrate with move_volumes): LVM, not multi-attach or replicated.
+    Snapshots are not in the volume list: block-store refuses those and the volume stays."""
+    return (volume.get("backend") == "lvm" and not volume.get("multiattach")
+            and (volume.get("replication_status") or "disabled") == "disabled")
+
+
+def _detached_movable(volume: dict, node: str) -> bool:
+    """A detached LVM volume of `node` that block-store can copy to another node (os-migrate_volume with `node`)."""
+    return (_is_local(volume, node) and volume.get("backend") == "lvm" and not volume.get("attached_to_server_id")
+            and volume.get("status") == "available" and not volume.get("multiattach")
+            and (volume.get("replication_status") or "disabled") == "disabled")
+
+
 def _label(volume: dict) -> str:
     return volume.get("name") or volume["id"]
 
@@ -70,7 +84,9 @@ def plan_drain(node: str, servers: list[dict], volumes: list[dict], target: str 
     """What a drain does with each server: {"server", "id", "action", "reason"}, where action is live-migrate, cold-migrate,
     move-volumes or skip. A server on `node` is held back (skip) when it is not ACTIVE or SHUTOFF, or when it is ACTIVE and
     one of its volumes is local to `node`. With a `target` those volumes are moved there first (the entry carries them in
-    "volumes"), and a running server of another node that uses a volume of `node` gets a move-volumes entry."""
+    "volumes"), a stopped server takes its movable LVM volumes on `node` along (cold-migrate with "volumes"), a running
+    server of another node that uses a volume of `node` gets a move-volumes entry, and so does each detached LVM volume of
+    `node` that can move (named "volume <name>", after the servers)."""
     plan = []
     for s in servers:
         here, status = s.get("host") == node, s.get("status")
@@ -79,7 +95,12 @@ def plan_drain(node: str, servers: list[dict], volumes: list[dict], target: str 
         if not here and not (target and local and status == "ACTIVE"):
             continue
         if status == "SHUTOFF":
-            plan.append({**entry, "action": "cold-migrate", "reason": "stopped: moved cold"})
+            cold = [v for v in local if _cold_movable(v)] if here and target else []
+            if cold:   # migrate with move_volumes: the volumes are copied to the target while the server is stopped
+                plan.append({**entry, "action": "cold-migrate", "volumes": cold,
+                             "reason": f"stopped: moved cold with {_listed(cold)} to {target}"})
+            else:
+                plan.append({**entry, "action": "cold-migrate", "reason": "stopped: moved cold"})
             continue
         if status != "ACTIVE":
             plan.append({**entry, "action": "skip", "reason": f"status is {status}, only ACTIVE and SHUTOFF servers are moved"})
@@ -98,6 +119,9 @@ def plan_drain(node: str, servers: list[dict], volumes: list[dict], target: str 
             continue
         plan.append({**entry, "action": action, "volumes": local,
                      "reason": f"moves {_listed(local)} to {target}" + (" first" if here else "")})
+    if target:   # after the servers, so that they come first when the target's space runs short
+        plan += [{"server": f"volume {_label(v)}", "id": v["id"], "action": "move-volumes", "volumes": [v], "detached": True,
+                  "reason": f"detached: moves {_listed([v])} to {target}"} for v in volumes if _detached_movable(v, node)]
     return plan
 
 
@@ -207,7 +231,7 @@ def _wait_for_volume(ctx, target: str, volume: dict, timeout: int) -> tuple[str,
             if max(waited, time.monotonic() - started) >= timeout:
                 return "unknown", f"volume {_label(volume)} is still migrating after {timeout}s"
             continue
-        if status == "in-use" and where == target:
+        if status in ("in-use", "available") and where == target:   # available: a detached volume, copied cold
             if error:
                 _say(ctx, f"warning: volume {_label(volume)}: {error}")
             return "moved", ""
@@ -230,6 +254,22 @@ def _move_volumes(ctx, target: str, entry: dict, timeout: int) -> tuple[str, str
         if result != "moved":
             return result, why
     return "moved", ""
+
+
+def _stayed(ctx, target: str, volumes: list[dict], refused: dict[str, str] | None = None) -> str:
+    """After a cold migration with move_volumes: the volumes that are not on `target`, with block-store's reason (its
+    refusal before the migration, from `refused`, or the failed copy's error_message)."""
+    notes = []
+    for volume in volumes:
+        try:
+            current = _api("get", f"{DEFAULT_URLS['volume']}/volumes/{volume['id']}", ctx.obj["profile"])
+        except API_ERRORS:
+            notes.append(f"volume {_label(volume)}: could not be read")
+            continue
+        if current.get("host") != target:
+            why = (refused or {}).get(volume["id"]) or current.get("error_message")
+            notes.append(f"volume {_label(volume)} stayed on {current.get('host')}" + (f" ({why})" if why else ""))
+    return "".join(f"; {n}" for n in notes)
 
 
 @host.command("enable")
@@ -284,9 +324,10 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
 
     With --move-volumes, the local LVM volumes of running servers are first copied to a target node (both a compute and
     an LVM storage node), then those servers are live-migrated there; volumes of NODE used by running servers elsewhere
-    are copied too. The target is --target, or else the enabled LVM node with the most free space. Only the volumes that
-    fit in the target's free space are moved; the servers of the others are skipped. Detached volumes and those of
-    stopped servers are not moved: they are listed."""
+    are copied too, and so are the detached LVM volumes of NODE (after the servers). A stopped server of NODE is
+    cold-migrated to the target with its LVM volumes on NODE (copied while it is stopped). The target is --target, or else
+    the enabled LVM node with the most free space. Only the volumes that fit in the target's free space are moved; the
+    servers of the others are skipped. What is still on NODE at the end is listed."""
     if target and not move_volumes:
         raise click.UsageError("--target goes with --move-volumes")
     if target == node:
@@ -356,7 +397,8 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
         if entry["action"] == "skip":
             rows.append({"server": entry["server"], "result": "skipped", "reason": entry["reason"]})
             continue
-        if entry.get("volumes"):
+        cold = entry["action"] == "cold-migrate"
+        if entry.get("volumes") and not cold:
             result, reason = _move_volumes(ctx, target, entry, volume_timeout)
             if result != "moved":
                 rows.append({"server": entry["server"], "result": result, "reason": reason})
@@ -368,8 +410,10 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
             continue
         path = "live-migrate" if entry["action"] == "live-migrate" else "migrate"
         body = {"json": {"host": target}} if target and path == "live-migrate" else {}
+        if cold and entry.get("volumes"):
+            body = {"json": {"host": target, "move_volumes": True}}
         try:
-            _api("post", f"{compute}/servers/{entry['id']}/{path}", profile, **body)
+            answer = _api("post", f"{compute}/servers/{entry['id']}/{path}", profile, **body) or {}
         except SystemExit:  # _api printed the refusal; go on with the next server
             rows.append({"server": entry["server"], "result": "failed", "reason": "the API refused the request (see the message above)"})
             continue
@@ -378,7 +422,11 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
             stopped = entry["server"]
             continue
         click.echo(f"{entry['server']}: {entry['action']} started", err=True)
-        result, reason = _wait_for_move(ctx, node, entry, timeout)
+        # the build on the target waits for the copies of a stopped server's volumes
+        result, reason = _wait_for_move(ctx, node, entry, max(timeout, volume_timeout) if cold and entry.get("volumes") else timeout)
+        if result == "migrated" and cold and entry.get("volumes"):
+            refused = {s["id"]: s.get("reason") for s in answer.get("staying_volumes") or [] if isinstance(s, dict)}
+            reason += _stayed(ctx, target, entry["volumes"], refused)
         rows.append({"server": entry["server"], "result": result, "reason": reason})
         if result == "unknown":  # it may still be migrating: starting the next one would run two at once
             stopped = entry["server"]
@@ -404,5 +452,7 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
     if target and left:
         _say(ctx, f"The servers moved, but {len(left)} volume(s) are still on {node}. {enable_hint}")
         ctx.exit(1)
-    _say(ctx, f"All {len(rows)} server(s) moved off {node}. {enable_hint}")
+    detached = sum(1 for entry in plan if entry.get("detached"))
+    _say(ctx, f"All {len(rows) - detached} server(s)" + (f" and {detached} detached volume(s)" if detached else "") +
+         f" moved off {node}. {enable_hint}")
     ctx.exit(0)

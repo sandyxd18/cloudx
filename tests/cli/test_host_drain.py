@@ -450,16 +450,18 @@ def test_a_target_needs_move_volumes_and_another_node(install, args):
 def test_the_plan_with_a_target_covers_local_disks_and_volumes_used_from_other_nodes():
     servers = [_server("s1", "a"), _server("s2", "b", host="n3"), _server("s3", "c", status="SHUTOFF"), _server("s4", "d")]
     volumes = [_lv("root-s1", "s1"), _lv("d1", "s1"), _lv("d2", "s2"), _lv("root-s2", "s2", host="n3"),
-               _lv("root-s3", "s3"), _lv("root-s4", "s4", encrypted=True), _lv("spare")]
+               _lv("root-s3", "s3"), _lv("root-s4", "s4", encrypted=True), _lv("spare", status="error"), _lv("free")]
 
     plan = {p["server"]: p for p in host_cmd.plan_drain("n1", servers, volumes, target="n2")}
 
+    assert plan["volume vol-free"]["action"] == "move-volumes"   # detached and available: copied too
+
     assert plan["a"]["action"] == "live-migrate" and [v["id"] for v in plan["a"]["volumes"]] == ["root-s1", "d1"]
     assert plan["b"]["action"] == "move-volumes" and [v["id"] for v in plan["b"]["volumes"]] == ["d2"]
-    assert plan["c"]["action"] == "cold-migrate" and "volumes" not in plan["c"]
+    assert plan["c"]["action"] == "cold-migrate" and [v["id"] for v in plan["c"]["volumes"]] == ["root-s3"]   # stopped: copied cold
     assert plan["d"]["action"] == "skip" and "vol-root-s4" in plan["d"]["reason"] and "volumes" not in plan["d"]
     left = host_cmd.left_behind("n1", list(plan.values()), volumes)
-    assert sorted(v["volume"] for v in left) == ["vol-root-s3", "vol-root-s4", "vol-spare"]
+    assert sorted(v["volume"] for v in left) == ["vol-root-s4", "vol-spare"]
 
 
 def test_volumes_move_one_at_a_time_and_then_the_server_is_live_migrated_to_the_target(install):
@@ -515,7 +517,7 @@ def test_a_volume_still_migrating_at_the_timeout_stops_the_drain(install):
 
 
 def test_what_stays_on_the_node_is_named_and_the_drain_does_not_claim_success(install):
-    install(MoveFake([_server("s1", "a")], [_lv("root-s1", "s1"), _lv("spare", size=7)], after={"s1": [("ACTIVE", "n2")]}))
+    install(MoveFake([_server("s1", "a")], [_lv("root-s1", "s1"), _lv("spare", size=7, status="error")], after={"s1": [("ACTIVE", "n2")]}))
 
     res = _move()
 
@@ -524,7 +526,7 @@ def test_what_stays_on_the_node_is_named_and_the_drain_does_not_claim_success(in
 
 
 def test_a_dry_run_shows_the_volumes_their_sizes_and_what_would_stay(install):
-    fake = install(MoveFake([_server("s1", "a")], [_lv("root-s1", "s1", size=20), _lv("spare", size=7)]))
+    fake = install(MoveFake([_server("s1", "a")], [_lv("root-s1", "s1", size=20), _lv("spare", size=7, status="error")]))
 
     res = _move("--dry-run")
 

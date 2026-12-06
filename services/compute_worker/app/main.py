@@ -636,6 +636,19 @@ class VolumeGone(Exception):
     """The root volume no longer exists: its server was deleted while the build waited for it."""
 
 
+def _data_volume_moving(args: dict, block_store_url: str) -> str | None:
+    """The id of a data volume of the build that is still `migrating` (copied to this node by a migrate with
+    move_volumes), or None. A record that cannot be read does not hold the build: the reattach reports it."""
+    for dv in args.get("_data_volumes") or []:
+        try:
+            r = requests.get(f"{_probe_block_store_url(block_store_url)}/internal/volumes/{dv['id']}", headers=internal_headers(), timeout=10)
+            if r.status_code == 200 and r.json().get("status") == "migrating":
+                return dv["id"]
+        except Exception as exc:
+            log.debug("Data volume %s poll failed: %s", dv.get("id"), exc)
+    return None
+
+
 def poll_root_volume(volume_id: str, block_store_url: str) -> dict | None:
     """One look at the root volume: its record once it is 'available', None while it is still being created.
 
@@ -727,13 +740,16 @@ def handle_build_instance(args: dict) -> None:
             except VolumeGone:
                 log.warning("Root volume %s of %s is gone: the server was deleted while it was built; dropping the build", root_volume_id, server_id)
                 return
-            if ready_volume is None:
+            moving = None if ready_volume is None else _data_volume_moving(args, block_store_url)
+            if ready_volume is None or moving:
                 # Not ready. Do not wait in this handler: the consumer runs one handler at a time, so a build that sleeps
                 # until a 10-minute image import ends stalls every other request for this node (delete, stop, console...).
-                # Look again when the message comes round again.
+                # Look again when the message comes round again. A data volume still being copied here (migrate with
+                # move_volumes) waits the same way, so the build maps it from its new record.
+                waiting_for = moving or root_volume_id
                 deadline = args.setdefault("_volume_wait_deadline", time.time() + ROOT_VOLUME_WAIT_TIMEOUT)
                 if time.time() > deadline:
-                    raise RuntimeError(f"Timed out waiting for volume {root_volume_id} to become available after {ROOT_VOLUME_WAIT_TIMEOUT}s")
+                    raise RuntimeError(f"Timed out waiting for volume {waiting_for} to become available")
                 time.sleep(VOLUME_POLL_SECONDS)
                 _rpc.cast(host_queue("compute", COMPUTE_HOST), "build_instance", args)
                 return
@@ -866,6 +882,9 @@ def handle_relocate_out(args: dict) -> None:
         if root_volume_id:
             _disconnect_volume(root_volume_id, _volume_host(bs_url, root_volume_id))
         _http_post(f"{bs_url}/servers/{server_id}/volumes/detach-all", {})
+        for volume_id in args.get("_move_volumes") or []:   # migrate with move_volumes: the target node copies them;
+            # a refusal is logged by _http_post and the volume stays here, reached over iSCSI from the target
+            _http_post(f"{bs_url}/internal/volumes/{volume_id}/move-to-node", {"node": args["_move_node"], "server_id": server_id})
         _rpc.cast(host_queue("compute", args["_target_host"]), "build_instance", args["_build"])
     except Exception as exc:
         log.error("relocate_out %s failed: %s", server_id, exc, exc_info=True)

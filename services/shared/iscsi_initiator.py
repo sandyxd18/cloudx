@@ -1,0 +1,47 @@
+"""iSCSI initiator (open-iscsi): log in to a volume's target on a storage node and get its block device.
+
+Used by compute-worker for volumes on another storage node, and by block-store-worker when it copies a volume from
+another storage node (the target side is block_store_worker/drivers/iscsi.py). Requires ``open-iscsi``."""
+import re
+import time
+from pathlib import Path
+
+from shared.proc import run
+
+INITIATOR_FILE = Path("/etc/iscsi/initiatorname.iscsi")
+ISCSIADM_TIMEOUT = 60
+DEVICE_WAIT_SECONDS = 20
+_ALREADY_EXISTS = 15  # iscsiadm: session/record already present
+
+
+def initiator_iqn() -> str:
+    match = re.search(r"^InitiatorName=(\S+)", INITIATOR_FILE.read_text(), re.MULTILINE)
+    if not match:
+        raise RuntimeError(f"no InitiatorName in {INITIATOR_FILE}; is open-iscsi installed?")
+    return match.group(1)
+
+
+def device_path(portal: str, target_iqn: str, lun: int = 0) -> Path:
+    return Path(f"/dev/disk/by-path/ip-{portal}-iscsi-{target_iqn}-lun-{lun}")
+
+
+def login(portal: str, target_iqn: str, lun: int = 0) -> Path:
+    """Log in to the target and return the block device once udev has created it. Idempotent."""
+    node = ["iscsiadm", "-m", "node", "-T", target_iqn, "-p", portal]
+    if run([*node, "-o", "new"], check=False, timeout=ISCSIADM_TIMEOUT).returncode not in (0, _ALREADY_EXISTS):
+        run([*node, "-o", "new"], timeout=ISCSIADM_TIMEOUT)  # raises with the real error
+    if run([*node, "--login"], check=False, timeout=ISCSIADM_TIMEOUT).returncode not in (0, _ALREADY_EXISTS):
+        run([*node, "--login"], timeout=ISCSIADM_TIMEOUT)
+    dev = device_path(portal, target_iqn, lun)
+    deadline = time.monotonic() + DEVICE_WAIT_SECONDS
+    while not dev.exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"{dev} did not appear after iSCSI login")
+        time.sleep(0.5)
+    return dev
+
+
+def logout(portal: str, target_iqn: str) -> None:
+    node = ["iscsiadm", "-m", "node", "-T", target_iqn, "-p", portal]
+    run([*node, "--logout"], check=False, timeout=ISCSIADM_TIMEOUT)
+    run([*node, "-o", "delete"], check=False, timeout=ISCSIADM_TIMEOUT)
