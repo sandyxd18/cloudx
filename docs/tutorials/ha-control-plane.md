@@ -4,7 +4,7 @@ You will build one CloudX cloud on eight nodes: three controllers that run every
 
 > **Status: run once, on 2026-10-28, with CloudX 1.0.0.** Everything below was done on the lab described in section 1, and the numbers in section 9 are what was measured there, not promises. What was **not** tested is listed in section 10 (among others `ha-watchdog` and TLS between services). Where a step did not work the way you would expect, this page says so (sections 7 and 10). If a step fails for you, please open an issue with the output.
 >
-> Since then the files of section 3 are written by `cloudx-manage ha render` (section 3.0; it needs a `cloudx-common` newer than 1.0.20). On 2026-12-04 its output was compared with the files of a running eight-node HA lab and matched apart from line order and one HAProxy default that the lab writes out. That lab has no separate cluster-ctl network, so the two-network variant is only unit-tested, and a cloud has **not** been installed from scratch with the rendered files.
+> Since then the files of section 3 are written by `cloudx-manage ha render` (section 3.0; it needs `cloudx-common` 1.0.24 or newer). On 2026-12-04 its output was compared with the files of a running eight-node HA lab and matched apart from line order and one HAProxy default that the lab writes out. That lab has no separate cluster-ctl network, so the two-network variant is only unit-tested, and a cloud has **not** been installed from scratch with the rendered files.
 
 ## 1. What you need
 

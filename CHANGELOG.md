@@ -4,6 +4,57 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.24 (2026-12-06)
+
+Versions 1.0.21 to 1.0.23 were not released; 1.0.24 follows 1.0.20. Schema changes: run `cloudx-manage db sync` (or `cloudx-db-migrate SERVICE`) for `auth` (0010), `block_store` (0004) and `networking` (0011 to 0013) before the new services handle requests. Two security fixes (OVN object names, metadata identity); see `docs/releases/v1.0.24.md` for the upgrade order.
+
+### Security
+- OVN logical switches, routers and switch ports were named after the CloudX names, which are unique only within a project, so objects of
+  different projects with the same name could share one OVN object. New objects are named by id (`net-<id>`, `router-<id>`, `port-<id>`);
+  existing ones keep their stored name (`networking_0012` fills `ovn_name`). See "Names in OVN" in `docs/ovn.md`.
+- The server a metadata request is answered for is no longer taken from fields of the port that a user can set. Both metadata proxies send the
+  ids of the ports that may have sent the request (`X-Port-ID`), and compute answers only when exactly one live server owns one of them, as its
+  first port or an added one; otherwise 404. A `device_owner` starting with `network:` can only be set by an admin or a service.
+- `host` on `POST /ports` is admin only (or a service acting for the user).
+
+### Added
+- Metadata on every compute node, opt-in with `metadata_mode = localport` in networking-api (the default stays `router`): an OVN localport per
+  IPv4 subnet with DHCP, a DHCP route (option 121) to `169.254.169.254` through it, and a new `cloudx-metadata-agent` unit (in the
+  `cloudx-metadata-proxy` package) that answers in a namespace per network on each compute node. Routed networks and second subnets are served.
+  See `docs/metadata-proxy.md`.
+- A NIC added with `cloudx server port add` gets metadata (it was answered 404).
+- Moving volumes between storage nodes: an attached LVM volume, root disks included, moves to another node's LVM while its server runs
+  (`cloudx volume migrate VOL --backend lvm --node NODE`); a detached LVM volume moves the same way; a stopped server's LVM volumes move with its
+  cold migration (`cloudx server migrate SERVER --host T --move-volumes`, new command).
+- `cloudx host drain NODE --move-volumes`: copies the node's local volumes and moves its servers; without `--target` it picks the LVM storage node
+  with the most free space and moves only what fits. block-store answers `GET /scheduler-stats/get_pools`.
+- Online migration of an attached data volume between LVM and Ceph (`cloudx volume migrate VOL --backend ceph|lvm`, libvirt `blockCopy`).
+- Subnets bound to network segments (routed provider networks): a server gets an address of the segment its node reaches and is only placed or
+  moved where that works; containers, file shares and ALBs follow the same rule. `cloudx server port add --subnet`.
+- Internal TLS: `cloudx-manage tls init-ca | issue | bundle | status | enable | disable` for the APIs behind nginx, `tls rabbitmq` and
+  `tls postgres` for the servers, and `tls check` for a handshake test. Off by default. See `docs/internal-tls.md`.
+- `cloudx-manage ha render`: the HA configuration files of a three-controller control plane (etcd, Patroni, RabbitMQ, OVN raft, HAProxy,
+  keepalived, nginx) from one inventory. It only writes files. See `docs/tutorials/ha-control-plane.md`.
+- TOTP second factor, opt-in per user (`cloudx auth mfa enable|status|disable|reset`); the secret lives in key-manager (`auth_0010`).
+- Images can be converted to raw at upload (`cloudx image upload --convert-to raw`, file backend).
+- Encrypted volumes: extend on LVM, Ceph and NFS, and backups of encrypted LVM and Ceph volumes (`block_store_0004`).
+- Dashboard: live migration and drain, and the console through the dashboard (`console_base_url` in compute-api).
+
+### Changed
+- Every router with an external gateway takes an address of its own from the pool (`networking_0013`); existing routers keep theirs.
+- External address allocation (floating IPs, router gateways, VPN gateways, BGP speakers) is serialized per external network, and a floating IP
+  asked for by address must belong to the network (400) and be free (409).
+- Network segments are found by id or name.
+
+### Fixed
+- A stopped server moved to another node by a cold migration or an evacuation stays off; it used to boot for about a minute on the target.
+- Removing a router interface or clearing a gateway left SNAT rows in OVN; networking-api now removes them, and the orphans at start.
+- `cloudx-manage ha render`'s `cloudx-bind-direct` wrapper imported a `tls_for` that did not exist.
+- Attach, extend and delete of a volume wait while it is migrating.
+- The cold migration of a detached volume between LVM and Ceph kept a temporary name, did not update the volume's host and left the old volume;
+  a Ceph volume going to LVM could be sent to a worker without a volume group.
+- Restoring a backup of an encrypted Ceph volume read the LUKS header as the format and failed.
+
 ## 1.0.20 (2026-12-01)
 
 Versions 1.0.17 to 1.0.19 were not released; 1.0.20 follows 1.0.16. Schema changes: run `cloudx-manage db sync` (or `cloudx-db-migrate SERVICE`) for `networking` (0008 to 0010), `block_store` (0003) and `ha` (0003, 0004) before the new services handle requests; see `docs/releases/v1.0.20.md`.
