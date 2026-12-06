@@ -115,8 +115,7 @@ def test_a_port_named_before_logical_names_is_found_by_its_name(api, monkeypatch
 
 
 def test_a_network_without_a_metadata_port_is_left_out(networking, monkeypatch):
-    monkeypatch.delenv("METADATA_MODE", raising=False)
-    api = installed(networking, monkeypatch, mode=None)
+    api = installed(networking, monkeypatch, mode="router")
     net = network(api, ONE)
     vm = vm_port(api, ONE, net, "a1", "vm-a")
     headers = internal(api, monkeypatch)

@@ -52,9 +52,24 @@ def test_a_dhcp_subnet_gets_a_metadata_port_and_route(api):
                                   f'options:classless_static_route="{{169.254.169.254/32,{meta.ip_address}, 0.0.0.0/0,10.1.0.1}}"')
 
 
-def test_router_mode_makes_no_metadata_port(networking, monkeypatch):
+def test_localport_is_the_default(networking, monkeypatch):
+    # opt-in in 1.0.24, the default since: an unset or empty metadata_mode gives every network its metadata port
+    for unset in (None, ""):
+        if unset is None:
+            monkeypatch.delenv("METADATA_MODE", raising=False)
+        else:
+            monkeypatch.setenv("METADATA_MODE", unset)
+        assert sys.modules["services.networking.app.config"].metadata_mode() == "localport", repr(unset)
+
     monkeypatch.delenv("METADATA_MODE", raising=False)
     api = installed(networking, monkeypatch, mode=None)
+    net = network(api, ONE)
+
+    assert meta_port(api, net) is not None and route_sets(api)
+
+
+def test_router_mode_makes_no_metadata_port(networking, monkeypatch):
+    api = installed(networking, monkeypatch, mode="router")
     net = network(api, ONE)
 
     assert meta_port(api, net) is None and not route_sets(api)
@@ -210,8 +225,7 @@ def test_no_metadata_route_on_routers_in_localport_mode(api, monkeypatch):
 
 
 def test_router_mode_keeps_the_metadata_route_on_routers(networking, monkeypatch):
-    monkeypatch.delenv("METADATA_MODE", raising=False)
-    api = installed(networking, monkeypatch, mode=None)
+    api = installed(networking, monkeypatch, mode="router")
     l3 = sys.modules["services.networking.app.routers.l3"]
     monkeypatch.setattr(l3, "PROVIDER_HOST_IP_RAW", "192.0.2.5")
     net, rtr = network(api, ONE), router(api, ONE)
@@ -222,8 +236,7 @@ def test_router_mode_keeps_the_metadata_route_on_routers(networking, monkeypatch
 
 
 def test_start_gives_existing_networks_a_metadata_port(networking, monkeypatch):
-    monkeypatch.delenv("METADATA_MODE", raising=False)
-    api = installed(networking, monkeypatch, mode=None)
+    api = installed(networking, monkeypatch, mode="router")
     net = network(api, ONE)
     assert meta_port(api, net) is None
 

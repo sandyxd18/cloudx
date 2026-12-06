@@ -1,5 +1,12 @@
 # Metadata Proxy
 
+Guests reach `169.254.169.254` in one of two ways, chosen by `metadata_mode` in networking-api:
+
+- `localport` (the default after 1.0.24): a metadata port on every network, answered by `cloudx-metadata-agent` on the
+  compute node the guest runs on. See [Metadata on every compute node](#metadata-on-every-compute-node-metadata_mode--localport).
+- `router` (set `metadata_mode = router`): through the guest's router to `metadata-proxy` on one host, described first
+  below. It serves the guests of one host only.
+
 `metadata-proxy` receives VM requests for metadata paths and forwards them to `metadata-api`. The proxy runs on the host network on port `8776` so the VM's source IP can be used for lookup.
 
 Environment:
@@ -28,7 +35,7 @@ When upgrading from a release that named the server by `device_id`, upgrade `clo
 and `cloudx-networking-api` together. In between, a request may be answered `404` (never with another VM's data) and
 the guest can read the config drive.
 
-To set up the metadata host route:
+In `router` mode, to set up the metadata host route:
 
 ```bash
 sudo scripts/setup-metadata-route.sh --dry-run
@@ -42,9 +49,10 @@ sudo scripts/cleanup-metadata-route.sh --dry-run
 sudo scripts/cleanup-metadata-route.sh --force
 ```
 
-The rule only targets `169.254.169.254:80` to the metadata-proxy port. This is still single-node lab behaviour, not the full CloudX metadata agent.
+The rule only targets `169.254.169.254:80` to the metadata-proxy port. This serves one host; the default `localport`
+mode below does not need the rule.
 
-## What a request goes through
+## What a request goes through (`router` mode)
 
 A VM sends its request to `169.254.169.254` through its router. The router needs a route for that address whose next hop is the host that runs `metadata-proxy`, with an address on the provider network (`INTERNAL_VIP_ADDRESS` of networking-api makes it add the route when an interface is added to a router; otherwise add `169.254.169.254/32` with that next hop to the router's `routes`). On that host the `iptables` rule above sends the request to the proxy, and the host needs a route back to the VM's subnet through the router (`setup-metadata-route.sh` adds it). Only VMs whose traffic leaves through the node of that host are served.
 
@@ -58,8 +66,8 @@ In router mode the proxy knows a VM only by its source address. If two live inst
 
 The router path above serves one host and needs a router, host routes and NAT exemptions; on a cloud with more than
 one compute node guests time out and are configured from the config drive only. With `metadata_mode = localport` each
-guest is answered on the node it runs on, with or without a router, and overlapping address ranges work. It is off by
-default in this release.
+guest is answered on the node it runs on, with or without a router, and overlapping address ranges work. It was opt-in
+in 1.0.24 and is the default since: a networking-api with no `metadata_mode`, or an empty one, runs in this mode.
 
 How it works:
 
@@ -79,21 +87,25 @@ How it works:
   the source address (holding it, or covering it with an allowed address pair); compute names the server, as above. The namespace has no route out, so a guest cannot reach the node through it.
 - Routers get no `169.254.169.254` route in this mode, and `setup-metadata-route.sh` is not needed.
 
-To switch it on, upgrade `cloudx-metadata-proxy` on every compute node first (the agent serves whatever metadata ports
-exist; until networking-api is upgraded too, the agent logs a 404 from it every pass and changes nothing), then on
-every controller set in `/etc/cloudx/networking-api/networking-api.conf`:
+**Upgrading a cloud that ran `router` mode.** Upgrade `cloudx-metadata-proxy` (1.0.24 or newer, which has the agent)
+on every compute node first and check that `cloudx-metadata-agent` is running there (the agent serves whatever metadata
+ports exist; until networking-api is upgraded too, it logs a 404 every pass and changes nothing). Then upgrade the
+controllers. When `cloudx-networking-api` restarts without a `metadata_mode` line it switches to this mode: it gives
+every existing network its metadata port and route. Each IPv4 subnet with DHCP takes one address for its port (the
+first free one); a subnet with no free address gets none, networking-api logs a warning for that network and goes on
+with the others. Routers made in `router` mode keep their `169.254.169.254` route; it does no harm. To keep the
+`router` mode instead, set in `/etc/cloudx/networking-api/networking-api.conf` on every controller, before the upgrade:
 
 ```ini
 [DEFAULT]
-metadata_mode = localport
+metadata_mode = router
 ```
 
-and restart `cloudx-networking-api`. At start it gives every existing network its metadata port and route. Guests pick
-the route up when they renew their DHCP lease (at most `lease_time`, one hour, later; `sudo dhcpcd -n eth0` on CirrOS,
+Guests pick the route up when they renew their DHCP lease (at most `lease_time`, one hour, later; `sudo dhcpcd -n eth0` on CirrOS,
 `sudo networkctl renew eth0` or a reboot elsewhere). To check a node: `ip netns list` shows a `cxmeta-` namespace per
 network with a guest there, and `journalctl -u cloudx-metadata-agent` logs each one it sets up or removes.
 
-To switch back, set `metadata_mode = router` (or remove the line) and restart networking-api: at start it removes the
+To switch back, set `metadata_mode = router` and restart networking-api on every controller: at start it removes the
 DHCP route again; the metadata ports stay until their subnet is deleted. A guest can keep the route until it gets a
 fresh lease (a renewal does not always drop a static route); that does no harm, since the metadata port stays and the
 agents keep serving it. Routers made while localport was on have no

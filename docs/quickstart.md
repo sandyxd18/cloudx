@@ -252,7 +252,7 @@ Open `http://<MGMT_IP>:8080/` and log in as `admin` with the password from step 
 
 ## Known limitations
 
-- **Metadata service.** A VM cannot reach `http://169.254.169.254` unless the host it runs on has the metadata redirect (`scripts/setup-metadata-route.sh`, see `metadata-proxy.md`), and that is a single-host setup. SSH keys and user-data are delivered through the config drive instead, which is why the CirrOS VM above boots and accepts your key without the metadata service. Images that only read the network metadata endpoint get no data on compute nodes.
+- **Metadata service.** `http://169.254.169.254` is answered on each compute node by `cloudx-metadata-agent` for guests on an IPv4 subnet with DHCP (the default `localport` mode, see `metadata-proxy.md`). A subnet without DHCP, IPv6-only guests and external networks get no metadata route; SSH keys and user-data also come through the config drive, which CirrOS reads first.
 - **Internet access from VMs.** A VM with a floating IP leaves the router with that address, and your network must route or NAT the provider range upstream. If pings to the outside get no reply, see `troubleshooting.md`, "VM has no outbound access".
 - **Block storage** here is one LVM disk on the same machine. For several storage nodes see `deb-install.md` (4.3); for Ceph see 4.2, step 5.
 
