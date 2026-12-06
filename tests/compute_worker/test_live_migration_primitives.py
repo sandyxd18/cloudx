@@ -75,6 +75,22 @@ def test_rewrite_ceph_secret_leaves_a_domain_without_rbd_auth_alone():
     assert libvirt_driver.rewrite_ceph_secret(DOMAIN_XML, SECRET_DST) == DOMAIN_XML
 
 
+# After a blockCopy pivot onto an RBD image libvirt writes the cephx <auth> inside <source> (seen on the lab, libvirt 10)
+PIVOTED_XML = f"""<domain type='kvm'><name>vm</name><devices>
+  <disk type='network' device='disk'><driver name='qemu' type='raw'/>
+    <source protocol='rbd' name='volumes/vol-1' index='5'>
+      <auth username='cloudx'><secret type='ceph' uuid='{SECRET_SRC}'/></auth>
+    </source><backingStore/><target dev='sda' bus='scsi'/></disk>
+</devices></domain>"""
+
+
+def test_rewrite_ceph_secret_also_finds_the_auth_inside_the_source():
+    out = libvirt_driver.rewrite_ceph_secret(PIVOTED_XML, SECRET_DST)
+
+    found = [s.get("uuid") for s in ET.fromstring(out).iter("secret") if s.get("type") == "ceph"]
+    assert found == [SECRET_DST]
+
+
 def test_ceph_secret_uuid_reads_the_workers_setting(monkeypatch):
     monkeypatch.setenv("CEPH_SECRET_UUID", f"  {SECRET_DST}\n")
     assert libvirt_driver.ceph_secret_uuid() == SECRET_DST

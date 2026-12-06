@@ -561,13 +561,14 @@ def ceph_secret_uuid() -> str:
 def rewrite_ceph_secret(xml: str, uuid: str | None) -> str:
     """Point the cephx <auth><secret type='ceph'> of every disk at `uuid`, the secret of the node the guest moves to.
     The domain XML names the secret of the node it runs on and libvirt starts the guest on the target with that
-    exact UUID, which fails there ("Secret not found") when the target's secret has another one. Returns `xml`
-    itself when there is nothing to change (no UUID given, or every RBD disk already names it)."""
+    exact UUID, which fails there ("Secret not found") when the target's secret has another one. The <auth> is under
+    <disk> as CloudX writes it, or under <source> where libvirt puts it after a blockCopy pivot onto an RBD image.
+    Returns `xml` itself when there is nothing to change (no UUID given, or every RBD disk already names it)."""
     if not uuid:
         return xml
     root = ET.fromstring(xml)
     changed = False
-    for secret in root.findall("./devices/disk/auth/secret"):
+    for secret in root.findall("./devices/disk/auth/secret") + root.findall("./devices/disk/source/auth/secret"):
         if secret.get("type") == "ceph" and secret.get("uuid") != uuid:
             secret.set("uuid", uuid)
             changed = True
