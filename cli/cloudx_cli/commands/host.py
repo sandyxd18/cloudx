@@ -109,6 +109,43 @@ def left_behind(node: str, plan: list[dict], volumes: list[dict]) -> list[dict]:
             for v in volumes if _is_local(v, node) and v["id"] not in moving]
 
 
+def _short(host: str) -> str:
+    return host.split(".")[0]
+
+
+def _free_space(profile: str) -> dict[str, float | None]:
+    """Free GB of each LVM storage node, from block-store's pools (None for a node that did not answer)."""
+    pools = _api("get", f"{DEFAULT_URLS['volume']}/scheduler-stats/get_pools", profile).get("pools", [])
+    return {p["capabilities"]["host"]: p["capabilities"].get("free_capacity_gb") for p in pools}
+
+
+def pick_target(node: str, free: dict[str, float | None], services: list[dict]) -> str | None:
+    """The node that takes the volumes and servers when no --target is given: an enabled compute node (not forced down)
+    that is also an LVM storage node, other than `node`, with the most free space. A node whose free space is unknown
+    is not picked."""
+    usable = {_short(s["host"]) for s in services if s.get("status") == "enabled" and not s.get("forced_down")}
+    fits = [(gb, host) for host, gb in free.items()
+            if gb is not None and _short(host) != _short(node) and _short(host) in usable]
+    return max(fits)[1] if fits else None
+
+
+def fit_to_space(plan: list[dict], free_gb: float, target: str) -> list[dict]:
+    """Hold back, in plan order, the servers whose volumes no longer fit in the target's free space."""
+    left, checked = free_gb, []
+    for entry in plan:
+        volumes = entry.get("volumes")
+        if volumes:
+            need = sum(v.get("size_gb") or 0 for v in volumes)
+            if need > left:
+                entry = {"server": entry["server"], "id": entry["id"], "action": "skip",
+                         "reason": f"does not fit: {_listed(volumes)} take {need:g} GB, {left:g} GB left of the "
+                                   f"{free_gb:g} GB free on {target}"}
+            else:
+                left -= need
+        checked.append(entry)
+    return checked
+
+
 def _report_left(ctx, node: str, left: list[dict]) -> None:
     for v in left:
         _say(ctx, f"stays on {node}: volume {v['volume']} ({v['size_gb']} GB): {v['reason']}")
@@ -231,8 +268,9 @@ def _check_segments(ctx, plan: list[dict], servers: list[dict], target: str) -> 
 @click.option("--dry-run", is_flag=True, help="Only print the plan: nothing is disabled or migrated")
 @click.option("--timeout", type=int, default=2400, show_default=True,
               help="Seconds to wait for each migration before it counts as failed")
-@click.option("--move-volumes", is_flag=True, help="Copy the local LVM volumes of running servers to --target while they run (admin)")
-@click.option("--target", help="With --move-volumes: the node that receives the volumes and the live-migrated servers")
+@click.option("--move-volumes", is_flag=True, help="Copy the local LVM volumes of running servers to another node while they run (admin)")
+@click.option("--target", help="With --move-volumes: the node that receives the volumes and the live-migrated servers "
+                               "(default: the enabled LVM node with the most free space)")
 @click.option("--volume-timeout", type=int, default=21600, show_default=True,
               help="Seconds to wait for each volume copy before its state counts as unknown")
 @click.pass_context
@@ -244,15 +282,41 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
     The node stays disabled either way; `cloudx host enable NODE` puts it back in service. Running it again only
     handles the servers still on NODE.
 
-    With --move-volumes --target OTHER (both compute and LVM storage nodes), the local LVM volumes of running servers are
-    first copied to OTHER, then those servers are live-migrated to OTHER; volumes of NODE used by running servers elsewhere
-    are copied too. Detached volumes and those of stopped servers are not moved: they are listed."""
-    if move_volumes != bool(target):
-        raise click.UsageError("--move-volumes and --target go together")
+    With --move-volumes, the local LVM volumes of running servers are first copied to a target node (both a compute and
+    an LVM storage node), then those servers are live-migrated there; volumes of NODE used by running servers elsewhere
+    are copied too. The target is --target, or else the enabled LVM node with the most free space. Only the volumes that
+    fit in the target's free space are moved; the servers of the others are skipped. Detached volumes and those of
+    stopped servers are not moved: they are listed."""
+    if target and not move_volumes:
+        raise click.UsageError("--target goes with --move-volumes")
     if target == node:
         raise click.UsageError("--target must be another node")
     compute, profile = DEFAULT_URLS["compute"], ctx.obj["profile"]
     enable_hint = f"{node} stays disabled. Run `cloudx host enable {node}` to put it back in service."
+    free_gb = None
+    if move_volumes:   # before the node is disabled: without a target nothing changes
+        try:
+            free = _free_space(profile)
+        except API_ERRORS:
+            free = None
+        if not target:
+            try:
+                services = _api("get", f"{compute}/os-services", profile).get("services", []) if free is not None else []
+            except API_ERRORS:
+                services = []
+            target = pick_target(node, free or {}, services)
+            if not target:
+                _say(ctx, ("could not read the free space of the storage nodes" if free is None else
+                           f"no enabled compute node other than {node} is an LVM storage node with known free space") +
+                     "; nothing was changed. Name the node that takes the volumes with --target.")
+                ctx.exit(1)
+            _say(ctx, f"target: {target} ({free[target]:g} GB free), the enabled LVM node with the most free space")
+        elif free is not None and target not in free:
+            _say(ctx, f"{target} is not an LVM storage node; nothing was changed.")
+            ctx.exit(1)
+        free_gb = (free or {}).get(target)
+        if free_gb is None:
+            _say(ctx, f"could not read the free space of {target}: the volumes are moved without checking that they fit")
     if not dry_run:
         _api("put", f"{compute}/os-services/{node}", profile, json={"disabled": True, "disabled_reason": "drain"})
     try:
@@ -266,6 +330,8 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
     plan = plan_drain(node, servers, volumes, target)
     if target:
         plan = _check_segments(ctx, plan, servers, target)
+    if target and free_gb is not None:
+        plan = fit_to_space(plan, free_gb, target)
     left = left_behind(node, plan, volumes) if target else []
 
     if not plan:

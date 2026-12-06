@@ -28,6 +28,7 @@ from .routers import (
     consistency_groups,
     discovery,
     quotas,
+    pools,
     replication,
     schedules,
     snapshots,
@@ -142,3 +143,4 @@ app.include_router(consistency_groups.router)
 app.include_router(volume_actions.router)
 app.include_router(discovery.router)
 app.include_router(replication.router)
+app.include_router(pools.router)
