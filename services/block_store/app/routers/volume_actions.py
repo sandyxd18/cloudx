@@ -25,23 +25,36 @@ def _target_backend(target_host: str, data: dict) -> str:
     return ""
 
 
-def _node_move_refusal(volume, node: str, target: str) -> str | None:
-    """Why the volume cannot move to the LVM of `node`, or None."""
-    if volume.backend != "lvm" or target != "lvm":
-        return "naming a node moves an LVM volume to the LVM of another node; leave `node` out to change the backend"
-    if not volume.host:
+def _node_move_refusal(volume, node: str, target: str, online: bool = False) -> str | None:
+    """Why the volume cannot move to the LVM of `node`, or None. Online (the guest's disk is mirrored) the source may also be
+    a Ceph image; the cold copies pull an LV from its node over iSCSI, so they need an LVM source."""
+    sources = ("lvm", "ceph") if online else ("lvm",)
+    if volume.backend not in sources or target != "lvm":
+        kind = "an LVM or Ceph volume" if online else "an LVM volume"
+        return f"naming a node moves {kind} to the LVM of that node; leave `node` out to change the backend"
+    if volume.backend == "lvm" and not volume.host:
         return "the volume has no storage node recorded"
-    if volume.host == node:
+    if volume.backend == "lvm" and volume.host == node:
         return f"the volume is already on {node}"
     if node not in lvm_hosts():
         return f"'{node}' is not an LVM storage node (BLOCK_STORE_LVM_HOSTS)"
     return None
 
 
+def _lvm_node_for(db, server: dict) -> str | None:
+    """Where a new LV for a server's disk goes: the server's own compute node when it is an LVM storage node (the disk is
+    then local, no iSCSI), else the storage node block-store picks for a new volume."""
+    own = (server.get("host") or "").split(".")[0]
+    for host in lvm_hosts():
+        if own and host.split(".")[0] == own:
+            return host
+    return pick_lvm_host(db)
+
+
 def _migrate_attached(db, volume, current: dict, target_host: str, target: str, node: str | None = None):
-    """Move a volume of a running server without stopping it, to the other backend (LVM <-> Ceph, data volumes) or to the LVM
-    of another storage node (`node`, root volumes included): block-store's worker makes the new volume, the compute worker of
-    the server's node mirrors the disk to it and pivots (libvirt blockCopy)."""
+    """Move a volume of a running server without stopping it, root disks included: to the other backend (LVM <-> Ceph) or to
+    the LVM of a named storage node (`node`, admin): block-store's worker makes the new volume, the compute worker of the
+    server's node mirrors the disk to it and pivots (libvirt blockCopy)."""
     if node and current.get("role") != "admin":
         raise HTTPException(status_code=403, detail="only an admin may choose the storage node of a volume")
     reason = None
@@ -49,15 +62,13 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
         reason = "online migration of an encrypted volume is not supported"
     elif not volume.attached_to_server_id:
         reason = "the volume is in-use but attached to no server; reset its status first"
-    elif volume.bootable and not node:
-        reason = "a boot volume cannot be migrated online"
     elif volume.multiattach:
         reason = "a multi-attach volume cannot be migrated online"
     elif (volume.replication_status or "disabled") != "disabled":
         reason = "a volume with replication cannot be migrated online; disable replication first"
     elif volume.backend not in ("lvm", "ceph"):
         reason = f"online migration supports LVM and Ceph volumes, this one is {volume.backend}"
-    elif node and (refusal := _node_move_refusal(volume, node, target)):
+    elif node and (refusal := _node_move_refusal(volume, node, target, online=True)):
         reason = refusal
     elif not node and (target not in ("lvm", "ceph") or target == volume.backend):
         reason = f"the target must be a different backend (lvm or ceph), not '{target or target_host}'"
@@ -70,8 +81,6 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
     if not server:
         raise HTTPException(status_code=404, detail=f"server '{volume.attached_to_server_id}' not found")
     root = server.get("root_volume_id") == volume.id
-    if root and not node:
-        raise HTTPException(status_code=409, detail="the root volume of a server cannot be migrated online")
     if server.get("status") != "ACTIVE":
         raise HTTPException(status_code=409, detail=f"the server must be ACTIVE for an online migration (it is {server.get('status')}); detach the volume to move it cold")
     if current.get("role") != "admin" and server.get("locked"):
@@ -81,8 +90,8 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
 
     volume.status = "migrating"   # still attached; not in-use, so detach, delete and extend refuse until the workers are done
     db.commit()
-    # "host" routes the message: to the storage node that will own a new LV (picked like a new volume's), else to the one that owns the old LV
-    route = node or (pick_lvm_host(db) if target == "lvm" else volume.host)
+    # "host" routes the message: to the storage node that will own a new LV, else to the one that owns the old LV
+    route = node or (_lvm_node_for(db, server) if target == "lvm" else volume.host)
     clients.cast_to_worker("migrate_volume_online", {
         "volume_id": volume.id, "backend": volume.backend, "path": volume.path, "host": route, "source_host": volume.host,
         "size_gb": volume.size_gb,
@@ -164,7 +173,7 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
 
     - os-migrate_volume: Migrate a volume to a different backend/host.
       Payload: {"os-migrate_volume": {"host": "...", "force_host_copy": false}}
-      With "node" (admin): move an attached LVM volume to the LVM of that storage node.
+      With "node" (admin): the LVM of that storage node takes the volume (attached LVM or Ceph, detached LVM).
 
     - os-force_delete: Admin force-delete a volume regardless of state.
       Payload: {"os-force_delete": {}}

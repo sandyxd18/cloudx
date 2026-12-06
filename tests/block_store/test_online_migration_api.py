@@ -80,7 +80,6 @@ def test_the_backend_can_also_be_named_in_the_body(block):
 
 @pytest.mark.parametrize("change,message", [
     ({"encryption_key_id": "sec-1"}, "encrypted"),
-    ({"bootable": True}, "boot"),
     ({"multiattach": True}, "multi"),
     ({"replication_status": "synced"}, "replicat"),
     ({"backend": "nfs", "host": None, "path": "/srv/nfs/v.qcow2"}, "nfs"),
@@ -95,12 +94,19 @@ def test_what_cannot_move_online_is_refused_with_the_reason_and_nothing_changes(
     assert block.casts == [] and status(block) == before
 
 
-def test_the_servers_root_volume_is_refused(block):
-    block.server["root_volume_id"] = "v1"
+@pytest.mark.parametrize("change,root", [({"bootable": True}, False), ({}, True), ({"bootable": True}, True)])
+def test_a_root_or_boot_volume_moves_to_the_other_backend(block, change, root):
+    volume(block, **change)
+    if root:
+        block.server["root_volume_id"] = "v1"
 
     r = migrate(block)
 
-    assert r.status_code == 409 and "root" in r.json()["detail"].lower() and block.casts == []
+    assert r.status_code == 200, r.text
+    assert status(block) == ("migrating", "srv-1")
+    body = block.casts[0][1]
+    assert body["target_backend"] == "ceph" and body["root"] is root
+    assert body["target_dev"] == ("sda" if root else "sdc")
 
 
 @pytest.mark.parametrize("change", [{"status": "SHUTOFF"}, {"status": "PAUSED"}])
@@ -254,7 +260,6 @@ def test_naming_a_node_is_for_admins(two_nodes):
     ("stor09", {}, "not an lvm storage node"),
     ("stor01", {}, "already on"),
     ("stor02", {"host": None}, "no storage node"),
-    ("stor02", {"backend": "ceph", "host": None, "path": "rbd:volumes/vol-1"}, "lvm"),
     ("stor02", {"encryption_key_id": "sec-1"}, "encrypted"),
     ("stor02", {"multiattach": True}, "multi"),
 ])
@@ -284,12 +289,49 @@ def test_a_detached_volume_given_a_node_is_moved_cold_by_the_target_node(two_nod
     assert [method for method, _ in two_nodes.casts] == ["move_volume_to_node"] and status(two_nodes)[0] == "migrating"
 
 
-def test_a_root_volume_still_cannot_move_to_ceph(two_nodes):
+def test_an_admin_may_name_the_node_of_a_ceph_volume_going_to_lvm(two_nodes):
+    volume(two_nodes, backend="ceph", host=None, path="rbd:volumes/vol-1")
     two_nodes.server["root_volume_id"] = "v1"
 
-    r = migrate(two_nodes)
+    r = move(two_nodes)
 
-    assert r.status_code == 409 and "root" in r.json()["detail"].lower() and two_nodes.casts == []
+    assert r.status_code == 200, r.text
+    body = two_nodes.casts[0][1]
+    assert body["host"] == "stor02" and body["source_host"] is None
+    assert body["backend"] == "ceph" and body["target_backend"] == "lvm" and body["root"] is True
+
+
+def test_naming_the_node_of_a_ceph_volume_is_for_admins(two_nodes):
+    volume(two_nodes, backend="ceph", host=None, path="rbd:volumes/vol-1")
+    two_nodes.app.dependency_overrides[require_auth] = lambda: {"sub": "u", "role": "member", "project_id": "p1", "domain_admin": False}
+
+    r = move(two_nodes)
+
+    assert r.status_code == 403 and two_nodes.casts == []
+
+
+@pytest.mark.parametrize("server_host", ["stor02", "stor02.lab"])
+def test_an_lvm_target_goes_to_the_servers_own_node_when_it_is_a_storage_node(two_nodes, server_host):
+    volume(two_nodes, backend="ceph", host=None, path="rbd:volumes/vol-1")
+    two_nodes.server["host"] = server_host    # stor01 has less allocated: the own node wins anyway
+
+    r = TestClient(two_nodes.app, raise_server_exceptions=False).post("/volumes/v1/action", json={"os-migrate_volume": {"host": "x", "backend": "lvm"}})
+
+    assert r.status_code == 200, r.text
+    assert two_nodes.casts[0][1]["host"] == "stor02"
+
+
+def test_an_lvm_target_falls_back_to_the_least_allocated_node(two_nodes):
+    volume(two_nodes, backend="ceph", host=None, path="rbd:volumes/vol-1")
+    two_nodes.server["host"] = "comp09"
+    with two_nodes.SessionLocal() as db:
+        db.add(two_nodes.Volume(id="v2", name="big", size_gb=50, status="available", project_id="p1", backend="lvm", host="stor01",
+                                path="/dev/vg/vol-2"))
+        db.commit()
+
+    TestClient(two_nodes.app, raise_server_exceptions=False).post("/volumes/v1/action", json={"os-migrate_volume": {"host": "x", "backend": "lvm"}})
+
+    assert two_nodes.casts[0][1]["host"] == "stor02"
 
 
 def test_a_root_disk_is_always_sda_whatever_the_volume_records(two_nodes):
