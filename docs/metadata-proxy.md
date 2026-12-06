@@ -66,7 +66,8 @@ How it works:
 - Routers get no `169.254.169.254` route in this mode, and `setup-metadata-route.sh` is not needed.
 
 To switch it on, upgrade `cloudx-metadata-proxy` on every compute node first (the agent serves whatever metadata ports
-exist), then on every controller set in `/etc/cloudx/networking-api/networking-api.conf`:
+exist; until networking-api is upgraded too, the agent logs a 404 from it every pass and changes nothing), then on
+every controller set in `/etc/cloudx/networking-api/networking-api.conf`:
 
 ```ini
 [DEFAULT]
@@ -79,7 +80,9 @@ the route up when they renew their DHCP lease (at most `lease_time`, one hour, l
 network with a guest there, and `journalctl -u cloudx-metadata-agent` logs each one it sets up or removes.
 
 To switch back, set `metadata_mode = router` (or remove the line) and restart networking-api: at start it removes the
-DHCP route again; the metadata ports stay until their subnet is deleted. Routers made while localport was on have no
+DHCP route again; the metadata ports stay until their subnet is deleted. A guest can keep the route until it gets a
+fresh lease (a renewal does not always drop a static route); that does no harm, since the metadata port stays and the
+agents keep serving it. Routers made while localport was on have no
 metadata route; set and clear their interfaces again, or add the route by hand, if the router path is wanted.
 
 Limits in this release:
