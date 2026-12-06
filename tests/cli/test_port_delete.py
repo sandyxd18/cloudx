@@ -50,7 +50,7 @@ def test_a_port_that_a_server_uses_is_refused_and_left_alone(monkeypatch):
 
 
 # device_id and device_owner are fields a user sets on POST /ports; they say nothing about who uses the port. Only the
-# servers' records and the `network:` owners (which only the networking service and admins may set) stop a delete.
+# servers' records and the owners CloudX services give their ports (`network:`, `cloudx:`) stop a delete.
 
 def test_a_device_id_that_no_server_record_backs_does_not_stop_the_delete(monkeypatch):
     calls = _capture(monkeypatch, {"id": "p1", "device_id": "anything", "device_owner": "compute:nova"},
@@ -139,3 +139,14 @@ def test_force_skips_the_server_lookup_as_well(monkeypatch):
 
     assert res.exit_code == 0, res.output
     assert ("delete", "http://net.test:8001/ports/p9") in calls
+
+
+def test_a_port_that_a_cloudx_service_owns_is_refused(monkeypatch):
+    # load balancer VIPs, file shares and containers make their ports with a `cloudx:` owner and no server record
+    for owner in ("cloudx:loadbalancer", "cloudx:fileshare", "cloudx:container"):
+        calls = _capture(monkeypatch, {"id": "p3", "device_id": None, "device_owner": owner})
+
+        res = CliRunner().invoke(cli, ["port", "delete", "p3"])
+
+        assert res.exit_code != 0 and owner in res.output, owner
+        assert not [c for c in calls if c[0] == "delete"]

@@ -256,6 +256,7 @@ def port_show(ctx, ref):
 
 
 SERVER_PAGE = 1000   # the most compute-api returns per page
+SERVICE_OWNERS = ("network:", "cloudx:")   # metadata ports; load balancer VIPs, file shares, containers
 
 
 def _servers_using(port_id: str, profile: str) -> list[str]:
@@ -280,15 +281,15 @@ def port_delete(ctx, ref, force):
     """Delete a port. A port that something uses is refused: detach a server's port first with `cloudx server port remove`."""
     data = _api("get", f"{DEFAULT_URLS['network']}/ports/{ref}", ctx.obj["profile"])
     if not force:
-        # Who uses a port is read from the servers' records and from the `network:` owners, which only the networking
-        # service and admins can set. device_id and other device_owner values are free text a user sets on POST /ports,
-        # and `server port add --network` makes a port with no device_id at all.
+        # Who uses a port is read from the servers' records and from the owners CloudX services give their ports.
+        # device_id and other device_owner values are free text a user sets on POST /ports, and
+        # `server port add --network` makes a port with no device_id at all.
         users = _servers_using(data["id"], ctx.obj["profile"])
         owner = data.get("device_owner") or ""
         if users:
             raise click.ClickException(
                 f"port {ref} is used by {', '.join(users)}; detach it first with `cloudx server port remove`, or pass --force")
-        if owner.startswith("network:"):
+        if owner.startswith(SERVICE_OWNERS):
             raise click.ClickException(f"port {ref} is used by {owner} {data.get('device_id') or ''}".rstrip()
                                        + "; pass --force to delete it anyway")
     _api("delete", f"{DEFAULT_URLS['network']}/ports/{ref}", ctx.obj["profile"])
