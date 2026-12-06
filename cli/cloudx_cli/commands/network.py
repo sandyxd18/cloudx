@@ -255,6 +255,23 @@ def port_show(ctx, ref):
     _output(data, ctx.obj["fmt"])
 
 
+SERVER_PAGE = 1000   # the most compute-api returns per page
+
+
+def _servers_using(port_id: str, profile: str) -> list[str]:
+    """Names of the servers whose records list the port as their first or an added port, read page by page."""
+    users, marker = [], None
+    while True:
+        params = {"limit": SERVER_PAGE, **({"marker": marker} if marker else {})}
+        page = _api("get", f"{DEFAULT_URLS['compute']}/servers", profile, params=params)
+        items = page.get("items", page) if isinstance(page, dict) else page
+        users += [s.get("name") or s["id"] for s in items
+                  if port_id == s.get("port_id") or port_id in (s.get("extra_port_ids") or "").split(",")]
+        if len(items) < params["limit"]:
+            return users
+        marker = items[-1]["id"]
+
+
 @port.command("delete")
 @click.argument("ref")
 @click.option("--force", is_flag=True, help="Delete a port that a server, a router or another service still uses")
@@ -263,16 +280,17 @@ def port_delete(ctx, ref, force):
     """Delete a port. A port that something uses is refused: detach a server's port first with `cloudx server port remove`."""
     data = _api("get", f"{DEFAULT_URLS['network']}/ports/{ref}", ctx.obj["profile"])
     if not force:
-        # device_id is not enough: `server port add --network` makes a port with none, and the compute API does not set
-        # one when it attaches the port, so the servers' own records are the ones that say which ports they use
-        servers = _api("get", f"{DEFAULT_URLS['compute']}/servers", ctx.obj["profile"])
-        users = [s.get("name") or s["id"] for s in servers.get("items", servers)
-                 if data["id"] == s.get("port_id") or data["id"] in (s.get("extra_port_ids") or "").split(",")]
-        if users or data.get("device_id") or data.get("device_owner"):
-            used_by = ", ".join(users) or data.get("device_id") or data.get("device_owner")
-            owner = f" ({data['device_owner']})" if data.get("device_owner") and users else ""
+        # Who uses a port is read from the servers' records and from the `network:` owners, which only the networking
+        # service and admins can set. device_id and other device_owner values are free text a user sets on POST /ports,
+        # and `server port add --network` makes a port with no device_id at all.
+        users = _servers_using(data["id"], ctx.obj["profile"])
+        owner = data.get("device_owner") or ""
+        if users:
             raise click.ClickException(
-                f"port {ref} is used by {used_by}{owner}; detach it first with `cloudx server port remove`, or pass --force")
+                f"port {ref} is used by {', '.join(users)}; detach it first with `cloudx server port remove`, or pass --force")
+        if owner.startswith("network:"):
+            raise click.ClickException(f"port {ref} is used by {owner} {data.get('device_id') or ''}".rstrip()
+                                       + "; pass --force to delete it anyway")
     _api("delete", f"{DEFAULT_URLS['network']}/ports/{ref}", ctx.obj["profile"])
     click.echo(f"✓ Port {ref} deleted")
 

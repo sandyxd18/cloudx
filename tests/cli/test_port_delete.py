@@ -15,7 +15,11 @@ def _capture(monkeypatch, port, servers=()):
     def fake_api(method, url, profile="default", **kw):
         calls.append((method, url))
         if url.endswith("/servers"):
-            return {"items": list(servers)}
+            params = kw.get("params") or {}
+            items = list(servers)
+            if params.get("marker"):
+                items = items[[s["id"] for s in items].index(params["marker"]) + 1:]
+            return {"items": items[:params.get("limit", 200)]}
         return port if method == "get" else {"status": "deleted"}
 
     monkeypatch.setattr(network, "_api", fake_api)
@@ -35,12 +39,46 @@ def test_a_port_nothing_uses_is_deleted(monkeypatch):
 
 def test_a_port_that_a_server_uses_is_refused_and_left_alone(monkeypatch):
     # deleting it drops the logical port under a running server; `server port remove` detaches it first
-    calls = _capture(monkeypatch, {"id": "p1", "name": "nic2", "device_id": "srv-1", "device_owner": "compute:server"})
+    calls = _capture(monkeypatch, {"id": "p1", "name": "nic2", "device_id": "srv-1", "device_owner": "compute:server"},
+                     servers=[{"id": "srv-1", "name": "vm1", "port_id": "p1"}])
 
     res = CliRunner().invoke(cli, ["port", "delete", "p1"])
 
     assert res.exit_code != 0
-    assert "srv-1" in res.output and "server port remove" in res.output
+    assert "vm1" in res.output and "server port remove" in res.output
+    assert not [c for c in calls if c[0] == "delete"]
+
+
+# device_id and device_owner are fields a user sets on POST /ports; they say nothing about who uses the port. Only the
+# servers' records and the `network:` owners (which only the networking service and admins may set) stop a delete.
+
+def test_a_device_id_that_no_server_record_backs_does_not_stop_the_delete(monkeypatch):
+    calls = _capture(monkeypatch, {"id": "p1", "device_id": "anything", "device_owner": "compute:nova"},
+                     servers=[{"id": "srv-1", "name": "vm1", "port_id": "p7"}])
+
+    res = CliRunner().invoke(cli, ["port", "delete", "p1"])
+
+    assert res.exit_code == 0, res.output
+    assert ("delete", "http://net.test:8001/ports/p1") in calls
+
+
+def test_an_owner_outside_network_does_not_stop_the_delete(monkeypatch):
+    calls = _capture(monkeypatch, {"id": "p1", "device_id": None, "device_owner": "Network:x"})
+
+    res = CliRunner().invoke(cli, ["port", "delete", "p1"])
+
+    assert res.exit_code == 0, res.output
+    assert ("delete", "http://net.test:8001/ports/p1") in calls
+
+
+def test_a_server_past_the_first_page_of_the_list_is_found(monkeypatch):
+    servers = [{"id": f"srv-{i}", "name": f"vm{i}", "port_id": f"p{i}"} for i in range(5)]
+    calls = _capture(monkeypatch, {"id": "p4", "device_id": None}, servers=servers)
+    monkeypatch.setattr(network, "SERVER_PAGE", 2)
+
+    res = CliRunner().invoke(cli, ["port", "delete", "p4"])
+
+    assert res.exit_code != 0 and "vm4" in res.output
     assert not [c for c in calls if c[0] == "delete"]
 
 
