@@ -1,0 +1,20 @@
+[Unit]
+Description=CloudX metadata agent: serves 169.254.169.254 to the guests on this compute node (metadata_mode = localport)
+After=network.target openvswitch-switch.service cloudx-metadata-proxy.service
+# restart and stop together with metadata-proxy, so the agent never runs old code; the proxy's Wants= starts it
+PartOf=cloudx-metadata-proxy.service
+# it plugs ports into the OVS integration bridge; a node without Open vSwitch has nothing for it to do
+ConditionPathExists=/usr/bin/ovs-vsctl
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/cloudx/services/metadata_proxy
+Environment=PYTHONPATH=/opt/cloudx/services
+ExecStart=/opt/cloudx/venv/bin/python -m app.agent
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

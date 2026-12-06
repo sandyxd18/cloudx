@@ -1,7 +1,7 @@
 [Unit]
 Description=CloudX Metadata Proxy Service
 After=network.target cloudx-metadata-api.service
-Wants=cloudx-metadata-api.service
+Wants=cloudx-metadata-api.service cloudx-metadata-agent.service
 
 [Service]
 Type=simple

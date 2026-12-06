@@ -10,13 +10,15 @@ from shared.schema import require_schema
 from sqlalchemy import text
 
 from . import qos_ovn
-from .bootstrap import bootstrap_default_security_group, bootstrap_metadata_nat_exemption, bootstrap_orphan_snat, bootstrap_router_advertisements
+from .bootstrap import (bootstrap_default_security_group, bootstrap_metadata_nat_exemption, bootstrap_metadata_ports,
+                        bootstrap_orphan_snat, bootstrap_router_advertisements)
 from .config import log
 from .db import DB, SessionLocal, engine
 from .routers import (
     discovery,
     floating_ips,
     l3,
+    metadata,
     networks,
     port_forwarding,
     ports,
@@ -71,6 +73,10 @@ def startup():
     except Exception as exc:
         print(f"orphan SNAT cleanup skipped: {exc}", flush=True)
     try:
+        bootstrap_metadata_ports()
+    except Exception as exc:
+        print(f"metadata ports bootstrap skipped: {exc}", flush=True)
+    try:
         with SessionLocal() as db:
             qos_ovn.restore_all(db)
     except Exception as exc:
@@ -115,3 +121,4 @@ app.include_router(port_forwarding.router)
 app.include_router(discovery.router)
 app.include_router(trunks.router)
 app.include_router(bgp_agent.router)
+app.include_router(metadata.router)

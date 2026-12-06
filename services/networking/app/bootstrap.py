@@ -1,8 +1,9 @@
 from sqlalchemy import select
 
-from .config import DEFAULT_SECURITY_GROUP_ALLOW_ICMP, DEFAULT_SECURITY_GROUP_ALLOW_SSH
+from . import metadata_port
+from .config import DEFAULT_SECURITY_GROUP_ALLOW_ICMP, DEFAULT_SECURITY_GROUP_ALLOW_SSH, log, metadata_mode
 from .db import SessionLocal
-from .models import Network, Router, RouterInterface, SecurityGroup, SecurityGroupRule, Subnet, now
+from .models import Network, Port, Router, RouterInterface, SecurityGroup, SecurityGroupRule, Subnet, now
 from . import ovn_cli
 from .ovn_cli import apply_security_group_acls, ensure_router_port_ra, ensure_security_group_port_group, exempt_metadata_from_nat
 from .serializers import get_by_ref, network_mtu
@@ -102,5 +103,27 @@ def bootstrap_orphan_snat() -> None:
                 if logical_ip not in wanted:
                     ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "snat", logical_ip, check=False)
                     print(f"removed orphan snat row {logical_ip} of router {router.name}", flush=True)
+    finally:
+        db.close()
+
+
+def bootstrap_metadata_ports() -> None:
+    """localport: networks made before (or whose metadata port failed) get it now. router: the DHCP route to a metadata
+    port is taken away again, the ports stay until their subnet goes. Every networking-api instance does it; again is
+    harmless, and one network that fails does not stop the others."""
+    db = SessionLocal()
+    try:
+        if metadata_mode() == "localport":
+            for network in db.scalars(select(Network)).all():
+                try:
+                    metadata_port.ensure_metadata_port(db, network)
+                except Exception as exc:
+                    db.rollback()
+                    log.warning("metadata port for network %s not made: %s", network.id, exc)
+            return
+        for port in db.scalars(select(Port).where(Port.device_owner == metadata_port.META_OWNER)).all():
+            subnet = db.get(Subnet, port.subnet_id) if port.subnet_id else None
+            if subnet is not None:
+                metadata_port.clear_route(subnet)
     finally:
         db.close()

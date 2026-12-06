@@ -6,7 +6,7 @@ from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
 
 from .. import ovn_cli, qos_ovn
-from ..config import METADATA_LINK_LOCAL, PROVIDER_HOST_IP_RAW
+from ..config import METADATA_LINK_LOCAL, PROVIDER_HOST_IP_RAW, metadata_mode
 from ..access import require_owned, scope
 from ..db import DB
 from ..quota import check_quota
@@ -194,7 +194,8 @@ def add_router_interface(ref: str, payload: RouterInterfaceIn, current: CurrentU
     # Add OVN static route for metadata service (169.254.169.254 → host)
     # Requires PROVIDER_HOST_IP to be set so OVN knows the nexthop.
     # On the host, iptables redirects :80 to metadata-proxy (default :8776).
-    if PROVIDER_HOST_IP_RAW:
+    # With metadata_mode = localport the guests have a route to the metadata port of their network instead.
+    if PROVIDER_HOST_IP_RAW and metadata_mode() != "localport":
         ovn_cli.ovn("--may-exist", "lr-route-add", router.ovn_name,
             f"{METADATA_LINK_LOCAL}/32", PROVIDER_HOST_IP_RAW, check=False)
         print(f"metadata route: {METADATA_LINK_LOCAL}/32 → {PROVIDER_HOST_IP_RAW} on {router.name}", flush=True)
