@@ -18,7 +18,6 @@ import json
 import logging
 import os
 import socket
-import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,7 +38,9 @@ BRIDGE = os.getenv("OVS_INTEGRATION_BRIDGE", "br-int")
 
 
 def run(cmd: list[str], check: bool = True) -> str:
-    return subprocess.run(cmd, check=check, capture_output=True, text=True).stdout
+    from shared import proc
+
+    return proc.run(cmd, check=check).stdout or ""
 
 
 def local_iface_ids(run=run) -> list[str]:
