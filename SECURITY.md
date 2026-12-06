@@ -21,7 +21,7 @@ Worth reporting: authentication or token bypass, one project reaching another pr
 accepts internal (`/internal/*`) calls without the internal token, secrets written to logs or world-readable files,
 privilege escalation from a service user to root on the host.
 
-Known limitations that are documented, such as the metadata route that needs `setup-metadata-route.sh` on compute nodes
+Known limitations that are documented, such as the `router` metadata mode that serves one host only
 or an `/metrics` endpoint that needs its bearer token, are not vulnerabilities by themselves.
 
 ## Hardening notes for operators

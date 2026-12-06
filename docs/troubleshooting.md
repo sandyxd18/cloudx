@@ -100,7 +100,19 @@ curl "http://localhost:8775/openstack/latest/meta_data.json?instance_id=<server-
 
 ### VM cannot reach `http://169.254.169.254`
 
-Known limitation. The metadata path is a host-level setup, not an agent per compute node: `metadata-proxy` listens on port 8776 of the host, and `scripts/setup-metadata-route.sh` adds an `iptables` redirect for `169.254.169.254:80` on that host plus host routes back to the VM subnets through the OVN router's external address (`metadata-proxy.md`). It therefore works for VMs on a single host that does both, and a VM on any other compute node times out (`wget: download timed out`).
+In the default `localport` mode (`metadata-proxy.md`) a guest reaches metadata through the metadata port of its subnet,
+answered by `cloudx-metadata-agent` on its own compute node. Check, in this order:
+
+- the guest has the route: `ip route` shows `169.254.169.254` via an address of its subnet. A guest that booted before
+  the switch gets it at its next DHCP renewal (`sudo dhcpcd -n eth0` on CirrOS, `sudo networkctl renew eth0` or a
+  reboot elsewhere). A subnet without DHCP, an IPv6-only subnet or an external network has no route to give;
+- the subnet has its port: `cloudx port list` shows a `meta-<subnet id>` port (`network:distributed`). If not, the
+  networking-api log names the network (a subnet with no free address gets none);
+- the agent runs on the guest's node: `systemctl status cloudx-metadata-agent`, `ip netns list` shows a `cxmeta-`
+  namespace for the network, `journalctl -u cloudx-metadata-agent` logs each one it sets up;
+- networking-api is not set to `metadata_mode = router`.
+
+With `metadata_mode = router` the path is a host-level setup: `metadata-proxy` listens on port 8776 of the host, and `scripts/setup-metadata-route.sh` adds an `iptables` redirect for `169.254.169.254:80` on that host plus host routes back to the VM subnets through the OVN router's external address (`metadata-proxy.md`). It therefore works for VMs on a single host that does both, and a VM on any other compute node times out (`wget: download timed out`).
 
 This does not stop VMs from booting. SSH keys and user-data are delivered through the config drive (NoCloud), and CirrOS reads them from there; the metadata endpoint is only needed by images that cannot read a config drive. Use the config drive or the host debug URL above when validating metadata content.
 
