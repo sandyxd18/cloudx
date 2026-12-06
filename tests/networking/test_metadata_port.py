@@ -157,3 +157,58 @@ def test_router_mode_keeps_the_metadata_route_on_routers(networking, monkeypatch
     ok(api.client.post(f"/routers/{rtr['id']}/interfaces", json={"subnet": net["subnets"][0]}))
 
     assert (rtr["ovn_name"], "169.254.169.254/32") in api.ovn.routes
+
+
+def test_start_gives_existing_networks_a_metadata_port(networking, monkeypatch):
+    monkeypatch.delenv("METADATA_MODE", raising=False)
+    api = installed(networking, monkeypatch, mode=None)
+    net = network(api, ONE)
+    assert meta_port(api, net) is None
+
+    monkeypatch.setenv("METADATA_MODE", "localport")
+    api.bootstrap.bootstrap_metadata_ports()
+
+    meta = meta_port(api, net)
+    assert meta is not None and meta.logical_port_name in api.ovn.switches[net["ovn_name"]]
+    assert route_sets(api)
+
+
+def test_start_twice_makes_one_port(api):
+    net = network(api, ONE)
+
+    api.bootstrap.bootstrap_metadata_ports()
+    api.bootstrap.bootstrap_metadata_ports()
+
+    assert not isinstance(meta_port(api, net), list)
+
+
+def test_start_in_router_mode_removes_the_routes_and_keeps_the_ports(api, monkeypatch):
+    net = network(api, ONE)
+
+    monkeypatch.setenv("METADATA_MODE", "router")
+    api.bootstrap.bootstrap_metadata_ports()
+
+    assert ("remove", "DHCP_Options", "uuid-1", "options", "classless_static_route") in api.calls
+    assert meta_port(api, net) is not None
+    as_(api, ONE)
+    ok(api.client.delete(f"/subnets/{net['subnets'][0]}"))
+    assert meta_port(api, net) is None
+
+
+def test_one_broken_network_does_not_stop_the_others(api, monkeypatch):
+    first, second = network(api, ONE, "a", "10.1.0.0/24"), network(api, ONE, "b", "10.2.0.0/24")
+    with api.SessionLocal() as db:
+        for net in (first, second):
+            db.delete(db.get(api.models.Port, meta_port(api, net).id))
+        db.commit()
+    real = api.metadata_port.ensure_metadata_port
+
+    def fail_first(db, network):
+        if network.id == first["id"]:
+            raise RuntimeError("ovn down")
+        return real(db, network)
+
+    monkeypatch.setattr(api.metadata_port, "ensure_metadata_port", fail_first)
+    api.bootstrap.bootstrap_metadata_ports()
+
+    assert meta_port(api, first) is None and meta_port(api, second) is not None

@@ -60,7 +60,9 @@ def ensure_metadata_port(db, network: Network) -> Port | None:
     port = find_metadata_port(db, network.id)
     if port is None:
         name = meta_name(network.id)
-        address = allocate_fixed_ip(db, subnet)
+        address = allocate_fixed_ip(db, subnet)   # holds the subnet's lock until the commit: look again under it,
+        port = find_metadata_port(db, network.id)  # another networking-api instance may have made it meanwhile
+    if port is None:
         port = Port(name=name, logical_port_name=name, network_id=network.id, subnet_id=subnet.id, mac_address=mac(),
                     ip_address=address, fixed_ip=address, logical_switch_name=network.ovn_name,
                     device_id=f"ovnmeta-{network.id}", device_owner=META_OWNER, port_security_enabled=False,

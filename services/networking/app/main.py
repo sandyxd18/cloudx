@@ -10,7 +10,7 @@ from shared.schema import require_schema
 from sqlalchemy import text
 
 from . import qos_ovn
-from .bootstrap import bootstrap_default_security_group, bootstrap_metadata_nat_exemption, bootstrap_router_advertisements
+from .bootstrap import bootstrap_default_security_group, bootstrap_metadata_nat_exemption, bootstrap_metadata_ports, bootstrap_router_advertisements
 from .config import log
 from .db import DB, SessionLocal, engine
 from .routers import (
@@ -66,6 +66,10 @@ def startup():
         bootstrap_metadata_nat_exemption()
     except Exception as exc:
         print(f"metadata NAT exemption bootstrap skipped: {exc}", flush=True)
+    try:
+        bootstrap_metadata_ports()
+    except Exception as exc:
+        print(f"metadata ports bootstrap skipped: {exc}", flush=True)
     try:
         with SessionLocal() as db:
             qos_ovn.restore_all(db)
