@@ -70,11 +70,11 @@ def volume_extend(ctx, ref, size):
 @volume.command("migrate")
 @click.argument("ref")
 @click.option("--backend", required=True, type=click.Choice(["lvm", "ceph"]), help="Backend to move the volume to")
-@click.option("--node", help="With --backend lvm: move an LVM volume (attached or detached) to the LVM of this storage node (admin)")
+@click.option("--node", help="With --backend lvm: the storage node of the new LV (admin); an attached LVM or Ceph volume, or a detached LVM one")
 @click.pass_context
 def volume_migrate(ctx, ref, backend, node):
     """Move a volume to the other backend, or an LVM volume to another storage node (--node). A volume attached to a running
-    server is copied while the guest runs (data volumes; root disks only with --node); a detached one is copied cold"""
+    server, its root disk included, is copied while the guest runs; a detached one is copied cold"""
     if node and backend != "lvm":
         raise click.UsageError("--node goes with --backend lvm")
     body = {"host": f"block_store@{backend}#{backend}", "backend": backend, **({"node": node} if node else {})}

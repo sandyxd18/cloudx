@@ -13,7 +13,7 @@ from ..config import (
     log,
 )
 from ..db import DB
-from ..lookups import require_server, require_unlocked_server
+from ..lookups import refuse_while_root_moves, require_server, require_unlocked_server
 from ..service import server_worker_payload
 from .ops import place_and_build
 
@@ -110,6 +110,7 @@ def shelve_server(ref: str, current: CurrentUser, db: DB):
         raise HTTPException(status_code=409, detail=f"cannot shelve server in state {server.status}")
     if not server.root_volume_id:
         raise HTTPException(status_code=409, detail="shelve requires a root volume (boot-from-volume)")
+    refuse_while_root_moves(server)
 
     try:
         block_store_url = block_store_api_url()
