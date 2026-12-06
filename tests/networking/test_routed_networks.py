@@ -7,6 +7,13 @@ ADMIN = {"project_id": "proj-1", "role": "admin"}
 MEMBER = {"project_id": "proj-1", "role": "member"}
 
 
+@pytest.fixture(autouse=True)
+def _router_metadata_mode(monkeypatch):
+    # These tests count addresses and logical ports. In the default localport mode every IPv4 subnet with DHCP also gets
+    # a metadata port (its first free address, one more logical port); that is tested in test_metadata_port.py.
+    monkeypatch.setenv("METADATA_MODE", "router")
+
+
 @pytest.fixture
 def api(networking, monkeypatch):
     from shared.auth_middleware import require_auth, require_user_or_internal

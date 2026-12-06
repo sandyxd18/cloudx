@@ -17,9 +17,11 @@ METADATA_LINK_LOCAL = "169.254.169.254"
 
 
 def metadata_mode() -> str:
-    """`router` (default): guests reach metadata through their router and one host. `localport`: through a metadata
-    port on every network, served on each compute node by cloudx-metadata-agent (docs/metadata-proxy.md)."""
-    return os.getenv("METADATA_MODE", "router").strip().lower() or "router"
+    """`localport` (default since 1.0.24 was released): guests reach metadata through a metadata port on every network,
+    served on each compute node by cloudx-metadata-agent. `router`: through their router and one host, set explicitly
+    with `metadata_mode = router` (docs/metadata-proxy.md). Any other value counts as `router`."""
+    mode = os.getenv("METADATA_MODE", "").strip().lower() or "localport"
+    return "localport" if mode == "localport" else "router"
 
 
 DEFAULT_SECURITY_GROUP_ALLOW_SSH = os.getenv("DEFAULT_SECURITY_GROUP_ALLOW_SSH", "true").lower() == "true"
