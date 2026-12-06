@@ -19,6 +19,7 @@ import { useToast } from '../context.jsx'
 import useEventStream from '../hooks/useEventStream.js'
 import { ComputeStatus, TableEmpty, TableNoMatch, timeAgo, shortId, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
+import { canRun } from '../utils/serverActions'
 
 const PAGE_SIZE = 15
 
@@ -223,10 +224,7 @@ export default function ServersPage() {
   const pageItems = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
   const one = selected.length === 1 ? selected[0] : null
   const isActive  = one?.status === 'ACTIVE'
-  const isShutoff = one?.status === 'SHUTOFF'
-  const isPaused  = one?.status === 'PAUSED'
-  const isShelved = one?.status === 'SHELVED_OFFLOADED'
-  const isVerify  = one?.status === 'VERIFY_RESIZE'
+  const off = (action) => !canRun(action, one?.status)
 
   return (
     <ContentLayout
@@ -257,15 +255,16 @@ export default function ServersPage() {
                   { id: 'open-console',  text: 'Open console', disabled: !isActive },
                   { id: 'logs',          text: 'View console log' },
                   { id: 'sep1', text: '—', disabled: true },
-                  { id: 'pause',    text: 'Pause',    disabled: !isActive },
-                  { id: 'resume',   text: 'Resume',   disabled: !isPaused },
-                  { id: 'suspend',  text: 'Suspend',  disabled: !isActive },
-                  { id: 'rescue',   text: 'Rescue',   disabled: !isActive },
+                  { id: 'pause',    text: 'Pause',    disabled: off('pause') },
+                  { id: 'resume',   text: 'Resume',   disabled: off('resume') },
+                  { id: 'suspend',  text: 'Suspend',  disabled: off('suspend') },
+                  { id: 'unsuspend', text: 'Unsuspend', disabled: off('unsuspend') },
+                  { id: 'rescue',   text: 'Rescue',   disabled: off('rescue') },
                   { id: 'sep2', text: '—', disabled: true },
-                  { id: 'shelve',   text: 'Shelve',   disabled: !(isActive || isShutoff) },
-                  { id: 'unshelve', text: 'Unshelve', disabled: !isShelved },
-                  { id: 'confirmResize', text: 'Confirm resize', disabled: !isVerify },
-                  { id: 'revertResize',  text: 'Revert resize',  disabled: !isVerify },
+                  { id: 'shelve',   text: 'Shelve',   disabled: off('shelve') },
+                  { id: 'unshelve', text: 'Unshelve', disabled: off('unshelve') },
+                  { id: 'confirmResize', text: 'Confirm resize', disabled: off('confirmResize') },
+                  { id: 'revertResize',  text: 'Revert resize',  disabled: off('revertResize') },
                   { id: 'sep3', text: '—', disabled: true },
                   { id: 'lock',   text: 'Lock' },
                   { id: 'unlock', text: 'Unlock' },
