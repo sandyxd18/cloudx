@@ -116,7 +116,7 @@ def bootstrap_metadata_ports() -> None:
         if metadata_mode() == "localport":
             for network in db.scalars(select(Network)).all():
                 try:
-                    metadata_port.ensure_metadata_port(db, network)
+                    metadata_port.ensure_metadata_ports(db, network)
                 except Exception as exc:
                     db.rollback()
                     log.warning("metadata port for network %s not made: %s", network.id, exc)

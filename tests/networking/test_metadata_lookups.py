@@ -98,3 +98,16 @@ def test_the_lookups_need_the_internal_token(api, monkeypatch):
     r2 = api.client.post("/internal/metadata/networks", json={"ports": []})
 
     assert r1.status_code in (401, 403) and r2.status_code in (401, 403)
+
+
+def test_a_network_with_two_subnets_lists_both_metadata_ports(api, monkeypatch):
+    net = network(api, ONE)
+    as_(api, ONE)
+    ok(api.client.post("/subnets", json={"name": "web-s2", "network": net["id"], "cidr": "10.2.0.0/22", "gateway": "10.2.0.1"}))
+    vm = vm_port(api, ONE, net, "a1", "vm-a")
+    headers = internal(api, monkeypatch)
+
+    got = ok(api.client.post("/internal/metadata/networks", json={"ports": [vm["logical_port_name"]]}, headers=headers))
+
+    assert {i["network_id"] for i in got["items"]} == {net["id"]}
+    assert sorted((i["ip"].rsplit(".", 2)[0], i["prefixlen"]) for i in got["items"]) == [("10.1", 24), ("10.2", 22)]

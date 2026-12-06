@@ -10,7 +10,7 @@ from ..access import require_owned, scope
 from ..db import DB
 from ..config import log, metadata_mode
 from ..ipam import AUTO_ADDRESS_MODES
-from ..metadata_port import META_OWNER, ensure_metadata_port, find_metadata_port, remove_metadata_port
+from ..metadata_port import META_OWNER, ensure_metadata_port, metadata_subnets, remove_metadata_port
 from ..quota import check_quota
 from ..models import Network, Port, RouterInterface, Subnet, SubnetPool
 from ..pools import allocate, pool_ip_version
@@ -124,18 +124,13 @@ def create_subnet(payload: SubnetIn, current: CurrentUser, db: DB):
             network.allocation_end = str(allocation_end)
     db.commit()
     db.refresh(subnet)
-    if ip_version == 4 and metadata_mode() == "localport":
-        _ensure_metadata(db, network)
+    if metadata_mode() == "localport" and any(s.id == subnet.id for s in metadata_subnets(db, network)):
+        try:
+            ensure_metadata_port(db, network, subnet)
+        except Exception as exc:   # the subnet is made either way; the next start of networking-api makes the port
+            db.rollback()
+            log.warning("metadata port for subnet %s not made: %s", subnet.id, exc)
     return obj_to_dict(subnet)
-
-
-def _ensure_metadata(db, network) -> None:
-    """The subnet is made either way: a metadata port that failed now is made at the next start of networking-api."""
-    try:
-        ensure_metadata_port(db, network)
-    except Exception as exc:
-        db.rollback()
-        log.warning("metadata port for network %s not made: %s", network.id, exc)
 
 @router.get("/subnets")
 def list_subnets(current: CurrentUser, db: DB):
@@ -152,15 +147,9 @@ def delete_subnet(ref: str, current: CurrentUser, db: DB):
         raise HTTPException(status_code=409, detail="subnet still has ports; delete them first")
     if db.scalar(select(RouterInterface.id).where(RouterInterface.subnet_id == subnet.id).limit(1)):
         raise HTTPException(status_code=409, detail="subnet is attached to a router; detach it first")
-    meta = find_metadata_port(db, subnet.network_id)
-    held_meta = meta is not None and meta.subnet_id == subnet.id
-    if held_meta:
-        remove_metadata_port(db, subnet.network_id)
+    remove_metadata_port(db, subnet)
     if subnet.ovn_dhcp_options_uuid or subnet.dhcp_options_id:
         ovn_cli.ovn("--if-exists", "destroy", "DHCP_Options", subnet.ovn_dhcp_options_uuid or subnet.dhcp_options_id, check=False)
     db.delete(subnet)
     db.commit()
-    network = db.get(Network, subnet.network_id)
-    if network is not None and held_meta and metadata_mode() == "localport":
-        _ensure_metadata(db, network)   # another IPv4 subnet of the network takes the port over
     return {"status": "deleted", "id": subnet.id, "name": subnet.name}
