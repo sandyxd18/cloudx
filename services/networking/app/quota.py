@@ -4,11 +4,17 @@ import requests
 from fastapi import HTTPException
 from shared.domain import check_domain_caps
 from shared.internal import internal_headers
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from .config import log
 
 AUTH_API_URL = os.getenv("AUTH_API_URL", "http://auth-api:8000").rstrip("/")
+
+
+def _counted(model):
+    """What counts against a quota: a network's metadata port (device_owner network:distributed) belongs to the cloud."""
+    owner = getattr(model, "device_owner", None)
+    return or_(owner.is_(None), owner != "network:distributed") if owner is not None else True
 
 
 def check_quota(db, project_id: str | None, model, key: str) -> None:
@@ -28,9 +34,9 @@ def check_quota(db, project_id: str | None, model, key: str) -> None:
         log.warning("quota check skipped (auth-api): %s", exc)
         return
     check_domain_caps(db, dom, {f"max_{key}": (lambda ids: db.scalar(
-        select(func.count()).select_from(model).where(model.project_id.in_(ids))), 1)})
+        select(func.count()).select_from(model).where(model.project_id.in_(ids), _counted(model))), 1)})
     if limit is None:
         return
-    used = db.scalar(select(func.count()).select_from(model).where(model.project_id == project_id))
+    used = db.scalar(select(func.count()).select_from(model).where(model.project_id == project_id, _counted(model)))
     if used >= limit:
         raise HTTPException(status_code=413, detail=f"Quota exceeded: max_{key} ({limit}) reached")

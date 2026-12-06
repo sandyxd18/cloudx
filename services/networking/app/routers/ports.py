@@ -11,6 +11,7 @@ from ..access import is_admin, own, require_owned, scope
 from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
+from ..metadata_port import META_OWNER
 from ..ipam import allocate_eui64_address, allocate_fixed_ip, format_id_list, parse_id_list, uses_eui64
 from ..models import FloatingIP, Network, Port, QosPolicy, Router, SecurityGroup, Subnet, mac, new_id
 from .. import qos_ovn, routed
@@ -268,6 +269,8 @@ def port_ovn_show(ref: str, current: CurrentUser, db: DB):
 @router.delete("/ports/{ref}")
 def delete_port(ref: str, current: UserOrInternal, db: DB):
     port = require_owned(current, db, Port, ref, "port")
+    if port.device_owner == META_OWNER:
+        raise HTTPException(status_code=409, detail="the metadata port of a network goes with its subnet")
     if port.device_id and (port.device_owner or "").startswith("compute:") and current.get("role") != "admin":
         raise HTTPException(status_code=409, detail="port is in use by a server")
     port.security_group_ids = None
