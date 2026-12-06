@@ -15,7 +15,7 @@ from .. import clients
 from ..clients import response_detail
 from ..config import AUTH_API_URL, block_store_api_url, log, networking_api_url, placement_api_url
 from ..db import DB
-from ..lookups import get_flavor, get_server, require_server, require_unlocked_server
+from ..lookups import get_flavor, get_server, refuse_while_root_moves, require_server, require_unlocked_server
 from ..models import ComputeService, Flavor, Server, ServerAction, now
 from ..schemas import MoveIn, ServiceUpdateIn
 from ..service import (
@@ -307,6 +307,8 @@ def _relocate(ref: str, host: str | None, current: dict, db, evacuate: bool, mov
         raise HTTPException(status_code=409, detail=f"server status {server.status} cannot be {'evacuated' if evacuate else 'migrated'}")
     if not server.root_volume_id or not server.host:
         raise HTTPException(status_code=409, detail="server has no root volume or host")
+    if not evacuate:   # an evacuated server's guest is gone with its node; nothing copies under it any more
+        refuse_while_root_moves(server)
     old = server.host
     orig_status = server.status
     target_status = orig_status if orig_status in ("ACTIVE", "SHUTOFF") else "ACTIVE"
@@ -432,6 +434,7 @@ def live_migrate(ref: str, current: Annotated[dict, Depends(policy.require("comp
         raise HTTPException(status_code=409, detail="server has no root volume or host")
     if not server.libvirt_domain_name:
         raise HTTPException(status_code=409, detail="server has no libvirt domain")
+    refuse_while_root_moves(server)
     if host:
         _check_live_migration_target(db, server, host)
     # ACTIVE -> MIGRATING in one statement: of two requests at once, only one gets past here and claims a target

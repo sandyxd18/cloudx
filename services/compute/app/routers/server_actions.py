@@ -15,7 +15,7 @@ from ..config import (
     log,
 )
 from ..db import DB
-from ..lookups import get_flavor, require_flavor, require_server, require_settled_server, require_unlocked_server
+from ..lookups import get_flavor, refuse_while_root_moves, require_flavor, require_server, require_settled_server, require_unlocked_server
 from ..models import Server, ServerGroup
 from ..schemas import (
     ServerPasswordIn,
@@ -113,6 +113,7 @@ def resize_server(ref: str, payload: ServerResizeIn, current: CurrentUser, db: D
         raise HTTPException(status_code=409, detail="server has a resize to confirm or revert (confirmResize or revertResize) before it can be resized again")
     if server.status not in ("ACTIVE", "SHUTOFF"):
         raise HTTPException(status_code=409, detail=f"server must be ACTIVE or SHUTOFF to resize; current status is {server.status}")
+    refuse_while_root_moves(server)
     flavor = require_flavor(db, payload.flavor, current)
     # Snapshot original flavor for potential revert
     server.original_flavor = server.flavor
@@ -192,6 +193,7 @@ def ports_of(server) -> tuple[dict, list[dict]]:
 def rebuild_server(ref: str, payload: ServerRebuildIn, current: CurrentUser, db: DB):
     server = require_settled_server(db, ref, current)
     image = clients.api_get(f"{image_api_url()}/images/{path_ref(payload.image)}", caller=current)
+    refuse_while_root_moves(server)
     port, ports = ports_of(server)
     server.image_id = image["id"]
     server.status = "REBUILD"
@@ -208,6 +210,7 @@ def rescue_server(ref: str, payload: ServerRescueIn, current: CurrentUser, db: D
     if payload.image:
         rescue_img = clients.api_get(f"{image_api_url()}/images/{path_ref(payload.image)}", caller=current)
         rescue_image_id = rescue_img["id"]
+    refuse_while_root_moves(server)
     port, ports = ports_of(server)
     server.status = "RESCUE"
     db.commit()

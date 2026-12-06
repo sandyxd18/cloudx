@@ -3,6 +3,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from shared.domain import can_see
+from . import clients
+from .config import log
 from .models import Flavor, Keypair, Server, ServerGroup
 
 
@@ -53,6 +55,21 @@ def require_settled_server(db: Session, ref: str, current: dict):
         raise HTTPException(status_code=409,
                             detail="server is MIGRATING (a migration is in progress); retry when it has finished")
     return server
+
+
+def refuse_while_root_moves(server) -> None:
+    """409 while the server's root volume is migrating (copied to another backend or storage node under the running guest):
+    rebuild, rescue, resize, shelve and the migrations would replace, stop or move the disk the copy follows, and the copy
+    ends by deleting one of the two volumes. When block-store does not answer, the action goes on as before."""
+    if not server.root_volume_id:
+        return
+    try:
+        volume = clients.block_get(f"/volumes/{server.root_volume_id}")
+    except Exception as exc:
+        log.warning("could not read root volume %s of server %s: %s", server.root_volume_id, server.id, exc)
+        return
+    if volume.get("status") == "migrating":
+        raise HTTPException(status_code=409, detail="the server's root volume is migrating; retry when the move has finished")
 
 
 def require_server_group(db: Session, ref: str, current: dict) -> ServerGroup:
