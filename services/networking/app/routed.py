@@ -104,10 +104,14 @@ def _has_free_address(db: Session, subnet: Subnet) -> bool:
     return True
 
 
-def segment_hosts(db: Session, network_ids: list[str], port_ids: list[str]) -> list[str] | None:
-    """The hosts where a new port on each of these networks, and each of these ports, would work. None: none of them is
-    routed, so any host will do. Unknown ids restrict nothing."""
+def segment_hosts(db: Session, network_ids: list[str], port_ids: list[str], subnet_ids: list[str] = ()) -> list[str] | None:
+    """The hosts where a new port on each of these networks and subnets, and each of these ports, would work. None: none of
+    them is routed, so any host will do. Unknown ids restrict nothing."""
     allowed: list[set[str]] = []
+    for subnet_id in subnet_ids:
+        subnet = db.get(Subnet, subnet_id)
+        if subnet and subnet.segment_id:
+            allowed.append({host for host, s in reach(db, subnet.network_id).items() if s.id == subnet.id})
     for network_id in network_ids:
         subnets = bound_subnets(db, network_id)
         if subnets:

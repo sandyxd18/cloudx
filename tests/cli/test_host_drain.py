@@ -405,6 +405,8 @@ class MoveFake(Fake):
         self.asked = {}
 
     def __call__(self, method, url, profile="default", **kw):
+        if method == "get" and url == f"{V}/scheduler-stats/get_pools":   # room for anything on the target
+            return {"pools": [{"name": "n2@lvm#lvm", "capabilities": {"host": "n2", "free_capacity_gb": 10000}}]}
         if method == "post" and url.startswith(f"{V}/volumes/"):
             vid = url.split("/")[-2]
             self.calls.append((method, url.replace(V, "V"), kw.get("json")))
@@ -436,8 +438,8 @@ def _node_move(vid):
     return (f"V/volumes/{vid}/action", {"os-migrate_volume": {"host": "block_store@lvm#lvm", "backend": "lvm", "node": "n2"}})
 
 
-@pytest.mark.parametrize("args", [["--move-volumes"], ["--target", "n2"], ["--move-volumes", "--target", "n1"]])
-def test_moving_volumes_needs_both_flags_and_another_node(install, args):
+@pytest.mark.parametrize("args", [["--target", "n2"], ["--move-volumes", "--target", "n1"]])
+def test_a_target_needs_move_volumes_and_another_node(install, args):
     fake = install(MoveFake([_server("s1", "a")]))
 
     res = _drain(*args)

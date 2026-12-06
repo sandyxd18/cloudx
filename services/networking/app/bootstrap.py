@@ -4,6 +4,7 @@ from . import metadata_port
 from .config import DEFAULT_SECURITY_GROUP_ALLOW_ICMP, DEFAULT_SECURITY_GROUP_ALLOW_SSH, log, metadata_mode
 from .db import SessionLocal
 from .models import Network, Port, Router, RouterInterface, SecurityGroup, SecurityGroupRule, Subnet, now
+from . import ovn_cli
 from .ovn_cli import apply_security_group_acls, ensure_router_port_ra, ensure_security_group_port_group, exempt_metadata_from_nat
 from .serializers import get_by_ref, network_mtu
 
@@ -79,6 +80,29 @@ def bootstrap_metadata_nat_exemption() -> None:
     try:
         for router in db.scalars(select(Router)).all():
             exempt_metadata_from_nat(router.ovn_name)
+    finally:
+        db.close()
+
+
+def bootstrap_orphan_snat() -> None:
+    """Removes the snat rows of a router that none of its interfaces accounts for: before 2026-12 removing an interface
+    or clearing the gateway left them (ovn-nbctl matches an snat row by its logical IP). Only routers make snat rows, one
+    per IPv4 subnet of an interface while the router has a gateway. Every networking-api instance does it at start."""
+    import ipaddress
+
+    db = SessionLocal()
+    try:
+        for router in db.scalars(select(Router)).all():
+            wanted = set()
+            if router.external_network_id:
+                for iface in db.scalars(select(RouterInterface).where(RouterInterface.router_id == router.id)).all():
+                    net = ipaddress.ip_interface(iface.ip_address).network
+                    if net.version == 4:
+                        wanted.add(str(net))
+            for logical_ip in ovn_cli.router_snat_logical_ips(router.ovn_name):
+                if logical_ip not in wanted:
+                    ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "snat", logical_ip, check=False)
+                    print(f"removed orphan snat row {logical_ip} of router {router.name}", flush=True)
     finally:
         db.close()
 

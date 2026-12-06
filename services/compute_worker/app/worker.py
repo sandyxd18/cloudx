@@ -118,7 +118,10 @@ def spawn_server(server_id: str, payload: dict) -> dict:
             root_max_iops=root_volume.get("max_iops"), root_max_throughput=root_volume.get("max_throughput"),
         )
         (instance_dir / "domain.xml").write_text(xml, encoding="utf-8")
-        libvirt_driver.define_and_start(xml)
+        if payload.get("_target_status") == "SHUTOFF":   # a stopped server moved here (cold migration, evacuation)
+            libvirt_driver.define(xml)
+        else:
+            libvirt_driver.define_and_start(xml)
     except Exception:
         try:
             libvirt_driver.delete(domain)

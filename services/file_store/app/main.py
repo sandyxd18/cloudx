@@ -118,13 +118,14 @@ def _net(method: str, path: str, caller: dict | None = None, **kw) -> dict:
 
 
 def _refused(exc: Exception) -> HTTPException | None:
-    """Networking's own 404 (`<label> not found`) for a name the caller may not use, passed on as is."""
+    """Networking's own refusal, passed on as is: 404 (`<label> not found`) for a name the caller may not use, 400 and 409 for
+    a port it will not make (on a routed network: no subnet named, or a node that does not reach the segment)."""
     response = getattr(exc, "response", None)
-    if isinstance(exc, requests.HTTPError) and response is not None and response.status_code == 404:
+    if isinstance(exc, requests.HTTPError) and response is not None and response.status_code in (400, 404, 409):
         try:
-            return HTTPException(404, response.json().get("detail", "not found"))
+            return HTTPException(response.status_code, response.json().get("detail", "refused by networking"))
         except ValueError:
-            return HTTPException(404, "not found")
+            return HTTPException(response.status_code, "not found" if response.status_code == 404 else "refused by networking")
     return None
 
 
@@ -178,6 +179,8 @@ class ShareNetworkIn(BaseModel):
 @app.post("/share-networks", status_code=201)
 def create_share_network(body: ShareNetworkIn, current: CurrentUser, db: DB):
     payload = {"name": f"fs-{new_id()}", "network": body.network_id, "device_owner": "cloudx:fileshare"}
+    if HOST:   # on a routed network the subnet is that of the segment this node reaches; elsewhere it changes nothing
+        payload["host"] = HOST
     if body.subnet_id:
         payload["fixed_ips"] = [{"subnet_id": body.subnet_id}]
     try:

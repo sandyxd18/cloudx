@@ -42,6 +42,13 @@ The floating IP is not configured inside the VM.
 floating IPs come from; floating IPs, router gateways, VPN gateways and BGP speakers never get an address another one
 holds. `GET /routers/<id>` shows it in `external_gateway_info.external_fixed_ips`, and the router's SNAT traffic leaves
 with it. `router clear-gateway` gives it back. Setting the gateway again on the same network keeps the address.
+Allocations on one external network are serialized, so requests at the same time never get the same address. A
+floating IP asked for by address (`floating_ip` in `POST /floating-ips`) must be an address of the external network
+(400 otherwise) that nothing holds (409 otherwise).
+
+Releases before 2026-12 left a subnet's SNAT row on the router when an interface was removed or the gateway cleared.
+networking-api removes such rows when it starts (`removed orphan snat row ...` in its journal); only routers make SNAT
+rows, so a row no interface of the router accounts for is one of those.
 
 Routers whose gateway was set before database migration `networking_0013` share one address, just below the pool
 (`.99` for a pool starting at `.100`), and keep it on upgrade. Two such routers on one external network answer for the

@@ -21,6 +21,8 @@ def ct(monkeypatch, tmp_path):
                     "fixed_ips": [{"subnet_id": "s1", "ip_address": "10.0.0.60"}]}
         if path.startswith("/subnets/"):
             return {"cidr": "10.0.0.0/24", "gateway_ip": "10.0.0.1", "dns_nameservers": ["172.20.0.118"]}
+        if path.startswith("/networks/"):
+            return {"id": path.rsplit("/", 1)[1]}
         return {}
 
     monkeypatch.setattr(m, "_net", fake_net)
