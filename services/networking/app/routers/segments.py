@@ -28,9 +28,11 @@ def _segment(db, current: dict, ref: str) -> NetworkSegment:
 
 
 @router.get("/internal/segment-hosts", dependencies=[InternalAuth])
-def segment_hosts(db: DB, network: Annotated[list[str] | None, Query()] = None, port: Annotated[list[str] | None, Query()] = None):
-    """For compute-api: where a server with these networks (new ports) and ports may run; null when none is routed."""
-    return {"hosts": routed.segment_hosts(db, network or [], port or [])}
+def segment_hosts(db: DB, network: Annotated[list[str] | None, Query()] = None, port: Annotated[list[str] | None, Query()] = None,
+                  subnet: Annotated[list[str] | None, Query()] = None):
+    """For compute-api, container-api and load-balancer-api: where a server or service with these networks and subnets (new
+    ports) and ports may run; null when none is routed."""
+    return {"hosts": routed.segment_hosts(db, network or [], port or [], subnet or [])}
 
 
 @router.post("/segments", status_code=201)
