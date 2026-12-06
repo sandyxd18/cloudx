@@ -28,22 +28,20 @@ def source_ip(request: Request) -> str | None:
     return peer
 
 
-def lookup_ports(ip: str | None) -> list[dict]:
-    """The ports of instances that hold this address (more than one when projects reuse an address range)."""
+def lookup_ports(ip: str | None) -> list[str]:
+    """The ids of the ports that may have sent from this address, in any network (networking-api decides which); compute
+    then names the one server that has one of them. [] when nothing is known."""
     if not ip:
         return []
     try:
-        response = requests.get(f"{catalog.url('network').rstrip('/')}/ports", headers=internal_headers(), timeout=5)
+        response = requests.get(f"{catalog.url('network').rstrip('/')}/internal/ports/by-address", params={"ip": ip},
+                                headers=internal_headers(), timeout=5)
+        if response.status_code == 404:
+            return []
         response.raise_for_status()
-        return [port for port in response.json().get("items", [])
-                if ip in {port.get("fixed_ip"), port.get("ip_address")} and port.get("device_id")]
-    except (requests.RequestException, catalog.CatalogError):
+        return list(response.json().get("ports", []))
+    except (requests.RequestException, catalog.CatalogError, ValueError):
         return []
-
-
-def lookup_port(ip: str | None) -> dict:
-    ports = lookup_ports(ip)
-    return ports[0] if len(ports) == 1 else {}
 
 
 def forward(path: str, request: Request) -> Response:
@@ -53,15 +51,9 @@ def forward(path: str, request: Request) -> Response:
         return JSONResponse({"detail": f"metadata proxy upstream failed: {exc}"}, status_code=502)
     ip = source_ip(request)
     ports = lookup_ports(ip)
-    if len(ports) > 1:
-        # The address alone does not say which VM is asking: nothing is served.
-        return JSONResponse({"detail": "metadata path not found"}, status_code=404)
-    port = ports[0] if ports else {}
     headers = {"X-Forwarded-For": ip or "", **internal_headers()}
-    if port.get("id"):
-        headers["X-Port-ID"] = port["id"]
-    if port.get("device_id"):
-        headers["X-Instance-ID"] = port["device_id"]
+    if ports:   # compute answers only when exactly one live server has one of them
+        headers["X-Port-ID"] = ",".join(ports)
     try:
         # No query string: who the VM is comes from its source address and port, never from what the VM sends.
         upstream = requests.get(f"{upstream_url}/{quote(path, safe='/')}", headers=headers, timeout=10)

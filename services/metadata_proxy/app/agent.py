@@ -129,16 +129,16 @@ def internal_headers() -> dict:
 
 
 def answer(network_id: str, source_ip: str, raw_path: str, lookup, fetch) -> tuple[int, str, bytes]:
-    """(status, content type, body) for a guest's GET. `lookup(network_id, ip)` gives the port or None, `fetch(path,
-    headers)` asks metadata-api. The query string is dropped: who the VM is never comes from what it sends."""
+    """(status, content type, body) for a guest's GET. `lookup(network_id, ip)` gives the ids of the ports that may have
+    sent it, `fetch(path, headers)` asks metadata-api, and compute names the server from its own port records. The query
+    string is dropped: who the VM is never comes from what it sends."""
     path = urlsplit(raw_path).path.lstrip("/")
     if not allowed_path(path):
         return 404, "text/plain", b"metadata path not found\n"
-    port = lookup(network_id, source_ip)
-    if not port:
+    ports = lookup(network_id, source_ip)
+    if not ports:
         return 404, "text/plain", b"metadata path not found\n"
-    headers = {"X-Forwarded-For": source_ip, "X-Port-ID": port["id"], "X-Instance-ID": port["device_id"],
-               **internal_headers()}
+    headers = {"X-Forwarded-For": source_ip, "X-Port-ID": ",".join(ports), **internal_headers()}
     return fetch(path, headers)
 
 
@@ -147,13 +147,14 @@ def _service_url(name: str) -> str:
     return catalog.url(name).rstrip("/")
 
 
-def lookup_port(network_id: str, ip: str) -> dict | None:
+def lookup_ports(network_id: str, ip: str) -> list[str]:
     r = requests.get(f"{_service_url('network')}/internal/ports/by-address", params={"network": network_id, "ip": ip},
                      headers=internal_headers(), timeout=5)
     if r.status_code == 404:
-        return None
+        return []
     r.raise_for_status()
-    return r.json()
+    body = r.json()
+    return list(body["ports"]) if "ports" in body else [body["id"]]   # an older networking-api names one port
 
 
 def fetch_metadata(path: str, headers: dict) -> tuple[int, str, bytes]:
@@ -174,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 (http.server's name)
         try:
             status, content_type, body = answer(self.server.network_id, self.client_address[0], self.path,
-                                                lookup_port, fetch_metadata)
+                                                lookup_ports, fetch_metadata)
         except Exception as exc:
             log.warning("metadata request from %s failed: %s", self.client_address[0], exc)
             status, content_type, body = 502, "text/plain", b"metadata service unavailable\n"

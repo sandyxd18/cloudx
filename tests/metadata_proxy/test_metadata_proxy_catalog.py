@@ -32,7 +32,7 @@ def _record(monkeypatch):
 
     def get(url, **kw):
         seen.append(url)
-        return Resp({"items": [{"fixed_ip": "10.0.0.5", "id": "p1", "device_id": "i1"}]})
+        return Resp({"ports": ["p1"]})
 
     monkeypatch.setattr(proxy.requests, "get", get)
     return seen
@@ -45,7 +45,7 @@ def test_requests_go_to_the_catalog_hosts(client, monkeypatch):
     seen = _record(monkeypatch)
     r = client.get("/latest/meta-data/", headers={"X-Forwarded-For": "10.0.0.5"})
     assert r.status_code == 200
-    assert seen == ["http://net-host:9696/ports", "http://md-host:8775/latest/meta-data/"]  # no double slash
+    assert seen == ["http://net-host:9696/internal/ports/by-address", "http://md-host:8775/latest/meta-data/"]  # no double slash
     assert sorted(asked) == ["metadata", "network"]
 
 
@@ -67,7 +67,7 @@ def test_a_catalog_error_for_networking_is_handled_like_an_unreachable_networkin
     monkeypatch.setattr(catalog, "url", partial)
     seen = _record(monkeypatch)
     r = client.get("/latest/meta-data/", headers={"X-Forwarded-For": "10.0.0.5"})
-    assert r.status_code == 200 and seen == ["http://md-host:8775/latest/meta-data/"]  # lookup_port gave {} as before
+    assert r.status_code == 200 and seen == ["http://md-host:8775/latest/meta-data/"]  # no port named, as before
 
 
 def test_a_catalog_error_for_metadata_is_a_502_like_an_unreachable_upstream(client, monkeypatch):

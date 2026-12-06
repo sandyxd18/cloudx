@@ -1,9 +1,10 @@
-"""What cloudx-metadata-agent asks networking-api: the metadata ports of the networks its guests are on, and the port
-that holds an address in one network (so the same address in two networks names two different VMs)."""
+"""What the metadata proxies ask networking-api: the metadata ports of the networks a node's guests are on, and the ports
+that may have sent from an address (in one network for the agent, in any for router mode); compute then names the one
+server that has one of them."""
 import pytest
 
 from tests.networking.test_metadata_port import installed, meta_port
-from tests.networking.test_ovn_object_names import ONE, TWO, as_, network, ok
+from tests.networking.test_ovn_object_names import ADMIN, ONE, TWO, as_, network, ok, port
 
 TOKEN = "s3cret"
 
@@ -28,17 +29,53 @@ def internal(api, monkeypatch):
     return {"X-Internal-Token": TOKEN}
 
 
+def by_address(api, headers, ip, network=None):
+    params = {"ip": ip, **({"network": network["id"]} if network else {})}
+    return api.client.get("/internal/ports/by-address", params=params, headers=headers)
+
+
 def test_the_same_address_in_two_networks_names_two_ports(api, monkeypatch):
     mine, theirs = network(api, ONE, "a", "10.1.0.0/24"), network(api, TWO, "b", "10.1.0.0/24")
     a, b = vm_port(api, ONE, mine, "a1", "vm-a"), vm_port(api, TWO, theirs, "b1", "vm-b")
     assert a["ip_address"] == b["ip_address"]
     headers = internal(api, monkeypatch)
 
-    got_a = ok(api.client.get("/internal/ports/by-address", params={"network": mine["id"], "ip": a["ip_address"]}, headers=headers))
-    got_b = ok(api.client.get("/internal/ports/by-address", params={"network": theirs["id"], "ip": b["ip_address"]}, headers=headers))
+    assert ok(by_address(api, headers, a["ip_address"], mine)) == {"ports": [a["id"]]}
+    assert ok(by_address(api, headers, b["ip_address"], theirs)) == {"ports": [b["id"]]}
+    assert sorted(ok(by_address(api, headers, a["ip_address"]))["ports"]) == sorted([a["id"], b["id"]])   # router mode
 
-    assert (got_a["id"], got_a["device_id"]) == (a["id"], "vm-a")
-    assert (got_b["id"], got_b["device_id"]) == (b["id"], "vm-b")
+
+def test_a_port_without_a_device_is_named_too(api, monkeypatch):
+    net = network(api, ONE)
+    added = port(api, ONE, net, "added")   # `server port add` makes it so: compute keeps which server has it
+    headers = internal(api, monkeypatch)
+
+    assert ok(by_address(api, headers, added["ip_address"], net)) == {"ports": [added["id"]]}
+
+
+def pair_port(api, who, net, name, pair):
+    as_(api, who)
+    return ok(api.client.post("/ports", json={"name": name, "network": net["id"], "allowed_address_pairs": [{"ip_address": pair}]}))
+
+
+def test_a_pair_covering_the_address_in_its_own_subnets_names_that_port(api, monkeypatch):
+    mine, theirs = network(api, ONE, "a", "10.1.0.0/24"), network(api, TWO, "b", "10.1.0.0/24")
+    vm = vm_port(api, ONE, mine, "a1", "vm-a")
+    same_net = pair_port(api, ONE, mine, "vip", vm["ip_address"])
+    other_net = pair_port(api, TWO, theirs, "wide", "10.1.0.0/24")
+    headers = internal(api, monkeypatch)
+
+    assert sorted(ok(by_address(api, headers, vm["ip_address"], mine))["ports"]) == sorted([vm["id"], same_net["id"]])
+    assert sorted(ok(by_address(api, headers, vm["ip_address"]))["ports"]) == sorted([vm["id"], same_net["id"], other_net["id"]])
+
+
+def test_a_pair_outside_its_networks_subnets_names_nothing(api, monkeypatch):
+    mine, theirs = network(api, ONE, "a", "10.1.0.0/24"), network(api, TWO, "b", "10.9.0.0/24")
+    vm = vm_port(api, ONE, mine, "a1", "vm-a")
+    pair_port(api, TWO, theirs, "everything", "0.0.0.0/0")
+    headers = internal(api, monkeypatch)
+
+    assert ok(by_address(api, headers, vm["ip_address"])) == {"ports": [vm["id"]]}
 
 
 def test_an_address_no_vm_holds_is_not_found(api, monkeypatch):
@@ -47,8 +84,7 @@ def test_an_address_no_vm_holds_is_not_found(api, monkeypatch):
     meta = meta_port(api, net)
 
     for ip in ("10.1.0.200", meta.ip_address):   # the metadata port itself is no VM either
-        r = api.client.get("/internal/ports/by-address", params={"network": net["id"], "ip": ip}, headers=headers)
-        assert r.status_code == 404
+        assert by_address(api, headers, ip, net).status_code == 404
 
 
 def test_the_networks_of_the_given_ports_with_their_metadata_port(api, monkeypatch):
@@ -111,3 +147,13 @@ def test_a_network_with_two_subnets_lists_both_metadata_ports(api, monkeypatch):
 
     assert {i["network_id"] for i in got["items"]} == {net["id"]}
     assert sorted((i["ip"].rsplit(".", 2)[0], i["prefixlen"]) for i in got["items"]) == [("10.1", 24), ("10.2", 22)]
+
+
+def test_only_an_administrator_or_a_service_makes_a_network_owned_port(api):
+    net = network(api, ONE)
+
+    as_(api, ONE)
+    r = api.client.post("/ports", json={"name": "fake", "network": net["id"], "device_owner": "network:distributed"})
+    assert r.status_code == 403
+    as_(api, ADMIN)
+    ok(api.client.post("/ports", json={"name": "real", "network": net["id"], "device_owner": "network:router_interface"}))

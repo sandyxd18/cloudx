@@ -61,6 +61,9 @@ def create_port(payload: PortIn, current: UserOrInternal, request: Request, db: 
     # which segment each one reaches.
     if payload.host and not (is_admin(current) or is_service_call(request)):
         raise HTTPException(status_code=403, detail="only an administrator can name the host of a port")
+    # network:* ports (metadata, router, DHCP) are made by the services; a user's one would skip the port quota
+    if (payload.device_owner or "").startswith("network:") and not (is_admin(current) or is_service_call(request)):
+        raise HTTPException(status_code=403, detail="only an administrator can make a port owned by the network")
     if get_by_ref(db, Port, payload.name, current=current):
         raise HTTPException(status_code=409, detail="port already exists")
     check_quota(db, current.get("project_id"), Port, "ports")
