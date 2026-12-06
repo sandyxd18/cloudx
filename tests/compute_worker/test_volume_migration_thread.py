@@ -1,6 +1,7 @@
 """The disk copy of an online volume migration runs in its own thread and is written to a journal first: the message is
 acknowledged at once (a copy can outlive the broker's patience), and a restarted worker finishes from the journal. From the
 moment a copy is about to pivot, a restart never deletes either volume."""
+import logging
 import json
 import threading
 from pathlib import Path
@@ -128,6 +129,16 @@ def test_a_copy_cancelled_while_it_runs_asks_block_store_to_delete_the_new_volum
     assert env["copies"] == [NEW_DEVICE] and env["saved"] == [] and env["updates"] == []
     body = aborted(env)
     assert body["cancelled"] is True and "cancel" in body["error"]
+
+
+def test_a_cancel_is_logged_as_such_and_not_as_an_error(env, caplog):
+    caplog.set_level(logging.INFO)
+
+    asked = []
+    run(env, payload(), should_stop=lambda: asked.append(1) or len(asked) > 1)   # stopped during the copy
+
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("cancelled on request" in r.getMessage() for r in caplog.records)
 
 
 def test_a_failure_that_is_not_a_cancel_is_not_reported_as_one(env):

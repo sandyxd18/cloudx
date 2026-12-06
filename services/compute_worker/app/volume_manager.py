@@ -220,7 +220,10 @@ def migrate_attached_volume(payload: dict, rpc, update_server=None, should_stop=
         _moved_keeping_both(payload, rpc, update_server, dest, f"the guest was switched to the new volume but: {exc}")
         return
     except Exception as exc:
-        log.error("online migration of volume %s failed, the guest stays on the old volume: %s", volume_id, exc)
+        if isinstance(exc, libvirt_driver.MigrationCancelled):
+            log.info("online migration of volume %s cancelled on request, the guest stays on the old volume", volume_id)
+        else:
+            log.error("online migration of volume %s failed, the guest stays on the old volume: %s", volume_id, exc)
         if _is_remote(new):
             try:
                 _drop_copy_session(volume_id, new.get("host"), rpc, iscsi.session_of(dest), other=old)
