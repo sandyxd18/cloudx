@@ -11,7 +11,7 @@ from ..access import own, require_owned, scope
 from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
-from ..ipam import allocate_floating_ip, find_router_for_fip, resolve_association_port
+from ..ipam import allocate_floating_ip, check_external_address, find_router_for_fip, resolve_association_port
 from ..models import FloatingIP, Network, Port, QosPolicy, Router
 from ..ovn_cli import nat_rule_args
 from ..schemas import FloatingIPAssociateIn, FloatingIPIn, FloatingIPUpdate
@@ -34,7 +34,10 @@ def create_floating_ip(payload: FloatingIPIn, current: UserOrInternal, db: DB):
     external_network = require_owned(current, db, Network, ext_net_ref, "network") if ext_net_ref else None
     if external_network and not external_network.external:
         raise HTTPException(status_code=400, detail="floating IP network must be external")
-    floating_ip = payload.floating_ip or (allocate_floating_ip(db, external_network) if external_network else None)
+    if payload.floating_ip and external_network:
+        floating_ip = check_external_address(db, external_network, payload.floating_ip)
+    else:
+        floating_ip = payload.floating_ip or (allocate_floating_ip(db, external_network) if external_network else None)
     if not floating_ip:
         raise HTTPException(status_code=400, detail="floating_ip or external_network is required")
     name = payload.name or f"fip-{floating_ip.replace('.', '-')}"
