@@ -1,5 +1,5 @@
-"""With metadata_mode = localport every network with an IPv4 DHCP subnet gets a metadata port (an OVN localport) and its
-subnet a DHCP route to 169.254.169.254 through it; in router mode nothing of that exists."""
+"""With metadata_mode = localport every IPv4 subnet with DHCP gets a metadata port (an OVN localport) with an address of
+that subnet, and a DHCP route to 169.254.169.254 through it; in router mode nothing of that exists."""
 import sys
 
 import pytest
@@ -41,7 +41,8 @@ def test_a_dhcp_subnet_gets_a_metadata_port_and_route(api):
     net = network(api, ONE)
     meta = meta_port(api, net)
 
-    assert meta.name == meta.logical_port_name == f"meta-{net['id']}"
+    assert meta.name == meta.logical_port_name == f"meta-{net['subnets'][0]}"
+    assert meta.subnet_id == net["subnets"][0]
     assert meta.device_id == f"ovnmeta-{net['id']}" and meta.project_id == "proj-1"
     assert meta.port_security_enabled is False and not meta.security_group_ids
     assert meta.logical_port_name in api.ovn.switches[net["ovn_name"]]
@@ -129,12 +130,73 @@ def test_no_metadata_port_on_external_or_dhcp_less_networks(api):
     assert meta_port(api, ext) is None and meta_port(api, plain) is None
 
 
-def test_a_second_ipv4_subnet_makes_no_second_metadata_port(api):
-    net = network(api, ONE)
-    as_(api, ONE)
-    ok(api.client.post("/subnets", json={"name": "web-s2", "network": net["id"], "cidr": "10.2.0.0/24", "gateway": "10.2.0.1"}))
+def by_subnet(api, net):
+    ports = meta_port(api, net)
+    ports = ports if isinstance(ports, list) else [ports] if ports else []
+    return {p.subnet_id: p for p in ports}
 
-    assert not isinstance(meta_port(api, net), list)
+
+def second_subnet(api, net):
+    as_(api, ONE)
+    return ok(api.client.post("/subnets", json={"name": "web-s2", "network": net["id"], "cidr": "10.2.0.0/24", "gateway": "10.2.0.1"}))
+
+
+def test_a_second_ipv4_subnet_gets_its_own_port_and_route(api):
+    net = network(api, ONE)
+    second = second_subnet(api, net)
+    ports = by_subnet(api, net)
+
+    assert set(ports) == {net["subnets"][0], second["id"]}
+    mine = ports[second["id"]]
+    assert mine.name == f"meta-{second['id']}" and mine.ip_address.startswith("10.2.0.")
+    assert mine.device_id == f"ovnmeta-{net['id']}"
+    assert route_sets(api)[-1][-1] == f'options:classless_static_route="{{169.254.169.254/32,{mine.ip_address}, 0.0.0.0/0,10.2.0.1}}"'
+
+
+def test_deleting_one_subnet_keeps_the_other_subnets_port(api):
+    net = network(api, ONE)
+    second = second_subnet(api, net)
+    first_port = by_subnet(api, net)[net["subnets"][0]].id
+
+    ok(api.client.delete(f"/subnets/{second['id']}"))
+
+    assert {p.id for p in by_subnet(api, net).values()} == {first_port}
+    assert ("--if-exists", "lsp-del", f"meta-{second['id']}") in api.calls
+
+
+def test_a_routed_network_gets_a_port_on_every_bound_subnet(api):
+    as_(api, ADMIN)
+    net = ok(api.client.post("/networks", json={"name": "routed"}))
+    bound = []
+    for i, physnet in enumerate(("rack1", "rack2"), start=1):
+        segment = ok(api.client.post("/segments", json={"network": net["id"], "network_type": "vlan", "physical_network": physnet,
+                                                        "segmentation_id": 100 + i}))
+        bound.append(ok(api.client.post("/subnets", json={"name": f"r{i}", "network": net["id"], "cidr": f"10.{i}.0.0/24",
+                                                          "gateway": f"10.{i}.0.1", "segment_id": segment["id"]})))
+
+    ports = by_subnet(api, net)
+
+    assert set(ports) == {s["id"] for s in bound}
+    assert all(p.ip_address.startswith(f"10.{i}.0.") for i, p in enumerate((ports[bound[0]["id"]], ports[bound[1]["id"]]), start=1))
+
+
+def test_start_adds_ports_next_to_a_port_of_the_first_step(api):
+    net = network(api, ONE)
+    with api.SessionLocal() as db:   # as step 1 named it: after the network
+        old = db.get(api.models.Port, meta_port(api, net).id)
+        old.name = old.logical_port_name = f"meta-{net['id']}"
+        db.commit()
+    as_(api, ONE)
+    with api.SessionLocal() as db:   # a second subnet made while metadata ports were off
+        db.add(api.models.Subnet(name="web-s2", network_id=net["id"], cidr="10.2.0.0/24", gateway="10.2.0.1",
+                                 gateway_ip="10.2.0.1", enable_dhcp=True, ip_version=4, dhcp_options_id="uuid-9",
+                                 ovn_dhcp_options_uuid="uuid-9", project_id="proj-1"))
+        db.commit()
+
+    api.bootstrap.bootstrap_metadata_ports()
+
+    ports = by_subnet(api, net)
+    assert len(ports) == 2 and ports[net["subnets"][0]].name == f"meta-{net['id']}"
 
 
 def test_no_metadata_route_on_routers_in_localport_mode(api, monkeypatch):
@@ -201,14 +263,14 @@ def test_one_broken_network_does_not_stop_the_others(api, monkeypatch):
         for net in (first, second):
             db.delete(db.get(api.models.Port, meta_port(api, net).id))
         db.commit()
-    real = api.metadata_port.ensure_metadata_port
+    real = api.metadata_port.ensure_metadata_ports
 
     def fail_first(db, network):
         if network.id == first["id"]:
             raise RuntimeError("ovn down")
         return real(db, network)
 
-    monkeypatch.setattr(api.metadata_port, "ensure_metadata_port", fail_first)
+    monkeypatch.setattr(api.metadata_port, "ensure_metadata_ports", fail_first)
     api.bootstrap.bootstrap_metadata_ports()
 
     assert meta_port(api, first) is None and meta_port(api, second) is not None

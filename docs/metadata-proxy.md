@@ -52,16 +52,19 @@ default in this release.
 
 How it works:
 
-- networking-api gives every network with an IPv4 subnet that has DHCP a metadata port: an OVN `localport` named
-  `meta-<network id>` (`device_owner` `network:distributed`) with an address of that subnet. It shows in the port list,
-  does not count against the port quota, cannot be deleted on its own and goes with its subnet. The subnet's DHCP row
-  gets option 121 (`classless_static_route`) with `169.254.169.254/32` through that address and the default route
-  through the gateway; a client that gets option 121 ignores option 3, so the default route is in it too.
+- networking-api gives every IPv4 subnet that has DHCP a metadata port, also the segment-bound subnets of a routed
+  network: an OVN `localport` named `meta-<subnet id>` (`device_owner` `network:distributed`) with an address of that
+  subnet. Ports made before metadata ports were per subnet are named `meta-<network id>` and go on serving their
+  subnet. A metadata port shows in the port list, does not count against the port quota,
+  cannot be deleted on its own and goes with its subnet. The subnet's DHCP row gets option 121
+  (`classless_static_route`) with `169.254.169.254/32` through that address and the default route through the
+  gateway; a client that gets option 121 ignores option 3, so the default route is in it too.
 - `cloudx-metadata-agent` (in the `cloudx-metadata-proxy` package, started with `cloudx-metadata-proxy`) runs on every
   compute node. Every 5 seconds (`metadata_agent_interval`) it reads which logical ports are bound on the node (the
   `iface-id` of the interfaces on `br-int`), asks networking-api for the metadata ports of their networks, and for each
-  keeps a namespace `cxmeta-<id>` with a veth on `br-int` holding the metadata port's MAC and address, and
-  `169.254.169.254` on its `lo`. It answers `169.254.169.254:80` there and finds the VM by the namespace's network and
+  keeps a namespace `cxmeta-<id>` with one veth on `br-int` per metadata port of the network (the port's MAC and
+  address inside, `external_ids:cloudx-metadata` naming the namespace on the OVS side), and `169.254.169.254` on its
+  `lo`. It answers `169.254.169.254:80` there and finds the VM by the namespace's network and
   the source address. The namespace has no route out, so a guest cannot reach the node through it.
 - Routers get no `169.254.169.254` route in this mode, and `setup-metadata-route.sh` is not needed.
 
@@ -87,9 +90,9 @@ metadata route; set and clear their interfaces again, or add the route by hand, 
 
 Limits in this release:
 
-- One IPv4 subnet per network: the port takes its address from the first IPv4 subnet with DHCP and only that subnet
-  gets the route. Guests on further IPv4 subnets of the same network use the config drive.
-- Routed networks (subnets bound to segments) and external networks get no metadata port.
+- External networks get no metadata port, and an IPv4 subnet without DHCP has no route to give (config drive only).
 - No IPv6 metadata (`fe80::a9fe:a9fe`).
+- A port added to a running server (`cloudx server port add`) carries no `device_id`, so a request the guest sends
+  from that interface is answered 404 (in both modes); the guest gets its metadata through its first port.
 - A guest whose port has port security off can send with another address of its network, and so be taken for that VM,
   as with any metadata service that names a VM by its address.

@@ -7,56 +7,67 @@ import pytest
 import services.metadata_proxy.app.agent as agent
 
 NET = "3f1c2a9b-7d4e-4f00-8a11-0123456789ab"
-DESC = {"network_id": NET, "name": f"meta-{NET}", "mac": "02:cc:00:00:00:fa", "ip": "10.10.0.250", "prefixlen": 24}
+SUB1, SUB2 = "aa11bb22-cc33-4d44-8e55-666677778888", "bb22cc33-dd44-4e55-8f66-777788889999"
+DESC = {"network_id": NET, "name": f"meta-{SUB1}", "mac": "02:cc:00:00:00:fa", "ip": "10.10.0.250", "prefixlen": 24}
+DESC2 = {"network_id": NET, "name": f"meta-{SUB2}", "mac": "02:cc:00:00:00:fb", "ip": "10.20.0.250", "prefixlen": 24}
+NETNS = "cxmeta-3f1c2a9b7d4"
 
 
-def ovs_list(*ids):
-    rows = [[["map", [["iface-id", i], ["attached-mac", "02:00:00:00:00:01"]]]] for i in ids]
-    rows.append([["map", []]])   # br-int itself has no iface-id
-    return json.dumps({"headings": ["external_ids"], "data": rows})
+def ovs_list(*ids, tagged=None):
+    """`ovs-vsctl --format=json --columns=name,external_ids list Interface`: VM taps with an iface-id, br-int without,
+    and (tagged) our own veths named -> namespace."""
+    rows = [[f"tap{n}", ["map", [["iface-id", i], ["attached-mac", "02:00:00:00:00:01"]]]] for n, i in enumerate(ids)]
+    rows.append(["br-int", ["map", []]])
+    for name, netns in (tagged or {}).items():
+        rows.append([name, ["map", [["iface-id", "meta-x"], ["cloudx-metadata", netns]]]])
+    return json.dumps({"headings": ["name", "external_ids"], "data": rows})
 
 
 def test_the_bound_logical_ports_are_read_from_ovs_without_our_own():
-    out = ovs_list("vm-a-port", f"meta-{NET}", "port-123")
+    out = ovs_list("vm-a-port", f"meta-{NET}", "port-123", tagged={"mo-x": NETNS})
 
     assert agent.local_iface_ids(lambda cmd, check=True: out) == ["vm-a-port", "port-123"]
 
 
 def test_names_fit_linux_interface_names():
-    netns, outer, inner = agent.names(NET)
+    outer, inner = agent.veth_names(f"meta-{SUB1}")
 
-    assert (netns, outer, inner) == ("cxmeta-3f1c2a9b7d4", "mo-3f1c2a9b7d4", "mi-3f1c2a9b7d4")
-    assert max(len(outer), len(inner)) <= 15
-    assert agent.names("3f1c2a9b7d4") == (netns, outer, inner)   # a namespace found on disk names the same
+    assert agent.netns_name(NET) == NETNS
+    assert (outer, inner) == ("mo-aa11bb22cc3", "mi-aa11bb22cc3")
+    assert agent.veth_names(f"meta-{NET}") == ("mo-3f1c2a9b7d4", "mi-3f1c2a9b7d4")   # a port of the first release keeps its veth
 
 
-def test_plan_adds_removes_and_replaces_a_changed_port():
+def test_the_ports_of_a_network_are_grouped_in_a_stable_order():
     other = dict(DESC, network_id="n2")
-    moved = dict(DESC, ip="10.10.0.251")
 
-    assert agent.plan({NET: DESC}, {}) == ([NET], [])
-    assert agent.plan({}, {NET: DESC}) == ([], [NET])
-    assert agent.plan({NET: moved, "n2": other}, {NET: DESC, "n2": other}) == ([NET], [NET])
+    assert agent.group([DESC2, other, DESC]) == {NET: [DESC, DESC2], "n2": [other]}
 
 
-def test_setup_plugs_the_port_into_a_namespace_with_the_metadata_address():
-    commands = agent.setup_commands(DESC)
-    flat = [" ".join(c) for c in commands]
-    netns, outer, inner = agent.names(NET)
-
-    assert flat[0] == f"ip netns add {netns}"
-    assert f"ovs-vsctl --may-exist add-port br-int {outer} -- set Interface {outer} external_ids:iface-id=meta-{NET}" in flat
-    assert f"ip netns exec {netns} ip link set {inner} address 02:cc:00:00:00:fa" in flat
-    assert f"ip netns exec {netns} ip addr add 10.10.0.250/24 dev {inner}" in flat
-    assert f"ip netns exec {netns} ip addr add 169.254.169.254/32 dev lo" in flat
-    assert not any("route" in c for c in flat)   # the namespace reaches nothing but the guests' subnet
+def test_plan_adds_removes_and_replaces_a_changed_network():
+    assert agent.plan({NET: [DESC]}, {}) == ([NET], [])
+    assert agent.plan({}, {NET: [DESC]}) == ([], [NET])
+    assert agent.plan({NET: [DESC, DESC2], "n2": [DESC]}, {NET: [DESC], "n2": [DESC]}) == ([NET], [NET])
 
 
-def test_teardown_removes_port_link_and_namespace():
-    netns, outer, _ = agent.names(NET)
+def test_setup_plugs_every_port_into_the_networks_namespace():
+    flat = [" ".join(c) for c in agent.setup_commands(NET, [DESC, DESC2])]
 
-    assert agent.teardown_commands(NET) == [["ovs-vsctl", "--if-exists", "del-port", "br-int", outer],
-                                            ["ip", "link", "del", outer], ["ip", "netns", "del", netns]]
+    assert flat[0] == f"ip netns add {NETNS}"
+    for desc in (DESC, DESC2):
+        outer, inner = agent.veth_names(desc["name"])
+        assert (f"ovs-vsctl --may-exist add-port br-int {outer} -- set Interface {outer} "
+                f"external_ids:iface-id={desc['name']} external_ids:cloudx-metadata={NETNS}") in flat
+        assert f"ip netns exec {NETNS} ip link set {inner} address {desc['mac']}" in flat
+        assert f"ip netns exec {NETNS} ip addr add {desc['ip']}/24 dev {inner}" in flat
+    assert flat.count(f"ip netns exec {NETNS} ip addr add 169.254.169.254/32 dev lo") == 1
+    assert not any("route" in c for c in flat)   # the namespace reaches nothing but the guests' subnets
+
+
+def test_teardown_removes_the_given_ovs_ports_and_the_namespace():
+    assert agent.teardown_commands(NETNS, ["mo-a", "mo-b"]) == [
+        ["ovs-vsctl", "--if-exists", "del-port", "br-int", "mo-a"], ["ip", "link", "del", "mo-a"],
+        ["ovs-vsctl", "--if-exists", "del-port", "br-int", "mo-b"], ["ip", "link", "del", "mo-b"],
+        ["ip", "netns", "del", NETNS]]
 
 
 class Lookup:
@@ -113,17 +124,21 @@ def test_paths_outside_the_metadata_tree_get_404(token, path):
 
 
 class Host:
-    """Fake host: answers ovs-vsctl and `ip netns list`, records every command."""
+    """Fake host: answers ovs-vsctl and `ip netns list` from its state, records every command."""
 
-    def __init__(self, bound=(), namespaces=()):
-        self.bound, self.namespaces, self.commands = list(bound), list(namespaces), []
+    def __init__(self, bound=(), namespaces=(), tagged=None):
+        self.bound, self.namespaces, self.tagged, self.commands = list(bound), list(namespaces), dict(tagged or {}), []
 
     def __call__(self, cmd, check=True):
         self.commands.append(cmd)
         if cmd[:2] == ["ovs-vsctl", "--format=json"]:
-            return ovs_list(*self.bound)
+            return ovs_list(*self.bound, tagged=self.tagged)
         if cmd == ["ip", "netns", "list"]:
             return "\n".join(f"{n} (id: 0)" for n in self.namespaces)
+        if cmd[:3] == ["ovs-vsctl", "--may-exist", "add-port"]:
+            self.tagged[cmd[4]] = cmd[-1].split("=", 1)[1]
+        if cmd[:3] == ["ovs-vsctl", "--if-exists", "del-port"]:
+            self.tagged.pop(cmd[4], None)
         return ""
 
 
@@ -148,17 +163,31 @@ def make(host, answer):
 
 def test_a_guest_arriving_and_leaving_makes_and_removes_its_namespace():
     host = Host(bound=["vm-a-port"])
-    a, listened = make(host, [DESC])
-    netns, outer, _ = agent.names(NET)
+    a, listened = make(host, [DESC, DESC2])
 
     a.sync_once()
-    assert ["ip", "netns", "add", netns] in host.commands and listened == [netns]
+    assert ["ip", "netns", "add", NETNS] in host.commands and listened == [NETNS]
+    assert set(host.tagged) == {agent.veth_names(DESC["name"])[0], agent.veth_names(DESC2["name"])[0]}
     server = a.servers[NET]
-    assert server.network_id == NET and server.sock == f"sock-{netns}"
+    assert server.network_id == NET and server.sock == f"sock-{NETNS}"
 
     host.bound, host.commands = [], []
     a.sync_once()
-    assert server.stopped and ["ip", "netns", "del", netns] in host.commands and NET not in a.servers
+    assert server.stopped and ["ip", "netns", "del", NETNS] in host.commands and NET not in a.servers
+    assert host.tagged == {}
+
+
+def test_a_new_subnet_rebuilds_the_networks_namespace():
+    host = Host(bound=["vm-a-port"])
+    a, _ = make(host, [DESC])
+    a.sync_once()
+
+    a.networks = lambda ids: [DESC, DESC2]
+    host.commands = []
+    a.sync_once()
+
+    assert host.commands.index(["ip", "netns", "del", NETNS]) < host.commands.index(["ip", "netns", "add", NETNS])
+    assert a.present[NET] == [DESC, DESC2] and len(host.tagged) == 2
 
 
 def test_nothing_is_torn_down_when_networking_api_cannot_be_reached():
@@ -176,14 +205,15 @@ def test_nothing_is_torn_down_when_networking_api_cannot_be_reached():
     assert NET in a.servers and not any(c[:3] == ["ip", "netns", "del"] for c in host.commands)
 
 
-def test_start_clears_namespaces_left_by_an_earlier_run():
-    host = Host(namespaces=["cxmeta-3f1c2a9b7d4", "other-ns"])
+def test_start_clears_namespaces_and_tagged_ports_left_by_an_earlier_run():
+    host = Host(namespaces=[NETNS, "other-ns"], tagged={"mo-aa11bb22cc3": NETNS, "mo-gone0000000": "cxmeta-gone0000000"})
     a, _ = make(host, [])
 
     a.start()
 
-    assert ["ip", "netns", "del", "cxmeta-3f1c2a9b7d4"] in host.commands
-    assert ["ovs-vsctl", "--if-exists", "del-port", "br-int", "mo-3f1c2a9b7d4"] in host.commands
+    assert ["ip", "netns", "del", NETNS] in host.commands
+    assert ["ovs-vsctl", "--if-exists", "del-port", "br-int", "mo-3f1c2a9b7d4"] in host.commands   # first-release name
+    assert host.tagged == {}
     assert not any("other-ns" in c for c in host.commands)
 
 
@@ -199,7 +229,7 @@ def test_a_failed_setup_is_undone_and_tried_again_next_pass():
     a.run = broken
     a.sync_once()
     assert NET not in a.servers
-    assert ["ip", "netns", "del", agent.names(NET)[0]] in host.commands
+    assert ["ip", "netns", "del", NETNS] in host.commands
 
     a.run = host
     a.sync_once()

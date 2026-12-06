@@ -6,8 +6,9 @@ node. This agent, every few seconds:
 
 1. reads the `iface-id` of the interfaces on br-int (the logical ports ovn-controller binds on this node);
 2. asks networking-api for the metadata ports of their networks;
-3. for each such network keeps a namespace `cxmeta-<id>` holding the inner end of a veth pair whose outer end is on
-   br-int with `iface-id = meta-<network id>`: the port's MAC and address inside, and 169.254.169.254/32 on `lo`;
+3. for each such network keeps a namespace `cxmeta-<id>` holding, for each of its metadata ports (one per IPv4 subnet),
+   the inner end of a veth pair whose outer end is on br-int with `iface-id` = the port: the port's MAC and address
+   inside, and 169.254.169.254/32 on `lo`;
 4. listens on 169.254.169.254:80 inside each namespace and answers from metadata-api.
 
 Who is asking comes from the socket's network and the packet's source address (OVN port security stops a guest from
@@ -43,52 +44,83 @@ def run(cmd: list[str], check: bool = True) -> str:
     return proc.run(cmd, check=check).stdout or ""
 
 
+TAG = "cloudx-metadata"   # external_ids key on every OVS interface the agent adds: the namespace it belongs to
+
+
+def ovs_interfaces(run=run) -> list[tuple[str, dict]]:
+    """(name, external_ids) of every interface in the Open vSwitch database."""
+    out = json.loads(run(["ovs-vsctl", "--format=json", "--columns=name,external_ids", "list", "Interface"]) or "{}")
+    rows = []
+    for name, external_ids in out.get("data", []):
+        rows.append((name, dict(external_ids[1]) if external_ids and external_ids[0] == "map" else {}))
+    return rows
+
+
 def local_iface_ids(run=run) -> list[str]:
     """The logical ports bound on this node, our own metadata ports left out."""
-    out = json.loads(run(["ovs-vsctl", "--format=json", "--columns=external_ids", "list", "Interface"]) or "{}")
     ids = []
-    for (external_ids,) in out.get("data", []):
-        value = dict(external_ids[1]).get("iface-id") if external_ids and external_ids[0] == "map" else None
-        if value and not value.startswith("meta-"):
+    for _, external_ids in ovs_interfaces(run):
+        value = external_ids.get("iface-id")
+        if value and not value.startswith("meta-") and TAG not in external_ids:
             ids.append(value)
     return ids
 
 
-def names(network_id: str) -> tuple[str, str, str]:
-    """Namespace, outer and inner veth of a network (an interface name has at most 15 characters)."""
-    short = network_id.replace("-", "")[:11]
-    return f"{NETNS_PREFIX}{short}", f"mo-{short}", f"mi-{short}"
+def _short(uuid: str) -> str:
+    return uuid.replace("-", "")[:11]
+
+
+def netns_name(network_id: str) -> str:
+    return f"{NETNS_PREFIX}{_short(network_id)}"
+
+
+def veth_names(port_name: str) -> tuple[str, str]:
+    """Outer and inner veth of a metadata port (an interface name has at most 15 characters). A port of the first
+    release, `meta-<network id>`, gets the names it had then."""
+    short = _short(port_name.removeprefix("meta-"))
+    return f"mo-{short}", f"mi-{short}"
+
+
+def group(items: list[dict]) -> dict[str, list[dict]]:
+    """The metadata ports by network, each list in a stable order."""
+    grouped: dict[str, list[dict]] = {}
+    for item in items:
+        grouped.setdefault(item["network_id"], []).append(item)
+    return {nid: sorted(ports, key=lambda p: p["name"]) for nid, ports in grouped.items()}
 
 
 def plan(wanted: dict, present: dict) -> tuple[list[str], list[str]]:
-    """Networks to plug and to unplug; a metadata port that changed is unplugged and plugged again."""
-    add = [nid for nid, desc in wanted.items() if present.get(nid) != desc]
-    remove = [nid for nid, desc in present.items() if wanted.get(nid) != desc]
+    """Networks to plug and to unplug; a network whose metadata ports changed is unplugged and plugged again."""
+    add = [nid for nid, ports in wanted.items() if present.get(nid) != ports]
+    remove = [nid for nid, ports in present.items() if wanted.get(nid) != ports]
     return add, remove
 
 
-def setup_commands(desc: dict) -> list[list[str]]:
-    netns, outer, inner = names(desc["network_id"])
+def setup_commands(network_id: str, ports: list[dict]) -> list[list[str]]:
+    netns = netns_name(network_id)
     inside = ["ip", "netns", "exec", netns]
-    return [
-        ["ip", "netns", "add", netns],
-        ["ip", "link", "add", outer, "type", "veth", "peer", "name", inner],
-        ["ip", "link", "set", inner, "netns", netns],
-        ["ovs-vsctl", "--may-exist", "add-port", BRIDGE, outer, "--", "set", "Interface", outer,
-         f"external_ids:iface-id={desc['name']}"],
-        ["ip", "link", "set", outer, "up"],
-        inside + ["ip", "link", "set", inner, "address", desc["mac"]],
-        inside + ["ip", "addr", "add", f"{desc['ip']}/{desc['prefixlen']}", "dev", inner],
-        inside + ["ip", "link", "set", inner, "up"],
-        inside + ["ip", "link", "set", "lo", "up"],
-        inside + ["ip", "addr", "add", f"{METADATA_IP}/32", "dev", "lo"],
-    ]
+    commands = [["ip", "netns", "add", netns]]
+    for port in ports:
+        outer, inner = veth_names(port["name"])
+        commands += [
+            ["ip", "link", "add", outer, "type", "veth", "peer", "name", inner],
+            ["ip", "link", "set", inner, "netns", netns],
+            ["ovs-vsctl", "--may-exist", "add-port", BRIDGE, outer, "--", "set", "Interface", outer,
+             f"external_ids:iface-id={port['name']}", f"external_ids:{TAG}={netns}"],
+            ["ip", "link", "set", outer, "up"],
+            inside + ["ip", "link", "set", inner, "address", port["mac"]],
+            inside + ["ip", "addr", "add", f"{port['ip']}/{port['prefixlen']}", "dev", inner],
+            inside + ["ip", "link", "set", inner, "up"],
+        ]
+    return commands + [inside + ["ip", "link", "set", "lo", "up"],
+                       inside + ["ip", "addr", "add", f"{METADATA_IP}/32", "dev", "lo"]]
 
 
-def teardown_commands(network_id: str) -> list[list[str]]:
-    netns, outer, _ = names(network_id)
-    return [["ovs-vsctl", "--if-exists", "del-port", BRIDGE, outer], ["ip", "link", "del", outer],
-            ["ip", "netns", "del", netns]]
+def teardown_commands(netns: str, ovs_ports: list[str]) -> list[list[str]]:
+    commands = []
+    for name in ovs_ports:
+        commands += [["ovs-vsctl", "--if-exists", "del-port", BRIDGE, name], ["ip", "link", "del", name]]
+    return commands + [["ip", "netns", "del", netns]]
 
 
 def internal_headers() -> dict:
@@ -200,23 +232,28 @@ def listen_in(netns: str, port: int = 80) -> socket.socket:
 class Agent:
     def __init__(self, run=run, networks=metadata_networks, listen=listen_in, serve=Server):
         self.run, self.networks, self.listen, self.serve = run, networks, listen, serve
-        self.present: dict[str, dict] = {}
+        self.present: dict[str, list[dict]] = {}
         self.servers: dict = {}
 
     def start(self) -> None:
-        """Namespaces of an earlier run are removed; the next pass makes what is wanted."""
+        """Namespaces and veths of an earlier run are removed; the next pass makes what is wanted."""
         for line in self.run(["ip", "netns", "list"], check=False).splitlines():
             netns = line.split()[0] if line.strip() else ""
             if netns.startswith(NETNS_PREFIX):
-                self._teardown(netns[len(NETNS_PREFIX):])
+                self._teardown(netns)
+        for name, external_ids in ovs_interfaces(self.run):   # tagged ports whose namespace is already gone
+            if TAG in external_ids:
+                self.run(["ovs-vsctl", "--if-exists", "del-port", BRIDGE, name], check=False)
 
-    def _teardown(self, network_id: str) -> None:
-        for cmd in teardown_commands(network_id):
+    def _teardown(self, netns: str) -> None:
+        tagged = [name for name, ext in ovs_interfaces(self.run) if ext.get(TAG) == netns]
+        legacy = f"mo-{netns[len(NETNS_PREFIX):]}"   # the first release added it without the tag
+        for cmd in teardown_commands(netns, sorted(set(tagged) | {legacy})):
             self.run(cmd, check=False)
 
     def sync_once(self) -> None:
         try:
-            wanted = {d["network_id"]: d for d in self.networks(local_iface_ids(self.run))}
+            wanted = group(self.networks(local_iface_ids(self.run)))
         except Exception as exc:   # keep serving what is plugged; try again next pass
             log.warning("metadata agent: cannot learn the networks of this node: %s", exc)
             return
@@ -225,21 +262,21 @@ class Agent:
             server = self.servers.pop(nid, None)
             if server is not None:
                 server.stop()
-            self._teardown(nid)
+            self._teardown(netns_name(nid))
             self.present.pop(nid, None)
             log.info("metadata for network %s removed from this node", nid)
         for nid in add:
-            desc = wanted[nid]
+            ports = wanted[nid]
             try:
-                for cmd in setup_commands(desc):
+                for cmd in setup_commands(nid, ports):
                     self.run(cmd)
-                self.servers[nid] = self.serve(self.listen(names(nid)[0]), nid)
+                self.servers[nid] = self.serve(self.listen(netns_name(nid)), nid)
             except Exception as exc:
                 log.warning("metadata for network %s not set up (tried again next pass): %s", nid, exc)
-                self._teardown(nid)
+                self._teardown(netns_name(nid))
                 continue
-            self.present[nid] = desc
-            log.info("metadata for network %s served on this node at %s", nid, desc["ip"])
+            self.present[nid] = ports
+            log.info("metadata for network %s served on this node at %s", nid, ", ".join(p["ip"] for p in ports))
 
 
 def main() -> None:
