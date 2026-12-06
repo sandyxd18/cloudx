@@ -1,7 +1,7 @@
 # Metadata on more than one node
 
-Date: 2026-12-06 (overnight run). Status: design only, for Sandy to decide. Nothing is built. Written by Claude under
-the overnight rules Sandy set on 2026-12-05 (package D: design document only).
+Date: 2026-12-06 (overnight run). Status: approved by Sandy on 2026-12-06 (see "Decisions"), being built on branch
+`feat/metadata-localport`. Written by Claude under the overnight rules Sandy set on 2026-12-05 (package D).
 
 ## Why
 
@@ -94,12 +94,42 @@ A setting `metadata_mode = router | localport` in networking-api, `router` by de
 `localport`, networking-api makes the metadata ports and DHCP routes; agents serve whatever metadata ports exist, so they
 can be upgraded first. Switching back removes the DHCP route; the ports may stay.
 
-## Decisions for Sandy
+## Decisions (Sandy, 2026-12-06)
 
-1. Approach 1 (recommended), or 2, or keep 3 (config drive only) for multi-node.
-2. Whether `localport` becomes the default at once, or stays opt-in for a release.
-3. Whether guests may get a new route through DHCP option 121 on existing subnets (changes the guests' routing tables at
-   their next lease renewal).
+1. Approach 1: a metadata port per network and an agent on each compute node.
+2. `localport` is opt-in for a release: `metadata_mode = router` stays the default.
+3. With `localport` on, every IPv4 subnet with DHCP gets the route, existing subnets too (guests pick it up at their
+   next lease renewal).
+
+## Spike on the 8-node lab (2026-12-06)
+
+Done by hand on demo-net (10.10.0.0/24) and vm-a on comp02, then removed again:
+
+- A `localport` LSP with `02:cc:00:00:00:fa 10.10.0.250`, a namespace with a veth whose outer end is on `br-int` with
+  `external_ids:iface-id` = the LSP name, the inner end holding the MAC and `10.10.0.250/24`, and `169.254.169.254/32`
+  on the namespace's `lo`: a guest with a route `169.254.169.254 via 10.10.0.250` got the answer of a server listening
+  on `169.254.169.254:80` inside the namespace.
+- `ovn-nbctl set DHCP_Options <uuid> 'options:classless_static_route="{169.254.169.254/32,10.10.0.250, 0.0.0.0/0,10.10.0.1}"'`
+  is accepted by OVN 24.03.8.
+- CirrOS 0.6.2 runs `dhcpcd`, not `udhcpc`. After `dhcpcd -n eth0` it had the route to `169.254.169.254` via the
+  metadata address and kept its default route via `10.10.0.1`.
+
+## Choices made while building (Claude, 2026-12-06)
+
+- **Which networks an agent serves.** Instead of reading the southbound `Port_Binding` table, the agent reads the
+  `iface-id` of the interfaces on its own `br-int` (what ovn-controller binds on this chassis) and asks networking-api
+  `POST /internal/metadata/networks {"ports": [...]}` for the metadata ports of their networks. No southbound access is
+  needed on compute nodes.
+- **Its own process.** metadata-proxy runs under gunicorn with two workers, so the agent cannot live in it: it is a
+  separate unit `cloudx-metadata-agent`, shipped in the metadata-proxy package and started with it (as the noVNC proxy
+  is with compute-worker).
+- **The port.** `name = logical port = meta-<network id>`, `device_owner = network:distributed`,
+  `device_id = ovnmeta-<network id>`, in the network's project, no security groups, no port security. Not counted
+  against the port quota; a user cannot delete it (409), it goes with its subnet.
+- **One subnet per network.** The port takes its address from the network's first IPv4 subnet with DHCP, and that
+  subnet gets the route. Further IPv4 subnets of the same network have no metadata in this step (config drive only).
+- **Switch back.** At start in `router` mode networking-api removes the metadata route from every DHCP row that has
+  it; the ports stay until their subnet goes.
 
 ## Tests (when built)
 
@@ -110,9 +140,7 @@ can be upgraded first. Switching back removes the DHCP route; the ports may stay
   CIDR, read their own `meta-data/instance-id` and only their own; live migration keeps metadata working on the target;
   an agent restart; the router path no longer needed (no route on the routers, no host route on any node).
 
-## Open questions to check before building
+## Open questions
 
-- Does CirrOS' `udhcpc` apply option 121 (Neutron relies on it for isolated networks, so it is expected to)?
-- OVN on the lab is 24.03.8, which has `classless_static_route` in `DHCP_Options`; the exact quoting through
-  `ovn-nbctl` still needs a try.
+- Answered by the spike: CirrOS applies option 121 (it runs `dhcpcd`), and the `ovn-nbctl` quoting is the one above.
 - Routed networks need one metadata address per segment; left for a second step.
