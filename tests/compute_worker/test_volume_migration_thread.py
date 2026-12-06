@@ -63,6 +63,9 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(libvirt_driver, "block_copy", block_copy)
     monkeypatch.setattr(libvirt_driver, "save_disk", save_disk)
     monkeypatch.setattr(libvirt_driver, "domain_state", lambda name: state["domain"])
+    state["throttled"] = []
+    monkeypatch.setattr(libvirt_driver, "set_live_throttle",
+                        lambda domain, target, path, **limits: state["throttled"].append((target, str(path), limits)))
     return state
 
 
@@ -120,6 +123,23 @@ def test_a_copy_that_had_pivoted_is_reported_as_done_and_never_copied_again(env)
     assert not finished(env).get("keep_source")
     assert env["disconnects"] == [(VOLUME_ID, "comp01", ("192.168.10.11:3260", IQN))]
     assert env["updates"] == [("srv-1", {"disk_path": NEW_DEVICE})]
+
+
+def test_a_guest_found_on_the_new_disk_after_a_restart_gets_the_throttle_of_that_disk(env):
+    # the pivot left the old disk's <iotune> on the running guest, and the worker died before it could set the new one
+    env["source"] = NEW_DEVICE
+
+    run(env, resumed(volume={**payload()["volume"], "max_iops": 3000, "max_throughput": 125}))
+
+    assert env["throttled"] == [("sda", NEW_DEVICE, {"max_iops": 3000, "max_throughput": 125})]
+
+
+def test_a_guest_not_seen_on_the_new_disk_gets_no_live_throttle(env):
+    env["domain"] = "SHUTOFF"
+
+    run(env, resumed())
+
+    assert env["throttled"] == []
 
 
 def test_a_guest_found_shut_off_around_the_pivot_gets_the_new_disk_and_both_volumes_stay(env):

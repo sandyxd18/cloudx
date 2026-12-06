@@ -243,6 +243,8 @@ def _finish_after_restart(payload: dict, rpc, update_server, domain: str, target
     try:
         if libvirt_driver.disk_source(domain, target) != dest:
             warning = "the compute worker restarted around the switch to the new volume and the guest was not seen on it"
+        else:
+            libvirt_driver.set_live_throttle(domain, target, dest, **qos_limits(old))
         libvirt_driver.save_disk(domain, target, dest, **qos_limits(old))
     except Exception as exc:
         warning = f"the compute worker restarted around the switch to the new volume and could not check the guest: {exc}"
