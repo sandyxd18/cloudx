@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException, Query
 from shared.domain import can_see, visible_projects
 from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal
 from shared.refs import path_ref
-from sqlalchemy import select
+from sqlalchemy import false, or_, select
 
 from .. import clients
 from ..config import block_store_api_url, image_api_url, networking_api_url, log
@@ -25,6 +25,7 @@ from ..service import (
     claim_host,
     default_user_data,
     flavor_snapshot,
+    comma_list,
     format_comma_list,
     release_allocation,
     fallback_host,
@@ -255,6 +256,18 @@ def list_servers(
     return {"items": [server_to_dict(s) for s in db.scalars(q).all()]}
 
 
+def _server_with_one_of(db, port_ids: list[str]) -> Server:
+    """The one live server that has one of these ports, first or added; 404 when none or more than one has. The ports
+    are every port that may have sent a metadata request, so a port of no server is no rival."""
+    wanted = set(port_ids)
+    candidates = or_(Server.port_id.in_(wanted), *(Server.extra_port_ids.contains(p) for p in wanted)) if wanted else false()
+    servers = [s for s in db.scalars(select(Server).where(Server.status != "DELETED", candidates))
+               if s.port_id in wanted or wanted & set(comma_list(s.extra_port_ids))]
+    if len(servers) != 1:
+        raise HTTPException(status_code=404, detail="server metadata not found")
+    return servers[0]
+
+
 @router.get("/servers/metadata-lookup", dependencies=[InternalAuth])
 def metadata_lookup(
     db: DB,
@@ -263,12 +276,12 @@ def metadata_lookup(
     port_id: str | None = None,
 ):
     query = select(Server).where(Server.status != "DELETED")
+    if port_id and not instance_id and not fixed_ip:
+        return server_metadata_payload(_server_with_one_of(db, comma_list(port_id)))
     if instance_id:
         query = query.where(Server.id == instance_id)
     elif fixed_ip:
         query = query.where(Server.ip_address == fixed_ip)
-    elif port_id:
-        query = query.where(Server.port_id == port_id)
     else:
         raise HTTPException(status_code=400, detail="instance_id, fixed_ip, or port_id is required")
     # Order by most recently created to ensure deterministic results when multiple

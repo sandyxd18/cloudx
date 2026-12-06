@@ -112,3 +112,46 @@ def test_non_ascii_internal_token_header_is_not_believed(monkeypatch):
     with pytest.raises(metadata_service.HTTPException):
         metadata_service.lookup_metadata(FakeRequest(b"tok"))
     assert seen == [{"instance_id": "vm-1"}]
+
+
+def _trusted(headers):
+    from starlette.datastructures import Headers
+
+    class FakeRequest:
+        def __init__(self):
+            self.headers = Headers({"x-internal-token": "tok", **headers})
+            self.query_params = {}
+            self.client = None
+
+    return FakeRequest()
+
+
+def test_ports_named_by_the_proxy_decide_alone(monkeypatch):
+    from services.metadata.app import metadata_service
+
+    seen = []
+
+    def compute_get(path, params=None):
+        seen.append(params)
+        raise metadata_service.HTTPException(status_code=404)
+
+    monkeypatch.setattr(metadata_service, "compute_get", compute_get)
+    monkeypatch.setenv("INTERNAL_TOKEN", "tok")
+
+    with pytest.raises(metadata_service.HTTPException) as exc:   # an older proxy still sends the port's device_id
+        metadata_service.lookup_metadata(_trusted({"x-port-id": "p1,p2", "x-instance-id": "other-vm",
+                                                   "x-forwarded-for": "10.0.0.5"}))
+
+    assert exc.value.status_code == 404
+    assert seen == [{"port_id": "p1,p2"}]   # neither the device_id nor the address is tried after the ports
+
+
+def test_without_a_port_the_address_is_still_tried(monkeypatch):
+    from services.metadata.app import metadata_service
+
+    seen = []
+    monkeypatch.setattr(metadata_service, "compute_get", lambda path, params=None: seen.append(params) or {"uuid": "s1"})
+    monkeypatch.setenv("INTERNAL_TOKEN", "tok")
+
+    assert metadata_service.lookup_metadata(_trusted({"x-forwarded-for": "10.0.0.5"}))["uuid"] == "s1"
+    assert seen == [{"fixed_ip": "10.0.0.5"}]

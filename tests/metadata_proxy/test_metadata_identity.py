@@ -22,8 +22,8 @@ class Resp:
         return self._d
 
 
-@pytest.fixture
-def calls(monkeypatch):
+def networking(monkeypatch, answers):
+    """networking-api's by-address answers by source address (a missing address is a 404), metadata-api answers ok."""
     monkeypatch.setenv("INTERNAL_TOKEN", TOKEN)
     monkeypatch.setenv("METADATA_API_URL", "http://md:1")
     monkeypatch.setenv("NETWORKING_API_URL", "http://net:2")
@@ -31,10 +31,20 @@ def calls(monkeypatch):
 
     def get(url, **kw):
         seen.append((url, kw))
-        return Resp({"items": [{"fixed_ip": "10.0.0.5", "id": "p1", "device_id": "i1"}]})
+        if url.startswith("http://net:2"):
+            ports = answers.get(kw["params"]["ip"])
+            r = Resp({"ports": ports} if ports else {"detail": "no port"})
+            r.status_code = 200 if ports else 404
+            return r
+        return Resp()
 
     monkeypatch.setattr(proxy.requests, "get", get)
     return seen
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    return networking(monkeypatch, {"10.0.0.5": ["p1"]})
 
 
 def test_the_query_string_of_the_vm_is_not_forwarded(calls):
@@ -55,7 +65,7 @@ def test_the_identity_comes_from_the_port_of_the_source_address(calls):
     client.get("/latest/user-data?instance_id=other-instance", headers={"X-Forwarded-For": "10.0.0.5"})
 
     headers = calls[-1][1]["headers"]
-    assert headers["X-Instance-ID"] == "i1" and headers["X-Port-ID"] == "p1"
+    assert headers["X-Port-ID"] == "p1" and "X-Instance-ID" not in headers   # compute names the server, not the port
     assert headers["X-Internal-Token"] == TOKEN
 
 
@@ -65,7 +75,8 @@ def test_the_port_lookup_carries_the_internal_token(calls):
     client.get("/latest/", headers={"X-Forwarded-For": "10.0.0.5"})
 
     url, kw = calls[0]
-    assert url == "http://net:2/ports"
+    assert url == "http://net:2/internal/ports/by-address"
+    assert kw["params"] == {"ip": "10.0.0.5"}   # every network: router mode does not know the guest's network
     assert kw["headers"] == {"X-Internal-Token": TOKEN}
 
 
@@ -98,36 +109,10 @@ def test_dot_segments_and_backslashes_are_not_found(calls, path):
     assert not [url for url, _ in calls if url.startswith("http://md:1")]
 
 
-def test_an_address_held_by_two_instances_is_not_served(monkeypatch):
-    monkeypatch.setenv("INTERNAL_TOKEN", TOKEN)
-    monkeypatch.setenv("METADATA_API_URL", "http://md:1")
-    monkeypatch.setenv("NETWORKING_API_URL", "http://net:2")
-    seen = []
-
-    def get(url, **kw):
-        seen.append(url)
-        return Resp({"items": [{"fixed_ip": "10.0.0.5", "id": "p1", "device_id": "i1"},
-                               {"fixed_ip": "10.0.0.5", "id": "p2", "device_id": "i2"}]})
-
-    monkeypatch.setattr(proxy.requests, "get", get)
+def test_every_port_holding_the_address_is_named_and_compute_decides(monkeypatch):
+    seen = networking(monkeypatch, {"10.0.0.5": ["p1", "p2"]})
     client = TestClient(proxy.app, client=("127.0.0.1", 50000))
 
-    r = client.get("/latest/user-data", headers={"X-Forwarded-For": "10.0.0.5"})
+    client.get("/latest/user-data", headers={"X-Forwarded-For": "10.0.0.5"})
 
-    assert r.status_code == 404
-    assert not any(u.startswith("http://md:1") for u in seen)
-
-
-def test_an_unattached_port_with_the_same_address_does_not_make_it_ambiguous(monkeypatch):
-    monkeypatch.setenv("INTERNAL_TOKEN", TOKEN)
-    monkeypatch.setenv("METADATA_API_URL", "http://md:1")
-    monkeypatch.setenv("NETWORKING_API_URL", "http://net:2")
-
-    def get(url, **kw):
-        return Resp({"items": [{"fixed_ip": "10.0.0.5", "id": "p1", "device_id": "i1"},
-                               {"fixed_ip": "10.0.0.5", "id": "p2", "device_id": None}]})
-
-    monkeypatch.setattr(proxy.requests, "get", get)
-    client = TestClient(proxy.app, client=("127.0.0.1", 50000))
-
-    assert client.get("/latest/user-data", headers={"X-Forwarded-For": "10.0.0.5"}).status_code == 200
+    assert seen[-1][1]["headers"]["X-Port-ID"] == "p1,p2"

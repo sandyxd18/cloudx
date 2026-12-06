@@ -76,7 +76,7 @@ class Lookup:
 
     def __call__(self, network_id, ip):
         self.asked.append((network_id, ip))
-        return self.ports.get((network_id, ip))
+        return self.ports.get((network_id, ip), [])
 
 
 class Upstream:
@@ -94,16 +94,25 @@ def token(monkeypatch):
 
 
 def test_the_vm_is_named_by_the_sockets_network_and_its_address(token):
-    lookup, upstream = Lookup({(NET, "10.10.0.5"): {"id": "p1", "device_id": "i1"}}), Upstream()
+    lookup, upstream = Lookup({(NET, "10.10.0.5"): ["p1"]}), Upstream()
 
     status, _, body = agent.answer(NET, "10.10.0.5", "/latest/meta-data/instance-id?instance_id=other", lookup, upstream)
 
     assert (status, body) == (200, b"i-1")
     path, headers = upstream.calls[-1]
     assert path == "latest/meta-data/instance-id"
-    assert headers["X-Port-ID"] == "p1" and headers["X-Instance-ID"] == "i1" and headers["X-Forwarded-For"] == "10.10.0.5"
+    assert headers["X-Port-ID"] == "p1" and headers["X-Forwarded-For"] == "10.10.0.5"
+    assert "X-Instance-ID" not in headers   # compute decides from its own records which server has the port
     assert headers["X-Internal-Token"] == "s3cret"
     assert lookup.asked == [(NET, "10.10.0.5")]
+
+
+def test_every_port_that_may_have_sent_the_request_is_named(token):
+    lookup, upstream = Lookup({(NET, "10.10.0.5"): ["p1", "p2"]}), Upstream()
+
+    agent.answer(NET, "10.10.0.5", "/latest/meta-data/", lookup, upstream)
+
+    assert upstream.calls[-1][1]["X-Port-ID"] == "p1,p2"
 
 
 def test_an_address_no_port_of_the_network_holds_gets_404(token):
@@ -118,7 +127,7 @@ def test_an_address_no_port_of_the_network_holds_gets_404(token):
 def test_paths_outside_the_metadata_tree_get_404(token, path):
     upstream = Upstream()
 
-    status, _, _ = agent.answer(NET, "10.10.0.5", path, Lookup({(NET, "10.10.0.5"): {"id": "p1", "device_id": "i1"}}), upstream)
+    status, _, _ = agent.answer(NET, "10.10.0.5", path, Lookup({(NET, "10.10.0.5"): ["p1"]}), upstream)
 
     assert status == 404 and not upstream.calls
 
@@ -241,8 +250,8 @@ def test_a_server_on_a_given_socket_answers_with_the_network_it_was_made_for(tok
     import urllib.request
 
     seen = []
-    monkeypatch.setattr(agent, "lookup_port", lambda nid, ip: seen.append((nid, ip)) or {"id": "p1", "device_id": "i1"})
-    monkeypatch.setattr(agent, "fetch_metadata", lambda path, headers: (200, "text/plain", f"{path}:{headers['X-Instance-ID']}".encode()))
+    monkeypatch.setattr(agent, "lookup_ports", lambda nid, ip: seen.append((nid, ip)) or ["p1"])
+    monkeypatch.setattr(agent, "fetch_metadata", lambda path, headers: (200, "text/plain", f"{path}:{headers['X-Port-ID']}".encode()))
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     sock.listen(8)
@@ -252,4 +261,23 @@ def test_a_server_on_a_given_socket_answers_with_the_network_it_was_made_for(tok
     finally:
         server.stop()
 
-    assert body == b"latest/meta-data/instance-id:i1" and seen == [(NET, "127.0.0.1")]
+    assert body == b"latest/meta-data/instance-id:p1" and seen == [(NET, "127.0.0.1")]
+
+
+def test_the_port_lookup_reads_the_list_and_an_older_single_answer(monkeypatch):
+    class Answer:
+        def __init__(self, code, body):
+            self.status_code, self.body = code, body
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.body
+
+    monkeypatch.setattr(agent, "_service_url", lambda name: "http://net")
+    monkeypatch.setattr(agent, "internal_headers", lambda: {})
+    for code, body, want in ((200, {"ports": ["p1", "p2"]}, ["p1", "p2"]), (200, {"id": "p1", "device_id": "i1"}, ["p1"]),
+                             (404, {}, [])):
+        monkeypatch.setattr(agent.requests, "get", lambda *a, _c=code, _b=body, **k: Answer(_c, _b))
+        assert agent.lookup_ports(NET, "10.10.0.5") == want

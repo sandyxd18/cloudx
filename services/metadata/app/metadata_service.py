@@ -52,10 +52,13 @@ def lookup_metadata(
     if token and not token_matches(headers.get("X-Internal-Token", ""), token):
         header_instance = header_port = query_instance = query_port = query_ip = forwarded_for = None
 
+    # Ports named by the proxy decide alone: compute answers from its own records of which server has which port.
+    if header_port:
+        return compute_get("/servers/metadata-lookup", params={"port_id": header_port})
+
     candidates = [
         ("instance_id", header_instance),
         ("instance_id", query_instance),
-        ("port_id", header_port),
         ("port_id", query_port),
         ("fixed_ip", query_ip),
         ("fixed_ip", forwarded_for),

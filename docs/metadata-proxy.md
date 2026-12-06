@@ -13,9 +13,20 @@ METADATA_PROXY_PORT=8776
 Proxy lookup:
 
 1. Take the request's source IP or `X-Forwarded-For`.
-2. Query `networking-api /ports`.
-3. Match `fixed_ip` or `ip_address`.
-4. Forward to metadata-api with `X-Forwarded-For`, `X-Networking-Port-ID`, and `X-Instance-ID`.
+2. Ask networking-api (`GET /internal/ports/by-address?ip=`) for the ports that may have sent from it, in any network:
+   the ports holding the address, and the ports with an allowed address pair covering it when it lies in a subnet of
+   their own network.
+3. Forward to metadata-api with `X-Forwarded-For` and `X-Port-ID` (those port ids, comma separated).
+4. metadata-api asks compute by those ports only. compute answers when exactly one live server has one of them, as its
+   first port or as a port added with `cloudx server port add`; a port of no server does not count.
+
+The server is never taken from a port's `device_id`: a user can set that field when creating a port. When networking-api
+cannot be reached, the proxy forwards without ports and compute looks the server up by address (one live server with
+that address, else `404`).
+
+When upgrading from a release that named the server by `device_id`, upgrade `cloudx-compute-api`, `cloudx-metadata-api`
+and `cloudx-networking-api` together. In between, a request may be answered `404` (never with another VM's data) and
+the guest can read the config drive.
 
 To set up the metadata host route:
 
@@ -41,7 +52,7 @@ The proxy finds the VM by the source address, so the router must not translate i
 
 ## Overlapping address ranges
 
-The proxy identifies a VM by its source address. If two live instances (for example in two projects) hold the same address, the address does not say which VM is asking, so the proxy answers `404` and does not forward the request; `compute` answers `404` to a lookup by address in the same case. Those VMs read their SSH keys and user-data from the config drive.
+In router mode the proxy knows a VM only by its source address. If two live instances (for example in two projects) hold the same address, or one holds it and another may send with it through an allowed address pair in its own subnet, the address does not say which VM is asking, so `compute` answers `404`. Those VMs read their SSH keys and user-data from the config drive. In `localport` mode (below) the network is known, so only ports of the same network count.
 
 ## Metadata on every compute node (`metadata_mode = localport`)
 
@@ -64,8 +75,8 @@ How it works:
   `iface-id` of the interfaces on `br-int`), asks networking-api for the metadata ports of their networks, and for each
   keeps a namespace `cxmeta-<id>` with one veth on `br-int` per metadata port of the network (the port's MAC and
   address inside, `external_ids:cloudx-metadata` naming the namespace on the OVS side), and `169.254.169.254` on its
-  `lo`. It answers `169.254.169.254:80` there and finds the VM by the namespace's network and
-  the source address. The namespace has no route out, so a guest cannot reach the node through it.
+  `lo`. It answers `169.254.169.254:80` there and names the ports of the namespace's network that may have sent from
+  the source address (holding it, or covering it with an allowed address pair); compute names the server, as above. The namespace has no route out, so a guest cannot reach the node through it.
 - Routers get no `169.254.169.254` route in this mode, and `setup-metadata-route.sh` is not needed.
 
 To switch it on, upgrade `cloudx-metadata-proxy` on every compute node first (the agent serves whatever metadata ports
@@ -92,7 +103,5 @@ Limits in this release:
 
 - External networks get no metadata port, and an IPv4 subnet without DHCP has no route to give (config drive only).
 - No IPv6 metadata (`fe80::a9fe:a9fe`).
-- A port added to a running server (`cloudx server port add`) carries no `device_id`, so a request the guest sends
-  from that interface is answered 404 (in both modes); the guest gets its metadata through its first port.
 - A guest whose port has port security off can send with another address of its network, and so be taken for that VM,
   as with any metadata service that names a VM by its address.
