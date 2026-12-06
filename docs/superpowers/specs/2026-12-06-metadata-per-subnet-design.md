@@ -1,6 +1,6 @@
 # Metadata on every IPv4 subnet (localport, step 2)
 
-Date: 2026-12-06. Status: approach chosen by Sandy (2026-12-06); design waiting for approval.
+Date: 2026-12-06. Status: approved by Sandy on 2026-12-06, built on branch `feat/metadata-per-subnet`.
 Follows `2026-12-05-metadata-multinode-design.md` (step 1, PR #197).
 
 ## Why
