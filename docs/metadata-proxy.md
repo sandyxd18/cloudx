@@ -92,5 +92,7 @@ Limits in this release:
 
 - External networks get no metadata port, and an IPv4 subnet without DHCP has no route to give (config drive only).
 - No IPv6 metadata (`fe80::a9fe:a9fe`).
+- A port added to a running server (`cloudx server port add`) carries no `device_id`, so a request the guest sends
+  from that interface is answered 404 (in both modes); the guest gets its metadata through its first port.
 - A guest whose port has port security off can send with another address of its network, and so be taken for that VM,
   as with any metadata service that names a VM by its address.
