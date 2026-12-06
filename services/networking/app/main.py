@@ -17,6 +17,7 @@ from .routers import (
     discovery,
     floating_ips,
     l3,
+    metadata,
     networks,
     port_forwarding,
     ports,
@@ -115,3 +116,4 @@ app.include_router(port_forwarding.router)
 app.include_router(discovery.router)
 app.include_router(trunks.router)
 app.include_router(bgp_agent.router)
+app.include_router(metadata.router)
