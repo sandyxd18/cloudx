@@ -9,6 +9,8 @@ from fastapi.responses import JSONResponse
 from shared import catalog
 from shared.internal import internal_headers
 
+from .paths import allowed_path
+
 app = FastAPI(title="CloudX metadata-proxy", version="1.0.0")
 
 
@@ -70,11 +72,6 @@ def forward(path: str, request: Request) -> Response:
 
 @app.api_route("/{path:path}", methods=["GET"])
 def proxy(path: str, request: Request):
-    # Allow: empty root, 'latest/', 'openstack/', and EC2-style versioned paths
-    # like '2009-04-04/...', '2010-08-11/...', etc. used by CirrOS and older cloud-init.
-    is_ec2_versioned = len(path) >= 10 and path[4] == "-" and path[7] == "-" and path[:4].isdigit()
-    if not (path == "" or path.startswith("latest") or path.startswith("openstack") or is_ec2_versioned):
-        return JSONResponse({"detail": "metadata path not found"}, status_code=404)
-    if "\\" in path or any(segment in (".", "..") for segment in path.split("/")):
+    if not allowed_path(path):
         return JSONResponse({"detail": "metadata path not found"}, status_code=404)
     return forward(path, request)

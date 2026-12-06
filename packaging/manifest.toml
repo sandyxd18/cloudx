@@ -277,6 +277,12 @@ user = "root"
 roles = ["compute"]
 
 [[unit]]
+name = "metadata-agent"
+kind = "unit"
+bundle_with = "metadata-proxy"
+roles = []
+
+[[unit]]
 name = "named-auth"
 kind = "unit"
 bundle_with = "dns-worker"

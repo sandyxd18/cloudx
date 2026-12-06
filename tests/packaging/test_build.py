@@ -370,3 +370,13 @@ def test_an_nginx_api_postinst_makes_its_listen_include_and_follows_the_tls_mark
     assert "|| echo" in postinst.split("cloudx-manage tls enable")[1].splitlines()[0]   # a failed switch is a warning, never a failed install
     for pkg in ("cloudx-dashboard", "cloudx-conductor"):
         assert "/etc/cloudx/tls" not in control_member(debs[pkg], "postinst", tmp_path), pkg
+
+
+def test_metadata_proxy_bundles_the_metadata_agent_unit(debs, tmp_path):
+    deb = debs["cloudx-metadata-proxy"]
+    dpkg_deb("-x", str(deb), str(tmp_path))
+    agent = tmp_path / "lib/systemd/system/cloudx-metadata-agent.service"
+    assert agent.read_text() == (ROOT / "etc/systemd/cloudx-metadata-agent.service").read_text()
+    assert (tmp_path / "opt/cloudx/services/metadata_proxy/app/agent.py").exists()
+    proxy = (tmp_path / "lib/systemd/system/cloudx-metadata-proxy.service").read_text()
+    assert "cloudx-metadata-agent.service" in next(l for l in proxy.splitlines() if l.startswith("Wants="))
