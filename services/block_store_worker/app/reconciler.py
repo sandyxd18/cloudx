@@ -110,7 +110,8 @@ def _backend_exists_for_volume(volume: dict) -> bool | None:
 def _backend_exists_for_snapshot(snap: dict) -> bool | None:
     """True/False if the physical snapshot object for *snap* is/is not present; None if it could not be checked."""
     backend = snap.get("backend", "lvm").lower()
-    name = _snap_lv_name(snap["id"])
+    # the path names it: the LV of a group member's snapshot is not named after the record
+    name = (snap.get("path") or "").split("/")[-1] or _snap_lv_name(snap["id"])
 
     if backend == "lvm":
         try:

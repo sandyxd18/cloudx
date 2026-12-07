@@ -1033,40 +1033,50 @@ def _import_file_to_volume(src_file: str, backend: str, volume_id: str, size_gb:
 def handle_backup_volume(args: dict) -> None:
     """Export a volume and upload it to the backup bucket in MinIO."""
     backup_id   = args["backup_id"]
-    volume_path = args.get("volume_path", "")
     backend     = args.get("backend", "lvm")
     object_key  = args["object_key"]
 
     log.info("Backing up volume %s (%s) → %s/%s", args.get("volume_id"), backend, BACKUP_BUCKET, object_key)
+    try:
+        _upload_backup(args, f"cloudx/{BACKUP_BUCKET}/{object_key}")
+        # only now, without the snapshot: a volume may be deleted or moved once its backup is done
+        conductor_update_backup(backup_id, {"status": "available", "object_key": object_key})
+        log.info("Backup %s uploaded to %s/%s", backup_id, BACKUP_BUCKET, object_key)
+    except Exception as exc:
+        log.error("Backup %s failed: %s", backup_id, exc, exc_info=True)
+        conductor_mark_backup_error(backup_id, str(exc))
+
+
+def _upload_backup(args: dict, target: str) -> None:
+    """Upload the volume as it is at one moment (crash-consistent: a volume in use changes under a plain copy), from a snapshot that
+    is removed again."""
+    backend, volume_path = args.get("backend", "lvm"), args.get("volume_path", "")
+    name, snap_name = volume_path.split("/")[-1], _snap_lv_name(args["backup_id"])
     tmp = snap = None
     try:
         _mc_alias()
         with tempfile.NamedTemporaryFile(suffix=".raw", delete=False) as f:
             tmp = f.name
         source = volume_path
-        if backend == "lvm":  # a volume in use changes under the copy; export a frozen snapshot (crash-consistent)
-            snap = _snap_lv_name(backup_id)
-            gb = max(1, -(-int(args.get("size_gb", 1)) // 5))
-            source = lvm.snapshot(volume_path.split("/")[-1], snap, gb)
-        if backend == "nfs":  # the qcow2 file itself, as it was at one moment
-            snap = _snap_lv_name(backup_id)
-            source = _nfs_snapshot(volume_path.split("/")[-1].removesuffix(".qcow2"), snap, 1, args.get("server"))
-        else:
+        if backend == "nfs":
+            snap = snap_name   # also when the copy fails: it may have left a file
+            source = _nfs_snapshot(name.removesuffix(".qcow2"), snap, 1, args.get("server"))
+        elif backend == "lvm":
+            snap = snap_name
+            source = lvm.snapshot(name, snap, max(1, -(-int(args.get("size_gb", 1)) // 5)))
+        elif backend == "ceph":
+            source = snap = ceph.snapshot(name, snap_name)
+        if backend != "nfs":   # an NFS snapshot is a qcow2 file, uploaded as it is
             _export_volume_to_file(source, backend, tmp)
             source = tmp
-        _mc(["cp", source, f"cloudx/{BACKUP_BUCKET}/{object_key}"], timeout=7200)
-        conductor_update_backup(backup_id, {"status": "available", "object_key": object_key})
-        log.info("Backup %s uploaded to %s/%s", backup_id, BACKUP_BUCKET, object_key)
-    except Exception as exc:
-        log.error("Backup %s failed: %s", backup_id, exc, exc_info=True)
-        conductor_mark_backup_error(backup_id, str(exc))
+        _mc(["cp", source, target], timeout=7200)
     finally:
         if tmp:
             Path(tmp).unlink(missing_ok=True)
         if snap:
             try:
-                (nfs if backend == "nfs" else lvm).delete(snap)
-            except Exception as exc:  # best-effort: the backup result is already recorded; a leftover snapshot is logged
+                {"nfs": nfs.delete, "ceph": ceph.delete_snapshot}.get(backend, lvm.delete)(snap)
+            except Exception as exc:  # best-effort; a leftover snapshot is logged
                 log.warning("could not remove backup snapshot %s: %s", snap, exc)
 
 

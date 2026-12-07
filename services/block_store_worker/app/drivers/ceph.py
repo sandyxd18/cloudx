@@ -165,7 +165,11 @@ def delete_snapshot(path: str) -> None:
 def clone(source_image: str, source_snap: str, dest_image: str) -> str:
     """Clone an RBD image from a protected snapshot."""
     p = pool()
-    _rbd("snap", "protect", f"{p}/{source_image}@{source_snap}")
+    try:
+        _rbd("snap", "protect", f"{p}/{source_image}@{source_snap}")
+    except RuntimeError as exc:
+        if "already protected" not in str(exc):  # by an earlier clone
+            raise
     _rbd("clone", f"{p}/{source_image}@{source_snap}", f"{p}/{dest_image}")
     return f"rbd:{p}/{dest_image}"
 

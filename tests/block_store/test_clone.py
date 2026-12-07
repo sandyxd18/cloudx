@@ -49,3 +49,13 @@ def test_clone_rejects_unready_or_too_small_sources(block):
             svc.create_volume(svc.VolumeIn(**{"name": "x", "size_gb": 5, **kw}), USER, db)
         assert e.value.status_code == code
     assert casts == []
+
+
+def test_a_group_member_snapshot_without_a_key_of_its_own_uses_that_of_its_volume(block):
+    # group snapshots made before the key was recorded
+    svc, db, casts = block
+    db.get(svc.Volume, "v1").encryption_key_id = "key-1"
+    db.commit()
+    svc.create_volume(svc.VolumeIn(name="c3", size_gb=5, snapshot="snap"), USER, db)
+    assert casts[-1][1]["encryption_key_id"] == "key-1"
+    assert db.query(svc.Volume).filter_by(name="c3").one().encryption_key_id == "key-1"
