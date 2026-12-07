@@ -292,11 +292,29 @@ def refuse_if_migrating(volume: Volume) -> None:
         raise HTTPException(status_code=409, detail=f"volume '{volume.name or volume.id}' is migrating; snapshot it when that is done")
 
 
+def snapshot_server(volume: Volume) -> dict | None:
+    """The guest that may be writing to an NFS volume, for the worker that snapshots it: its node has to make the copy while
+    it runs. None for a volume no server uses, and for LVM and Ceph, which snapshot a volume in use themselves."""
+    if volume.backend != "nfs" or not volume.attached_to_server_id:
+        return None
+    if volume.multiattach:
+        raise HTTPException(status_code=409, detail="a multi-attach NFS volume cannot be snapshotted while it is attached: "
+                                                    "several servers may write to it")
+    server = clients.server_placement(volume.attached_to_server_id)
+    if not server or not server.get("host") or not server.get("libvirt_domain_name"):
+        return None
+    root = server.get("root_volume_id") == volume.id
+    return {"host": None if server["host"] == clients.LEGACY_COMPUTE_HOST else server["host"],
+            "libvirt_domain_name": server["libvirt_domain_name"], "volume_id": volume.id,
+            "target_dev": "sda" if root else volume.target_device}   # no device recorded: the compute worker finds it
+
+
 def _do_create_snapshot(db: Session, volume_ref: str, snap_name: str, upload_image: dict | None = None) -> dict:
     if get_snapshot(db, snap_name):
         raise HTTPException(status_code=409, detail="snapshot already exists")
     source = require_volume(db, volume_ref)
     refuse_if_migrating(source)
+    server = snapshot_server(source)
 
     snapshot_id = new_id()
     import math
@@ -326,7 +344,9 @@ def _do_create_snapshot(db: Session, volume_ref: str, snap_name: str, upload_ima
         "cow_gb":       cow_gb,
     }
     if source.encryption_key_id:
-        message["encrypted"] = True  # an NFS snapshot is then a full copy, not an overlay that would need the key
+        message["encrypted"] = True
+    if server:
+        message["server"] = server
     if upload_image:  # the worker uploads the snapshot as an image, then drops it
         message["_upload_image"] = upload_image
     clients.cast_to_worker("create_snapshot", message)

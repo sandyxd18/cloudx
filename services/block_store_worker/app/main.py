@@ -390,6 +390,40 @@ def handle_revert_volume(args: dict) -> None:
         conductor_mark_volume_error(volume_id, str(exc))
 
 
+NFS_BACKUP_POLL = 5            # seconds between two questions to the compute worker
+NFS_BACKUP_TIMEOUT = 7 * 3600  # a little more than the compute worker allows the copy
+NFS_BACKUP_SILENCE = 300       # seconds the compute worker may leave the questions unanswered (a restart)
+
+
+def _nfs_snapshot(lv: str, snap_lv: str, cow_gb: int, server: dict | None) -> str:
+    """Snapshot an NFS volume. The file of a running guest's disk keeps changing, so the compute worker of its node has libvirt
+    copy the disk as it was at one moment; a file that no guest uses is copied here."""
+    if not server:
+        return nfs.snapshot(lv, snap_lv, cow_gb)
+    queue, path = host_queue("compute", server.get("host")), nfs.snapshot_path(snap_lv)
+    args = {"libvirt_domain_name": server["libvirt_domain_name"], "target_dev": server.get("target_dev"),
+            "volume_id": server.get("volume_id"), "path": path}
+    reply = _rpc.call(queue, "start_disk_backup", args, timeout=60)
+    if reply.get("state") == "not-running":
+        return nfs.snapshot(lv, snap_lv, cow_gb)
+    deadline, answered = time.monotonic() + NFS_BACKUP_TIMEOUT, time.monotonic()
+    while True:
+        if reply.get("state") == "done":
+            return path
+        if reply.get("state") != "running":
+            raise RuntimeError(f"the compute node could not copy the disk: {reply.get('reason') or reply.get('state')}")
+        if time.monotonic() > deadline:
+            raise RuntimeError("the compute node did not finish the copy of the disk in time")
+        time.sleep(NFS_BACKUP_POLL)
+        try:
+            reply = _rpc.call(queue, "disk_backup_status", args, timeout=60)
+            answered = time.monotonic()
+        except Exception as exc:
+            if time.monotonic() - answered > NFS_BACKUP_SILENCE:
+                raise
+            log.warning("no answer about the copy of %s: %s", lv, exc)
+
+
 def handle_create_snapshot(args: dict) -> None:
     snapshot_id = args["snapshot_id"]
     volume_path = args.get("volume_path", "")
@@ -408,7 +442,7 @@ def handle_create_snapshot(args: dict) -> None:
         elif backend == "ceph":
             path = ceph.snapshot(lv, snap_lv, cow_gb)
         else:
-            path = nfs.snapshot(lv, snap_lv, cow_gb, **({"full_copy": True} if args.get("encrypted") else {}))
+            path = _nfs_snapshot(lv, snap_lv, cow_gb, args.get("server"))
 
         conductor_update_snapshot(snapshot_id, {
             "status": "available",
@@ -431,8 +465,11 @@ def _upload_snapshot_as_image(snapshot_path: str, backend: str, image: dict, arg
             raw = f.name
         with tempfile.NamedTemporaryFile(suffix=".qcow2", delete=False) as f:
             qcow = f.name
-        _export_volume_to_file(snapshot_path, backend, raw)
-        run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", raw, qcow], timeout=7200)
+        if backend == "nfs":   # a qcow2 file already
+            run(["qemu-img", "convert", "-f", "qcow2", "-O", "qcow2", snapshot_path, qcow], timeout=7200)
+        else:
+            _export_volume_to_file(snapshot_path, backend, raw)
+            run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", raw, qcow], timeout=7200)
         form = {"name": image["name"], "disk_format": "qcow2", "container_format": "bare",
                 "visibility": image.get("visibility", "private"), "project_id": image["project_id"]}
         with open(qcow, "rb") as fh:
@@ -479,7 +516,7 @@ def handle_create_cgsnapshot(args: dict) -> None:
     - LVM: loop over each volume and create an LVM snapshot sequentially.
     - Ceph: loop similarly (rbd group snapshot would be ideal but requires
       the group feature enabled; sequential is safe for lab use).
-    - NFS: one qcow2 snapshot per volume, in the same loop.
+    - NFS: one copy per volume, in the same loop.
 
     On failure, the CGSnapshot record is marked as 'error' via conductor.
     Individual volume snapshots that already completed are preserved.
@@ -514,7 +551,7 @@ def handle_create_cgsnapshot(args: dict) -> None:
             elif backend == "ceph":
                 snap_path = ceph.snapshot(source_lv, snap_lv, 1)
             elif backend == "nfs":  # the path of an NFS volume is the file; the driver adds the .qcow2 itself
-                snap_path = nfs.snapshot(source_lv.removesuffix(".qcow2"), snap_lv, 1)
+                snap_path = _nfs_snapshot(source_lv.removesuffix(".qcow2"), snap_lv, 1, vol.get("server"))
             else:
                 raise ValueError(f"Unknown backend: {backend}")
 

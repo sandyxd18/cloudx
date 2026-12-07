@@ -7,6 +7,13 @@ CloudX supports two forms of data protection: **Volume Snapshot** (COW on the st
 Volume snapshots are handled natively by the storage backend:
 - **LVM backend**: LVM COW (copy-on-write) snapshot at `/dev/VG/snap-xxx`.
 - **Ceph backend**: Ceph RBD snapshot at `rbd:pool/image@snap-xxx`.
+- **NFS backend**: a copy of the volume in a qcow2 file of its own, so it takes as much space as the volume has data. While a server
+  that uses the volume runs, libvirt on its compute node makes the copy, as the disk was when the copy began; until it ends the server
+  cannot be live-migrated and stopping it puts the snapshot in `error`. While the copy of an unused volume runs, a server that needs it
+  cannot start. A multi-attach volume is snapshotted only while it is detached. Upgrade the compute workers before block-store's.
+
+Snapshots of unencrypted NFS volumes made by CloudX 1.0.24 or older are **not** usable: they changed with every later write to the volume.
+Take new ones and delete them.
 
 ```bash
 cloudx snapshot list
