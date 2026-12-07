@@ -100,6 +100,8 @@ class Fake:
             return {"items": self.servers}
         if method == "get" and url == f"{V}/volumes":
             return {"items": self.volumes}
+        if method == "get" and url == f"{V}/snapshots":
+            return {"items": getattr(self, "snapshots", [])}
         if method == "get" and url.startswith(f"{C}/servers/"):
             sid = url.rsplit("/", 1)[1]
             series = self.after[sid]
@@ -581,3 +583,13 @@ def test_a_target_that_reaches_them_is_drained_to(install, monkeypatch, reach):
 
     assert res.exit_code == 0, res.output
     assert _posts(fake) == [_node_move("root-s1"), ("C/servers/s1/live-migrate", {"host": "n2"})]
+
+
+def test_an_old_volume_kept_for_its_snapshots_is_still_on_the_node():
+    from cloudx_cli.commands.host import left_behind
+    snaps = [{"id": "s1", "name": "a", "volume_id": "v1", "host": "n1", "kept_volume": "old-1", "size_gb": 5},
+             {"id": "s2", "name": "b", "volume_id": "v1", "host": "n1", "kept_volume": "old-1", "size_gb": 5},
+             {"id": "s3", "name": "c", "volume_id": "v1", "host": "n2", "kept_volume": "old-2", "size_gb": 5},
+             {"id": "s4", "name": "d", "volume_id": "v1", "host": None, "kept_volume": None, "size_gb": 5}]
+    assert left_behind("n1", [], [], snaps) == [{"volume": "old-1", "size_gb": 5, "reason": "kept for 2 snapshot(s): a, b"}]
+    assert left_behind("n1", [], [{"id": "v1", "host": "n2", "backend": "lvm"}]) == []

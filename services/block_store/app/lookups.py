@@ -48,6 +48,14 @@ def require_snapshot(db: Session, ref: str, current: dict | None = None) -> Snap
     return snapshot
 
 
+def snapshot_host(snapshot: Snapshot, volume: Volume | None) -> str | None:
+    """The storage node that holds the snapshot: the one it stayed on when its volume moved, else its volume's. None (any
+    worker) when only other backends than LVM are involved, which have no home node."""
+    if (snapshot.backend or "lvm") != "lvm":
+        return None
+    return snapshot.host or (volume.host if volume else None)
+
+
 def _resolve_volume_type(db: Session, type_name: str | None) -> VolumeType:
     if type_name:
         vt = db.scalar(select(VolumeType).where(VolumeType.name == type_name))

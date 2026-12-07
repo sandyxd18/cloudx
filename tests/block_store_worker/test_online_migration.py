@@ -28,6 +28,8 @@ def env(monkeypatch):
     monkeypatch.setattr(lvm, "create", lambda name, size, **kw: seen["calls"].append(("lvm.create", name, size)) or f"/dev/vg/{name}")
     monkeypatch.setattr(lvm, "delete", lambda name: seen["calls"].append(("lvm.delete", name)))
     monkeypatch.setattr(lvm, "exists", lambda name: False)
+    for driver in (lvm, ceph):
+        monkeypatch.setattr(driver, "has_snapshots", lambda name: False)
     monkeypatch.setattr(ceph, "create", lambda name, size: seen["calls"].append(("ceph.create", name, size)) or f"rbd:volumes/{name}")
     monkeypatch.setattr(ceph, "delete", lambda name: seen["calls"].append(("ceph.delete", name)))
     monkeypatch.setattr(ceph, "set_qos", lambda image, max_iops=None, max_throughput_mbps=None: seen["calls"].append(("ceph.set_qos", image, max_iops, max_throughput_mbps)))

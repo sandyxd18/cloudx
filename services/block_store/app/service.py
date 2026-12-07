@@ -17,6 +17,7 @@ from .lookups import (
     get_volume,
     require_snapshot,
     require_volume,
+    snapshot_host,
 )
 from shared.domain import check_domain_caps, visible_projects
 from .models import Snapshot, Volume, new_id
@@ -151,8 +152,7 @@ def _create_volume_record(
         snapshot_path = snap.path
         source_type = "snapshot"
         backend = snap.backend or backend
-        source = db.get(Volume, snap.volume_id)
-        host = source.host if source else None
+        host = snapshot_host(snap, db.get(Volume, snap.volume_id))
         key_id = snap.encryption_key_id
     elif source_vol_ref:
         src = require_volume(db, source_vol_ref, current)
@@ -295,7 +295,9 @@ def refuse_if_migrating(volume: Volume) -> None:
 def start_snapshot_delete(db: Session, snapshot: Snapshot) -> None:
     """Mark the snapshot `deleting` and have the worker remove it, unless another block-store-api instance just did."""
     seen = snapshot.status
-    message = {"snapshot_id": snapshot.id, "name": snapshot.name, "path": snapshot.path, "backend": snapshot.backend}
+    message = {"snapshot_id": snapshot.id, "name": snapshot.name, "path": snapshot.path, "backend": snapshot.backend,
+               **({"kept_volume": snapshot.kept_volume} if snapshot.kept_volume else {}),
+               **({"host": snapshot.host} if snapshot.host else {})}
     marked = db.execute(update(Snapshot).where(Snapshot.id == snapshot.id, Snapshot.status == seen).values(status="deleting")
                         .execution_options(synchronize_session=False)).rowcount == 1
     db.commit()

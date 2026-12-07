@@ -96,4 +96,6 @@ def snapshot_to_os_dict(snapshot: Snapshot) -> dict:
         "size_gb": snapshot.size_gb,
         "path": snapshot.path,
         "backend": snapshot.backend,
+        "host": snapshot.host,
+        "kept_volume": snapshot.kept_volume,
     }

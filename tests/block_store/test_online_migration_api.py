@@ -15,6 +15,7 @@ from tests.stack import fresh_service  # noqa: E402
 @pytest.fixture
 def block(monkeypatch, tmp_path, pfile):
     monkeypatch.setenv("VOLUME_STORE_PATH", str(tmp_path / "volumes"))
+    monkeypatch.setenv("STORAGE_LVM_DRIVER", "true")
     svc = fresh_service("block_store", monkeypatch, tmp_path)
     svc.app.dependency_overrides[require_auth] = lambda: {"sub": "u", "role": "admin", "project_id": "p1", "domain_admin": False}
     with svc.SessionLocal() as db:
@@ -132,14 +133,82 @@ def test_the_same_backend_is_refused(block):
     assert r.status_code == 409 and "different backend" in r.json()["detail"] and block.casts == []
 
 
-def test_a_volume_with_snapshots_is_refused(block):
+def snapshot(block, **kw):
     with block.SessionLocal() as db:
-        db.add(block.Snapshot(id="s1", name="snap", volume_id="v1", size_gb=3, status="available", backend="lvm"))
+        db.add(block.Snapshot(**{"id": "s1", "name": "snap", "volume_id": "v1", "size_gb": 3, "status": "available", "backend": "lvm",
+                                 "path": "/dev/vg/snap-1", **kw}))
         db.commit()
 
-    r = migrate(block)
 
-    assert r.status_code == 409 and "snapshot" in r.json()["detail"].lower() and block.casts == []
+@pytest.mark.parametrize("state", ["available", "error"])
+def test_a_volume_with_snapshots_moves(block, state):
+    snapshot(block, status=state)
+    assert migrate(block).status_code == 200 and block.casts[0][0] == "migrate_volume_online"
+
+
+@pytest.mark.parametrize("state", ["creating", "deleting"])
+def test_a_volume_with_a_snapshot_at_work_is_refused(block, state):
+    snapshot(block, status=state)
+    r = migrate(block)
+    assert r.status_code == 409 and state in r.json()["detail"] and block.casts == []
+
+
+def test_a_snapshot_is_not_deleted_while_its_volume_moves(block):
+    snapshot(block)
+    volume(block, status="migrating")
+    client = TestClient(block.app, raise_server_exceptions=False)
+    assert client.delete("/snapshots/s1").status_code == 409 and block.casts == []
+    volume(block, status="in-use")
+    assert client.delete("/snapshots/s1").status_code == 200
+
+
+@pytest.mark.parametrize("backend", ["lvm", "ceph"])
+def test_a_detached_volume_with_snapshots_is_not_moved_cold(block, backend):
+    """The cold move deletes the old volume, and `lvremove` takes an LV's snapshots with it."""
+    snapshot(block, backend=backend)
+    volume(block, status="available", attached_to_server_id=None, backend=backend)
+    target = "ceph" if backend == "lvm" else "lvm"
+    r = migrate(block, host=f"block_store@{target}#{target}")
+    assert r.status_code == 409 and "snapshot" in r.json()["detail"] and block.casts == []
+
+
+# ── snapshots that stayed on the storage the volume left ──────────────────────
+
+def restore(block):
+    return TestClient(block.app, raise_server_exceptions=False).post("/volumes", json={"name": "r", "size_gb": 3, "snapshot": "s1", "volume_type": "gold"})
+
+
+@pytest.mark.parametrize("snap,vol,want", [
+    ({"host": "stor01", "kept_volume": "old-1"}, {"backend": "ceph", "host": None}, ("lvm", "stor01")),
+    ({"host": "stor01", "kept_volume": "old-1"}, {"host": "stor02"}, ("lvm", "stor01")),
+    ({"backend": "ceph", "kept_volume": "old-1", "path": "rbd:volumes/old-1@s"}, {"host": "stor02"}, ("ceph", None)),
+    ({"backend": "nfs", "path": "/nfs/s.qcow2"}, {"host": "stor02"}, ("nfs", None)),
+    ({}, {"host": "stor01"}, ("lvm", "stor01")),
+])
+def test_a_snapshot_is_restored_on_the_storage_that_holds_it(block, snap, vol, want):
+    snapshot(block, **snap)
+    volume(block, **vol)
+    r = restore(block)
+    assert r.status_code in (200, 201, 202), r.text
+    with block.SessionLocal() as db:
+        made = db.query(block.Volume).filter_by(name="r").one()
+        assert (made.backend, made.host) == want
+
+
+def test_the_worker_that_holds_the_kept_volume_deletes_the_snapshot(block):
+    snapshot(block, host="stor01", kept_volume="old-1")
+    volume(block, host="stor02")
+    assert TestClient(block.app, raise_server_exceptions=False).delete("/snapshots/s1").status_code == 200
+    [(method, body)] = block.casts
+    assert method == "delete_snapshot" and body["kept_volume"] == "old-1" and body["host"] == "stor01"
+    assert block.clients.worker_host(body) == "stor01"
+
+
+def test_a_snapshot_from_before_the_move_cannot_be_reverted_to(block):
+    snapshot(block, host="stor01", kept_volume="old-1")
+    volume(block, status="available", attached_to_server_id=None, host="stor02")
+    r = TestClient(block.app, raise_server_exceptions=False).post("/volumes/v1/action", json={"revert": {"snapshot_id": "s1"}})
+    assert r.status_code == 409 and "moved" in r.json()["detail"] and block.casts == []
 
 
 def test_a_server_that_is_gone_is_a_404_and_the_volume_is_untouched(block):

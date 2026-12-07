@@ -327,6 +327,17 @@ def exists(volume_name: str) -> bool:
     return succeeds(["lvdisplay", f"{vg_name()}/{volume_name}"], timeout=LVM_TIMEOUT)
 
 
+def has_snapshots(volume_name: str) -> bool:
+    """Whether any LV is a snapshot of this one. Raises when LVM cannot say."""
+    # -S, not an argument: LVM itself reads LVM_VG_NAME from the environment as the VG, and takes an argument for an LV in it
+    out = _run(["lvs", "--noheadings", "-o", "lv_name,origin", "-S", f"vg_name={vg_name()}"])
+    return any(line.split()[1:] == [volume_name] for line in out.splitlines())
+
+
+def rename(volume_name: str, new_name: str) -> None:
+    _run(["lvrename", vg_name(), volume_name, new_name] + LVM_CONTAINER_CFG)
+
+
 def list_volumes() -> list[str]:
     """Return a list of LV names in the VG."""
     vg = vg_name()

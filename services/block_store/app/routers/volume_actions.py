@@ -76,8 +76,8 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
         reason = f"the target must be a different backend (lvm, ceph or nfs), not '{target or target_host}'"
     elif target == "nfs" and not STORAGE_NFS_DRIVER:
         reason = "NFS driver is disabled (STORAGE_NFS_DRIVER=false)"
-    elif db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
-        reason = "a volume with snapshots cannot be migrated online: the old volume cannot be deleted while they depend on it"
+    elif busy := db.scalar(select(Snapshot).where(Snapshot.volume_id == volume.id, Snapshot.status.in_(("creating", "deleting"))).limit(1)):
+        reason = f"snapshot '{busy.name}' of the volume is {busy.status}; migrate the volume when that is done"
     if reason:
         raise HTTPException(status_code=409, detail=reason)
 
@@ -231,6 +231,9 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
         if "nfs" in (volume.backend, backend):
             raise HTTPException(status_code=409, detail="a volume moves from or to NFS only while it is attached to a running "
                                                         "server; the cold migration supports LVM and Ceph")
+        if db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
+            raise HTTPException(status_code=409, detail="a volume with snapshots moves only while it is attached to a running server: "
+                                                        "the cold migration deletes the old volume they depend on")
         volume.status = "migrating"
         db.commit()
         # an LV is made on a storage node: the one block-store picks for a new volume (a Ceph volume has no home node to fall back on)
@@ -307,6 +310,8 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
             raise HTTPException(status_code=409, detail="volume and snapshot must be 'available'")
         if volume.backend != "lvm":
             raise HTTPException(status_code=400, detail="revert is only supported on the lvm backend")
+        if snap.kept_volume or snap.host or (snap.backend or "lvm") != "lvm":
+            raise HTTPException(status_code=409, detail="the volume has moved since the snapshot was taken; restore it to a new volume")
         newest = db.scalar(select(Snapshot).where(Snapshot.volume_id == volume.id).order_by(Snapshot.created_at.desc()))
         if newest.id != snap.id:
             raise HTTPException(status_code=409, detail="can only revert to the most recent snapshot")

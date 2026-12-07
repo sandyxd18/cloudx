@@ -110,6 +110,15 @@ def delete(image_name: str) -> None:
     _rbd("rm", f"{pool()}/{image_name}")
 
 
+def has_snapshots(image_name: str) -> bool:
+    """Whether the image has snapshots. Raises when Ceph cannot say."""
+    return bool(_rbd_json("snap", "ls", f"{pool()}/{image_name}"))
+
+
+def rename(image_name: str, new_name: str) -> None:
+    _rbd("rename", f"{pool()}/{image_name}", f"{pool()}/{new_name}")
+
+
 def extend(image_name: str, new_size_gb: int) -> None:
     """Resize an RBD image to new_size_gb."""
     _rbd("resize", f"{pool()}/{image_name}", "--size", f"{new_size_gb * 1024}M", "--allow-shrink")

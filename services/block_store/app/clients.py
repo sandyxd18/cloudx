@@ -58,6 +58,7 @@ def server_locked(server_id: str) -> bool:
 
 def worker_host(payload: dict) -> str | None:
     """Storage node that owns the volume/snapshot a message is about (None = any worker)."""
+    from .lookups import snapshot_host
     from .models import Snapshot, Volume
 
     if payload.get("host"):
@@ -66,7 +67,7 @@ def worker_host(payload: dict) -> str | None:
         volume_id = payload.get("volume_id")
         if not volume_id and payload.get("snapshot_id"):
             snapshot = db.get(Snapshot, payload["snapshot_id"])
-            volume_id = snapshot.volume_id if snapshot else None
+            return snapshot_host(snapshot, db.get(Volume, snapshot.volume_id)) if snapshot else None
         volume = db.get(Volume, volume_id) if volume_id else None
     return volume.host if volume else None
 

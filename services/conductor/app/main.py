@@ -409,7 +409,7 @@ def handle_list_all_snapshots(_args: dict) -> dict:
     with SessionLocal() as db:
         rows = db.execute(
             text(
-                "SELECT s.id, s.name, s.status, s.backend, s.path, s.size_gb, s.volume_id, v.host "
+                "SELECT s.id, s.name, s.status, s.backend, s.path, s.size_gb, s.volume_id, COALESCE(s.host, v.host) AS host "
                 "FROM block_store_snapshots s LEFT JOIN block_store_volumes v ON v.id = s.volume_id"
             ),
         ).mappings().all()
@@ -465,6 +465,22 @@ def handle_delete_snapshot_record(args: dict) -> dict:
 
     log.info("Deleted snapshot record %s", snapshot_id)
     return {"ok": True, "deleted": result.rowcount}
+
+
+def handle_keep_moved_volume(args: dict) -> dict:
+    """A volume left a backend that holds snapshots of it: record the node (`host`, LVM) they stayed on and, when the old volume
+    got another name (`kept_volume`), that name. The path of a Ceph snapshot holds the name of its image."""
+    params = {"vid": args["volume_id"], "backend": args["backend"], "host": args.get("host"), "kept": args.get("kept_volume")}
+    path = ""
+    if params["kept"] and args["backend"] == "ceph":
+        path = ", path = REPLACE(path, :old, :new)"
+        params |= {"old": f"/{args['name']}@", "new": f"/{args['kept_volume']}@"}
+    with SessionLocal() as db:
+        result = db.execute(text(f"UPDATE block_store_snapshots SET host = :host, kept_volume = :kept{path} "
+                                 "WHERE volume_id = :vid AND backend = :backend AND kept_volume IS NULL AND host IS NULL"), params)
+        db.commit()
+    log.info("Volume %s moved: %d snapshots stayed on %s", args["volume_id"], result.rowcount, args.get("host") or args["backend"])
+    return {"ok": True, "updated": result.rowcount}
 
 
 def handle_mark_snapshot_error(args: dict) -> dict:
@@ -589,6 +605,7 @@ HANDLERS = {
     "update_snapshot":       handle_update_snapshot,
     "delete_snapshot_record": handle_delete_snapshot_record,
     "mark_snapshot_error":   handle_mark_snapshot_error,
+    "keep_moved_volume":     handle_keep_moved_volume,
     "create_snapshot_record": handle_create_snapshot_record,
     "update_cgsnapshot":     handle_update_cgsnapshot,
     # Volume backups
