@@ -58,3 +58,13 @@ def test_a_node_with_the_ceph_backend_is_a_usage_error(monkeypatch):
     res = CliRunner().invoke(cli, ["volume", "migrate", "data1", "--backend", "ceph", "--node", "comp02"])
 
     assert res.exit_code == 2 and "--node" in res.output and calls == []
+
+
+def test_migrate_cancel_posts_the_cancel_action(monkeypatch):
+    calls = _capture(monkeypatch, {"cancel": "requested", "volume_id": "v1"})
+
+    res = CliRunner().invoke(cli, ["volume", "migrate-cancel", "data1"])
+
+    assert res.exit_code == 0, res.output
+    assert calls == [("post", "http://volume.test:8004/volumes/data1/action", {"os-migrate_volume_cancel": {}})]
+    assert "cancel" in res.output.lower() and "volume show data1" in res.output

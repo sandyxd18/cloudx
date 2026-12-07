@@ -321,6 +321,53 @@ def test_saving_a_disk_writes_the_definition_only(make):
     assert flags == CONFIG and "/dev/vg/new" in xml and 'dev="sda"' in xml and dom.conn.closed
 
 
+# A cancel stops the copy before the pivot and only then: the guest stays on its old disk, like any failure before the pivot.
+
+def test_a_cancel_during_the_copy_aborts_the_job_without_a_pivot(make):
+    dom = make(progress=[(10, 100)] * 50)
+    asked = []
+
+    def should_stop():
+        asked.append(1)
+        return len(asked) >= 3
+
+    with pytest.raises(libvirt_driver.MigrationCancelled):
+        libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0, should_stop=should_stop)
+
+    assert ("blockJobAbort", "sdb", 0) in dom.calls and ("blockJobAbort", "sdb", PIVOT) not in dom.calls
+    assert "updateDeviceFlags" not in names(dom) and dom.conn.closed
+
+
+def test_a_cancel_that_comes_when_the_copy_is_in_sync_still_stops_before_the_pivot(make):
+    dom = make(progress=[(100, 100)])
+    noted = []
+
+    with pytest.raises(libvirt_driver.MigrationCancelled):
+        libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0, should_stop=lambda: True,
+                                  on_pivot=lambda: noted.append(1))
+
+    assert noted == [] and ("blockJobAbort", "sdb", PIVOT) not in dom.calls
+
+
+def test_once_the_pivot_is_noted_a_cancel_is_not_asked_any_more(make):
+    dom = make()
+    state = {"pivot": False}
+
+    def should_stop():
+        assert not state["pivot"], "asked after on_pivot"
+        return False
+
+    libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0, should_stop=should_stop,
+                              on_pivot=lambda: state.update(pivot=True))
+
+    assert ("blockJobAbort", "sdb", PIVOT) in dom.calls
+
+
+def test_a_cancelled_copy_is_a_migration_error_but_not_after_the_pivot():
+    assert issubclass(libvirt_driver.MigrationCancelled, libvirt_driver.MigrationError)
+    assert not issubclass(libvirt_driver.MigrationCancelled, libvirt_driver.AfterPivotError)
+
+
 # After a pivot libvirt keeps the <iotune> of the old disk on the running guest: a Ceph disk (no libvirt throttle, its limits
 # are on the image) handed the new LVM disk no limit until the next start, and an LVM disk handed a Ceph one a second throttle
 # on top of the image's. The live throttle is set for the destination right after the pivot.

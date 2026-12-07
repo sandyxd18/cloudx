@@ -84,6 +84,17 @@ def volume_migrate(ctx, ref, backend, node):
     click.echo(f"✓ {kind} of volume {ref} to {to} started (status: {out.get('migration_status', 'migrating')}); `cloudx volume show {ref}` shows when it is done")
 
 
+@volume.command("migrate-cancel")
+@click.argument("ref")
+@click.pass_context
+def volume_migrate_cancel(ctx, ref):
+    """Stop the online migration of a volume before the guest is switched to the new volume: the volume stays where it
+    was and the half-made copy is deleted. A migration that has reached the switch finishes"""
+    _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/action", ctx.obj["profile"], json={"os-migrate_volume_cancel": {}})
+    click.echo(f"✓ Cancel of the migration of volume {ref} requested; `cloudx volume show {ref}` shows `in-use` and "
+               "\"online migration cancelled on request\" when it has stopped")
+
+
 @volume.command("attach")
 @click.argument("ref")
 @click.option("--server", required=True)
