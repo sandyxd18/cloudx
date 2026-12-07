@@ -75,6 +75,8 @@ class Snapshot(Base):
     backend:    Mapped[str|None] = mapped_column(String, nullable=True, default="lvm")
     encryption_key_id: Mapped[str|None] = mapped_column(String, nullable=True)  # the key of the volume it was taken from
     schedule_id: Mapped[str|None] = mapped_column(String, nullable=True)  # the schedule that took it; None: somebody did
+    host:        Mapped[str|None] = mapped_column(String, nullable=True)  # the volume moved away: the LVM node the snapshot stayed on
+    kept_volume: Mapped[str|None] = mapped_column(String, nullable=True)  # and the name of the old volume it depends on
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 

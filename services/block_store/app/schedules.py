@@ -49,6 +49,9 @@ def _take_snapshot(db, schedule: VolumeSnapshotSchedule) -> None:
 def _apply_retention(db, schedule: VolumeSnapshotSchedule) -> None:
     """Delete what the schedule took beyond its count of usable snapshots, and its failed ones that a later one made up for.
     A snapshot somebody took is never touched."""
+    volume = db.get(Volume, schedule.volume_id)
+    if volume and volume.status == "migrating":   # the end of the move renames what its snapshots depend on
+        return
     own = db.scalars(select(Snapshot).where(Snapshot.schedule_id == schedule.id).order_by(Snapshot.created_at.desc())).all()
     usable = [s for s in own if s.status == "available"]
     surplus = usable[schedule.retention_count:]

@@ -1,14 +1,14 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from shared.auth_middleware import CurrentUser, UserOrInternal
 from sqlalchemy import select
 
-from .. import clients, keys
+from .. import keys
 from ..db import DB
 from ..lookups import can_access, require_snapshot, require_volume
 from ..models import Snapshot, Volume
 from ..schemas import ImageUploadIn, SnapshotIn
 from ..serializers import snapshot_to_os_dict
-from ..service import _do_create_snapshot
+from ..service import _do_create_snapshot, start_snapshot_delete
 
 router = APIRouter()
 
@@ -56,12 +56,8 @@ def show_snapshot(ref: str, current: CurrentUser, db: DB):
 @router.delete("/snapshots/{ref}")
 def delete_snapshot(ref: str, current: CurrentUser, db: DB):
     snapshot = require_snapshot(db, ref, current)
-    snapshot.status = "deleting"
-    db.commit()
-    clients.cast_to_worker("delete_snapshot", {
-        "snapshot_id": snapshot.id,
-        "name":        snapshot.name,
-        "path":        snapshot.path,
-        "backend":     snapshot.backend,
-    })
+    volume = db.get(Volume, snapshot.volume_id)
+    if volume and volume.status == "migrating":   # the end of the move renames what the snapshot depends on
+        raise HTTPException(status_code=409, detail="the volume of the snapshot is migrating; delete the snapshot when that is done")
+    start_snapshot_delete(db, snapshot)
     return {"status": "deleting", "id": snapshot.id, "name": snapshot.name}

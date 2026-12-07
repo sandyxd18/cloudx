@@ -125,12 +125,23 @@ def plan_drain(node: str, servers: list[dict], volumes: list[dict], target: str 
     return plan
 
 
-def left_behind(node: str, plan: list[dict], volumes: list[dict]) -> list[dict]:
-    """The volumes of `node` that the plan does not move: {"volume", "size_gb", "reason"}."""
+def _snapshots(profile: str) -> list[dict]:
+    return _api("get", f"{DEFAULT_URLS['volume']}/snapshots", profile).get("items", [])
+
+
+def left_behind(node: str, plan: list[dict], volumes: list[dict], snapshots: list[dict] | None = None) -> list[dict]:
+    """The volumes of `node` that the plan does not move: {"volume", "size_gb", "reason"}. Among them the old volumes of those
+    that moved, kept there for their snapshots: whoever empties the node loses these snapshots."""
+    names: dict[tuple, list[dict]] = {}
+    for snap in snapshots or []:
+        if snap.get("host") == node:
+            names.setdefault((snap.get("kept_volume") or "", snap["volume_id"]), []).append(snap)
+    kept = [{"volume": name or f"the old volume of {vid}", "size_gb": max(x.get("size_gb") or 0 for x in group),
+             "reason": f"kept for {len(group)} snapshot(s): {', '.join(x['name'] for x in group)}"} for (name, vid), group in names.items()]
     moving = {v["id"] for entry in plan for v in entry.get("volumes", [])}
     return [{"volume": _label(v), "size_gb": v.get("size_gb"),
              "reason": "attached to a server that is not moved" if v.get("attached_to_server_id") else "not attached to a server"}
-            for v in volumes if _is_local(v, node) and v["id"] not in moving]
+            for v in volumes if _is_local(v, node) and v["id"] not in moving] + kept
 
 
 def _short(host: str) -> str:
@@ -363,6 +374,7 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
     try:
         servers = _all_servers(compute, profile)
         volumes = _api("get", f"{DEFAULT_URLS['volume']}/volumes", profile).get("items", [])
+        snapshots = _snapshots(profile) if target else []
     except API_ERRORS as exc:
         detail = f" ({exc})" if isinstance(exc, requests.RequestException) else ""
         _say(ctx, f"could not list the servers and volumes{detail}; nothing was migrated." +
@@ -373,7 +385,7 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
         plan = _check_segments(ctx, plan, servers, target)
     if target and free_gb is not None:
         plan = fit_to_space(plan, free_gb, target)
-    left = left_behind(node, plan, volumes) if target else []
+    left = left_behind(node, plan, volumes, snapshots) if target else []
 
     if not plan:
         _report_left(ctx, node, left)
@@ -442,7 +454,8 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
         _say(ctx, f"{len(bad)} of {len(rows)} server(s) were skipped or failed and still depend on {node}. {enable_hint}")
     if target:   # read again: what is on the node now, not what the plan expected
         try:
-            left = left_behind(node, [], _api("get", f"{DEFAULT_URLS['volume']}/volumes", profile).get("items", []))
+            left = left_behind(node, [], _api("get", f"{DEFAULT_URLS['volume']}/volumes", profile).get("items", []),
+                               _snapshots(profile))
         except API_ERRORS:
             _say(ctx, f"could not check which volumes are still on {node}. {enable_hint}")
             ctx.exit(1)

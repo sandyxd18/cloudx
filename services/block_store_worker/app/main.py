@@ -25,6 +25,7 @@ import socket
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Callable
 from urllib.parse import quote
@@ -503,6 +504,7 @@ def handle_delete_snapshot(args: dict) -> None:
             nfs.delete(snap_lv)
     except Exception as exc:
         log.warning("Backend delete for snapshot %s: %s", snapshot_id, exc)
+    _drop_kept_volume(backend, args.get("kept_volume") or "")
 
     conductor_delete_snapshot(snapshot_id)
     log.info("Snapshot %s deleted", snapshot_id)
@@ -753,6 +755,8 @@ def handle_migrate_volume_online(args: dict) -> None:
         refusal = _node_move_refusal(args, lv)
     elif target not in ("lvm", "ceph", "nfs") or target == source:
         refusal = f"the target must be a different backend (lvm, ceph or nfs), not '{target}'"
+    elif target == "lvm" and lvm.exists(lv):   # lvm.create removes it and its snapshots; it may be an old volume that stayed
+        refusal = f"{BLOCK_STORE_HOST} already has an LV {lv}; check that nothing uses it and remove it first"
     elif target == "nfs" and nfs.exists(lv):   # nfs.create removes a same-named file, and this one may be a copy kept after a failure
         refusal = f"the NFS share already has a file {lv}.qcow2; check that nothing uses it and remove it first"
     else:
@@ -893,17 +897,68 @@ def handle_drop_moved_volume(args: dict) -> None:
         log.warning("Volume %s moved to %s, but the old LV was not removed: %s", volume_id, new_host, exc)
 
 
+KEPT_PREFIX = "old-"
+
+
+def _keep_for_snapshots(volume_id: str, backend: str, rename: bool = True) -> bool:
+    """Whether the old volume must stay: its snapshots on LVM or Ceph depend on it. It then gets another name, which frees its own
+    for a move back, and the snapshots' records learn the name and the node. When that fails it stays as it is."""
+    if backend not in ("lvm", "ceph"):
+        return False   # an NFS snapshot is a file of its own
+    lv, driver = _lv_name(volume_id), lvm if backend == "lvm" else ceph
+    kept = f"{KEPT_PREFIX}{lv.removeprefix('vol-')}-{uuid.uuid4().hex[:8]}" if rename else None
+    renamed = False
+    try:
+        if not driver.has_snapshots(lv):
+            return False
+        if rename:
+            if backend == "lvm" and ISCSI_EXPORT:
+                iscsi.remove(lv)   # an export goes by the name
+            driver.rename(lv, kept)
+            renamed = True
+        _rpc.call("conductor", "keep_moved_volume", {
+            "volume_id": volume_id, "backend": backend, "host": BLOCK_STORE_HOST if backend == "lvm" else None,
+            "name": lv, "kept_volume": kept}, timeout=60)
+        log.info("Volume %s moved: its old %s volume is kept for its snapshots as %s", volume_id, backend, kept or lv)
+    except Exception as exc:
+        log.error("Volume %s moved: its old %s volume %s is not deleted, it may have snapshots: %s", volume_id, backend, lv, exc)
+        if renamed:
+            try:
+                driver.rename(kept, lv)
+            except Exception as back_exc:
+                log.error("Could not rename %s back to %s: %s", kept, lv, back_exc)
+    return True
+
+
+def _drop_kept_volume(backend: str, kept: str) -> None:
+    """The last snapshot of a volume kept after a move is gone: so is the reason to keep it."""
+    if backend not in ("lvm", "ceph") or not kept.startswith(KEPT_PREFIX):
+        return
+    driver = lvm if backend == "lvm" else ceph
+    try:
+        if driver.has_snapshots(kept):
+            return
+        driver.delete(kept)
+        log.info("Deleted %s, kept after a move: its last snapshot is gone", kept)
+    except Exception as exc:
+        log.warning("Could not delete %s, kept after a move: %s", kept, exc)
+
+
 def handle_finish_online_migration(args: dict) -> None:
     """The guest writes to the new volume: the record follows it, then the old volume is deleted (unless a failure after the
     pivot left its name in the guest's saved definition, `keep_source`)."""
     volume_id, old, new = args["volume_id"], args.get("old") or {}, args["new"]
+    backend, keep_source = old.get("backend", "lvm"), bool(args.get("keep_source"))
+    kept = _keep_for_snapshots(volume_id, backend, rename=not keep_source)   # before the volume leaves `migrating`
     conductor_update_volume(volume_id, {"status": "in-use", "path": new["path"], "backend": new["backend"], "host": new.get("host"),
                                         "error_message": args.get("warning")})
-    if args.get("keep_source"):
+    if keep_source:
         log.warning("Volume %s moved but its old volume %s was kept: %s", volume_id, old.get("path"), args.get("warning"))
         return
+    if kept:
+        return
     try:
-        _delete_backing(old.get("backend", "lvm"), volume_id)
+        _delete_backing(backend, volume_id)
         log.info("Online migration of %s done: old %s volume deleted", volume_id, old.get("backend"))
     except Exception as exc:
         log.warning("Online migration of %s done, but the old volume was not deleted: %s", volume_id, exc)
