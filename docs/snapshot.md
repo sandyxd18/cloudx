@@ -7,12 +7,34 @@ CloudX supports two forms of data protection: **Volume Snapshot** (COW on the st
 Volume snapshots are handled natively by the storage backend:
 - **LVM backend**: LVM COW (copy-on-write) snapshot at `/dev/VG/snap-xxx`.
 - **Ceph backend**: Ceph RBD snapshot at `rbd:pool/image@snap-xxx`.
+- **NFS backend**: a copy of the volume in a qcow2 file of its own, so it takes as much space as the volume has data. While a server
+  that uses the volume runs, libvirt on its compute node makes the copy, as the disk was when the copy began; until it ends the server
+  cannot be live-migrated and stopping it puts the snapshot in `error`. While the copy of an unused volume runs, a server that needs it
+  cannot start. A multi-attach volume is snapshotted only while it is detached. Upgrade the compute workers before block-store's.
+
+Snapshots of unencrypted NFS volumes made by CloudX 1.0.24 or older are **not** usable: they changed with every later write to the volume.
+Take new ones and delete them.
 
 ```bash
 cloudx snapshot list
 cloudx volume snapshot vol1 --name snap1
 cloudx volume create vol2 --size 10 --snapshot snap1
 ```
+
+### Snapshot schedules
+
+A schedule takes a snapshot of a volume at an interval and keeps the newest ones it took. It is set through the API, one per volume:
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"interval_seconds": 86400, "retention_count": 7}' "$BLOCK_STORE_URL/volumes/<volume>/schedules"
+```
+
+`GET` on the same path shows it, `DELETE $BLOCK_STORE_URL/schedules/<id>` ends it and keeps the snapshots it took. Once there are more
+than `retention_count` usable ones the oldest are deleted from the storage; snapshots you took yourself are never touched. A run is
+skipped while the previous snapshot is still being made or the volume is migrating.
+
+Up to CloudX 1.0.24 a schedule wrote a record and took **no** snapshot. `cloudx-manage db sync` (needed after the upgrade) puts those records in `error`; delete them.
 
 ## Volume Backup (MinIO Object Storage)
 

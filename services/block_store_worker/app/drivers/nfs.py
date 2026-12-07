@@ -92,28 +92,27 @@ def extend(volume_name: str, new_size_gb: int) -> None:
     log.info("NFS: extended volume %s to %dGB", volume_name, new_size_gb)
 
 
-def snapshot(volume_name: str, snap_name: str, cow_gb: int = 1, full_copy: bool = False) -> str:
-    """Create a linked qcow2 snapshot or copy. `full_copy` (encrypted volumes) always copies: a linked overlay would need the
-    key of its backing file."""
+def snapshot_path(snap_name: str) -> str:
+    return str(_vol_path(snap_name))
+
+
+def snapshot(volume_name: str, snap_name: str, cow_gb: int = 1) -> str:
+    """Copy the file of a volume no running guest writes to. The snapshot stands on its own: an overlay on the volume's file would
+    change with every later write to the volume.
+
+    The file is copied byte for byte (`-f raw`), which keeps an encrypted volume encrypted without its key, and by qemu-img,
+    which takes qemu's lock on the file: it fails if a guest has it open, where `cp` would copy a file that is changing."""
     src_path = _vol_path(volume_name)
     if not src_path.exists():
         raise RuntimeError(f"volume file not found: {src_path}")
 
     snap_path = _vol_path(snap_name)
-    if snap_path.exists():
-        snap_path.unlink()
-    if full_copy:
-        shutil.copy2(src_path, snap_path)
-        log.info("NFS: copied encrypted volume %s to snapshot %s", volume_name, snap_name)
-        return str(snap_path)
-
-    # Create linked snapshot
-    cmd = ["qemu-img", "create", "-f", "qcow2", "-b", src_path.name, "-F", "qcow2", str(snap_path)]
-    res = run(cmd, cwd=src_path.parent, check=False, timeout=QEMU_IMG_TIMEOUT)
-    if res.returncode != 0:
-        # Fallback to copy if linked fails
-        shutil.copy2(src_path, snap_path)
-
+    snap_path.unlink(missing_ok=True)
+    try:
+        run(["qemu-img", "convert", "-f", "raw", "-O", "raw", str(src_path), str(snap_path)], timeout=None)
+    except Exception:
+        snap_path.unlink(missing_ok=True)
+        raise
     log.info("NFS: created snapshot %s at %s", snap_name, snap_path)
     return str(snap_path)
 

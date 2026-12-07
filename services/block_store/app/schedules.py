@@ -1,42 +1,85 @@
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
+
+from sqlalchemy import select, update
 
 from .config import log
 from .db import SessionLocal
 from .models import Snapshot, Volume, VolumeSnapshotSchedule
+from .service import _do_create_snapshot, start_snapshot_delete
 
-# ── Startup ────────────────────────────────────────────────────────────────────
+# ── Snapshot schedules: every block-store-api instance runs this loop ──────────
+
+LOST_AFTER = timedelta(days=1)   # a snapshot `creating` for longer is taken for lost: the schedule goes on without it
+
+
+def _claim(db, schedule_id: str, last_run_at: datetime | None, now: datetime) -> bool:
+    """Take this run of the schedule. Of the instances that found it due, the database lets one change the time."""
+    table = VolumeSnapshotSchedule
+    unchanged = table.last_run_at.is_(None) if last_run_at is None else table.last_run_at == last_run_at
+    taken = db.execute(update(table).where(table.id == schedule_id, unchanged).values(last_run_at=now)
+                       .execution_options(synchronize_session=False)).rowcount == 1
+    db.commit()
+    return taken
+
+
+def _take_snapshot(db, schedule: VolumeSnapshotSchedule) -> None:
+    schedule_id, last_run_at, now = schedule.id, schedule.last_run_at, datetime.utcnow()
+    if last_run_at and (now - last_run_at).total_seconds() < schedule.interval_seconds:
+        return
+    volume = db.get(Volume, schedule.volume_id)
+    if not volume or volume.status not in ("available", "in-use"):
+        return
+    if db.scalar(select(Snapshot.id).where(Snapshot.schedule_id == schedule_id, Snapshot.status == "creating",
+                                           Snapshot.created_at > now - LOST_AFTER).limit(1)):
+        return
+    if not _claim(db, schedule_id, last_run_at, now):
+        return
+    name = f"auto-snap-{(volume.name or volume.id)[:10]}-{uuid.uuid4().hex[:8]}"
+    try:
+        _do_create_snapshot(db, volume.id, name, schedule_id=schedule_id)
+    except Exception:
+        db.rollback()   # the record may be there with no worker told to make the snapshot
+        db.execute(update(Snapshot).where(Snapshot.name == name).values(status="error"))
+        db.commit()
+        raise
+
+
+def _apply_retention(db, schedule: VolumeSnapshotSchedule) -> None:
+    """Delete what the schedule took beyond its count of usable snapshots, and its failed ones that a later one made up for.
+    A snapshot somebody took is never touched."""
+    own = db.scalars(select(Snapshot).where(Snapshot.schedule_id == schedule.id).order_by(Snapshot.created_at.desc())).all()
+    usable = [s for s in own if s.status == "available"]
+    surplus = usable[schedule.retention_count:]
+    if usable:
+        surplus += [s for s in own if s.status == "error" and s.created_at < usable[0].created_at]
+    for snapshot in surplus:
+        start_snapshot_delete(db, snapshot)
+
 
 def _run_snapshot_schedules():
-    db = SessionLocal()
-    try:
-        schedules = db.query(VolumeSnapshotSchedule).all()
-        for sch in schedules:
-            now_dt = datetime.utcnow()
-            if not sch.last_run_at or (now_dt - sch.last_run_at).total_seconds() >= sch.interval_seconds:
-                vol = db.get(Volume, sch.volume_id)
-                if not vol or vol.status in ("deleting", "error", "deleted"):
-                    continue
-                snap_name = f"auto-snap-{vol.name[:10]}-{uuid.uuid4().hex[:6]}"
-                snap = Snapshot(volume_id=vol.id, name=snap_name, size_gb=vol.size_gb, status="available",
-                                encryption_key_id=vol.encryption_key_id)
-                db.add(snap)
-                sch.last_run_at = now_dt
-                db.commit()
-
-                snaps = db.query(Snapshot).filter_by(volume_id=vol.id).order_by(Snapshot.created_at.desc()).all()
-                if len(snaps) > sch.retention_count:
-                    for old_snap in snaps[sch.retention_count:]:
-                        db.delete(old_snap)
-                    db.commit()
-    except Exception as exc:
-        log.warning("Error running snapshot schedules: %s", exc)
-    finally:
-        db.close()
+    with SessionLocal() as db:
+        try:
+            ids = db.scalars(select(VolumeSnapshotSchedule.id)).all()
+        except Exception as exc:
+            log.warning("Error reading snapshot schedules: %s", exc)
+            return
+        for schedule_id in ids:
+            for step in (_take_snapshot, _apply_retention):
+                try:
+                    schedule = db.get(VolumeSnapshotSchedule, schedule_id)
+                    if schedule:
+                        step(db, schedule)
+                except Exception as exc:
+                    db.rollback()
+                    log.warning("snapshot schedule %s: %s", schedule_id, getattr(exc, "detail", None) or exc)
 
 
 def _snapshot_schedule_loop():
     while True:
         time.sleep(10)
-        _run_snapshot_schedules()
+        try:
+            _run_snapshot_schedules()
+        except Exception as exc:   # a database that is away must not end the thread
+            log.warning("snapshot schedules: %s", exc)
