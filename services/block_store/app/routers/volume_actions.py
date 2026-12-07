@@ -5,7 +5,7 @@ from shared.auth_middleware import CurrentUser, InternalAuth
 from sqlalchemy import select
 
 from .. import clients, keys
-from ..config import log
+from ..config import STORAGE_NFS_DRIVER, log
 from ..db import DB
 from ..lookups import _resolve_volume_type, require_snapshot, require_volume, volume_qos
 from ..models import Snapshot
@@ -26,12 +26,15 @@ def _target_backend(target_host: str, data: dict) -> str:
     return ""
 
 
+ONLINE_BACKENDS = ("lvm", "ceph", "nfs")
+
+
 def _node_move_refusal(volume, node: str, target: str, online: bool = False) -> str | None:
     """Why the volume cannot move to the LVM of `node`, or None. Online (the guest's disk is mirrored) the source may also be
-    a Ceph image; the cold copies pull an LV from its node over iSCSI, so they need an LVM source."""
-    sources = ("lvm", "ceph") if online else ("lvm",)
+    a Ceph image or an NFS file; the cold copies pull an LV from its node over iSCSI, so they need an LVM source."""
+    sources = ONLINE_BACKENDS if online else ("lvm",)
     if volume.backend not in sources or target != "lvm":
-        kind = "an LVM or Ceph volume" if online else "an LVM volume"
+        kind = "an LVM, Ceph or NFS volume" if online else "an LVM volume"
         return f"naming a node moves {kind} to the LVM of that node; leave `node` out to change the backend"
     if volume.backend == "lvm" and not volume.host:
         return "the volume has no storage node recorded"
@@ -53,7 +56,7 @@ def _lvm_node_for(db, server: dict) -> str | None:
 
 
 def _migrate_attached(db, volume, current: dict, target_host: str, target: str, node: str | None = None):
-    """Move a volume of a running server without stopping it, root disks included: to the other backend (LVM <-> Ceph) or to
+    """Move a volume of a running server without stopping it, root disks included: to another backend (LVM, Ceph, NFS) or to
     the LVM of a named storage node (`node`, admin): block-store's worker makes the new volume, the compute worker of the
     server's node mirrors the disk to it and pivots (libvirt blockCopy)."""
     if node and current.get("role") != "admin":
@@ -67,12 +70,14 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
         reason = "a multi-attach volume cannot be migrated online"
     elif (volume.replication_status or "disabled") != "disabled":
         reason = "a volume with replication cannot be migrated online; disable replication first"
-    elif volume.backend not in ("lvm", "ceph"):
-        reason = f"online migration supports LVM and Ceph volumes, this one is {volume.backend}"
+    elif volume.backend not in ONLINE_BACKENDS:
+        reason = f"online migration supports LVM, Ceph and NFS volumes, this one is {volume.backend}"
     elif node and (refusal := _node_move_refusal(volume, node, target, online=True)):
         reason = refusal
-    elif not node and (target not in ("lvm", "ceph") or target == volume.backend):
-        reason = f"the target must be a different backend (lvm or ceph), not '{target or target_host}'"
+    elif not node and (target not in ONLINE_BACKENDS or target == volume.backend):
+        reason = f"the target must be a different backend (lvm, ceph or nfs), not '{target or target_host}'"
+    elif target == "nfs" and not STORAGE_NFS_DRIVER:
+        reason = "NFS driver is disabled (STORAGE_NFS_DRIVER=false)"
     elif db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
         reason = "a volume with snapshots cannot be migrated online: the old volume cannot be deleted while they depend on it"
     if reason:
@@ -224,6 +229,9 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
                 status_code=409,
                 detail=f"Volume must be in 'available' state to migrate (current: {volume.status})"
             )
+        if "nfs" in (volume.backend, backend):
+            raise HTTPException(status_code=409, detail="a volume moves from or to NFS only while it is attached to a running "
+                                                        "server; the cold migration supports LVM and Ceph")
         volume.status = "migrating"
         db.commit()
         # an LV is made on a storage node: the one block-store picks for a new volume (a Ceph volume has no home node to fall back on)

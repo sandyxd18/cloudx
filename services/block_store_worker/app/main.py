@@ -698,8 +698,12 @@ def handle_migrate_volume_online(args: dict) -> None:
     lv = _lv_name(volume_id)   # the standard name on the new backend, so delete, extend and export find it later
     if source == target == "lvm":
         refusal = _node_move_refusal(args, lv)
+    elif target not in ("lvm", "ceph", "nfs") or target == source:
+        refusal = f"the target must be a different backend (lvm, ceph or nfs), not '{target}'"
+    elif target == "nfs" and nfs.exists(lv):   # nfs.create removes a same-named file, and this one may be a copy kept after a failure
+        refusal = f"the NFS share already has a file {lv}.qcow2; check that nothing uses it and remove it first"
     else:
-        refusal = None if target in ("lvm", "ceph") and target != source else f"the target must be a different backend (lvm or ceph), not '{target}'"
+        refusal = None
     if refusal:
         _online_error(volume_id, refusal)
         return
@@ -711,6 +715,8 @@ def handle_migrate_volume_online(args: dict) -> None:
                     ceph.set_qos(lv, max_iops=args.get("max_iops"), max_throughput_mbps=args.get("max_throughput"))
                 except Exception as qos_exc:
                     log.warning("Ceph QoS apply failed for volume %s: %s (the volume is still usable)", volume_id, qos_exc)
+        elif target == "nfs":
+            path, host = nfs.create(lv, size_gb), None   # the file is on the share, on no particular node
         else:
             path, host = lvm.create(lv, size_gb), BLOCK_STORE_HOST
         log.info("Online migration of %s: new %s volume at %s", volume_id, target, path)
@@ -735,6 +741,8 @@ def _delete_backing(backend: str, volume_id: str) -> None:
         lvm.delete(lv)
     elif backend == "ceph":
         ceph.delete(lv)
+    elif backend == "nfs":
+        nfs.delete(lv)
     else:
         raise RuntimeError(f"cannot delete a volume of backend '{backend}'")
 

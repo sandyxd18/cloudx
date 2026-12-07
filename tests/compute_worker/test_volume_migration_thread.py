@@ -34,6 +34,7 @@ def env(monkeypatch, tmp_path):
     state = {"copies": [], "saved": [], "disconnects": [], "updates": [], "copy_error": None, "source": OLD_DEVICE,
              "domain": "RUNNING", "gate": None, "entered": threading.Event(), "seen_journal": [], "rpc": FakeRpc()}
     monkeypatch.setattr(volume_manager, "COMPUTE_HOST", "comp02")
+    monkeypatch.setattr(volume_manager, "NFS_FILE_WAIT_SECONDS", 0)
     monkeypatch.setattr(volume_manager, "JOURNAL_DIR", tmp_path / "journal")
     monkeypatch.setattr(volume_manager, "connect", lambda volume, rpc: Path(volume["path"]))
     monkeypatch.setattr(volume_manager, "disconnect", lambda vid, host, rpc, session=None: state["disconnects"].append((vid, host, session)))
@@ -150,6 +151,27 @@ def test_a_failure_that_is_not_a_cancel_is_not_reported_as_one(env):
     run(env, payload())
 
     assert not aborted(env).get("cancelled")
+
+
+# ── NFS ───────────────────────────────────────────────────────────────────────
+
+def test_a_new_nfs_file_this_node_does_not_see_fails_before_the_copy(env, tmp_path):
+    missing = str(tmp_path / "vol-1.qcow2")
+
+    run(env, payload(new_volume={"volume_id": VOLUME_ID, "path": missing, "backend": "nfs", "host": None}))
+
+    assert env["copies"] == []
+    body = aborted(env)
+    assert missing in body["error"] and not body.get("cancelled")
+
+
+def test_a_new_nfs_file_this_node_sees_is_copied_to(env, tmp_path):
+    file = tmp_path / "vol-1.qcow2"
+    file.touch()
+
+    run(env, payload(new_volume={"volume_id": VOLUME_ID, "path": str(file), "backend": "nfs", "host": None}))
+
+    assert env["copies"] == [str(file)] and env["rpc"].casts[0][1] == "finish_online_migration"
 
 
 # ── after a restart ───────────────────────────────────────────────────────────

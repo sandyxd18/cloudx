@@ -82,7 +82,6 @@ def test_the_backend_can_also_be_named_in_the_body(block):
     ({"encryption_key_id": "sec-1"}, "encrypted"),
     ({"multiattach": True}, "multi"),
     ({"replication_status": "synced"}, "replicat"),
-    ({"backend": "nfs", "host": None, "path": "/srv/nfs/v.qcow2"}, "nfs"),
 ])
 def test_what_cannot_move_online_is_refused_with_the_reason_and_nothing_changes(block, change, message):
     volume(block, **change)
@@ -372,3 +371,66 @@ def test_a_group_with_a_migrating_volume_cannot_be_snapshotted(block):
     assert block.casts == []
     with block.SessionLocal() as db:
         assert db.query(block.CGSnapshot).count() == 0
+
+
+# ── NFS ───────────────────────────────────────────────────────────────────────
+
+NFS = {"backend": "nfs", "host": None, "path": "/var/lib/cloudx/volumes/vol-1.qcow2"}
+
+
+def actions_module():
+    return sys.modules["services.block_store.app.routers.volume_actions"]
+
+
+def to(svc, backend, **data):
+    return migrate(svc, host=f"block_store@{backend}#{backend}", backend=backend, **data)
+
+
+@pytest.mark.parametrize("change,target", [(NFS, "ceph"), (NFS, "lvm"), ({}, "nfs"),
+                                           ({"backend": "ceph", "host": None, "path": "rbd:volumes/vol-1"}, "nfs")])
+def test_nfs_takes_part_in_an_online_move_as_source_and_as_target(block, change, target):
+    volume(block, **change)
+
+    r = to(block, target)
+
+    assert r.status_code == 200, r.text
+    [(method, body)] = block.casts
+    assert method == "migrate_volume_online" and body["target_backend"] == target
+    assert status(block) == ("migrating", "srv-1")
+
+
+def test_nfs_to_nfs_is_refused(block):
+    volume(block, **NFS)
+
+    r = to(block, "nfs")
+
+    assert r.status_code == 409 and "different backend" in r.json()["detail"] and block.casts == []
+
+
+def test_an_nfs_volume_may_go_to_the_lvm_of_a_named_node(block, monkeypatch):
+    monkeypatch.setattr(sys.modules["services.block_store.app.service"], "LVM_HOSTS", ["comp01", "comp02"])
+    volume(block, **NFS)
+
+    r = to(block, "lvm", node="comp02")
+
+    assert r.status_code == 200, r.text
+    assert block.casts[0][1]["host"] == "comp02" and block.casts[0][1]["source_host"] is None
+
+
+def test_a_move_to_nfs_is_refused_when_the_driver_is_off(block, monkeypatch):
+    monkeypatch.setattr(actions_module(), "STORAGE_NFS_DRIVER", False)
+
+    r = to(block, "nfs")
+
+    assert r.status_code == 409 and "STORAGE_NFS_DRIVER" in r.json()["detail"]
+    assert block.casts == [] and status(block)[0] == "in-use"
+
+
+@pytest.mark.parametrize("change,target", [(NFS, "lvm"), ({}, "nfs"), (NFS, "nfs")])
+def test_a_cold_move_from_or_to_nfs_is_refused_before_anything_changes(block, change, target):
+    volume(block, status="available", attached_to_server_id=None, **change)
+
+    r = to(block, target)
+
+    assert r.status_code == 409 and "nfs" in r.json()["detail"].lower()
+    assert block.casts == [] and status(block)[0] == "available"

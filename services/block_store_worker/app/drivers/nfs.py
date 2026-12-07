@@ -34,6 +34,10 @@ def _vol_path(name: str) -> Path:
     return _ensure_dir() / f"{name}.qcow2"
 
 
+def exists(volume_name: str) -> bool:
+    return _vol_path(volume_name).exists()
+
+
 def create(volume_name: str, size_gb: int, **kwargs) -> str:
     """Create a new qcow2 volume file in the NFS directory."""
     path = _vol_path(volume_name)

@@ -418,3 +418,47 @@ def test_no_throttle_is_touched_when_the_copy_fails_before_the_pivot(make):
         libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0.001, timeout=0.05, max_iops=500)
 
     assert iotune_calls(dom) == []
+
+
+# An NFS volume is a qcow2 file. Written as raw, the guest would read the qcow2 container as its disk at the next start.
+
+NFS_FILE = "/var/lib/cloudx/volumes/vol-1.qcow2"
+
+
+def test_an_nfs_destination_is_a_qcow2_file_in_the_copy_and_in_the_saved_definition(make):
+    dom = make()
+
+    libvirt_driver.block_copy("vm-1", "sdb", NFS_FILE, poll=0, max_iops=500)
+
+    copy = libvirt_driver.ET.fromstring(dom.calls[0][2])
+    saved = libvirt_driver.ET.fromstring(next(c[1] for c in dom.calls if c[0] == "updateDeviceFlags"))
+    for disk in (copy, saved):
+        assert disk.get("type") == "file" and disk.find("driver").get("type") == "qcow2"
+        assert disk.find("source").get("file") == NFS_FILE
+    assert copy.find("target") is None and saved.find("target").get("dev") == "sdb"
+    assert iotune_calls(dom)[0][2]["total_iops_sec"] == 500
+
+
+def test_saving_an_nfs_disk_after_a_restart_keeps_qcow2(make):
+    dom = make()
+
+    libvirt_driver.save_disk("vm-1", "sda", NFS_FILE)
+
+    assert libvirt_driver.ET.fromstring(dom.calls[0][1]).find("driver").get("type") == "qcow2"
+
+
+def test_a_block_disk_is_still_saved_as_raw(make):
+    dom = make()
+
+    libvirt_driver.save_disk("vm-1", "sda", "/dev/vg/new")
+
+    assert libvirt_driver.ET.fromstring(dom.calls[0][1]).find("driver").get("type") == "raw"
+
+
+def test_a_file_that_is_not_qcow2_is_no_destination(make):
+    dom = make()
+
+    with pytest.raises(libvirt_driver.MigrationError):
+        libvirt_driver.block_copy("vm-1", "sdb", "/srv/disk.img", poll=0)
+
+    assert dom.calls == []
