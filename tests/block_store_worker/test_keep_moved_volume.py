@@ -150,6 +150,8 @@ def test_lvm_has_snapshots_reads_the_origin_of_every_lv(monkeypatch, out, found)
     monkeypatch.setattr(lvm, "vg_name", lambda: "vg")
     monkeypatch.setattr(lvm, "_run", lambda cmd, **k: seen.append((cmd, k)) or out)
     assert lvm.has_snapshots("vol-a") is found
+    # the worker's environment has LVM_VG_NAME, which lvs takes for the VG: a VG named as an argument is then read as an LV
+    assert "vg" not in seen[0][0] and "vg_name=vg" in seen[0][0]
     assert seen[0][1].get("check", True) is True   # an lvs that fails must not read as no snapshots
 
 

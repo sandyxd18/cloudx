@@ -329,7 +329,8 @@ def exists(volume_name: str) -> bool:
 
 def has_snapshots(volume_name: str) -> bool:
     """Whether any LV is a snapshot of this one. Raises when LVM cannot say."""
-    out = _run(["lvs", "--noheadings", "-o", "lv_name,origin", vg_name()])
+    # -S, not an argument: LVM itself reads LVM_VG_NAME from the environment as the VG, and takes an argument for an LV in it
+    out = _run(["lvs", "--noheadings", "-o", "lv_name,origin", "-S", f"vg_name={vg_name()}"])
     return any(line.split()[1:] == [volume_name] for line in out.splitlines())
 
 
