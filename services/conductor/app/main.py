@@ -505,8 +505,9 @@ def handle_create_snapshot_record(args: dict) -> dict:
     """Insert a snapshot row (worker-created, e.g. per-volume snapshots of a CG snapshot)."""
     with SessionLocal() as db:
         db.execute(
-            text("INSERT INTO block_store_snapshots (id, name, volume_id, size_gb, status, path, backend, created_at) "
-                 "VALUES (:id, :name, :vol, :size, :status, :path, :backend, now()) ON CONFLICT (id) DO NOTHING"),
+            text("INSERT INTO block_store_snapshots (id, name, volume_id, size_gb, status, path, backend, encryption_key_id, created_at) "
+                 "VALUES (:id, :name, :vol, :size, :status, :path, :backend, "
+                 "(SELECT encryption_key_id FROM block_store_volumes WHERE id = :vol), now()) ON CONFLICT (id) DO NOTHING"),
             {"id": args["snapshot_id"], "name": args["name"], "vol": args["volume_id"], "size": args.get("size_gb", 1),
              "status": args.get("status", "available"), "path": args.get("path", ""), "backend": args.get("backend", "lvm")},
         )

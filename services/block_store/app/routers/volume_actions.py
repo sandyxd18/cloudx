@@ -9,7 +9,7 @@ from ..config import STORAGE_NFS_DRIVER, log
 from ..db import DB
 from ..lookups import _resolve_volume_type, require_snapshot, require_volume, volume_qos
 from ..models import Snapshot
-from ..service import lvm_hosts, pick_lvm_host, refuse_if_snapshots, refuse_while_moving
+from ..service import lvm_hosts, pick_lvm_host, refuse_during_backup, refuse_if_snapshots, refuse_while_moving, running_backup
 from ..serializers import obj_to_dict
 
 router = APIRouter()
@@ -78,6 +78,8 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
         reason = "NFS driver is disabled (STORAGE_NFS_DRIVER=false)"
     elif busy := db.scalar(select(Snapshot).where(Snapshot.volume_id == volume.id, Snapshot.status.in_(("creating", "deleting"))).limit(1)):
         reason = f"snapshot '{busy.name}' of the volume is {busy.status}; migrate the volume when that is done"
+    else:
+        reason = running_backup(db, volume)
     if reason:
         raise HTTPException(status_code=409, detail=reason)
 
@@ -145,7 +147,7 @@ def _cold_move_refusal(db, volume, node: str, server_id: str | None = None) -> s
         return "a volume with replication cannot be moved to another node; disable replication first"
     if db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
         return "a volume with snapshots cannot be moved to another node: its snapshots stay on the old node's LVM"
-    return None
+    return running_backup(db, volume)
 
 
 def _start_cold_move(db, volume, node: str) -> None:
@@ -234,6 +236,7 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
         if db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
             raise HTTPException(status_code=409, detail="a volume with snapshots moves only while it is attached to a running server: "
                                                         "the cold migration deletes the old volume they depend on")
+        refuse_during_backup(db, volume)
         volume.status = "migrating"
         db.commit()
         # an LV is made on a storage node: the one block-store picks for a new volume (a Ceph volume has no home node to fall back on)

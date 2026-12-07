@@ -20,7 +20,7 @@ from .lookups import (
     snapshot_host,
 )
 from shared.domain import check_domain_caps, visible_projects
-from .models import Snapshot, Volume, new_id
+from .models import Snapshot, Volume, VolumeBackup, new_id
 from .schemas import VolumeInternalIn
 from .serializers import obj_to_dict
 
@@ -152,8 +152,10 @@ def _create_volume_record(
         snapshot_path = snap.path
         source_type = "snapshot"
         backend = snap.backend or backend
-        host = snapshot_host(snap, db.get(Volume, snap.volume_id))
-        key_id = snap.encryption_key_id
+        snap_volume = db.get(Volume, snap.volume_id)
+        host = snapshot_host(snap, snap_volume)
+        # group snapshots did not record the key of their volume
+        key_id = snap.encryption_key_id or (snap_volume.encryption_key_id if snap_volume else None)
     elif source_vol_ref:
         src = require_volume(db, source_vol_ref, current)
         if src.status != "available" or not src.path:
@@ -291,6 +293,18 @@ def refuse_if_snapshots(db: Session, volume: Volume) -> None:
     snapshots with it."""
     if db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
         raise HTTPException(status_code=409, detail="volume has snapshots, delete them first")
+    refuse_during_backup(db, volume)
+
+
+def refuse_during_backup(db: Session, volume: Volume) -> None:
+    """A backup reads a snapshot it made of the volume, which goes when the backup is done."""
+    if reason := running_backup(db, volume):
+        raise HTTPException(status_code=409, detail=reason)
+
+
+def running_backup(db: Session, volume: Volume) -> str | None:
+    name = db.scalar(select(VolumeBackup.name).where(VolumeBackup.volume_id == volume.id, VolumeBackup.status == "creating").limit(1))
+    return f"backup '{name}' of the volume is being made; wait for it, or delete it" if name is not None else None
 
 
 def refuse_if_migrating(volume: Volume) -> None:
