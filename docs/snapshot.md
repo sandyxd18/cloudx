@@ -21,6 +21,21 @@ cloudx volume snapshot vol1 --name snap1
 cloudx volume create vol2 --size 10 --snapshot snap1
 ```
 
+### Snapshot schedules
+
+A schedule takes a snapshot of a volume at an interval and keeps the newest ones it took. It is set through the API, one per volume:
+
+```bash
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"interval_seconds": 86400, "retention_count": 7}' "$BLOCK_STORE_URL/volumes/<volume>/schedules"
+```
+
+`GET` on the same path shows it, `DELETE $BLOCK_STORE_URL/schedules/<id>` ends it and keeps the snapshots it took. Once there are more
+than `retention_count` usable ones the oldest are deleted from the storage; snapshots you took yourself are never touched. A run is
+skipped while the previous snapshot is still being made or the volume is migrating.
+
+Up to CloudX 1.0.24 a schedule wrote a record and took **no** snapshot. `cloudx-manage db sync` (needed after the upgrade) puts those records in `error`; delete them.
+
 ## Volume Backup (MinIO Object Storage)
 
 CloudX backs up block storage volumes:
