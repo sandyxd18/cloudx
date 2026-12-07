@@ -135,10 +135,7 @@ def _cleanup_stale_lv(volume_name: str, vg: str) -> None:
 
 def _thin_pool_exists(vg: str) -> bool:
     """Return True if a thin pool named '{VG}-pool' already exists in the VG."""
-    out = _run(
-        ["lvs", "--noheadings", "-o", "lv_name,lv_attr", vg],
-        check=False,
-    )
+    out = _run(["lvs", "--noheadings", "-o", "lv_name,lv_attr", "-S", f"vg_name={vg}"])  # -S: see has_snapshots
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 2 and parts[0] == f"{vg}-pool" and "t" in parts[1]:

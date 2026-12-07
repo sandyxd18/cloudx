@@ -15,7 +15,7 @@ from ..clients import _response_detail, get_server, server_locked
 from ..config import compute_api_url
 from ..db import DB
 from ..lookups import next_target_device, require_volume, volume_qos
-from ..models import Snapshot, Volume, VolumeQuota
+from ..models import Volume, VolumeQuota
 from ..schemas import AttachIn, InternalAttachIn, VolumeIn, VolumeInternalIn
 from ..serializers import obj_to_dict, volume_to_os_dict
 from ..service import (
@@ -24,6 +24,7 @@ from ..service import (
     _list_volumes_query,
     _reconcile_orphan_volumes,
     resolve_readable_image,
+    refuse_if_snapshots,
     refuse_while_moving,
 )
 
@@ -168,12 +169,6 @@ def get_volume_internal(ref: str, db: DB):
     }
 
 
-def _refuse_if_snapshots(db, volume) -> None:
-    if db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
-        # the backend cannot remove a volume that has snapshots, and the row would be gone, leaving the backend volume behind
-        raise HTTPException(status_code=409, detail="volume has snapshots, delete them first")
-
-
 def _refuse_if_locked(server_id: str, current: dict) -> None:
     """Compute-api checks the lock too, but this route reaches it with the internal token, which acts as admin."""
     if current.get("role") != "admin" and server_locked(server_id):
@@ -186,7 +181,7 @@ def delete_volume_internal(ref: str, db: DB):
     volume = require_volume(db, ref)
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="volume is in-use, detach first")
-    _refuse_if_snapshots(db, volume)  # the server goes, its root volume stays (available) until the snapshots are deleted
+    refuse_if_snapshots(db, volume)  # the server goes, its root volume stays (available) until the snapshots are deleted
     volume.status = "deleting"
     db.commit()
     clients.cast_to_worker("delete_volume", {
@@ -216,7 +211,7 @@ def delete_volume(ref: str, current: UserOrInternal, db: DB):
     refuse_while_moving(volume, "delete")
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="detach volume before delete")
-    _refuse_if_snapshots(db, volume)
+    refuse_if_snapshots(db, volume)
     volume.status = "deleting"
     db.commit()
     # Cast to worker for backend cleanup, then conductor will delete the record

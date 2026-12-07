@@ -9,7 +9,7 @@ from ..config import STORAGE_NFS_DRIVER, log
 from ..db import DB
 from ..lookups import _resolve_volume_type, require_snapshot, require_volume, volume_qos
 from ..models import Snapshot
-from ..service import lvm_hosts, pick_lvm_host, refuse_while_moving
+from ..service import lvm_hosts, pick_lvm_host, refuse_if_snapshots, refuse_while_moving
 from ..serializers import obj_to_dict
 
 router = APIRouter()
@@ -199,7 +199,7 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
     - os-migrate_volume_cancel: Stop an online migration before its pivot (the volume stays where it was).
       Payload: {"os-migrate_volume_cancel": {}}. Answers 202; the volume is `in-use` again once the copy has stopped.
 
-    - os-force_delete: Admin force-delete a volume regardless of state.
+    - os-force_delete: Admin force-delete a volume regardless of state (not one with snapshots).
       Payload: {"os-force_delete": {}}
 
     - os-reset_status: Reset volume status (admin only).
@@ -259,6 +259,7 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
     # ── os-force_delete ────────────────────────────────────────────────────
     elif "os-force_delete" in payload:
         policy.check("block-store:volume:force-delete", current)
+        refuse_if_snapshots(db, volume)
         volume.status = "deleting"
         db.commit()
         clients.cast_to_worker("delete_volume", {
