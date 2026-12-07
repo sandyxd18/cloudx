@@ -268,6 +268,8 @@ def handle_create_volume(args: dict) -> None:
             snap_lv = _snap_lv_name(snapshot_id)
             if backend == "lvm":
                 dev = lvm.create(lv, size_gb)
+                if key_id:
+                    lvm.fit(lv, snapshot_path)
                 run(["dd", f"if={snapshot_path}", f"of={dev}", "bs=4M", "status=none"], timeout=None)
                 path = dev
             elif backend == "ceph":
@@ -280,6 +282,8 @@ def handle_create_volume(args: dict) -> None:
         elif source_volume_id and source_path:
             if backend == "lvm":
                 dev = lvm.create(lv, size_gb)
+                if key_id:
+                    lvm.fit(lv, source_path)
                 run(["dd", f"if={source_path}", f"of={dev}", "bs=4M", "status=none"], timeout=None)
                 path = dev
             elif backend == "ceph":
@@ -691,6 +695,18 @@ def _node_move_refusal(args: dict, lv: str) -> str | None:
     return None
 
 
+def _guest_disk_size(args: dict) -> int:
+    """Bytes the guest sees of an attached disk, asked of the compute worker that runs it. A worker too old to know the question
+    does not answer, which also keeps it from copying an encrypted disk into a plain one."""
+    reply = _rpc.call(host_queue("compute", args["compute_host"]), "guest_disk_size", {
+        "libvirt_domain_name": args.get("libvirt_domain_name"), "target_dev": args.get("target_dev"),
+        "volume_id": args["volume_id"]}, timeout=120)
+    size = (reply or {}).get("bytes")
+    if not size:
+        raise RuntimeError("the compute worker does not know the size of the guest's disk")
+    return int(size)
+
+
 def handle_migrate_volume_online(args: dict) -> None:
     volume_id = args["volume_id"]
     source, target = args.get("backend", "lvm"), args.get("target_backend", "")
@@ -707,24 +723,29 @@ def handle_migrate_volume_online(args: dict) -> None:
     if refusal:
         _online_error(volume_id, refusal)
         return
+    key_id = args.get("encryption_key_id")
     try:
+        host = BLOCK_STORE_HOST if target == "lvm" else None   # an RBD image and a file on the NFS share have no home node
+        if key_id:
+            path = luks.create_exact(target, lv, size_gb, _guest_disk_size(args), key_id)
+        elif target == "ceph":
+            path = ceph.create(lv, size_gb)
+        elif target == "nfs":
+            path = nfs.create(lv, size_gb)
+        else:
+            path = lvm.create(lv, size_gb)
         if target == "ceph":
-            path, host = ceph.create(lv, size_gb), None
             if args.get("max_iops") or args.get("max_throughput"):
                 try:
                     ceph.set_qos(lv, max_iops=args.get("max_iops"), max_throughput_mbps=args.get("max_throughput"))
                 except Exception as qos_exc:
                     log.warning("Ceph QoS apply failed for volume %s: %s (the volume is still usable)", volume_id, qos_exc)
-        elif target == "nfs":
-            path, host = nfs.create(lv, size_gb), None   # the file is on the share, on no particular node
-        else:
-            path, host = lvm.create(lv, size_gb), BLOCK_STORE_HOST
         log.info("Online migration of %s: new %s volume at %s", volume_id, target, path)
         _rpc.cast(host_queue("compute", args["compute_host"]), "migrate_attached_volume", {
             "id": args.get("id"), "libvirt_domain_name": args.get("libvirt_domain_name"),
             "volume": {"volume_id": volume_id, "path": args.get("path"), "backend": source, "host": args.get("source_host"),
                        "target_dev": args.get("target_dev"),
-                       **{k: args[k] for k in ("max_iops", "max_throughput") if args.get(k)}},
+                       **{k: args[k] for k in ("max_iops", "max_throughput", "encryption_key_id") if args.get(k)}},
             "new_volume": {"volume_id": volume_id, "path": path, "backend": target, "host": host},
             "root": bool(args.get("root")),
         })
@@ -773,6 +794,7 @@ def handle_move_volume_to_node(args: dict) -> None:
             raise RuntimeError(f"{source} did not export the volume: {info['error']}")
         dev = iscsi_initiator.login(info["portal"], info["target_iqn"], info.get("lun", 0))
         path = lvm.create(lv, size_gb)
+        lvm.fit(lv, str(dev))
         log.info("Moving volume %s from %s: copying %s to %s", volume_id, source, dev, path)
         run(["dd", f"if={dev}", f"of={path}", "bs=4M", "conv=fsync", "status=none"], timeout=_copy_seconds(size_gb))
     except Exception as exc:
@@ -907,6 +929,8 @@ def _import_file_to_volume(src_file: str, backend: str, volume_id: str, size_gb:
     else:
         lv = _lv_name(volume_id)
         lvm.create(lv, size_gb)
+        if encrypted:
+            lvm.fit(lv, src_file)
         dev = f"/dev/{LVM_VG_NAME}/{lv}"
         run(["qemu-img", "convert", "-f", "raw", "-O", "raw", src_file, dev], timeout=7200)
         return dev

@@ -79,7 +79,6 @@ def test_the_backend_can_also_be_named_in_the_body(block):
 
 
 @pytest.mark.parametrize("change,message", [
-    ({"encryption_key_id": "sec-1"}, "encrypted"),
     ({"multiattach": True}, "multi"),
     ({"replication_status": "synced"}, "replicat"),
 ])
@@ -259,7 +258,6 @@ def test_naming_a_node_is_for_admins(two_nodes):
     ("stor09", {}, "not an lvm storage node"),
     ("stor01", {}, "already on"),
     ("stor02", {"host": None}, "no storage node"),
-    ("stor02", {"encryption_key_id": "sec-1"}, "encrypted"),
     ("stor02", {"multiattach": True}, "multi"),
 ])
 def test_a_move_to_a_node_that_cannot_work_is_refused(two_nodes, node, change, message):
@@ -434,3 +432,21 @@ def test_a_cold_move_from_or_to_nfs_is_refused_before_anything_changes(block, ch
 
     assert r.status_code == 409 and "nfs" in r.json()["detail"].lower()
     assert block.casts == [] and status(block)[0] == "available"
+
+
+# ── encrypted ─────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("target", ["ceph", "nfs"])
+def test_an_encrypted_volume_moves_with_the_id_of_its_key(block, target):
+    volume(block, encryption_key_id="sec-1")
+
+    r = to(block, target)
+
+    assert r.status_code == 200, r.text
+    assert block.casts[0][1]["encryption_key_id"] == "sec-1" and "sec-1" not in r.text
+
+
+def test_a_plain_volume_names_no_key(block):
+    migrate(block)
+
+    assert "encryption_key_id" not in block.casts[0][1]

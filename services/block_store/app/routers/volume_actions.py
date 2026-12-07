@@ -62,9 +62,7 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
     if node and current.get("role") != "admin":
         raise HTTPException(status_code=403, detail="only an admin may choose the storage node of a volume")
     reason = None
-    if volume.encryption_key_id:
-        reason = "online migration of an encrypted volume is not supported"
-    elif not volume.attached_to_server_id:
+    if not volume.attached_to_server_id:
         reason = "the volume is in-use but attached to no server; reset its status first"
     elif volume.multiattach:
         reason = "a multi-attach volume cannot be migrated online"
@@ -105,6 +103,7 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
         "target_dev": "sda" if root else volume.target_device,   # the domain's root disk is sda
         "id": volume.attached_to_server_id, "libvirt_domain_name": server["libvirt_domain_name"],
         "compute_host": None if server["host"] == clients.LEGACY_COMPUTE_HOST else server["host"],
+        **({"encryption_key_id": volume.encryption_key_id} if volume.encryption_key_id else {}),
         **{k: v for k, v in volume_qos(db, volume).items() if v},
     })
     log.info("Online volume migration dispatched: %s (%s) → %s", volume.id, volume.backend, target)

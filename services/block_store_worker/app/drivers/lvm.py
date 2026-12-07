@@ -295,6 +295,24 @@ def extend(volume_name: str, new_size_gb: int, resize_fs: bool = True) -> None:
         _try_resize_fs(f"/dev/{vg}/{volume_name}")
 
 
+def size_bytes(dev: str) -> int:
+    """Size of a block device, or of a plain file (a downloaded backup)."""
+    return int(_run(["blockdev", "--getsize64", dev])) if dev.startswith("/dev/") else os.path.getsize(dev)
+
+
+def grow(volume_name: str, size: int) -> None:
+    """Grow an LV to at least `size` bytes (LVM rounds up to its extents)."""
+    _run(["lvextend", "-L", f"{size}b", f"{vg_name()}/{volume_name}"] + LVM_CONTAINER_CFG)
+
+
+def fit(volume_name: str, source: str) -> None:
+    """Make an LV at least as big as what will be copied into it. An encrypted volume that came to LVM from Ceph or NFS has an
+    LV a few MiB bigger than the volume's size (see luks.create_exact)."""
+    wanted = size_bytes(source)
+    if size_bytes(device_path(volume_name)) < wanted:
+        grow(volume_name, wanted)
+
+
 def capacity() -> dict:
     """Size and free space of the volume group in GB: where a new (thick) LV of a volume goes."""
     out = _run(["vgs", "--noheadings", "--nosuffix", "--units", "g", "-o", "vg_size,vg_free", vg_name()]).split()

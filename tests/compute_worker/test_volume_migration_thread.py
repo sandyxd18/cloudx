@@ -46,6 +46,7 @@ def env(monkeypatch, tmp_path):
 
     def block_copy(domain, target, dest, *, on_pivot=None, **kw):
         state["copies"].append(str(dest))
+        state["copy_secret"] = kw.get("encryption_secret")
         state["seen_journal"].append(volume_manager.pending())
         state["entered"].set()
         if state["gate"]:
@@ -58,7 +59,8 @@ def env(monkeypatch, tmp_path):
         state["seen_journal"].append(volume_manager.pending())
         state["source"] = str(dest)
 
-    def save_disk(domain, target, path, max_iops=None, max_throughput=None):
+    def save_disk(domain, target, path, max_iops=None, max_throughput=None, encryption_secret=None):
+        state["save_secret"] = encryption_secret
         state["saved"].append((target, str(path)))
         if state["source"] == OLD_DEVICE and state["domain"] == "SHUTOFF":
             state["source"] = str(path)
@@ -172,6 +174,47 @@ def test_a_new_nfs_file_this_node_sees_is_copied_to(env, tmp_path):
     run(env, payload(new_volume={"volume_id": VOLUME_ID, "path": str(file), "backend": "nfs", "host": None}))
 
     assert env["copies"] == [str(file)] and env["rpc"].casts[0][1] == "finish_online_migration"
+
+
+# ── encrypted ─────────────────────────────────────────────────────────────────
+
+def sealed(**kw):
+    p = payload(**kw)
+    p["volume"]["encryption_key_id"] = "sec-1"
+    return p
+
+
+def test_an_encrypted_volume_is_copied_with_its_secret(env, monkeypatch):
+    monkeypatch.setattr(volume_manager, "luks_secret_for", lambda volume: f"uuid-of-{volume['encryption_key_id']}")
+
+    run(env, sealed())
+
+    assert env["copy_secret"] == "uuid-of-sec-1" and env["rpc"].casts[0][1] == "finish_online_migration"
+
+
+def test_a_key_that_cannot_be_read_fails_before_the_copy(env, monkeypatch):
+    def no_key(volume):
+        raise RuntimeError("key-manager unreachable")
+
+    monkeypatch.setattr(volume_manager, "luks_secret_for", no_key)
+
+    run(env, sealed())
+
+    assert env["copies"] == [] and "key-manager" in aborted(env)["error"]
+
+
+def test_a_restart_around_the_pivot_saves_the_disk_with_its_secret(env):
+    env["source"] = NEW_DEVICE
+
+    run(env, sealed(_old_device=OLD_DEVICE, _pivoting=True, _dest=NEW_DEVICE))
+
+    assert env["copies"] == [] and env["save_secret"] == libvirt_driver.luks_secret_uuid("sec-1")
+
+
+def test_the_worker_tells_the_size_the_guest_sees(monkeypatch):
+    monkeypatch.setattr(libvirt_driver, "disk_size", lambda domain, target: 42 if (domain, target) == ("dom-1", "sdc") else 0)
+
+    assert main.HANDLERS["guest_disk_size"]({"libvirt_domain_name": "dom-1", "target_dev": "sdc", "volume_id": VOLUME_ID}) == {"bytes": 42}
 
 
 # ── after a restart ───────────────────────────────────────────────────────────

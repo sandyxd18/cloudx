@@ -1170,6 +1170,12 @@ def _wait_for_volume_copies(server_id: str, bs_url: str) -> None:
             time.sleep(1)
 
 
+def handle_guest_disk_size(args: dict) -> dict:
+    """Call from block-store's worker: the bytes the guest sees of an attached disk (an encrypted copy must match them)."""
+    target = args.get("target_dev") or volume_manager._target_dev(args["volume_id"])
+    return {"bytes": libvirt_driver.disk_size(args["libvirt_domain_name"], target)}
+
+
 def handle_set_disk_qos(args: dict) -> None:
     """Cast from block-store when a volume type's limits changed: re-throttle the attached disk of this server."""
     domain, volume_id = args.get("libvirt_domain_name"), args.get("volume_id")
@@ -1323,6 +1329,7 @@ HANDLERS = {
     "detach_volume":    handle_detach_volume,
     "migrate_attached_volume": handle_migrate_attached_volume,
     "cancel_volume_migration": handle_cancel_volume_migration,
+    "guest_disk_size":  handle_guest_disk_size,
     "set_disk_qos":     handle_set_disk_qos,
     "attach_port":      handle_attach_port,
     "detach_port":      handle_detach_port,

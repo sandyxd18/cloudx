@@ -70,9 +70,9 @@ if (( ! DRY )); then
     fi
 fi
 
-echo "===> Installing packages (lvm2, targetcli-fb, open-iscsi)"
+echo "===> Installing packages (lvm2, targetcli-fb, open-iscsi, cryptsetup-bin)"
 act apt-get update -qq
-act apt-get install -y -qq lvm2 targetcli-fb open-iscsi
+act apt-get install -y -qq lvm2 targetcli-fb open-iscsi cryptsetup-bin
 act systemctl enable --now iscsid
 act systemctl enable --now rtslib-fb-targetctl 2>/dev/null || act systemctl enable --now target
 

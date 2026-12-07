@@ -94,7 +94,7 @@ def test_compute_recommends(debs):
 
 def test_storage_depends_and_recommends(debs):
     assert names(field(debs["cloudx-storage"], "Depends")) == [f"cloudx-block-store-worker (= {DEB_VERSION})"]
-    assert names(field(debs["cloudx-storage"], "Recommends")) == ["cloudx-cli"]
+    assert names(field(debs["cloudx-storage"], "Recommends")) == ["cloudx-cli", "cryptsetup-bin"]
 
 
 def shipped_files(deb) -> list[str]:
