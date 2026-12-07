@@ -11,6 +11,7 @@ Both storage node and compute nodes mount the same NFS export at {STORAGE_NFS_DI
 allowing compute hypervisors (libvirt) to attach disks directly via shared filesystem.
 """
 
+import json
 import logging
 import os
 import shutil
@@ -132,3 +133,16 @@ def clone(source_path: str, snap_name: str, new_volume: str, encrypted: bool = F
 
     log.info("NFS: cloned %s to %s", source_path, dst_path)
     return str(dst_path)
+
+
+def restore(volume_name: str, backup_file: str) -> str:
+    """Make a volume from its backup, a qcow2 file. A file that takes data from another one is not a backup CloudX made, and
+    qemu-img would read that other file."""
+    info = json.loads(run(["qemu-img", "info", "-f", "qcow2", "--output=json", backup_file], timeout=QEMU_IMG_TIMEOUT).stdout)
+    if info.get("backing-filename") or info.get("format-specific", {}).get("data", {}).get("data-file"):
+        raise RuntimeError("the backup takes its data from another file")
+    path = _vol_path(volume_name)
+    path.unlink(missing_ok=True)
+    run(["qemu-img", "convert", "-f", "qcow2", "-O", "qcow2", backup_file, str(path)], timeout=None)
+    log.info("NFS: restored volume %s at %s", volume_name, path)
+    return str(path)
