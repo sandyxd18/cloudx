@@ -1014,6 +1014,8 @@ def _export_volume_to_file(volume_path: str, backend: str, dest_file: str) -> No
 def _import_file_to_volume(src_file: str, backend: str, volume_id: str, size_gb: int, encrypted: bool = False) -> str:
     """Import a local raw file into a freshly created volume; return its path. An encrypted backup is a LUKS container that the
     Ceph image already holds in full: it is not resized."""
+    if backend == "nfs":
+        return nfs.restore(_lv_name(volume_id), src_file)
     if backend == "ceph":
         rbd_name = _lv_name(volume_id)
         ceph.create_from_source(rbd_name, src_file, size_gb, keep_size=encrypted, source_raw=True)
@@ -1046,8 +1048,13 @@ def handle_backup_volume(args: dict) -> None:
             snap = _snap_lv_name(backup_id)
             gb = max(1, -(-int(args.get("size_gb", 1)) // 5))
             source = lvm.snapshot(volume_path.split("/")[-1], snap, gb)
-        _export_volume_to_file(source, backend, tmp)
-        _mc(["cp", tmp, f"cloudx/{BACKUP_BUCKET}/{object_key}"], timeout=7200)
+        if backend == "nfs":  # the qcow2 file itself, as it was at one moment
+            snap = _snap_lv_name(backup_id)
+            source = _nfs_snapshot(volume_path.split("/")[-1].removesuffix(".qcow2"), snap, 1, args.get("server"))
+        else:
+            _export_volume_to_file(source, backend, tmp)
+            source = tmp
+        _mc(["cp", source, f"cloudx/{BACKUP_BUCKET}/{object_key}"], timeout=7200)
         conductor_update_backup(backup_id, {"status": "available", "object_key": object_key})
         log.info("Backup %s uploaded to %s/%s", backup_id, BACKUP_BUCKET, object_key)
     except Exception as exc:
@@ -1058,7 +1065,7 @@ def handle_backup_volume(args: dict) -> None:
             Path(tmp).unlink(missing_ok=True)
         if snap:
             try:
-                lvm.delete(snap)
+                (nfs if backend == "nfs" else lvm).delete(snap)
             except Exception as exc:  # best-effort: the backup result is already recorded; a leftover snapshot is logged
                 log.warning("could not remove backup snapshot %s: %s", snap, exc)
 

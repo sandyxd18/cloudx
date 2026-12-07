@@ -39,7 +39,7 @@ Up to CloudX 1.0.24 a schedule wrote a record and took **no** snapshot. `cloudx-
 ## Volume Backup (MinIO Object Storage)
 
 CloudX backs up block storage volumes:
-- It exports the full volume (`qemu-img` / `rbd export`) and uploads the raw file to the MinIO bucket `cloudx-backups`.
+- It exports the full volume (`qemu-img` / `rbd export`) and uploads the file (raw; qcow2 for an NFS volume) to the MinIO bucket `cloudx-backups`.
 - It survives even a total failure of the physical storage node.
 
 ```bash

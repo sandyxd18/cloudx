@@ -75,3 +75,27 @@ def test_a_group_snapshot_names_the_guest_too(block):
     assert r.status_code == 201, r.text
     [volume] = block.casts[-1][1]["volumes"]
     assert volume["server"]["libvirt_domain_name"] == "dom-1"
+
+
+def back_up(svc):
+    return TestClient(svc.app, raise_server_exceptions=False).post("/volumes/v1/backup", json={"name": "b"})
+
+
+def test_a_backup_names_the_guest_and_is_a_qcow2_object(block):
+    add(block)
+    assert back_up(block).status_code == 202
+    [(method, sent)] = block.casts
+    assert method == "backup_volume" and sent["server"]["libvirt_domain_name"] == "dom-1" and sent["object_key"].endswith(".qcow2")
+
+
+def test_a_backup_on_another_backend_is_a_raw_object(block):
+    add(block, backend="lvm", path="/dev/vg/vol-1")
+    assert back_up(block).status_code == 202
+    assert "server" not in block.casts[0][1] and block.casts[0][1]["object_key"].endswith(".raw")
+
+
+@pytest.mark.parametrize("change", [{"multiattach": True}, {"status": "migrating"}, {"status": "migrating", "backend": "lvm"}])
+def test_a_backup_that_cannot_hold_one_moment_is_refused(block, change):
+    add(block, **change)
+    assert back_up(block).status_code == 409 and not block.casts
+    assert TestClient(block.app).get("/backups").json()["items"] == []

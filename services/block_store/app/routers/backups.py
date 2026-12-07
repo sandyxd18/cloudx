@@ -8,7 +8,7 @@ from ..lookups import can_access, require_volume
 from ..models import Volume, VolumeBackup, new_id
 from ..schemas import BackupIn, RestoreIn
 from ..serializers import obj_to_dict
-from ..service import pick_lvm_host
+from ..service import pick_lvm_host, refuse_while_moving, snapshot_server
 
 router = APIRouter()
 
@@ -24,9 +24,11 @@ def backup_volume(ref: str, payload: BackupIn, current: CurrentUser, db: DB):
     volume = require_volume(db, ref, current)
     if volume.encryption_key_id and volume.backend == "nfs":
         raise HTTPException(status_code=409, detail="a backup of an encrypted NFS volume is not supported yet (LVM and Ceph volumes are)")
+    refuse_while_moving(volume, "back up")  # the old volume goes when the move is done
+    server = snapshot_server(volume)
     backup_id = new_id()
     name = payload.name or f"backup-{volume.name}"
-    object_key = f"volumes/{volume.project_id or 'default'}/{backup_id}.raw"
+    object_key = f"volumes/{volume.project_id or 'default'}/{backup_id}.{'qcow2' if volume.backend == 'nfs' else 'raw'}"
 
     backup = VolumeBackup(
         id=backup_id,
@@ -50,6 +52,7 @@ def backup_volume(ref: str, payload: BackupIn, current: CurrentUser, db: DB):
         "backend":     volume.backend,
         "size_gb":     volume.size_gb,
         "object_key":  object_key,
+        **({"server": server} if server else {}),
     })
     return _backup_to_dict(backup)
 

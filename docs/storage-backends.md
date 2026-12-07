@@ -94,11 +94,11 @@ blank data volume that is LUKS-encrypted. It works on LVM, Ceph and NFS.
   rewritten. As for every volume, an attached volume cannot be extended.
 - **Backup.** `cloudx backup create` on an encrypted LVM or Ceph volume uploads the container as it is on the volume (the bytes in the
   backup bucket are as unreadable as the volume), and a restore writes it back into a new volume that uses the same key. A backup of an
-  encrypted NFS volume is refused (409): backups of NFS volumes are not supported yet.
+  encrypted NFS volume is refused (409).
 - **Running guests.** Attach, detach, stop, start and live migration work as for any volume. The target node of a live migration reads the
   key before the guest arrives.
 - **Not supported yet** (the API answers 400 or 409): creating an encrypted volume from an image or marking it bootable (so no encrypted
-  root disk), a backup of an NFS volume, replication, retype and upload as an image.
+  root disk), a backup on NFS, replication, retype and upload as an image.
 - **Check.** On the storage side the bytes are not readable: `strings` on the LV or the NFS file, or `rbd export`, shows no file system
   content.
 
@@ -154,4 +154,4 @@ cloudx volume migrate root1 --backend ceph    # a server's root volume, while th
 
 ## Volume backups
 
-Backups of volumes (and of database instances) are uploaded to a bucket named `cloudx-backups` on a MinIO that you run. For LVM volumes the worker exports with `qemu-img`, for Ceph volumes with `rbd export`. CloudX does not install MinIO. See [snapshot.md](snapshot.md) and [production-readiness.md](production-readiness.md). Backups of the PostgreSQL database are not provided.
+Backups of volumes (and of database instances) are uploaded to a bucket named `cloudx-backups` on a MinIO that you run. For LVM volumes the worker exports with `qemu-img`, for Ceph volumes with `rbd export`. For an NFS volume it uploads a qcow2 copy that holds one moment (made by libvirt while the guest runs, so the share needs room for it), and restores it to NFS. A backup of a volume that is migrating, or of a multi-attach NFS volume in use, is refused (409). CloudX does not install MinIO. See [snapshot.md](snapshot.md) and [production-readiness.md](production-readiness.md). Backups of the PostgreSQL database are not provided.
