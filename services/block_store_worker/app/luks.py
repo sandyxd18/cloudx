@@ -56,6 +56,50 @@ def create_blank(backend: str, lv: str, size_gb: int, key_id: str, lvm_type: str
     return str(path)
 
 
+MIN_HEADER = 2 * 1024 * 1024   # a LUKS1 header with its eight key slots
+SECTOR = 512
+
+
+def cryptsetup_args(device: str, header_bytes: int, secret_file: str) -> list[str]:
+    """cryptsetup argv that formats `device` as LUKS1 (what QEMU reads) with the guest's data starting at `header_bytes`."""
+    return ["cryptsetup", "luksFormat", "--batch-mode", "--type", "luks1", "--cipher", "aes-xts-plain64", "--key-size", "512",
+            "--hash", "sha256", "--align-payload", str(header_bytes // SECTOR), "--key-file", secret_file, device]
+
+
+def create_exact(backend: str, lv: str, size_gb: int, size: int, key_id: str) -> str:
+    """A new encrypted volume whose guest sees exactly `size` bytes: what libvirt needs to mirror a disk into it. qemu-img makes
+    an RBD image or a file in any size. An LV also holds the header: it is grown when it is too small for both, and the header
+    takes up what is left over."""
+    if backend == "lvm":
+        path = lvm.create(lv, size_gb)
+        try:
+            if lvm.size_bytes(path) < size + MIN_HEADER:
+                lvm.grow(lv, size + MIN_HEADER)
+            header = lvm.size_bytes(path) - size
+            with key_client.passphrase_file(key_id) as secret_file:
+                run(cryptsetup_args(path, header, secret_file), timeout=QEMU_IMG_TIMEOUT)
+        except Exception:
+            _quietly(lvm.delete, lv)
+            raise
+        return path
+    if backend == "ceph":
+        if ceph.exists(lv):   # may be the copy kept after an earlier failure
+            raise RuntimeError(f"the Ceph pool already has an image {lv}; check that nothing uses it and remove it first")
+        try:
+            _format("luks", ceph.qemu_target(lv), size, key_id)
+        except Exception:
+            _quietly(ceph.delete, lv)
+            raise
+        return f"rbd:{ceph.pool()}/{lv}"
+    path = nfs._vol_path(lv)   # the caller has checked that there is no such file
+    try:
+        _format("qcow2", str(path), size, key_id)
+    except Exception:
+        _quietly(Path.unlink, path, True)
+        raise
+    return str(path)
+
+
 def resize_args(path: str, size_bytes: int, secret_file: str) -> list[str]:
     """qemu-img argv that resizes the qcow2 file of an encrypted NFS volume (it must open the LUKS layer to do it)."""
     image = f"driver=qcow2,encrypt.key-secret={SECRET_ID},file.driver=file,file.filename={path}"

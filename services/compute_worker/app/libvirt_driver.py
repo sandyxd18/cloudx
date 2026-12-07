@@ -868,22 +868,39 @@ def disk_source(name: str, target_dev: str) -> str | None:
     return None
 
 
-def copy_destination_xml(path: str | Path) -> str:
+def disk_size(name: str, target_dev: str) -> int:
+    """Bytes the running guest sees of its disk `target_dev` (of an encrypted one: without the LUKS header)."""
+    conn, domain = lookup(name)
+    try:
+        return int(domain.blockInfo(target_dev, 0)[0])
+    finally:
+        conn.close()
+
+
+def _is_encrypted(domain, target_dev: str) -> bool:
+    for disk in ET.fromstring(domain.XMLDesc(0)).findall("./devices/disk"):
+        target = disk.find("target")
+        if target is not None and target.get("dev") == target_dev:
+            return disk.find(".//encryption") is not None
+    return False
+
+
+def copy_destination_xml(path: str | Path, encryption_secret: str | None = None) -> str:
     """The <disk> blockCopy takes for its destination: the new volume as a block device, an RBD image or a
     qcow2 file (NFS), with no <target>."""
     path_type = _disk_path_type(path)
     if path_type == "block":
         disk = ET.Element("disk", type="block")
         ET.SubElement(disk, "driver", name="qemu", type="raw", cache="none", io="native")
-        ET.SubElement(disk, "source", dev=str(path))
+        _add_encryption(ET.SubElement(disk, "source", dev=str(path)), encryption_secret)
     elif path_type == "rbd":
-        disk = _rbd_disk_element(None, path, "sdz", "scsi")
+        disk = _rbd_disk_element(None, path, "sdz", "scsi", encryption_secret)
         disk.remove(disk.find("target"))
         disk.attrib.pop("device", None)
     elif Path(path).suffix == ".qcow2":
         disk = ET.Element("disk", type="file")
         ET.SubElement(disk, "driver", name="qemu", type="qcow2", cache="none")
-        ET.SubElement(disk, "source", file=str(path))
+        _add_encryption(ET.SubElement(disk, "source", file=str(path)), encryption_secret)
     else:
         raise MigrationError(f"cannot copy a disk to {path}: only block devices, RBD images and qcow2 files are supported")
     return ET.tostring(disk, encoding="unicode")
@@ -936,7 +953,8 @@ def _clear_stale_copy(domain, target_dev: str, name: str) -> None:
 
 
 def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float = 2.0, timeout: float | None = None,
-               max_iops: int | None = None, max_throughput: int | None = None, on_pivot=None, should_stop=None) -> None:
+               max_iops: int | None = None, max_throughput: int | None = None, on_pivot=None, should_stop=None,
+               encryption_secret: str | None = None) -> None:
     """Move the running guest's disk `target_dev` to the volume at `dest_path` without stopping it.
 
     libvirt's blockCopy mirrors the disk to the (existing) destination while the guest keeps writing; once the copy is in
@@ -945,13 +963,17 @@ def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float
     guest stays on the old disk (the job is aborted without a pivot). `on_pivot` is called once the copy is in sync, right
     before the pivot; if it raises, there is no pivot. `should_stop` is asked at every poll and once more before `on_pivot`;
     True stops the copy the same way (MigrationCancelled). It is not asked once `on_pivot` has run.
+    `encryption_secret`: the destination is a LUKS container this libvirt secret unlocks; an encrypted disk is never copied
+    without one.
     """
     conn, domain = lookup(name)
     try:
         if not domain.isActive():
             raise MigrationError(f"domain {name} is not running: a stopped guest has no disk to mirror")
+        if not encryption_secret and _is_encrypted(domain, target_dev):
+            raise MigrationError(f"{target_dev} of {name} is encrypted: it is not copied to a volume that is not")
         _clear_stale_copy(domain, target_dev, name)
-        destination_xml = copy_destination_xml(dest_path)
+        destination_xml = copy_destination_xml(dest_path, encryption_secret)
         if _disk_path_type(dest_path) == "block":
             _give_to_domain(domain, dest_path)
         domain.blockCopy(target_dev, destination_xml, {}, BLOCK_COPY_REUSE_EXT | BLOCK_COPY_TRANSIENT_JOB)
@@ -984,7 +1006,7 @@ def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float
                     raise MigrationError(f"the pivot of {target_dev} of {name} did not finish")
                 time.sleep(min(poll, 1.0))
             _set_live_throttle(domain, target_dev, dest_path, max_iops, max_throughput)
-            _save_disk(domain, target_dev, dest_path, max_iops, max_throughput)
+            _save_disk(domain, target_dev, dest_path, max_iops, max_throughput, encryption_secret)
         except Exception as exc:
             raise AfterPivotError(str(exc)) from exc
     finally:
@@ -1016,17 +1038,19 @@ def set_live_throttle(name: str, target_dev: str, path: str | Path, max_iops: in
         conn.close()
 
 
-def _save_disk(domain, target_dev: str, path: str | Path, max_iops: int | None, max_throughput: int | None) -> None:
+def _save_disk(domain, target_dev: str, path: str | Path, max_iops: int | None, max_throughput: int | None,
+               encryption_secret: str | None = None) -> None:
     flags = getattr(libvirt, "VIR_DOMAIN_AFFECT_CONFIG", 2)
     disk_format = "qcow2" if Path(path).suffix == ".qcow2" else "raw"   # an NFS volume is qcow2: as raw the guest would see the container
-    domain.updateDeviceFlags(disk_device_xml(path, target_dev, disk_format, "scsi", max_iops, max_throughput), flags)
+    domain.updateDeviceFlags(disk_device_xml(path, target_dev, disk_format, "scsi", max_iops, max_throughput, encryption_secret), flags)
 
 
-def save_disk(name: str, target_dev: str, path: str | Path, max_iops: int | None = None, max_throughput: int | None = None) -> None:
+def save_disk(name: str, target_dev: str, path: str | Path, max_iops: int | None = None, max_throughput: int | None = None,
+              encryption_secret: str | None = None) -> None:
     """Point the saved definition of the domain at `path` for the disk `target_dev` (the running guest is not touched)."""
     conn, domain = lookup(name)
     try:
-        _save_disk(domain, target_dev, path, max_iops, max_throughput)
+        _save_disk(domain, target_dev, path, max_iops, max_throughput, encryption_secret)
     finally:
         conn.close()
 

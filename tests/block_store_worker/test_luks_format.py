@@ -224,3 +224,99 @@ def test_restoring_an_encrypted_ceph_backup_does_not_shrink_the_image(monkeypatc
     seen.clear()
     w.handle_restore_backup(base)   # a plain volume is still resized to the size asked for
     assert [c for c in seen if c[0] == "rbd" and "resize" in c[1]]
+
+
+# ── a container of an exact guest-visible size (online migration) ─────────────
+
+MIB = 1024 ** 2
+
+
+@pytest.fixture
+def exact(worker, monkeypatch):
+    state = {"calls": worker, "lv": 5 * GIB}
+
+    def grow(lv, size):
+        worker.append(("grow", lv, size))
+        state["lv"] = -(-size // (4 * MIB)) * 4 * MIB   # LVM rounds up to extents
+
+    monkeypatch.setattr(w.lvm, "size_bytes", lambda dev: state["lv"])
+    monkeypatch.setattr(w.lvm, "grow", grow)
+    monkeypatch.setattr(w.ceph, "exists", lambda lv: state.get("image", False))
+    return state
+
+
+def command(state):
+    return next(c[1] for c in state["calls"] if c[0] == "qemu-img")
+
+
+@pytest.mark.parametrize("size,grown,sectors", [(5 * GIB - 2 * MIB, False, 4096), (5 * GIB, True, 8192)])
+def test_an_lv_gets_a_header_that_leaves_exactly_the_size(exact, size, grown, sectors):
+    assert luks.create_exact("lvm", "vol-abc", 5, size, "sec-1") == "/dev/vg/vol-abc"
+
+    argv = command(exact)
+    assert argv[:2] == ["cryptsetup", "luksFormat"] and argv[-1] == "/dev/vg/vol-abc"
+    assert argv[argv.index("--type") + 1] == "luks1" and argv[argv.index("--align-payload") + 1] == str(sectors)
+    assert exact["lv"] - sectors * 512 == size
+    assert any(c[0] == "grow" for c in exact["calls"]) is grown
+    assert PASS not in " ".join(argv)
+
+
+@pytest.mark.parametrize("backend,fmt", [("ceph", "luks"), ("nfs", "qcow2")])
+def test_an_image_or_file_is_made_in_exactly_the_size(exact, backend, fmt):
+    luks.create_exact(backend, "vol-abc", 5, 5 * GIB - 2 * MIB, "sec-1")
+
+    argv = command(exact)
+    assert argv[argv.index("-f") + 1] == fmt and argv[-1] == str(5 * GIB - 2 * MIB)
+
+
+def test_an_image_that_is_already_there_is_neither_used_nor_deleted(exact):
+    exact["image"] = True
+
+    with pytest.raises(RuntimeError, match="already"):
+        luks.create_exact("ceph", "vol-abc", 5, 5 * GIB, "sec-1")
+
+    assert exact["calls"] == []
+
+
+def test_a_failed_format_of_an_exact_lv_removes_it(exact, monkeypatch):
+    monkeypatch.setattr(luks, "run", lambda argv, **kw: (_ for _ in ()).throw(RuntimeError("cryptsetup failed")))
+
+    with pytest.raises(RuntimeError):
+        luks.create_exact("lvm", "vol-abc", 5, 5 * GIB, "sec-1")
+
+    assert ("lvm.delete", "vol-abc") in exact["calls"]
+
+
+# An LV that came from Ceph or NFS is a few MiB bigger than the volume's size: its copies must be as big.
+
+def test_fit_grows_an_lv_to_its_source_and_only_then(monkeypatch):
+    sizes, grown = {"/dev/vg/src": 5 * GIB + 4 * MIB, "/dev/vg/new": 5 * GIB}, []
+    monkeypatch.setattr(w.lvm, "vg_name", lambda: "vg")
+    monkeypatch.setattr(w.lvm, "size_bytes", lambda dev: sizes[dev])
+    monkeypatch.setattr(w.lvm, "grow", lambda lv, size: grown.append((lv, size)))
+
+    w.lvm.fit("new", "/dev/vg/src")
+    sizes["/dev/vg/src"] = 5 * GIB
+    w.lvm.fit("new", "/dev/vg/src")
+
+    assert grown == [("new", 5 * GIB + 4 * MIB)]
+
+
+@pytest.mark.parametrize("source", [{"snapshot_id": "s1", "snapshot_path": "/dev/vg/src"},
+                                    {"source_volume_id": "v0", "source_path": "/dev/vg/src"}])
+def test_a_copy_of_an_encrypted_lv_is_fitted_before_it_is_filled(worker, monkeypatch, source):
+    monkeypatch.setattr(w.lvm, "fit", lambda lv, src: worker.append(("fit", lv, src)))
+    monkeypatch.setattr(w, "run", lambda argv, **kw: worker.append(("run", argv[0])))
+
+    w.handle_create_volume(_args("lvm", **source))
+
+    assert worker.index(("fit", "vol-abc", "/dev/vg/src")) < worker.index(("run", "dd"))
+
+
+def test_a_restored_encrypted_backup_is_fitted(worker, monkeypatch):
+    monkeypatch.setattr(w.lvm, "fit", lambda lv, src: worker.append(("fit", lv, src)))
+    monkeypatch.setattr(w, "run", lambda argv, **kw: worker.append(("run", argv[0])))
+
+    w._import_file_to_volume("/tmp/b.raw", "lvm", "abc", 5, encrypted=True)
+
+    assert worker.index(("fit", "vol-abc", "/tmp/b.raw")) < worker.index(("run", "qemu-img"))

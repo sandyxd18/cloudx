@@ -211,13 +211,15 @@ def migrate_attached_volume(payload: dict, rpc, update_server=None, should_stop=
         dest = connect(new, rpc)
         if new.get("backend") == "nfs":
             _wait_for_file(dest)
+        secret = luks_secret_for(old)
     except Exception as exc:
-        log.error("could not reach the new volume of %s: %s", volume_id, exc)
+        log.error("could not reach the new volume of %s, or its key: %s", volume_id, exc)
         report_migration_failure(payload, rpc, f"new volume unreachable: {exc}")
         return
     try:
         libvirt_driver.block_copy(domain, target, dest, timeout=MIGRATION_TIMEOUT, should_stop=should_stop,
-                                  on_pivot=lambda: journal({**entry, "_pivoting": True, "_dest": str(dest)}), **qos_limits(old))
+                                  on_pivot=lambda: journal({**entry, "_pivoting": True, "_dest": str(dest)}), **qos_limits(old),
+                                  **({"encryption_secret": secret} if secret else {}))
     except libvirt_driver.AfterPivotError as exc:
         log.error("volume %s: failure after the pivot, keeping both volumes: %s", volume_id, exc)
         _moved_keeping_both(payload, rpc, update_server, dest, f"the guest was switched to the new volume but: {exc}")
@@ -276,7 +278,9 @@ def _finish_after_restart(payload: dict, rpc, update_server, domain: str, target
             warning = "the compute worker restarted around the switch to the new volume and the guest was not seen on it"
         else:
             libvirt_driver.set_live_throttle(domain, target, dest, **qos_limits(old))
-        libvirt_driver.save_disk(domain, target, dest, **qos_limits(old))
+        key_id = old.get("encryption_key_id")
+        libvirt_driver.save_disk(domain, target, dest, **qos_limits(old),
+                                 **({"encryption_secret": libvirt_driver.luks_secret_uuid(key_id)} if key_id else {}))
     except Exception as exc:
         warning = f"the compute worker restarted around the switch to the new volume and could not check the guest: {exc}"
     if warning:

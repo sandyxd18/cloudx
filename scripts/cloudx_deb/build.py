@@ -24,7 +24,7 @@ EXCLUDE_TOP = {"migrations", "frontend"}
 META_RECOMMENDS = {
     "controller": ["postgresql", "rabbitmq-server", "memcached", "ovn-central"],
     "compute": ["libvirt-daemon-system", "qemu-kvm", "openvswitch-switch", "ovn-host", "qemu-utils"],
-    "storage": [],
+    "storage": ["cryptsetup-bin"],
 }
 # Host preparation the packages cannot do on their own (they need addresses or disks), shipped with the role's meta package
 # ("cli": run from an admin machine that reaches the nodes over ssh, shipped with cloudx-cli).

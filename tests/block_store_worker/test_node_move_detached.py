@@ -28,6 +28,7 @@ def node(monkeypatch):
     monkeypatch.setattr(w.lvm, "exists", lambda lv: False)
     monkeypatch.setattr(w.lvm, "create", lambda lv, size: seen.append(("create", lv, size)) or f"/dev/vg/{lv}")
     monkeypatch.setattr(w.lvm, "delete", lambda lv: seen.append(("delete", lv)))
+    monkeypatch.setattr(w.lvm, "fit", lambda lv, source: None)
     monkeypatch.setattr(w.iscsi_initiator, "initiator_iqn", lambda: "iqn.stor02")
     monkeypatch.setattr(w.iscsi_initiator, "login", lambda portal, iqn, lun=0: seen.append(("login", portal, iqn)) or "/dev/sdx")
     monkeypatch.setattr(w.iscsi_initiator, "logout", lambda portal, iqn: seen.append(("logout", portal, iqn)))

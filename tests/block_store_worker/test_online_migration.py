@@ -249,3 +249,53 @@ def test_an_nfs_source_goes_to_lvm(env):
     worker.handle_migrate_volume_online(start_args(backend="nfs", path=f"/v/{NAME}.qcow2", source_host=None, target_backend="lvm"))
 
     assert ("lvm.create", NAME, 3) in env["calls"] and env["rpc"].casts[0][2]["volume"]["backend"] == "nfs"
+
+
+# ── encrypted ─────────────────────────────────────────────────────────────────
+
+GIB = 1024 ** 3
+
+
+@pytest.fixture
+def sealed(env, monkeypatch):
+    env["size"], env["rpc"].calls = 3 * GIB - 2 ** 21, []
+
+    def call(queue, method, args, timeout=None):
+        env["rpc"].calls.append((queue, method, args))
+        if isinstance(env["size"], Exception):
+            raise env["size"]
+        return {"bytes": env["size"]}
+
+    env["rpc"].call = call
+    monkeypatch.setattr(worker.luks, "create_exact", lambda backend, lv, size_gb, size, key: env["calls"].append(
+        ("luks", backend, lv, size_gb, size, key)) or f"made:{backend}")
+    return env
+
+
+@pytest.mark.parametrize("target,source,host", [("ceph", "lvm", None), ("nfs", "lvm", None), ("lvm", "ceph", "stor01")])
+def test_an_encrypted_volume_is_made_in_the_size_the_guest_sees(sealed, monkeypatch, target, source, host):
+    monkeypatch.setattr(worker.nfs, "exists", lambda lv: False)
+
+    worker.handle_migrate_volume_online(start_args(backend=source, target_backend=target, encryption_key_id="sec-1"))
+
+    assert sealed["rpc"].calls == [("compute.comp01", "guest_disk_size", {"libvirt_domain_name": "dom-1", "target_dev": "sdc", "volume_id": VOLUME_ID})]
+    assert sealed["calls"] == [("luks", target, NAME, 3, 3 * GIB - 2 ** 21, "sec-1")]   # and no plain volume
+    body = sealed["rpc"].casts[0][2]
+    assert body["volume"]["encryption_key_id"] == "sec-1"
+    assert body["new_volume"] == {"volume_id": VOLUME_ID, "path": f"made:{target}", "backend": target, "host": host}
+
+
+@pytest.mark.parametrize("size", [RuntimeError("timeout"), 0, None])
+def test_an_encrypted_volume_stays_when_the_compute_worker_does_not_know_the_size(sealed, size):
+    sealed["size"] = size
+
+    worker.handle_migrate_volume_online(start_args(encryption_key_id="sec-1"))
+
+    assert sealed["calls"] == [] and sealed["rpc"].casts == []
+    assert sealed["updates"][0][1]["status"] == "in-use"
+
+
+def test_a_plain_volume_does_not_ask_for_the_size(sealed):
+    worker.handle_migrate_volume_online(start_args())
+
+    assert sealed["rpc"].calls == [] and "encryption_key_id" not in sealed["rpc"].casts[0][2]["volume"]

@@ -462,3 +462,44 @@ def test_a_file_that_is_not_qcow2_is_no_destination(make):
         libvirt_driver.block_copy("vm-1", "sdb", "/srv/disk.img", poll=0)
 
     assert dom.calls == []
+
+
+# An encrypted disk: the destination is a LUKS container too, in the copy and in the saved definition. Never a plain one.
+
+SECRET = "11111111-aaaa-bbbb-cccc-222222222222"
+SEALED_XML = """<domain type='kvm'><name>vm-1</name><devices><disk type='block'><driver name='qemu' type='raw'/><source dev='/dev/vg/old'>
+<encryption format='luks'><secret type='passphrase' uuid='x'/></encryption></source><target dev='sdb'/></disk></devices></domain>"""
+
+
+@pytest.mark.parametrize("path", ["/dev/vg/new", "rbd:volumes/vol-1", NFS_FILE])
+def test_an_encrypted_destination_is_unlocked_in_the_copy_and_in_the_saved_definition(make, path):
+    dom = make(xml=SEALED_XML)
+
+    libvirt_driver.block_copy("vm-1", "sdb", path, poll=0, encryption_secret=SECRET)
+
+    for xml in (dom.calls[0][2], next(c[1] for c in dom.calls if c[0] == "updateDeviceFlags")):
+        assert libvirt_driver.ET.fromstring(xml).find("./source/encryption/secret").get("uuid") == SECRET
+
+
+def test_an_encrypted_disk_is_never_copied_to_a_plain_one(make):
+    dom = make(xml=SEALED_XML)
+
+    with pytest.raises(libvirt_driver.MigrationError, match="encrypted"):
+        libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0)
+
+    assert dom.calls == []
+
+
+def test_a_plain_disk_next_to_an_encrypted_one_still_moves(make):
+    dom = make(xml=SEALED_XML)
+
+    libvirt_driver.block_copy("vm-1", "sda", "/dev/vg/new", poll=0)
+
+    assert "encryption" not in dom.calls[0][2]
+
+
+def test_the_size_the_guest_sees(make):
+    dom = make()
+    dom.blockInfo = lambda target, flags=0: [2145386496, 0, 0] if target == "sdb" else None
+
+    assert libvirt_driver.disk_size("vm-1", "sdb") == 2145386496 and dom.conn.closed
