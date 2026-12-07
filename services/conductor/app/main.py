@@ -357,6 +357,8 @@ def handle_delete_volume_record(args: dict) -> dict:
 
     prev = _row("block_store_volumes", volume_id)
     with SessionLocal() as db:
+        # its snapshot schedule refers to the volume and would keep the record from being deleted
+        db.execute(text("DELETE FROM block_store_snapshot_schedules WHERE volume_id = :vid"), {"vid": volume_id})
         result = db.execute(
             text("DELETE FROM block_store_volumes WHERE id = :vid"),
             {"vid": volume_id},

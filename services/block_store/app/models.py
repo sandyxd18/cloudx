@@ -74,6 +74,7 @@ class Snapshot(Base):
     path:       Mapped[str]      = mapped_column(String, default="")
     backend:    Mapped[str|None] = mapped_column(String, nullable=True, default="lvm")
     encryption_key_id: Mapped[str|None] = mapped_column(String, nullable=True)  # the key of the volume it was taken from
+    schedule_id: Mapped[str|None] = mapped_column(String, nullable=True)  # the schedule that took it; None: somebody did
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
