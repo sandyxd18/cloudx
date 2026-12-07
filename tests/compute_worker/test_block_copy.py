@@ -61,6 +61,11 @@ class FakeDomain:
     def updateDeviceFlags(self, xml, flags=0):
         self.calls.append(("updateDeviceFlags", xml, flags))
 
+    def setBlockIoTune(self, disk, params, flags=0):
+        self.calls.append(("setBlockIoTune", disk, dict(params), flags))
+        if getattr(self, "iotune_error", None):
+            raise self.iotune_error
+
 
 class FakeConn:
     closed = False
@@ -93,14 +98,14 @@ def test_it_copies_to_the_existing_volume_waits_until_it_is_in_sync_then_pivots_
 
     libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0)
 
-    assert names(dom) == ["blockCopy", "blockJobAbort", "updateDeviceFlags"]
+    assert names(dom) == ["blockCopy", "blockJobAbort", "setBlockIoTune", "updateDeviceFlags"]
     _, disk, dest_xml, params, flags = dom.calls[0]
     assert disk == "sdb" and flags == REUSE_EXT | TRANSIENT_JOB and params == {}
     # TRANSIENT_JOB: libvirt >= 8.2 refuses blockCopy on a persistent domain ('domain is not transient') without it
     assert "dev='/dev/vg/new'" in dest_xml or 'dev="/dev/vg/new"' in dest_xml
     assert dom.calls[1] == ("blockJobAbort", "sdb", PIVOT)
-    assert dom.calls[2][2] == CONFIG | LIVE or dom.calls[2][2] == CONFIG   # the saved definition (and the live one is already pivoted)
-    assert "/dev/vg/new" in dom.calls[2][1] and "sdb" in dom.calls[2][1]
+    assert dom.calls[3][2] == CONFIG | LIVE or dom.calls[3][2] == CONFIG   # the saved definition (and the live one is already pivoted)
+    assert "/dev/vg/new" in dom.calls[3][1] and "sdb" in dom.calls[3][1]
     assert dom.conn.closed
 
 
@@ -262,7 +267,7 @@ def test_a_copy_job_left_by_a_worker_that_died_is_cancelled_before_the_new_copy_
 
     libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0)
 
-    assert names(dom) == ["blockJobAbort", "blockCopy", "blockJobAbort", "updateDeviceFlags"]
+    assert names(dom) == ["blockJobAbort", "blockCopy", "blockJobAbort", "setBlockIoTune", "updateDeviceFlags"]
     assert dom.calls[0] == ("blockJobAbort", "sdb", 0)   # not a pivot: the guest keeps the disk it has
 
 
@@ -361,3 +366,55 @@ def test_once_the_pivot_is_noted_a_cancel_is_not_asked_any_more(make):
 def test_a_cancelled_copy_is_a_migration_error_but_not_after_the_pivot():
     assert issubclass(libvirt_driver.MigrationCancelled, libvirt_driver.MigrationError)
     assert not issubclass(libvirt_driver.MigrationCancelled, libvirt_driver.AfterPivotError)
+
+
+# After a pivot libvirt keeps the <iotune> of the old disk on the running guest: a Ceph disk (no libvirt throttle, its limits
+# are on the image) handed the new LVM disk no limit until the next start, and an LVM disk handed a Ceph one a second throttle
+# on top of the image's. The live throttle is set for the destination right after the pivot.
+
+def iotune_calls(dom):
+    return [c for c in dom.calls if c[0] == "setBlockIoTune"]
+
+
+def test_after_the_pivot_an_lvm_destination_gets_the_volume_types_limits_live(make):
+    dom = make()
+
+    libvirt_driver.block_copy("vm-1", "sda", "/dev/vg/new", poll=0, max_iops=3000, max_throughput=125)
+
+    assert iotune_calls(dom) == [("setBlockIoTune", "sda", {"total_iops_sec": 3000, "total_bytes_sec": 125 * 1024 * 1024}, LIVE)]
+    assert names(dom).index("setBlockIoTune") > names(dom).index("blockJobAbort")
+
+
+def test_after_the_pivot_an_rbd_destination_runs_without_a_libvirt_throttle(make):
+    dom = make()
+
+    libvirt_driver.block_copy("vm-1", "sda", "rbd:volumes/vol-1", poll=0, max_iops=3000, max_throughput=125)
+
+    assert iotune_calls(dom) == [("setBlockIoTune", "sda", {"total_iops_sec": 0, "total_bytes_sec": 0}, LIVE)]
+
+
+def test_a_volume_type_without_limits_clears_the_old_disks_throttle(make):
+    dom = make()
+
+    libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0)
+
+    assert iotune_calls(dom) == [("setBlockIoTune", "sdb", {"total_iops_sec": 0, "total_bytes_sec": 0}, LIVE)]
+
+
+def test_a_throttle_that_cannot_be_set_does_not_fail_the_migration(make, caplog):
+    dom = make()
+    dom.iotune_error = RuntimeError("unsupported")
+
+    libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0, max_iops=500)
+
+    assert "updateDeviceFlags" in names(dom)
+    assert "throttle" in caplog.text and "sdb" in caplog.text
+
+
+def test_no_throttle_is_touched_when_the_copy_fails_before_the_pivot(make):
+    dom = make(progress=[(1, 100)] * 1000)
+
+    with pytest.raises(libvirt_driver.MigrationError):
+        libvirt_driver.block_copy("vm-1", "sdb", "/dev/vg/new", poll=0.001, timeout=0.05, max_iops=500)
+
+    assert iotune_calls(dom) == []

@@ -978,9 +978,35 @@ def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float
                 if time.monotonic() > pivot_deadline:
                     raise MigrationError(f"the pivot of {target_dev} of {name} did not finish")
                 time.sleep(min(poll, 1.0))
+            _set_live_throttle(domain, target_dev, dest_path, max_iops, max_throughput)
             _save_disk(domain, target_dev, dest_path, max_iops, max_throughput)
         except Exception as exc:
             raise AfterPivotError(str(exc)) from exc
+    finally:
+        conn.close()
+
+
+def _set_live_throttle(domain, target_dev: str, dest_path: str | Path, max_iops: int | None,
+                       max_throughput: int | None) -> None:
+    """After a pivot the running guest keeps the <iotune> of the disk it left. Give it the destination's: the volume type's
+    limits on an LVM or file disk, none on RBD (Ceph's limits are on the image), as an attach would. A throttle that cannot
+    be set is only logged: the guest is on the new volume, and the saved definition has the right limits for its next start."""
+    on_rbd = _disk_path_type(dest_path) == "rbd"
+    params = {"total_iops_sec": 0 if on_rbd or not max_iops or max_iops < 0 else max_iops,
+              "total_bytes_sec": 0 if on_rbd or not max_throughput or max_throughput < 0 else max_throughput * 1024 * 1024}
+    try:
+        domain.setBlockIoTune(target_dev, params, getattr(libvirt, "VIR_DOMAIN_AFFECT_LIVE", 1))
+    except Exception as exc:
+        log.warning("could not set the throttle of %s after the switch to %s (it applies from the next start): %s",
+                    target_dev, dest_path, exc)
+
+
+def set_live_throttle(name: str, target_dev: str, path: str | Path, max_iops: int | None = None,
+                      max_throughput: int | None = None) -> None:
+    """The running guest's throttle of `target_dev` for the disk at `path` (see _set_live_throttle)."""
+    conn, domain = lookup(name)
+    try:
+        _set_live_throttle(domain, target_dev, path, max_iops, max_throughput)
     finally:
         conn.close()
 
