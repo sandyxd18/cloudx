@@ -286,6 +286,13 @@ def refuse_while_moving(volume: Volume, action: str) -> None:
         raise HTTPException(status_code=409, detail=f"volume '{volume.name or volume.id}' is migrating; {action} it when that is done")
 
 
+def refuse_if_snapshots(db: Session, volume: Volume) -> None:
+    """Ceph cannot remove a volume that has snapshots, and the row would be gone, leaving the image behind; LVM removes the
+    snapshots with it."""
+    if db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
+        raise HTTPException(status_code=409, detail="volume has snapshots, delete them first")
+
+
 def refuse_if_migrating(volume: Volume) -> None:
     """A migration deletes the old volume when it is done, and `lvremove` takes an LV's snapshots with it."""
     if volume.status == "migrating":
