@@ -249,7 +249,9 @@ def command(state):
     return next(c[1] for c in state["calls"] if c[0] == "qemu-img")
 
 
-@pytest.mark.parametrize("size,grown,sectors", [(5 * GIB - 2 * MIB, False, 4096), (5 * GIB, True, 8192)])
+@pytest.mark.parametrize("size,grown,sectors", [
+    (5 * GIB - 4040 * 512, False, 4040),   # what qemu-img leaves of an LV: 4040 sectors are the smallest header
+    (5 * GIB - 4039 * 512, True, 8192 + 4039), (5 * GIB, True, 8192)])
 def test_an_lv_gets_a_header_that_leaves_exactly_the_size(exact, size, grown, sectors):
     assert luks.create_exact("lvm", "vol-abc", 5, size, "sec-1") == "/dev/vg/vol-abc"
 

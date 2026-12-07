@@ -56,7 +56,7 @@ def create_blank(backend: str, lv: str, size_gb: int, key_id: str, lvm_type: str
     return str(path)
 
 
-MIN_HEADER = 2 * 1024 * 1024   # a LUKS1 header with its eight key slots
+MIN_HEADER = 4040 * 512   # a LUKS1 header with its eight key slots, as qemu-img and cryptsetup write it (512-bit key)
 SECTOR = 512
 
 
