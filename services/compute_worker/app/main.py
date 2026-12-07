@@ -38,7 +38,7 @@ from shared import catalog  # noqa: E402
 from shared.internal import internal_headers  # noqa: E402
 from shared.rpc import RPCClient, RPCConsumer, host_queue  # noqa: E402
 
-from . import console_proxy, iscsi, libvirt_driver, live_migration, network_manager, volume_manager, worker  # noqa: E402
+from . import console_proxy, disk_backup, iscsi, libvirt_driver, live_migration, network_manager, volume_manager, worker  # noqa: E402
 from .config import COMPUTE_HOST, CONSOLE_PROXY_HOST, LIBVIRT_URI, OVS_BRIDGE, ROOT_VOLUME_WAIT_TIMEOUT, endpoint  # noqa: E402
 FENCED_FLAG = Path("/var/lib/cloudx/ha-watchdog/fenced")  # written by cloudx-ha-watchdog after it destroyed VMs
 from shared.proc import CommandError, succeeds
@@ -1324,6 +1324,8 @@ HANDLERS = {
     "migrate_attached_volume": handle_migrate_attached_volume,
     "cancel_volume_migration": handle_cancel_volume_migration,
     "set_disk_qos":     handle_set_disk_qos,
+    "start_disk_backup":  disk_backup.start,
+    "disk_backup_status": disk_backup.status,
     "attach_port":      handle_attach_port,
     "detach_port":      handle_detach_port,
 }

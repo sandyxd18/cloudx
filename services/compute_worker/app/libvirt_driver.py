@@ -986,6 +986,57 @@ def block_copy(name: str, target_dev: str, dest_path: str | Path, *, poll: float
         conn.close()
 
 
+JOB_STATS_COMPLETED = 1   # virDomainGetJobStatsFlags: the job that ended last
+JOB_NONE, JOB_COMPLETED = 0, 3   # virDomainJobType
+
+
+def backup_disk(name: str, target_dev: str, path: str | Path, *, poll: float = 2.0, timeout: float | None = None) -> None:
+    """Copy the running guest's disk `target_dev` to a new qcow2 file at `path`, as the disk is when the job begins: libvirt's
+    push backup saves what the guest overwrites meanwhile. The copy of an encrypted disk is encrypted with the same key.
+    A job that does not complete (a guest that stops ends it) is an error and leaves no file."""
+    path = Path(path)
+    conn, domain = lookup(name)
+    try:
+        disk = next((d for d in ET.fromstring(domain.XMLDesc(0)).findall("./devices/disk")
+                     if d.find("target") is not None and d.find("target").get("dev") == target_dev), None)
+        if disk is None:
+            raise MigrationError(f"{name} has no disk {target_dev}")
+        source = disk.find("source")
+        if source is not None and source.get("file") == str(path):
+            raise MigrationError(f"{path} is the disk {target_dev} of {name} itself")
+        backup = ET.Element("domainbackup", mode="push")
+        # a disk that is not listed is not copied
+        copy = ET.SubElement(ET.SubElement(backup, "disks"), "disk", name=target_dev, backup="yes", type="file")
+        ET.SubElement(copy, "driver", type="qcow2")
+        target = ET.SubElement(copy, "target", file=str(path))
+        if disk.find(".//encryption") is not None:
+            secret = disk.find(".//encryption/secret")
+            if secret is None or not secret.get("uuid"):
+                raise MigrationError(f"{target_dev} of {name} is encrypted but names no secret")
+            ET.SubElement(ET.SubElement(target, "encryption", format="luks"), "secret", type="passphrase", uuid=secret.get("uuid"))
+
+        try:
+            domain.jobStats(JOB_STATS_COMPLETED)   # reading it forgets it: the result read below is this job's
+        except Exception as exc:
+            log.debug("no earlier job of %s: %s", name, exc)
+        path.unlink(missing_ok=True)
+        domain.backupBegin(ET.tostring(backup, encoding="unicode"), None, 0)
+        try:
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while domain.jobStats(0).get("type", JOB_NONE) != JOB_NONE:
+                if deadline is not None and time.monotonic() >= deadline:
+                    domain.abortJob()
+                    raise MigrationError(f"the copy of {target_dev} of {name} did not finish in {timeout:.0f}s")
+                time.sleep(poll)
+            if domain.jobStats(JOB_STATS_COMPLETED).get("type") != JOB_COMPLETED:
+                raise MigrationError(f"the copy of {target_dev} of {name} did not complete")
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+    finally:
+        conn.close()
+
+
 def _set_live_throttle(domain, target_dev: str, dest_path: str | Path, max_iops: int | None,
                        max_throughput: int | None) -> None:
     """After a pivot the running guest keeps the <iotune> of the disk it left. Give it the destination's: the volume type's

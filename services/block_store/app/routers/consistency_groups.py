@@ -10,7 +10,7 @@ from ..db import DB
 from ..lookups import can_access, require_cg, require_volume
 from ..models import CGSnapshot, ConsistencyGroup, Volume
 from ..schemas import CGSnapshotIn, ConsistencyGroupIn
-from ..service import refuse_if_migrating
+from ..service import refuse_if_migrating, snapshot_server
 from ..serializers import _fmt_ts
 
 router = APIRouter()
@@ -156,6 +156,7 @@ def create_cgsnapshot(payload: CGSnapshotIn, current: CurrentUser, db: DB):
         raise HTTPException(status_code=409, detail="consistency group volumes live on different storage nodes")
     for member in members:
         refuse_if_migrating(member)
+    servers = {member.id: snapshot_server(member) for member in members}
 
     cgs = CGSnapshot(
         name=payload.name,
@@ -179,6 +180,7 @@ def create_cgsnapshot(payload: CGSnapshotIn, current: CurrentUser, db: DB):
                 "path":      vol.path,
                 "backend":   vol.backend,
                 "size_gb":   vol.size_gb,
+                **({"server": servers[vol.id]} if servers.get(vol.id) else {}),
             })
 
     # Dispatch async to worker — sequential loop snapshot

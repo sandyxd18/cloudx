@@ -135,7 +135,7 @@ def test_nfs_clone_and_snapshot_of_an_encrypted_volume_copy_the_file(worker, mon
     monkeypatch.setattr(w, "conductor_mark_snapshot_error", lambda sid, msg: seen.append(("snapshot-error", msg)))
     w.handle_create_volume(_args("nfs", snapshot_id="s1", snapshot_path="/mnt/snap.qcow2"))
     w.handle_create_snapshot({"snapshot_id": "s2", "volume_path": "/mnt/vol-x.qcow2", "backend": "nfs", "encrypted": True})
-    assert seen == [("clone", {"encrypted": True}), ("snapshot", {"full_copy": True})]
+    assert seen == [("clone", {"encrypted": True}), ("snapshot", {})]
 
 
 # ── extend ──────────────────────────────────────────────────────────────────────
