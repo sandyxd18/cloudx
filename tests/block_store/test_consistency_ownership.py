@@ -360,3 +360,36 @@ def test_a_volume_without_a_project_is_not_put_in_a_group_by_a_member(env):
 
     assert r.status_code == 404
     assert env.group_ids() == ["v1"]
+
+
+def add_members(env, *volumes):
+    with env.svc.SessionLocal() as db:
+        for vid in volumes:
+            db.add(env.svc.Snapshot(id=f"c1-{vid}", name=f"cgsnap-{vid}", volume_id=vid, size_gb=2, status="available",
+                                    path=f"/dev/vg/snap-{vid}", backend="lvm"))
+        db.add(env.svc.Snapshot(id="c2-v1", name="another", volume_id="v1", size_gb=2, status="available", backend="lvm"))
+        db.commit()
+
+
+def test_deleting_a_cgsnapshot_deletes_its_member_snapshots(env):
+    # they stayed, and kept their volumes from being deleted
+    add_members(env, "v1", "v2")
+    env.as_(OWNER)
+
+    assert env.client.delete("/cgsnapshots/c1").status_code == 202
+
+    assert sorted((m, p["snapshot_id"], p["path"]) for m, p in env.casts) == [
+        ("delete_snapshot", "c1-v1", "/dev/vg/snap-v1"), ("delete_snapshot", "c1-v2", "/dev/vg/snap-v2")]
+    assert env.count(env.svc.CGSnapshot) == 0
+
+
+def test_a_cgsnapshot_stays_while_one_of_its_volumes_migrates(env):
+    add_members(env, "v1", "v2")
+    with env.svc.SessionLocal() as db:
+        db.get(env.svc.Volume, "v2").status = "migrating"
+        db.commit()
+    env.as_(OWNER)
+
+    assert env.client.delete("/cgsnapshots/c1").status_code == 409
+
+    assert env.casts == [] and env.count(env.svc.CGSnapshot) == 1

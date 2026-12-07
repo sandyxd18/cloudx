@@ -8,9 +8,9 @@ from .. import clients
 from ..config import log
 from ..db import DB
 from ..lookups import can_access, require_cg, require_volume
-from ..models import CGSnapshot, ConsistencyGroup, Volume
+from ..models import CGSnapshot, ConsistencyGroup, Snapshot, Volume
 from ..schemas import CGSnapshotIn, ConsistencyGroupIn
-from ..service import refuse_if_migrating, snapshot_server
+from ..service import refuse_if_migrating, snapshot_server, start_snapshot_delete
 from ..serializers import _fmt_ts
 
 router = APIRouter()
@@ -217,11 +217,19 @@ def get_cgsnapshot(ref: str, current: CurrentUser, db: DB):
 
 @router.delete("/cgsnapshots/{ref}", status_code=202)
 def delete_cgsnapshot(ref: str, current: CurrentUser, db: DB):
+    """Delete a group snapshot and the snapshots of its volumes."""
     snap = db.scalar(select(CGSnapshot).where(
         (CGSnapshot.id == ref) | (CGSnapshot.name == ref)
     ))
     if not snap or not can_access(snap.project_id, current):
         raise HTTPException(status_code=404, detail=f"CG snapshot '{ref}' not found")
+    # the worker named the record of each member after the group snapshot and the volume
+    members = db.scalars(select(Snapshot).where(Snapshot.id.startswith(f"{snap.id}-", autoescape=True))).all()
+    if any((v := db.get(Volume, m.volume_id)) and v.status == "migrating" for m in members):
+        raise HTTPException(status_code=409, detail="a volume of the group snapshot is migrating; delete it when that is done")
+    snap_id = snap.id
     db.delete(snap)
     db.commit()
-    return {"status": "deleted", "id": snap.id}
+    for member in members:
+        start_snapshot_delete(db, member)
+    return {"status": "deleted", "id": snap_id}
