@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import time
 from pathlib import Path
 
 from shared.rpc import host_queue
@@ -208,6 +209,8 @@ def migrate_attached_volume(payload: dict, rpc, update_server=None, should_stop=
         return
     try:
         dest = connect(new, rpc)
+        if new.get("backend") == "nfs":
+            _wait_for_file(dest)
     except Exception as exc:
         log.error("could not reach the new volume of %s: %s", volume_id, exc)
         report_migration_failure(payload, rpc, f"new volume unreachable: {exc}")
@@ -233,6 +236,24 @@ def migrate_attached_volume(payload: dict, rpc, update_server=None, should_stop=
         return
     _moved(payload, rpc, update_server, dest, old_session)
     log.info("volume %s of %s moved to %s", volume_id, domain, new["path"])
+
+
+NFS_FILE_WAIT_SECONDS = 15
+
+
+def _wait_for_file(path: Path) -> None:
+    """Return once this node sees the NFS file another node has just made (NFS clients cache directories), or raise: the share
+    is not mounted here."""
+    deadline = time.monotonic() + NFS_FILE_WAIT_SECONDS
+    while True:
+        try:
+            if path.name in os.listdir(path.parent):   # opening the directory makes the client check it again
+                return
+        except FileNotFoundError:
+            pass
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{path} is not on this node; is the NFS share mounted?")
+        time.sleep(1)
 
 
 def _still_on(domain: str, target: str, device: str | None) -> bool:

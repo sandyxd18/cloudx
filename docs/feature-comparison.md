@@ -463,7 +463,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Detach all volumes from a server | `POST /servers/{id}/volumes/detach-all` | ✅ |
 | **Extend volume** (resize) | `POST /volumes/{ref}/extend` | ✅ |
 | **Multi-attach** (when created with `multiattach=true`) | `POST /volumes/{ref}/attach` | ✅ |
-| **Migrate volume**: an `available` volume is copied cold, a volume of a running server online (LVM <-> Ceph, or to the LVM of another node with `--node`); see docs/storage-backends.md | `POST /volumes/{ref}/action` (`os-migrate_volume`) | ✅ |
+| **Migrate volume**: an `available` volume is copied cold, a volume of a running server online (between LVM, Ceph and NFS, or to the LVM of another node with `--node`); see docs/storage-backends.md | `POST /volumes/{ref}/action` (`os-migrate_volume`) | ✅ |
 | **Volume actions** (reset status, force delete) | `POST /volumes/{ref}/action` | ✅ |
 
 #### Backup
@@ -539,7 +539,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Notes |
 |---|---|
 | **Volume encryption** | Partly: blank data volumes (and clones, snapshots and restores of them) are LUKS-encrypted with a key in key-manager, see docs/storage-backends.md. Extend (detached) and backup (LVM and Ceph) work. Not for volumes from an image, boot disks, backup of NFS volumes, replication or retype |
-| **Online volume migration** | Partly: a volume of a running server, root disk included, moves LVM <-> Ceph with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; lab-tested on a running guest in both directions, local and over iSCSI. An attached LVM volume, root disks included, can also move to the LVM of another storage node (`--node`; lab-tested). A running online move can be cancelled before the switch (`cloudx volume migrate-cancel`). Not done: NFS, encrypted volumes, volumes with snapshots or replication, cancelling a cold move |
+| **Online volume migration** | Partly: a volume of a running server, root disk included, moves between LVM, Ceph and NFS with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; LVM <-> Ceph lab-tested on a running guest in both directions, local and over iSCSI. An attached LVM volume, root disks included, can also move to the LVM of another storage node (`--node`; lab-tested). A running online move can be cancelled before the switch (`cloudx volume migrate-cancel`). Not done: encrypted volumes, volumes with snapshots or replication, cancelling a cold move, cold moves from or to NFS |
 | **Volume replication** | Cross-host replica, promote/failover (full copy, not 1:1) |
 | **Generic volume groups** | Consistency groups only |
 | **FC backend** | LVM (with iSCSI), Ceph and NFS only |

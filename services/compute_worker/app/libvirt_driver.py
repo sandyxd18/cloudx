@@ -869,7 +869,8 @@ def disk_source(name: str, target_dev: str) -> str | None:
 
 
 def copy_destination_xml(path: str | Path) -> str:
-    """The <disk> blockCopy takes for its destination: the new volume as a block device or an RBD image, with no <target>."""
+    """The <disk> blockCopy takes for its destination: the new volume as a block device, an RBD image or a
+    qcow2 file (NFS), with no <target>."""
     path_type = _disk_path_type(path)
     if path_type == "block":
         disk = ET.Element("disk", type="block")
@@ -879,8 +880,12 @@ def copy_destination_xml(path: str | Path) -> str:
         disk = _rbd_disk_element(None, path, "sdz", "scsi")
         disk.remove(disk.find("target"))
         disk.attrib.pop("device", None)
+    elif Path(path).suffix == ".qcow2":
+        disk = ET.Element("disk", type="file")
+        ET.SubElement(disk, "driver", name="qemu", type="qcow2", cache="none")
+        ET.SubElement(disk, "source", file=str(path))
     else:
-        raise MigrationError(f"cannot copy a disk to {path}: only block devices and RBD images are supported")
+        raise MigrationError(f"cannot copy a disk to {path}: only block devices, RBD images and qcow2 files are supported")
     return ET.tostring(disk, encoding="unicode")
 
 
@@ -1013,7 +1018,8 @@ def set_live_throttle(name: str, target_dev: str, path: str | Path, max_iops: in
 
 def _save_disk(domain, target_dev: str, path: str | Path, max_iops: int | None, max_throughput: int | None) -> None:
     flags = getattr(libvirt, "VIR_DOMAIN_AFFECT_CONFIG", 2)
-    domain.updateDeviceFlags(disk_device_xml(path, target_dev, "raw", "scsi", max_iops, max_throughput), flags)
+    disk_format = "qcow2" if Path(path).suffix == ".qcow2" else "raw"   # an NFS volume is qcow2: as raw the guest would see the container
+    domain.updateDeviceFlags(disk_device_xml(path, target_dev, disk_format, "scsi", max_iops, max_throughput), flags)
 
 
 def save_disk(name: str, target_dev: str, path: str | Path, max_iops: int | None = None, max_throughput: int | None = None) -> None:

@@ -196,3 +196,56 @@ def test_a_new_lvm_volume_is_deleted_with_lvremove_after_its_export_is_removed(e
 def test_the_handlers_are_registered():
     for name in ("migrate_volume_online", "finish_online_migration", "abort_online_migration"):
         assert worker.HANDLERS[name] is getattr(worker, f"handle_{name}")
+
+
+# ── NFS ───────────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def nfs_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(worker.nfs, "STORAGE_NFS_DIR", str(tmp_path))
+    monkeypatch.setattr(worker.nfs, "run", lambda cmd, **kw: open(cmd[4], "w").close())   # qemu-img create -f qcow2 PATH SIZE
+    return tmp_path
+
+
+def test_an_nfs_volume_is_made_as_a_qcow2_file_with_no_home_node(env, nfs_dir):
+    worker.handle_migrate_volume_online(start_args(target_backend="nfs"))
+
+    file = nfs_dir / f"{NAME}.qcow2"
+    assert file.exists()
+    assert env["rpc"].casts[0][2]["new_volume"] == {"volume_id": VOLUME_ID, "path": str(file), "backend": "nfs", "host": None}
+
+
+def test_a_file_that_is_already_there_is_not_overwritten(env, nfs_dir):
+    file = nfs_dir / f"{NAME}.qcow2"
+    file.write_text("kept")
+
+    worker.handle_migrate_volume_online(start_args(target_backend="nfs"))
+
+    assert file.read_text() == "kept" and env["rpc"].casts == []
+    assert env["updates"][0][1]["status"] == "in-use" and "already" in env["updates"][0][1]["error_message"]
+
+
+def test_an_aborted_move_to_nfs_deletes_the_new_file(env, nfs_dir):
+    file = nfs_dir / f"{NAME}.qcow2"
+    file.write_text("half")
+
+    worker.handle_abort_online_migration({"volume_id": VOLUME_ID, "old": {"backend": "lvm"},
+                                          "new": {"path": str(file), "backend": "nfs", "host": None}, "error": "x"})
+
+    assert not file.exists() and env["calls"] == []
+
+
+def test_a_finished_move_from_nfs_deletes_the_old_file(env, nfs_dir):
+    file = nfs_dir / f"{NAME}.qcow2"
+    file.write_text("old")
+
+    worker.handle_finish_online_migration({"volume_id": VOLUME_ID, "old": {"backend": "nfs", "path": str(file)},
+                                           "new": {"path": f"rbd:volumes/{NAME}", "backend": "ceph", "host": None}})
+
+    assert not file.exists() and env["updates"][0][1]["backend"] == "ceph"
+
+
+def test_an_nfs_source_goes_to_lvm(env):
+    worker.handle_migrate_volume_online(start_args(backend="nfs", path=f"/v/{NAME}.qcow2", source_host=None, target_backend="lvm"))
+
+    assert ("lvm.create", NAME, 3) in env["calls"] and env["rpc"].casts[0][2]["volume"]["backend"] == "nfs"

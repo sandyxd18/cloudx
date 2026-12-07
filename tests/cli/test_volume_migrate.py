@@ -34,12 +34,21 @@ def test_a_cold_migration_is_reported_as_such(monkeypatch):
     assert res.exit_code == 0 and "online" not in res.output.lower()
 
 
-def test_only_lvm_and_ceph_are_offered(monkeypatch):
-    _capture(monkeypatch)
+def test_nfs_is_offered_as_a_target(monkeypatch):
+    calls = _capture(monkeypatch)
 
     res = CliRunner().invoke(cli, ["volume", "migrate", "data1", "--backend", "nfs"])
 
-    assert res.exit_code != 0 and "ceph" in res.output
+    assert res.exit_code == 0, res.output
+    assert calls[0][2] == {"os-migrate_volume": {"host": "block_store@nfs#nfs", "backend": "nfs"}}
+
+
+def test_an_unknown_backend_is_not_offered(monkeypatch):
+    calls = _capture(monkeypatch)
+
+    res = CliRunner().invoke(cli, ["volume", "migrate", "data1", "--backend", "zfs"])
+
+    assert res.exit_code != 0 and "nfs" in res.output and calls == []
 
 
 def test_a_node_is_named_in_the_body(monkeypatch):
