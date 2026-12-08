@@ -4,6 +4,18 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.26 (2026-12-08)
+
+A security release for clouds that run the object store or event webhooks. Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate object_store`) for `object_store` (0002) before the new service handles requests; see `docs/releases/v1.0.26.md`.
+
+### Security
+- Object store: a project that made a bucket with the name of another project's could read, overwrite and delete its objects. On S3 it could
+  take over any bucket of the account. New buckets are stored as `cx-<id>`; existing ones stay where they are (`object_store_0002`).
+- Webhooks: a subscription without a secret, or an event whose payload is not JSON, stopped the deliveries of every project behind it.
+
+### Fixed
+- Uploads to a bucket type with the `s3` driver answered 502.
+
 ## 1.0.25 (2026-12-08)
 
 Schema changes: run `cloudx-manage db sync` (or `cloudx-db-migrate block_store`) for `block_store` (0005, 0006) before the new services handle requests. Metadata switches to `localport` mode on upgraded clouds too, and NFS snapshots made by older versions are not usable; see `docs/releases/v1.0.25.md`.
