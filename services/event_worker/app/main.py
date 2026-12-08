@@ -63,7 +63,7 @@ def _sign_payload(secret: str, payload: dict) -> str:
     return f"sha256={signature}"
 
 
-def _deliver_webhook(endpoint_url: str, secret: str, event_type: str, event_id: str, payload: dict) -> tuple[int, str]:
+def _deliver_webhook(endpoint_url: str, secret: str | None, event_type: str, event_id: str, payload: dict) -> tuple[int, str]:
     """Send webhook HTTP POST and return (status_code, response_body)."""
     full_payload = {
         "event_type": event_type,
@@ -76,9 +76,10 @@ def _deliver_webhook(endpoint_url: str, secret: str, event_type: str, event_id: 
         "Content-Type": "application/json",
         "X-CloudX-Event-ID": event_id,
         "X-CloudX-Event-Type": event_type,
-        "X-CloudX-Signature": _sign_payload(secret, full_payload),
         "User-Agent": "CloudX-Event-Worker/1.0",
     }
+    if secret:
+        headers["X-CloudX-Signature"] = _sign_payload(secret, full_payload)
     
     try:
         r = requests.post(
@@ -149,17 +150,20 @@ def process_deliveries():
     for d in _get_pending_deliveries():
         did = d["id"]
         attempts = d.get("attempt_count") or 0
-        payload = d["payload"]
-        if isinstance(payload, str):
-            payload = json.loads(payload)
-
         sub = _get_subscription(d["subscription_id"])
         if not sub:
             log.error("Subscription %s not found for delivery %s", d["subscription_id"], did)
             _update_delivery(did, "failed", None, attempts + 1, "Subscription not found")
             continue
 
-        code, resp = _deliver_webhook(sub["endpoint_url"], sub.get("secret", ""), d["event_type"], str(did), payload)
+        try:
+            payload = d["payload"]
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            code, resp = _deliver_webhook(sub["endpoint_url"], sub.get("secret"), d["event_type"], str(did), payload)
+        except Exception as e:  # one tenant's delivery must not stop the others
+            log.exception("Delivery %s could not be made", did)
+            code, resp = -3, str(e)[:1000]
         attempts += 1
         if 200 <= code < 300:
             _update_delivery(did, "success", code, attempts)

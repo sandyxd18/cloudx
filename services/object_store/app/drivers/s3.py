@@ -69,10 +69,7 @@ class S3Driver(ObjectStoreDriver):
     # ── Object ────────────────────────────────────────────────────────────────
 
     def put_object(self, bucket_name: str, key: str, body: BinaryIO, size: int | None = None) -> None:
-        extra = {}
-        if size is not None:
-            extra["ContentLength"] = size
-        self._client.upload_fileobj(body, bucket_name, key, ExtraArgs=extra)
+        self._client.upload_fileobj(body, bucket_name, key)
 
     def get_object(self, bucket_name: str, key: str) -> bytes:
         try:

@@ -82,6 +82,7 @@ class Bucket(Base):
 
     id:              Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
     name:            Mapped[str] = mapped_column(String, index=True)
+    backend_name:    Mapped[str | None] = mapped_column(String, nullable=True)  # None: made before 1.0.26, the backend has it as `name`
     project_id:      Mapped[str] = mapped_column(String, index=True)
     bucket_type_id:  Mapped[str] = mapped_column(String, ForeignKey("object_store_bucket_types.id"))
     visibility:      Mapped[str] = mapped_column(String, default="private")  # private | public-read
@@ -209,6 +210,25 @@ def _get_driver(bucket_type: BucketType):
     return driver_cls(config)
 
 
+def _backend(b: Bucket) -> str:
+    """The bucket's name in the storage backend."""
+    return b.backend_name or b.name
+
+
+def _sharing(db: Session, b: Bucket) -> list[str]:
+    """Ids of the other buckets in the same backend bucket: before 1.0.26 buckets of one name shared it, whatever their project."""
+    if b.backend_name:
+        return []
+    return [i for (i,) in db.query(Bucket.id).filter(Bucket.id != b.id, Bucket.name == b.name, Bucket.backend_name.is_(None))]
+
+
+def _held_by_another(db: Session, b: Bucket, key: str) -> bool:
+    ids = _sharing(db, b)
+    return bool(ids) and db.query(ObjectMeta).filter(ObjectMeta.bucket_id.in_(ids), ObjectMeta.key == key).first() is not None
+
+
+SHARED_KEY = "another bucket of this name already holds this key (both were made before 1.0.26); use a new bucket"
+
 GATEWAY_BASE_URL = os.getenv("GATEWAY_BASE_URL", "http://192.168.18.80:8080")
 
 
@@ -329,16 +349,19 @@ def create_bucket(payload: BucketIn, current: CurrentUser, db: DB):
     if db.query(Bucket).filter_by(name=payload.name, project_id=project_id).first():
         raise HTTPException(status_code=409, detail="bucket name already exists in this project")
 
-    # Create backend bucket
+    # the backend bucket is named after the id: the name is only unique in its project
+    bucket_id = new_id()
     driver = _get_driver(bt)
     try:
-        driver.create_bucket(payload.name)
+        driver.create_bucket(f"cx-{bucket_id}")
     except Exception as exc:
         log.error("Failed to create backend bucket %s: %s", payload.name, exc)
         raise HTTPException(status_code=502, detail=f"backend driver error: {exc}")
 
     b = Bucket(
+        id=bucket_id,
         name=payload.name,
+        backend_name=f"cx-{bucket_id}",
         project_id=project_id,
         bucket_type_id=bt.id,
         visibility=payload.visibility,
@@ -395,8 +418,10 @@ def delete_bucket(name: str, current: CurrentUser, db: DB):
     # Cascade delete all objects inside this bucket from storage driver
     objs = db.query(ObjectMeta).filter_by(bucket_id=b.id).all()
     for obj in objs:
+        if _held_by_another(db, b, obj.key):
+            continue
         try:
-            driver.delete_object(name, obj.key)
+            driver.delete_object(_backend(b), obj.key)
         except Exception as exc:
             log.warning("Backend delete object %s/%s: %s (continuing)", name, obj.key, exc)
 
@@ -404,10 +429,11 @@ def delete_bucket(name: str, current: CurrentUser, db: DB):
     db.query(ObjectMeta).filter_by(bucket_id=b.id).delete(synchronize_session=False)
     db.flush()
 
-    try:
-        driver.delete_bucket(name)
-    except Exception as exc:
-        log.warning("Backend delete bucket %s: %s (continuing)", name, exc)
+    if not _sharing(db, b):
+        try:
+            driver.delete_bucket(_backend(b))
+        except Exception as exc:
+            log.warning("Backend delete bucket %s: %s (continuing)", name, exc)
 
     db.delete(b)
     db.commit()
@@ -418,6 +444,11 @@ def delete_bucket(name: str, current: CurrentUser, db: DB):
 # ═══════════════════════════════════════════════════════════════════════════════
 # User: Objects
 # ═══════════════════════════════════════════════════════════════════════════════
+
+def _public_bucket(name: str, db: Session) -> Bucket | None:
+    """The oldest, so a project cannot put its own bucket behind the URL of another project's."""
+    return db.query(Bucket).filter_by(name=name, visibility="public-read").order_by(Bucket.created_at).first()
+
 
 def _get_bucket_for_read(name: str, current: dict | None, db: DB) -> Bucket:
     if current:
@@ -430,12 +461,12 @@ def _get_bucket_for_read(name: str, current: dict | None, db: DB) -> Bucket:
             b = db.query(Bucket).filter_by(name=name).first()
             if b:
                 return b
-        b = db.query(Bucket).filter_by(name=name, visibility="public-read").first()
+        b = _public_bucket(name, db)
         if b:
             return b
         raise HTTPException(status_code=404, detail="bucket not found")
     else:
-        b = db.query(Bucket).filter_by(name=name).first()
+        b = _public_bucket(name, db) or db.query(Bucket).filter_by(name=name).first()
         if not b:
             raise HTTPException(status_code=404, detail="bucket not found")
         if b.visibility != "public-read":
@@ -464,6 +495,8 @@ def put_object(name: str, key: str, file: UploadFile, current: CurrentUser, db: 
     b = db.query(Bucket).filter_by(name=name, project_id=project_id).first()
     if not b:
         raise HTTPException(status_code=404, detail="bucket not found")
+    if _held_by_another(db, b, key):
+        raise HTTPException(status_code=409, detail=SHARED_KEY)
 
     bt = db.query(BucketType).filter_by(id=b.bucket_type_id).first()
     driver = _get_driver(bt)
@@ -476,7 +509,7 @@ def put_object(name: str, key: str, file: UploadFile, current: CurrentUser, db: 
         body.seek(0)
 
     try:
-        driver.put_object(name, key, body, size=size)
+        driver.put_object(_backend(b), key, body, size=size)
     except Exception as exc:
         log.error("Failed to upload object %s/%s: %s", name, key, exc)
         raise HTTPException(status_code=502, detail=f"backend upload error: {exc}")
@@ -506,11 +539,17 @@ def get_object(name: str, key: str, request: Request, current: OptionalAuth = No
     b = _get_bucket_for_read(name, current, db)
     _enforce_network_scope(request, b, current)
 
+    obj_meta = db.query(ObjectMeta).filter_by(bucket_id=b.id, key=key).first()
+    if not obj_meta:
+        raise HTTPException(status_code=404, detail="object not found")
+    if _held_by_another(db, b, key):
+        raise HTTPException(status_code=409, detail=SHARED_KEY)
+
     bt = db.query(BucketType).filter_by(id=b.bucket_type_id).first()
     driver = _get_driver(bt)
 
     try:
-        data = driver.get_object(name, key)
+        data = driver.get_object(_backend(b), key)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="object not found")
     except Exception as exc:
@@ -520,8 +559,7 @@ def get_object(name: str, key: str, request: Request, current: OptionalAuth = No
     if isinstance(data, str):
         data = data.encode("utf-8")
 
-    obj_meta = db.query(ObjectMeta).filter_by(bucket_id=b.id, key=key).first()
-    media_type = obj_meta.content_type if (obj_meta and obj_meta.content_type) else "application/octet-stream"
+    media_type = obj_meta.content_type or "application/octet-stream"
 
     return Response(content=data, media_type=media_type)
 
@@ -536,12 +574,13 @@ def delete_object(name: str, key: str, current: CurrentUser, db: DB):
     bt = db.query(BucketType).filter_by(id=b.bucket_type_id).first()
     driver = _get_driver(bt)
 
-    try:
-        driver.delete_object(name, key)
-    except Exception as exc:
-        log.warning("Backend delete object %s/%s: %s", name, key, exc)
-
     existing = db.query(ObjectMeta).filter_by(bucket_id=b.id, key=key).first()
+    if existing and not _held_by_another(db, b, key):
+        try:
+            driver.delete_object(_backend(b), key)
+        except Exception as exc:
+            log.warning("Backend delete object %s/%s: %s", name, key, exc)
+
     if existing:
         b.size_bytes = max(0, b.size_bytes - existing.size)
         b.object_count = max(0, b.object_count - 1)
