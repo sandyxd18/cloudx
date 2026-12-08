@@ -3,6 +3,7 @@ import json
 from fastapi import APIRouter, HTTPException
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from .. import clients
 from ..config import log
@@ -45,6 +46,17 @@ def _cgs_to_dict(cgs: CGSnapshot) -> dict:
     }
 
 
+def _add_named(db, row, what: str) -> None:
+    """Write a new group or group snapshot. Its name is unique, across projects too: one already in use is a 409."""
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"{what} already exists") from None
+    db.refresh(row)
+
+
 @router.post("/consistencygroups", status_code=201)
 def create_consistency_group(payload: ConsistencyGroupIn, current: CurrentUser, db: DB):
     """Create a new consistency group optionally pre-populated with volumes."""
@@ -58,9 +70,7 @@ def create_consistency_group(payload: ConsistencyGroupIn, current: CurrentUser, 
         project_id=current.get("project_id"),
         volume_ids=json.dumps(volume_ids),
     )
-    db.add(cg)
-    db.commit()
-    db.refresh(cg)
+    _add_named(db, cg, "consistency group")
     log.info("ConsistencyGroup %s created with %d volumes", cg.id, len(volume_ids))
     return _cg_to_dict(cg)
 
@@ -165,9 +175,7 @@ def create_cgsnapshot(payload: CGSnapshotIn, current: CurrentUser, db: DB):
         status="creating",
         project_id=cg.project_id or current.get("project_id"),  # the snapshot follows its group's project
     )
-    db.add(cgs)
-    db.commit()
-    db.refresh(cgs)
+    _add_named(db, cgs, "group snapshot")
 
     # Gather volume info for each member volume
     volumes_info = []
