@@ -393,3 +393,20 @@ def test_a_cgsnapshot_stays_while_one_of_its_volumes_migrates(env):
     assert env.client.delete("/cgsnapshots/c1").status_code == 409
 
     assert env.casts == [] and env.count(env.svc.CGSnapshot) == 1
+
+
+# ── a name already in use ─────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("identity", [OWNER, OTHER])  # names are unique across projects
+def test_a_group_name_in_use_is_a_conflict(env, identity):
+    env.as_(identity)
+    before = env.count(env.svc.ConsistencyGroup)
+    r = env.client.post("/consistencygroups", json={"name": "cg1"})
+    assert r.status_code == 409 and "already exists" in r.json()["detail"]
+    assert env.count(env.svc.ConsistencyGroup) == before
+
+
+def test_a_group_snapshot_name_in_use_is_a_conflict_and_nothing_is_snapshotted(env):
+    r = env.client.post("/cgsnapshots", json={"name": "cgs1", "consistency_group_id": "g1"})
+    assert r.status_code == 409 and "already exists" in r.json()["detail"]
+    assert env.count(env.svc.CGSnapshot) == 1 and env.casts == []
