@@ -2,7 +2,7 @@
 
 Guests reach `169.254.169.254` in one of two ways, chosen by `metadata_mode` in networking-api:
 
-- `localport` (the default after 1.0.24): a metadata port on every network, answered by `cloudx-metadata-agent` on the
+- `localport` (the default since 1.0.25): a metadata port on every network, answered by `cloudx-metadata-agent` on the
   compute node the guest runs on. See [Metadata on every compute node](#metadata-on-every-compute-node-metadata_mode--localport).
 - `router` (set `metadata_mode = router`): through the guest's router to `metadata-proxy` on one host, described first
   below. It serves the guests of one host only.
@@ -67,7 +67,7 @@ In router mode the proxy knows a VM only by its source address. If two live inst
 The router path above serves one host and needs a router, host routes and NAT exemptions; on a cloud with more than
 one compute node guests time out and are configured from the config drive only. With `metadata_mode = localport` each
 guest is answered on the node it runs on, with or without a router, and overlapping address ranges work. It was opt-in
-in 1.0.24 and is the default since: a networking-api with no `metadata_mode`, or an empty one, runs in this mode.
+in 1.0.24 and is the default since 1.0.25: a networking-api with no `metadata_mode`, or an empty one, runs in this mode.
 
 How it works:
 

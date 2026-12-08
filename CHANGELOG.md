@@ -4,6 +4,37 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.25 (2026-12-08)
+
+Schema changes: run `cloudx-manage db sync` (or `cloudx-db-migrate block_store`) for `block_store` (0005, 0006) before the new services handle requests. Metadata switches to `localport` mode on upgraded clouds too, and NFS snapshots made by older versions are not usable; see `docs/releases/v1.0.25.md`.
+
+### Added
+- Online volume migration (`cloudx volume migrate VOL --backend lvm|ceph|nfs`) also moves root volumes, to and from NFS, encrypted data volumes,
+  and volumes with snapshots. Snapshots stay on the storage the volume leaves (`block_store_0006`). See `docs/storage-backends.md`.
+- `cloudx volume migrate-cancel VOL` (`os-migrate_volume_cancel`) stops an online migration before the guest is switched.
+- Dashboard: Unsuspend for a `SUSPENDED` server.
+
+### Changed
+- `metadata_mode = localport` is the default in networking-api, on upgraded clouds too; `metadata_mode = router` keeps the old path.
+- The LV of a volume moved online to LVM is made on the server's own node when that is an LVM storage node.
+- Deleting a group snapshot deletes the snapshots of its volumes.
+- A snapshot of an NFS volume is a full copy, and so takes as much space as the volume has data.
+- compute-api answers 409 to rebuild, rescue, resize, shelve and migrations while the server's root volume is migrating.
+- 409 for: force delete of a volume with snapshots; the cold move of a detached volume with snapshots, or from or to NFS; delete or migration
+  of a volume during its backup; snapshot or backup of a multi-attach NFS volume in use.
+- `cloudx port delete` asks for `--force` when a server's record or a CloudX service owner names the port, not because of `device_id`.
+
+### Fixed
+- Snapshots of unencrypted NFS volumes changed with every later write to the volume.
+- Snapshot schedules took no snapshot, and their retention dropped the records of manual snapshots (`block_store_0005`).
+- Backups of NFS volumes could not be restored. A backup of a Ceph volume in use did not hold one moment.
+- Group snapshots: on LVM they went to `error`, and those of encrypted volumes did not record the key. A group or group snapshot name already
+  in use answered 500 (now 409).
+- A Ceph snapshot could be restored only once.
+- Live migration failed with "Secret not found" for a server whose disk had been moved online to Ceph, when the nodes have different secrets.
+- After an online migration the running guest kept the throttle of its old disk.
+- The second thin LVM volume on a node tried to create the thin pool again.
+
 ## 1.0.24 (2026-12-06)
 
 Versions 1.0.21 to 1.0.23 were not released; 1.0.24 follows 1.0.20. Schema changes: run `cloudx-manage db sync` (or `cloudx-db-migrate SERVICE`) for `auth` (0010), `block_store` (0004) and `networking` (0011 to 0013) before the new services handle requests. Two security fixes (OVN object names, metadata identity); see `docs/releases/v1.0.24.md` for the upgrade order.
