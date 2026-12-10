@@ -74,11 +74,12 @@ def callback(payload: CallbackIn, db: DB):
 @router.post("/auth/sso/{name}/device")
 def device_start(name: str, payload: DeviceIn, db: DB):
     idp = sso.enabled_idp(db, name)
-    body = oidc.start_device(db, idp)
+    verifier = secrets.token_urlsafe(48)
+    body = oidc.start_device(db, idp, verifier)
     interval = max(int(body.get("interval") or 5), 1)
     expires = min(int(body.get("expires_in") or sso.REQUEST_SECONDS), 1800)
-    req = sso.new_request(db, idp, "device", device_code=body["device_code"], interval=interval, project=payload.project,
-                          expires_in=expires)
+    req = sso.new_request(db, idp, "device", device_code=body["device_code"], code_verifier=verifier, interval=interval,
+                          project=payload.project, expires_in=expires)
     out = {"request_id": req.id, "user_code": body["user_code"], "verification_uri": body["verification_uri"],
            "interval": interval, "expires_in": expires}
     if body.get("verification_uri_complete"):
@@ -96,7 +97,7 @@ def device_token(payload: DeviceTokenIn, db: DB):
     if idp is None or not idp.enabled:
         raise HTTPException(status_code=404, detail="identity provider not found")
     try:
-        tokens = oidc.poll_device(db, idp, req.device_code)
+        tokens = oidc.poll_device(db, idp, req.device_code, req.code_verifier or "")
     except oidc.DevicePending as pending:
         if pending.final:
             db.delete(req)

@@ -127,11 +127,13 @@ def exchange_code(db: Session, idp: IdentityProvider, code: str, verifier: str, 
     return r.json()
 
 
-def start_device(db: Session, idp: IdentityProvider) -> dict:
+def start_device(db: Session, idp: IdentityProvider, verifier: str) -> dict:
+    """PKCE here too: Keycloak demands it when the client requires PKCE, and other providers ignore it."""
     endpoint = metadata(idp).get("device_authorization_endpoint")
     if not endpoint:
         raise HTTPException(status_code=400, detail="this identity provider has no device login")
-    r = _post(endpoint, {"client_id": idp.client_id, "scope": idp.scopes}, _client_auth(db, idp))
+    r = _post(endpoint, {"client_id": idp.client_id, "scope": idp.scopes, "code_challenge": pkce_challenge(verifier),
+                         "code_challenge_method": "S256"}, _client_auth(db, idp))
     if r.status_code != 200:
         raise HTTPException(status_code=502, detail=f"the identity provider refused the device login ({_error_of(r) or r.status_code})")
     body = r.json()
@@ -140,9 +142,9 @@ def start_device(db: Session, idp: IdentityProvider) -> dict:
     return body
 
 
-def poll_device(db: Session, idp: IdentityProvider, device_code: str) -> dict:
-    r = _post(metadata(idp)["token_endpoint"], {"grant_type": DEVICE_GRANT, "device_code": device_code, "client_id": idp.client_id},
-              _client_auth(db, idp))
+def poll_device(db: Session, idp: IdentityProvider, device_code: str, verifier: str) -> dict:
+    r = _post(metadata(idp)["token_endpoint"], {"grant_type": DEVICE_GRANT, "device_code": device_code, "client_id": idp.client_id,
+                                                "code_verifier": verifier}, _client_auth(db, idp))
     if r.status_code == 200:
         return r.json()
     error = _error_of(r) or f"http_{r.status_code}"

@@ -94,8 +94,11 @@ class FakeIdP:
         if auth != (self.client_id, self.client_secret):
             return Resp(401, {"error": "invalid_client"})
         if url.endswith("/auth/device"):
+            # like Keycloak with PKCE required on the client: the device request needs a challenge too
+            if data.get("code_challenge_method") != "S256" or not data.get("code_challenge"):
+                return Resp(400, {"error": "invalid_request", "error_description": "Missing parameter: code_challenge_method"})
             n = len(self.devices) + 1
-            self.devices[f"dev-{n}"] = {"user_code": f"ABCD-{n:04d}", "claims": None, "polls": 0}
+            self.devices[f"dev-{n}"] = {"user_code": f"ABCD-{n:04d}", "claims": None, "polls": 0, "challenge": data["code_challenge"]}
             return Resp(200, {"device_code": f"dev-{n}", "user_code": f"ABCD-{n:04d}", "verification_uri": f"{self.issuer}/device",
                               "verification_uri_complete": f"{self.issuer}/device?user_code=ABCD-{n:04d}", "expires_in": 600, "interval": 5})
         if url.endswith("/token"):
@@ -117,6 +120,9 @@ class FakeIdP:
                 d = self.devices.get(data.get("device_code"))
                 if d is None:
                     return Resp(400, {"error": "expired_token"})
+                verifier = data.get("code_verifier", "")
+                if base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode() != d["challenge"]:
+                    return Resp(400, {"error": "invalid_grant", "error_description": "PKCE verification failed"})
                 if d["claims"] is None:
                     return Resp(400, {"error": "authorization_pending"})
                 saved, self.claims = self.claims, d["claims"]
