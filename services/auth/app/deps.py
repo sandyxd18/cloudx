@@ -7,7 +7,7 @@ from shared.auth_middleware import READ_ONLY_METHODS, check_reader
 from shared.internal import token_matches
 
 from .db import DB
-from .models import RevokedToken
+from .models import RevokedToken, Trust, utcnow
 from .tokens import _decode_token
 
 
@@ -15,6 +15,14 @@ def _trust_token_may(request: Request) -> bool:
     """A token issued from a trust acts as the trustor on other services, but on auth-api it may only read and
     log out: anything else (users, roles, credentials, tokens, trusts) could outlive or widen the delegation."""
     return request.method in READ_ONLY_METHODS or (request.method == "DELETE" and request.url.path == "/auth/tokens/current")
+
+
+def _check_trust_alive(db, trust_id: str) -> None:
+    """A token issued from a trust dies with it: revoked, expired or gone. Other services learn this through
+    /auth/tokens/validate (their revocation check), so within its 30 s cache."""
+    t = db.get(Trust, trust_id) if isinstance(trust_id, str) else None
+    if t is None or t.revoked or (t.expires_at is not None and t.expires_at <= utcnow()):
+        raise HTTPException(status_code=401, detail="trust revoked")
 
 
 def _require_token(request: Request, db: DB) -> dict:
@@ -29,6 +37,8 @@ def _require_token(request: Request, db: DB) -> dict:
     if revoked:
         raise HTTPException(status_code=401, detail="token has been revoked")
     check_reader(payload, request)
+    if payload.get("trust_id"):
+        _check_trust_alive(db, payload["trust_id"])
     if payload.get("trust_id") and not _trust_token_may(request):
         raise HTTPException(status_code=403, detail="trust tokens cannot modify identity")
     return payload
