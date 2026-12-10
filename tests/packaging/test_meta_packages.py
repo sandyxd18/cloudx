@@ -72,7 +72,7 @@ def test_meta_packages_keep_the_architecture_and_version_of_the_rest(debs):
 
 def test_controller_depends_and_recommends(debs):
     depends = names(field(debs["cloudx-controller"], "Depends"))
-    for pkg in ("cloudx-dashboard", "cloudx-conductor", "cloudx-db"):
+    for pkg in ("cloudx-dashboard", "cloudx-conductor", "cloudx-db", "cloudx-auth-api"):
         assert f"{pkg} (= {DEB_VERSION})" in depends
     assert not any(d.startswith("cloudx-dns-worker") or d == "bind9" for d in depends)
     assert all(d.startswith("cloudx-") and f"(= {DEB_VERSION})" in d for d in depends)

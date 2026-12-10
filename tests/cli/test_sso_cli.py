@@ -100,3 +100,32 @@ def test_idp_set_list_delete_and_mappings(monkeypatch):
     assert calls == [("delete", "identity-providers/kc/mappings/m1", None)]
     result, calls = run_api(monkeypatch, "idp", "mapping", "list", "kc")
     assert result.exit_code == 0 and calls[0][:2] == ("get", "identity-providers/kc/mappings")
+
+
+def test_idp_create_saml_sends_the_metadata_url_and_no_secret(monkeypatch):
+    result, calls = run_api(monkeypatch, "idp", "create", "ks", "--protocol", "saml", "--domain", "default",
+                            "--issuer", "https://idp/realms/x", "--metadata-url", "https://idp/realms/x/protocol/saml/descriptor",
+                            "--client-id", "https://cloud.example/saml", "--redirect-uri", "https://c/api/auth/session/sso/saml/acs")
+    assert result.exit_code == 0, result.output
+    body = calls[0][2]
+    assert body["protocol"] == "saml" and body["metadata_url"] == "https://idp/realms/x/protocol/saml/descriptor"
+    assert "client_secret" not in body and "Client secret" not in result.output
+
+
+def test_idp_create_oidc_asks_for_the_secret_when_not_given(monkeypatch):
+    def run(*extra, input=None):
+        calls = []
+        monkeypatch.setattr(auth_commands, "_api", lambda m, u, profile="default", **kw: calls.append(kw.get("json")) or {})
+        result = CliRunner().invoke(cli, ["auth", "idp", "create", "kc", "--domain", "default", "--issuer", "https://idp",
+                                          "--client-id", "c", "--redirect-uri", "https://c/cb", *extra], input=input)
+        return result, calls
+    result, calls = run(input="typed-secret\n")
+    assert result.exit_code == 0, result.output
+    assert calls[0]["client_secret"] == "typed-secret" and calls[0]["protocol"] == "oidc"
+    result, _ = run("--metadata-url", "https://idp/md", "--client-secret", "s")
+    assert result.exit_code == 2
+
+
+def test_idp_set_metadata_url(monkeypatch):
+    _, calls = run_api(monkeypatch, "idp", "set", "ks", "--metadata-url", "https://idp/md2")
+    assert calls == [("patch", "identity-providers/ks", {"metadata_url": "https://idp/md2"})]

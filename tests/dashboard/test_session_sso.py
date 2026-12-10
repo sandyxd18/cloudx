@@ -34,6 +34,7 @@ class FakeAuth:
 
 SESSION = {"token": "tok", "user": {"id": "u1", "username": "alice", "role": "member"}, "project": {"id": "p1", "name": "p"}}
 CALLBACK = "http://testserver/api/auth/session/sso/callback"
+ACS = "http://testserver/api/auth/session/sso/saml/acs"
 
 
 def client(dash):
@@ -45,7 +46,7 @@ def test_start_redirects_to_the_provider_and_sets_the_state_cookie(dash, monkeyp
     monkeypatch.setattr(dash, "_http_client", auth)
     r = client(dash).get("/api/auth/session/sso/kc/start?project=demo")
     assert r.status_code == 302 and r.headers["location"] == "https://idp/auth?state=s1"
-    assert auth.sent[0][1] == {"redirect_uri": CALLBACK, "project": "demo"}
+    assert auth.sent[0][1] == {"redirect_uri": CALLBACK, "acs_url": ACS, "project": "demo"}
     cookie = r.headers["set-cookie"]
     assert "cloudx_sso_state=s1" in cookie and "HttpOnly" in cookie and "samesite=lax" in cookie.lower()
 
@@ -55,7 +56,8 @@ def test_the_public_url_setting_wins_over_the_request(dash, monkeypatch):
     auth = FakeAuth({"/auth/sso/kc/authorize": (200, {"authorization_url": "https://idp/a", "state": "s1"})})
     monkeypatch.setattr(dash, "_http_client", auth)
     client(dash).get("/api/auth/session/sso/kc/start")
-    assert auth.sent[0][1] == {"redirect_uri": "https://cloud.example/api/auth/session/sso/callback"}
+    assert auth.sent[0][1] == {"redirect_uri": "https://cloud.example/api/auth/session/sso/callback",
+                               "acs_url": "https://cloud.example/api/auth/session/sso/saml/acs"}
 
 
 def test_start_failure_goes_back_to_login_with_the_reason(dash, monkeypatch):
@@ -95,3 +97,26 @@ def test_provider_error_and_auth_refusal_go_back_to_login(dash, monkeypatch):
     c.cookies.set("cloudx_sso_state", "s1")
     r = c.get("/api/auth/session/sso/callback?code=c1&state=s1")
     assert urllib.parse.unquote_plus(r.headers["location"]) == "/login?sso_error=no project mapping"
+
+
+# ── SAML: the provider POSTs its answer here (cross-site, so no cookie); auth-api checks it, the callback finishes ──
+
+def test_saml_acs_hands_the_answer_to_auth_and_goes_to_the_callback(dash, monkeypatch):
+    auth = FakeAuth({"/auth/sso/saml/acs": (200, {"state": "s1", "code": "one-time"})})
+    monkeypatch.setattr(dash, "_http_client", auth)
+    r = client(dash).post("/api/auth/session/sso/saml/acs", data={"SAMLResponse": "PHNhbWw+", "RelayState": "s1"})
+    assert r.status_code == 303
+    assert r.headers["location"] == "/api/auth/session/sso/callback?state=s1&code=one-time"
+    assert len(auth.sent) == 1 and auth.sent[0][0].endswith("/auth/sso/saml/acs")
+    assert auth.sent[0][1] == {"saml_response": "PHNhbWw+", "relay_state": "s1", "acs_url": ACS}
+    assert "cloudx_session" not in r.headers.get("set-cookie", "")
+
+
+def test_saml_acs_refusal_or_missing_fields_go_back_to_login(dash, monkeypatch):
+    auth = FakeAuth({"/auth/sso/saml/acs": (401, {"detail": "the identity provider's answer was refused (SignatureError)"})})
+    monkeypatch.setattr(dash, "_http_client", auth)
+    r = client(dash).post("/api/auth/session/sso/saml/acs", data={"SAMLResponse": "x", "RelayState": "s1"})
+    assert r.status_code in (302, 303) and "sso_error=the+identity+provider" in r.headers["location"]
+    r = client(dash).post("/api/auth/session/sso/saml/acs", data={"RelayState": "s1"})
+    assert r.status_code in (302, 303) and r.headers["location"].startswith("/login?sso_error=")
+    assert len(auth.sent) == 1

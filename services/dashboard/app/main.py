@@ -431,9 +431,11 @@ def _open_session(data: dict, response: Response) -> dict:
     return out
 
 
-# ── SSO (OpenID Connect): the browser goes to the provider and comes back here with a code ──
+# ── SSO: the browser goes to the provider and comes back here with a code (OpenID Connect), or the provider POSTs
+# its answer to the ACS, auth-api checks it and the browser goes on to the callback with a one-time code (SAML) ──
 SSO_STATE_COOKIE = "cloudx_sso_state"
 SSO_CALLBACK_PATH = "/api/auth/session/sso/callback"
+SSO_ACS_PATH = "/api/auth/session/sso/saml/acs"
 
 
 def _public_base(request: Request) -> str:
@@ -454,7 +456,8 @@ def _login_error(message: str) -> RedirectResponse:
 
 @app.get("/api/auth/session/sso/{idp}/start")
 async def session_sso_start(idp: str, request: Request, project: str | None = None):
-    body = {"redirect_uri": _public_base(request) + SSO_CALLBACK_PATH, **({"project": project} if project else {})}
+    base = _public_base(request)
+    body = {"redirect_uri": base + SSO_CALLBACK_PATH, "acs_url": base + SSO_ACS_PATH, **({"project": project} if project else {})}
     try:
         resp = await _http_client.post(f"{AUTH_API_URL}/auth/sso/{quote(idp, safe='')}/authorize", json=body)
     except Exception as exc:
@@ -467,6 +470,25 @@ async def session_sso_start(idp: str, request: Request, project: str | None = No
     out.set_cookie(SSO_STATE_COOKIE, data["state"], max_age=600, httponly=True, samesite="lax",
                    path="/api/auth/session/sso", secure=request.url.scheme == "https")
     return out
+
+
+@app.post(SSO_ACS_PATH)
+async def session_sso_saml_acs(request: Request):
+    """The SAML provider's answer. It arrives as a cross-site POST, so the state cookie (SameSite=Lax) is not sent
+    here; the 303 that follows is a top-level GET, which carries it, and the callback checks it as for OpenID Connect."""
+    form = await request.form()
+    answer, relay = form.get("SAMLResponse"), form.get("RelayState")
+    if not isinstance(answer, str) or not answer or not isinstance(relay, str) or not relay:
+        return _login_error("the identity provider's answer is incomplete; try again")
+    try:
+        resp = await _http_client.post(f"{AUTH_API_URL}/auth/sso/saml/acs",
+                                       json={"saml_response": answer, "relay_state": relay, "acs_url": _public_base(request) + SSO_ACS_PATH})
+    except Exception as exc:
+        return _login_error(f"auth-api unreachable: {exc}")
+    if resp.status_code >= 400:
+        return _login_error(str(resp.json().get("detail", "SSO sign-in failed")))
+    data = resp.json()
+    return RedirectResponse(f"{SSO_CALLBACK_PATH}?{urlencode({'state': data['state'], 'code': data['code']})}", status_code=303)
 
 
 @app.get("/api/auth/session/sso/callback")

@@ -213,7 +213,7 @@ The dashboard has **Require MFA** buttons on the Projects and Domains tabs (Iden
 
 ## Single sign-on (OpenID Connect)
 
-Users of a domain can sign in through an external identity provider (IdP) that speaks OpenID Connect, such as Keycloak. auth-api is the OIDC client: it holds the client secret (in key-manager), talks to the provider, checks the id_token and issues an ordinary CloudX token. SAML is not supported yet.
+Users of a domain can sign in through an external identity provider (IdP) that speaks OpenID Connect, such as Keycloak. auth-api is the OIDC client: it holds the client secret (in key-manager), talks to the provider, checks the id_token and issues an ordinary CloudX token. For SAML providers see [the next section](#single-sign-on-saml).
 
 **At the provider** (Keycloak as the example): a confidential client (client authentication on) with the standard flow and the OAuth 2.0 device authorization grant enabled, PKCE method S256, the dashboard callback `https://<dashboard>/api/auth/session/sso/callback` as a valid redirect URI, and a "Group Membership" mapper that puts the user's groups in a `groups` claim of the id_token (full group path off, or map the paths).
 
@@ -247,6 +247,43 @@ cloudx auth login --sso kc [--project web]
 - **Roles:** a mapping gives `member` or `reader` only. A project admin role is a cloud-wide admin in auth-api today, so a provider group must not be able to grant it; give it by hand if needed.
 - **MFA:** where `mfa_required` is set, an SSO login is accepted only if the provider is registered with `--mfa-trusted` (it does the second factor itself); otherwise `403`. Local TOTP and security keys are not used for SSO users.
 - **Disabling and deleting:** a disabled provider cannot be used. Deleting it removes its mappings and pending logins; its users stay but are disabled.
-- **Not done:** SAML; logout at the provider (dashboard logout ends the CloudX session only); a dashboard page to manage providers (CLI and API only).
+- **Not done:** logout at the provider (dashboard logout ends the CloudX session only); a dashboard page to manage providers (CLI and API only).
 - **Settings:** `dashboard_public_url` in `cloudx.conf` when the dashboard is behind a proxy that does not pass `X-Forwarded-Proto`/`X-Forwarded-Host`: it decides the callback URL sent to the provider. auth-api must reach the provider's discovery, JWKS and token endpoints.
 - **Upgrade.** Migration `auth_0014` (providers, mappings, pending logins, two columns of `auth_users`); key-manager must be upgraded too (it now stores a given value under `/internal/secrets`).
+
+## Single sign-on (SAML)
+
+A provider can also speak SAML 2.0 (Keycloak, ADFS, Shibboleth ...). Group mappings, users made on first login, roles, `mfa_trusted`, disabling and deleting work exactly as for OpenID Connect above; this section only lists what differs. SAML is a browser login: `cloudx auth login --sso` needs an OpenID Connect provider.
+
+auth-api is the service provider (SP). It does not sign its requests and does not take encrypted assertions (there is no SP key to keep). The provider's answer must be signed, on the Response or on the Assertion, with the certificate of the provider's metadata. Signatures are checked with the `xmlsec1` tool: the `cloudx-auth-api` package recommends it, so apt installs it by default. Without it the SAML routes answer `503` (OpenID Connect is not affected); `auth_saml_xmlsec_binary` in `cloudx.conf` points to another path.
+
+**At the provider** (Keycloak as the example): a client with protocol SAML whose client ID is CloudX's entity ID (for example `https://cloud.example.org/saml`), with:
+- the ACS URL `https://<dashboard>/api/auth/session/sso/saml/acs` as a valid redirect URI and as "Assertion Consumer Service POST Binding URL";
+- "Client signature required" off (CloudX does not sign requests); "Sign documents" or "Sign assertions" on (the default); "Encrypt assertions" off;
+- "Name ID format" persistent or username (a transient NameID is refused: the user would be a new one at every login);
+- mappers that send the username, the email and the groups as attributes named like the provider's `--username-claim`, `email` and `--groups-claim` (for example a "User Property" mapper `username` -> `preferred_username` and a "Group list" mapper `groups`, full path off).
+
+The SP metadata is at `GET /auth/sso/{idp}/saml/metadata` (no token needed), for providers that import it.
+
+**In CloudX:**
+
+```bash
+cloudx auth idp create ks --protocol saml --domain acme \
+    --issuer https://sso.example.org/realms/acme \
+    --metadata-url https://sso.example.org/realms/acme/protocol/saml/descriptor \
+    --client-id https://cloud.example.org/saml \
+    --redirect-uri https://cloud.example.org/api/auth/session/sso/saml/acs --display-name "Acme SSO (SAML)"
+cloudx auth idp mapping add ks --group developers --project web --role member
+cloudx auth idp set ks --metadata-url https://sso.example.org/realms/acme/protocol/saml/descriptor
+```
+
+`--issuer` is the provider's entity ID, `--client-id` CloudX's entity ID at the provider, `--redirect-uri` the ACS URL(s). There is no client secret, scopes or discovery URL.
+
+**Signing in.** The login page shows the same "Sign in with ..." button:
+- the dashboard asks auth-api for the AuthnRequest (`POST /auth/sso/{idp}/authorize {redirect_uri, acs_url, project}`, HTTP-Redirect binding, the login's id as RelayState) and keeps that id in the HttpOnly state cookie;
+- the provider POSTs its answer to the dashboard's ACS. That POST comes from another site, so it carries no cookie; the dashboard hands the answer to `POST /auth/sso/saml/acs {saml_response, relay_state, acs_url}`, auth-api checks it and keeps the identity on the pending login with a one-time code;
+- the dashboard sends the browser (303) to its callback with that code. That GET does carry the state cookie, which must match, as for OpenID Connect; then `POST /auth/sso/callback` turns the identity into a token.
+
+**What is checked:** the metadata must describe the registered entity ID with a redirect sign-on service; the answer must be signed with a certificate of that metadata, come from that issuer, answer this login's AuthnRequest (`InResponseTo`; unsolicited answers are refused), be addressed to CloudX's entity ID (audience), arrive at the ACS the login started with, be within its validity time (60 s skew) and carry a persistent or username NameID. The NameID is the user's subject; the attributes are the claims (one value as a string, several as a list). The answer and the code work once; a refused answer ends the login. The metadata is fetched by auth-api and kept 5 minutes.
+
+**Upgrade.** Migration `auth_0015` (a `claims` column on pending logins); `apt install xmlsec1` on the controllers if Recommends are not installed.

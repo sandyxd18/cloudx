@@ -1,11 +1,11 @@
-"""Identity providers (OpenID Connect) and their group mappings. An admin registers a provider for a domain;
+"""Identity providers (OpenID Connect or SAML) and their group mappings. An admin registers a provider for a domain;
 the admin or that domain's admin maps the provider's groups to projects of the domain (member or reader)."""
 import json
 import re
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, select, update
 
 from .. import mfa_keys
@@ -26,13 +26,17 @@ def _url(value: str, what: str) -> str:
 
 
 class IdpIn(BaseModel):
+    """OIDC: issuer, client_id + client_secret, discovery_url optional. SAML: issuer = the provider's entity ID,
+    metadata_url, client_id = CloudX's entity ID (SP), redirect_uris = the dashboard's ACS URLs, no secret."""
     name: str = Field(..., pattern=_NAME)
+    protocol: Literal["oidc", "saml"] = "oidc"
     display_name: str | None = Field(None, max_length=128)
     domain: str
     issuer: str = Field(..., max_length=512)
     discovery_url: str | None = Field(None, max_length=512)
+    metadata_url: str | None = Field(None, max_length=512)
     client_id: str = Field(..., min_length=1, max_length=255)
-    client_secret: str = Field(..., min_length=1, max_length=4096)
+    client_secret: str | None = Field(None, min_length=1, max_length=4096)
     scopes: str = Field("openid profile email", max_length=255)
     username_claim: str = Field("preferred_username", max_length=64)
     groups_claim: str = Field("groups", max_length=64)
@@ -42,14 +46,30 @@ class IdpIn(BaseModel):
 
     _issuer = field_validator("issuer")(lambda v: _url(v, "issuer"))
     _discovery = field_validator("discovery_url")(lambda v: v if v is None else _url(v, "discovery_url"))
+    _metadata = field_validator("metadata_url")(lambda v: v if v is None else _url(v, "metadata_url"))
     _redirects = field_validator("redirect_uris")(lambda v: [_url(u, "redirect uri") for u in v])
     _scopes = field_validator("scopes")(lambda v: v if "openid" in v.split() else (_ for _ in ()).throw(ValueError("scopes must include openid")))
+
+    @model_validator(mode="after")
+    def _per_protocol(self):
+        if self.protocol == "oidc":
+            if not self.client_secret:
+                raise ValueError("an OpenID Connect provider needs client_secret")
+            if self.metadata_url:
+                raise ValueError("metadata_url is for SAML providers (OpenID Connect uses discovery_url)")
+        else:
+            if self.client_secret or self.discovery_url:
+                raise ValueError("a SAML provider takes metadata_url, not client_secret or discovery_url")
+            if not self.metadata_url:
+                raise ValueError("a SAML provider needs metadata_url")
+        return self
 
 
 class IdpUpdate(BaseModel):
     display_name: str | None = Field(None, max_length=128)
     issuer: str | None = Field(None, max_length=512)
     discovery_url: str | None = Field(None, max_length=512)
+    metadata_url: str | None = Field(None, max_length=512)
     client_id: str | None = Field(None, min_length=1, max_length=255)
     client_secret: str | None = Field(None, min_length=1, max_length=4096)
     scopes: str | None = Field(None, max_length=255)
@@ -61,6 +81,7 @@ class IdpUpdate(BaseModel):
 
     _issuer = field_validator("issuer")(lambda v: v if v is None else _url(v, "issuer"))
     _discovery = field_validator("discovery_url")(lambda v: v if v is None else _url(v, "discovery_url"))
+    _metadata = field_validator("metadata_url")(lambda v: v if v is None else _url(v, "metadata_url"))
     _redirects = field_validator("redirect_uris")(lambda v: v if v is None else [_url(u, "redirect uri") for u in v])
 
 
@@ -71,11 +92,15 @@ class MappingIn(BaseModel):
 
 
 def idp_to_dict(idp: IdentityProvider) -> dict:
-    return {"id": idp.id, "name": idp.name, "display_name": idp.display_name, "domain_id": idp.domain_id, "protocol": idp.protocol,
-            "issuer": idp.issuer, "discovery_url": idp.discovery_url, "client_id": idp.client_id, "scopes": idp.scopes,
-            "username_claim": idp.username_claim, "groups_claim": idp.groups_claim,
-            "redirect_uris": json.loads(idp.redirect_uris or "[]"), "mfa_trusted": bool(idp.mfa_trusted),
-            "enabled": bool(idp.enabled), "created_at": idp.created_at.isoformat() if idp.created_at else None}
+    out = {"id": idp.id, "name": idp.name, "display_name": idp.display_name, "domain_id": idp.domain_id, "protocol": idp.protocol,
+           "issuer": idp.issuer, "discovery_url": idp.discovery_url, "client_id": idp.client_id, "scopes": idp.scopes,
+           "username_claim": idp.username_claim, "groups_claim": idp.groups_claim,
+           "redirect_uris": json.loads(idp.redirect_uris or "[]"), "mfa_trusted": bool(idp.mfa_trusted),
+           "enabled": bool(idp.enabled), "created_at": idp.created_at.isoformat() if idp.created_at else None}
+    if idp.protocol == "saml":   # the metadata URL lives in discovery_url; scopes mean nothing there
+        out["metadata_url"] = out.pop("discovery_url")
+        out.pop("scopes")
+    return out
 
 
 def _mapping_to_dict(m: IdpMapping) -> dict:
@@ -104,9 +129,10 @@ def create_idp(payload: IdpIn, db: DB):
         raise HTTPException(status_code=404, detail="domain not found")
     if db.scalar(select(IdentityProvider).where(IdentityProvider.name == payload.name)) is not None:
         raise HTTPException(status_code=409, detail="an identity provider with that name exists")
-    secret_id = mfa_keys.store_value(db, "auth-idp", f"idp-{payload.name}", payload.client_secret)
-    idp = IdentityProvider(name=payload.name, display_name=payload.display_name, domain_id=dom.id, protocol="oidc",
-                           issuer=payload.issuer, discovery_url=payload.discovery_url, client_id=payload.client_id,
+    secret_id = mfa_keys.store_value(db, "auth-idp", f"idp-{payload.name}", payload.client_secret) if payload.client_secret else None
+    idp = IdentityProvider(name=payload.name, display_name=payload.display_name, domain_id=dom.id, protocol=payload.protocol,
+                           issuer=payload.issuer, discovery_url=payload.discovery_url or payload.metadata_url,
+                           client_id=payload.client_id,
                            client_secret_id=secret_id, scopes=payload.scopes, username_claim=payload.username_claim,
                            groups_claim=payload.groups_claim, redirect_uris=json.dumps(payload.redirect_uris),
                            mfa_trusted=payload.mfa_trusted, enabled=payload.enabled)
@@ -125,6 +151,15 @@ def show_idp(ref: str, current: CurrentUser, db: DB):
 def update_idp(ref: str, payload: IdpUpdate, current: CurrentUser, db: DB):
     idp = _scoped_idp(db, ref, current)
     fields = payload.model_dump(exclude_unset=True)
+    saml_idp = idp.protocol == "saml"
+    if saml_idp and ({"client_secret", "discovery_url", "scopes"} & set(fields)):
+        raise HTTPException(status_code=422, detail="a SAML provider takes metadata_url, not client_secret, discovery_url or scopes")
+    if not saml_idp and "metadata_url" in fields:
+        raise HTTPException(status_code=422, detail="metadata_url is for SAML providers (OpenID Connect uses discovery_url)")
+    if saml_idp and "metadata_url" in fields:
+        if not fields["metadata_url"]:
+            raise HTTPException(status_code=422, detail="a SAML provider needs metadata_url")
+        fields["discovery_url"] = fields.pop("metadata_url")
     if fields.get("scopes") is not None and "openid" not in fields["scopes"].split():
         raise HTTPException(status_code=422, detail="scopes must include openid")
     old_secret = None
@@ -154,7 +189,8 @@ def delete_idp(ref: str, current: CurrentUser, db: DB):
     db.execute(delete(SsoRequest).where(SsoRequest.idp_id == idp.id))
     db.delete(idp)
     db.commit()
-    mfa_keys.delete(db, secret_id)
+    if secret_id:
+        mfa_keys.delete(db, secret_id)
     return Response(status_code=204)
 
 

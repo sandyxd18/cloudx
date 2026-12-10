@@ -9,7 +9,7 @@ KINDS = ("api", "daemon", "unit")
 FRONTENDS = ("nginx", "direct")
 ROLES = ("controller", "compute", "storage")
 FIELDS = {"name", "kind", "dir", "port", "workers", "frontend", "streaming", "catalog",
-          "roles", "depends", "bundle_with", "user"}
+          "roles", "depends", "recommends", "bundle_with", "user"}
 
 
 class ManifestError(ValueError):
@@ -30,6 +30,7 @@ class Unit:
     depends: tuple[str, ...]
     bundle_with: str | None
     user: str | None = None
+    recommends: tuple[str, ...] = ()   # apt packages a feature of the unit needs (auth-api: xmlsec1 for SAML)
 
     @property
     def package(self) -> str:
@@ -74,6 +75,7 @@ def _unit(raw: dict) -> Unit:
         depends=tuple(raw.get("depends", ())),
         bundle_with=raw.get("bundle_with"),
         user=raw.get("user"),
+        recommends=tuple(raw.get("recommends", ())),
     )
 
 

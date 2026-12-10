@@ -173,6 +173,9 @@ def test_depends(debs):
     assert "init-system-helpers" in image
     assert "python3 (>= 3.12), python3 (<< 3.13)" in dpkg_deb("--field", str(debs["cloudx-common"]), "Depends")
     assert "bind9" in dpkg_deb("--field", str(debs["cloudx-dns-worker"]), "Depends")
+    assert dpkg_deb("--field", str(debs["cloudx-auth-api"]), "Recommends").strip() == "xmlsec1"
+    assert "xmlsec1" not in dpkg_deb("--field", str(debs["cloudx-auth-api"]), "Depends")
+    assert dpkg_deb("--field", str(debs["cloudx-image-api"]), "Recommends").strip() == ""
     assert f"cloudx-common (= {DEB_VERSION})" in dpkg_deb("--field", str(debs["cloudx-db"]), "Depends")
 
 

@@ -466,26 +466,38 @@ def idp_show(ctx, ref):
 
 @auth_idp.command("create")
 @click.argument("name")
+@click.option("--protocol", type=click.Choice(["oidc", "saml"]), default="oidc", show_default=True)
 @click.option("--domain", required=True, help="Domain (id or name) whose users sign in through this provider")
-@click.option("--issuer", required=True, help="Issuer URL, exactly as in the provider's id_tokens")
-@click.option("--client-id", required=True)
-@click.option("--client-secret", required=True, prompt=True, hide_input=True, help="Kept in key-manager; asked for when not given")
+@click.option("--issuer", required=True, help="OIDC: issuer URL, exactly as in the id_tokens. SAML: the provider's entity ID")
+@click.option("--client-id", required=True, help="OIDC: the client id. SAML: CloudX's entity ID at the provider")
+@click.option("--client-secret", default=None, help="OIDC only. Kept in key-manager; asked for when not given")
 @click.option("--redirect-uri", "redirect_uris", multiple=True, required=True,
-              help="Dashboard callback, e.g. https://cloud.example/api/auth/session/sso/callback (repeatable)")
+              help="Dashboard callback, e.g. https://cloud.example/api/auth/session/sso/callback; "
+                   "SAML: the ACS, https://cloud.example/api/auth/session/sso/saml/acs (repeatable)")
 @click.option("--display-name", default=None, help="Text of the login button")
-@click.option("--discovery-url", default=None, help="Where to fetch the discovery document, if not at the issuer")
+@click.option("--discovery-url", default=None, help="OIDC: where to fetch the discovery document, if not at the issuer")
+@click.option("--metadata-url", default=None, help="SAML: the provider's metadata (e.g. .../protocol/saml/descriptor)")
 @click.option("--scopes", default=None, help="Default: openid profile email")
 @click.option("--groups-claim", default=None, help="Default: groups")
 @click.option("--username-claim", default=None, help="Default: preferred_username")
 @click.option("--mfa-trusted/--no-mfa-trusted", default=False, help="Logins through it satisfy mfa_required (the provider does MFA)")
 @click.pass_context
-def idp_create(ctx, name, domain, issuer, client_id, client_secret, redirect_uris, display_name, discovery_url, scopes,
-               groups_claim, username_claim, mfa_trusted):
-    """Register an OpenID Connect provider for a domain (admin)"""
-    body = {"name": name, "domain": domain, "issuer": issuer, "client_id": client_id, "client_secret": client_secret,
+def idp_create(ctx, name, protocol, domain, issuer, client_id, client_secret, redirect_uris, display_name, discovery_url,
+               metadata_url, scopes, groups_claim, username_claim, mfa_trusted):
+    """Register an OpenID Connect or SAML provider for a domain (admin)"""
+    if protocol == "saml" and (client_secret or discovery_url or scopes):
+        raise click.UsageError("a SAML provider takes --metadata-url, not --client-secret, --discovery-url or --scopes")
+    if protocol == "oidc" and metadata_url:
+        raise click.UsageError("--metadata-url is for --protocol saml (OpenID Connect uses --discovery-url)")
+    if protocol == "saml" and not metadata_url:
+        raise click.UsageError("a SAML provider needs --metadata-url")
+    if protocol == "oidc" and not client_secret:
+        client_secret = click.prompt("Client secret", hide_input=True)
+    body = {"name": name, "protocol": protocol, "domain": domain, "issuer": issuer, "client_id": client_id,
             "redirect_uris": list(redirect_uris), "mfa_trusted": mfa_trusted}
-    body.update({k: v for k, v in {"display_name": display_name, "discovery_url": discovery_url, "scopes": scopes,
-                                   "groups_claim": groups_claim, "username_claim": username_claim}.items() if v is not None})
+    body.update({k: v for k, v in {"client_secret": client_secret, "display_name": display_name, "discovery_url": discovery_url,
+                                   "metadata_url": metadata_url, "scopes": scopes, "groups_claim": groups_claim,
+                                   "username_claim": username_claim}.items() if v is not None})
     _output(_api("post", f"{DEFAULT_URLS['auth']}/identity-providers", ctx.obj["profile"], json=body), ctx.obj["fmt"])
 
 
@@ -495,6 +507,7 @@ def idp_create(ctx, name, domain, issuer, client_id, client_secret, redirect_uri
 @click.option("--issuer", default=None)
 @click.option("--client-id", default=None)
 @click.option("--client-secret", default=None, help="A new client secret (the old one is deleted from key-manager)")
+@click.option("--metadata-url", default=None, help="SAML: a new metadata URL")
 @click.option("--redirect-uri", "redirect_uris", multiple=True, help="Replaces the list (repeatable)")
 @click.option("--scopes", default=None)
 @click.option("--groups-claim", default=None)
@@ -502,11 +515,11 @@ def idp_create(ctx, name, domain, issuer, client_id, client_secret, redirect_uri
 @click.option("--enable/--disable", default=None)
 @click.option("--mfa-trusted/--no-mfa-trusted", default=None)
 @click.pass_context
-def idp_set(ctx, ref, display_name, issuer, client_id, client_secret, redirect_uris, scopes, groups_claim, username_claim,
-            enable, mfa_trusted):
+def idp_set(ctx, ref, display_name, issuer, client_id, client_secret, metadata_url, redirect_uris, scopes, groups_claim,
+            username_claim, enable, mfa_trusted):
     """Change an identity provider (admin)"""
     body = {k: v for k, v in {"display_name": display_name, "issuer": issuer, "client_id": client_id,
-                              "client_secret": client_secret, "scopes": scopes, "groups_claim": groups_claim,
+                              "client_secret": client_secret, "metadata_url": metadata_url, "scopes": scopes, "groups_claim": groups_claim,
                               "username_claim": username_claim, "enabled": enable, "mfa_trusted": mfa_trusted}.items()
             if v is not None}
     if redirect_uris:

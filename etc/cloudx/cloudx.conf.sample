@@ -31,6 +31,10 @@ auth_api_url = http://127.0.0.1:8005
 # dashboard takes the address from each request (X-Forwarded-Proto/Host first).
 # dashboard_public_url = https://cloud.example.org
 
+# SAML sign-in checks signatures with the xmlsec1 tool (apt install xmlsec1; the auth-api package recommends it).
+# Set this only if it is not on the PATH of auth-api.
+# auth_saml_xmlsec_binary = /usr/bin/xmlsec1
+
 # Other services are found through the catalog served by auth. The keys below are optional overrides that beat the
 # catalog; leave them commented. URLs of services on other nodes go in /etc/cloudx/auth-api/auth-api.conf and are
 # loaded into the catalog by `cloudx-manage catalog sync`.

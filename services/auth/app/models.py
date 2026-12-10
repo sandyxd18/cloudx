@@ -269,7 +269,7 @@ class IdentityProvider(Base):
     name:             Mapped[str] = mapped_column(String, unique=True, index=True)
     display_name:     Mapped[str | None] = mapped_column(String, nullable=True)
     domain_id:        Mapped[str] = mapped_column(String, ForeignKey("auth_domains.id"))
-    protocol:         Mapped[str] = mapped_column(String, default="oidc")
+    protocol:         Mapped[str] = mapped_column(String, default="oidc")       # oidc | saml
     issuer:           Mapped[str] = mapped_column(String)
     discovery_url:    Mapped[str | None] = mapped_column(String, nullable=True)   # when the provider is reached at another address
     client_id:        Mapped[str] = mapped_column(String)
@@ -296,11 +296,13 @@ class IdpMapping(Base):
 
 
 class SsoRequest(Base):
-    """A login waiting at the provider: the state of a code flow or the request id of a device flow. Used once."""
+    """A login waiting at the provider: the state of a code flow, the request id of a device flow, or a SAML login
+    (nonce = the AuthnRequest ID; after the ACS: claims = the checked identity, code_verifier = hash of the one-time code).
+    Used once."""
     __tablename__ = "auth_sso_requests"
     id:            Mapped[str] = mapped_column(String, primary_key=True)
     idp_id:        Mapped[str] = mapped_column(String, ForeignKey("auth_identity_providers.id", ondelete="CASCADE"))
-    kind:          Mapped[str] = mapped_column(String)                     # code | device
+    kind:          Mapped[str] = mapped_column(String)                     # code | device | saml
     code_verifier: Mapped[str | None] = mapped_column(String, nullable=True)
     nonce:         Mapped[str | None] = mapped_column(String, nullable=True)
     redirect_uri:  Mapped[str | None] = mapped_column(String, nullable=True)
@@ -309,3 +311,4 @@ class SsoRequest(Base):
     interval:      Mapped[int | None] = mapped_column(Integer, nullable=True)
     next_poll_at:  Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     expires_at:    Mapped[datetime] = mapped_column(DateTime)
+    claims:        Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON, SAML only
