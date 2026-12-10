@@ -165,22 +165,48 @@ Rotate on one node and copy the directory to the others right after. A node that
 - With `auth_token_format = fernet` and no primary key, a login answers `503 token keys are not available` rather than falling back to a JWT.
 - The console tokens of the noVNC proxy stay JWTs signed with a key derived from `auth_secret_key`.
 
-## Second factor (TOTP)
+## Second factor (TOTP and security keys)
 
-A user can ask for a code from an authenticator app (any RFC 6238 app: 30 seconds, 6 digits, SHA-1) at every password login. It is off until the user turns it on.
+A user can add a second factor to the password: an authenticator app (any RFC 6238 app: 30 seconds, 6 digits, SHA-1), one or more security keys (WebAuthn: USB/NFC keys, Windows Hello, Touch ID), or both. It is off until the user adds one. An admin can also make it compulsory for a project or a domain.
 
 ```bash
 cloudx auth mfa enable      # shows a secret and an otpauth:// URI, asks for the first code, then prints 10 recovery codes
-cloudx auth mfa status
+cloudx auth mfa status      # app on/off, number of security keys, recovery codes left
 cloudx auth mfa disable     # needs a code from the app or a recovery code
-cloudx auth mfa reset USER  # admin (a domain admin for its own domain): for a user who lost the app and the codes
+cloudx auth mfa reset USER  # admin (a domain admin for its own domain): removes the app, every key and the recovery codes
 ```
 
-API: `POST /auth/mfa/totp` makes the secret (MFA is still off), `POST /auth/mfa/totp/confirm {"code"}` switches it on and returns the recovery codes **once**, `POST /auth/mfa/totp/disable {"code"}`, `GET /auth/mfa`, and `DELETE /users/{user}/mfa` for the admin reset.
+Security keys are added, listed and removed on the dashboard (user menu, **Security (MFA)**), which also sets up the app. The CLI cannot use a key: a user who has only keys signs in on the CLI with a recovery code, and a user with neither app nor recovery codes left is told to sign in on the dashboard.
 
-- **Login.** For a user with MFA, `POST /auth/tokens` without `totp` answers `401 {"detail": "mfa_required"}` (header `X-Cloudx-MFA: required`) and no token. With `"totp": "<code or recovery code>"` it works as before, scopes included. `cloudx auth login` asks for the code when it gets `mfa_required` (`--totp` gives it up front), the dashboard login page shows a code field, and a script that signs in with `CLOUDX_USERNAME`/`CLOUDX_PASSWORD` gives the code in `CLOUDX_TOTP`.
-- **Where the secret is.** In key-manager, as a secret that auth makes through `/internal/secrets`; the TOTP key is the first 20 bytes of it. The auth database holds only the id of that secret, the SHA-256 of each unused recovery code, and counters. If key-manager cannot be reached, a login of a user with MFA is refused (502), never let through on the password alone, and enrolment fails without changing the user. Turning MFA off deletes the secret.
-- **A code works once.** A code of a step that was already used is refused, so a code that was watched over a shoulder cannot be replayed. The window is one step (30 s) either way. Each recovery code also works once.
+API:
+
+- App: `POST /auth/mfa/totp` makes the secret (still off), `POST /auth/mfa/totp/confirm {"code"}` switches it on, `POST /auth/mfa/totp/disable {"code"}`.
+- Keys: `POST /auth/mfa/webauthn/register/begin` gives `{challenge_id, options}` for `navigator.credentials.create()`, `POST /auth/mfa/webauthn/register/finish {challenge_id, credential, name}` stores the key, `GET /auth/mfa/webauthn/credentials`, `DELETE /auth/mfa/webauthn/credentials/{id}`.
+- `GET /auth/mfa` (`enabled`, `recovery_codes_left`, `webauthn_credentials`), and `DELETE /users/{user}/mfa` for the admin reset.
+- The first factor a user adds, app or key, returns the 10 recovery codes **once**. Later factors share the same codes.
+
+- **Login with a code.** For a user with a second factor, `POST /auth/tokens` without `totp` answers `401 {"detail": "mfa_required"}` with the headers `X-Cloudx-MFA: required` and `X-Cloudx-MFA-Methods` (`totp`, `webauthn`, `recovery`: what this user can answer with), and no token. With `"totp": "<code or recovery code>"` it works as before, scopes included. `cloudx auth login` asks for the code when it gets `mfa_required` (`--totp` gives it up front), the dashboard login page shows a code field, and a script that signs in with `CLOUDX_USERNAME`/`CLOUDX_PASSWORD` gives the code in `CLOUDX_TOTP`.
+- **Login with a key.** `POST /auth/tokens/webauthn/begin` takes the same body as `/auth/tokens` (password, project or scope) and gives `{challenge_id, options}` for `navigator.credentials.get()`. `POST /auth/tokens/webauthn/finish {challenge_id, credential}` checks the key's signature and returns the token. A challenge lasts 5 minutes and works once. The dashboard shows **Use security key** when the methods include `webauthn`.
+- **Key settings.** Keys need `auth_webauthn_rp_id` in `cloudx.conf` (the host name users open the dashboard on, e.g. `cloud.example.org`) and, if the dashboard is not on `https://<rp_id>`, `auth_webauthn_origins` (comma-separated, e.g. `https://cloud.example.org:8443`). Without `auth_webauthn_rp_id` the key routes answer 503. Browsers allow keys on https pages and on `http://localhost` only. A key is bound to the rp id: changing it later makes every stored key useless.
+- **Where the secrets are.** The app secret is in key-manager, as a secret that auth makes through `/internal/secrets`; the TOTP key is the first 20 bytes of it. The auth database holds only the id of that secret, the SHA-256 of each unused recovery code, counters, and the public key and signature counter of each security key. If key-manager cannot be reached, a login with the app is refused (502), never let through on the password alone. Turning the app off deletes the secret.
+- **A code works once.** A code of a step that was already used is refused, so a code that was watched over a shoulder cannot be replayed. The window is one step (30 s) either way. Each recovery code also works once. A key whose signature counter goes backwards is refused (a cloned key).
 - **Lockout.** Five wrong codes in a row lock the MFA login of that user for 5 minutes (429, even for a right code); a right code resets the count.
-- **Not covered by MFA:** access keys and application credentials (as in OpenStack), so `cloudx auth login` still saves an access key for later commands after the code was given once. A token already issued stays valid until it expires. MFA is not required per domain or per project, and there is no WebAuthn.
-- **Upgrade.** `cloudx-manage db sync` adds the columns (migration `auth_0010`); every user starts with MFA off.
+
+### MFA required per project or domain
+
+```bash
+cloudx auth project set PROJECT --mfa-required      # admin, or a domain admin for its own domain
+cloudx auth domain set DOMAIN --mfa-required        # admin: every project of the domain
+cloudx auth project set PROJECT --no-mfa-required
+```
+
+The dashboard has **Require MFA** buttons on the Projects and Domains tabs (Identity). API: `"mfa_required": true` in `PUT /projects/{id}` or `PATCH /v3/domains/{id}`.
+
+- A user who signs in to such a project (or a project of such a domain) and has a second factor is asked for it as usual.
+- A user who has **none** still gets a token, but an **enrolment token**: it lasts 15 minutes, the login answer says `"mfa_enrolment_required": true`, and it works only for the MFA routes above, `GET /auth/tokens/validate` and logout. Every other route of auth and every other service refuses it with 403. The dashboard sends that user to the Security page, the CLI saves the token and says to run `cloudx auth mfa enable`. After adding a factor the user signs in again.
+- Switching into such a project with an existing token (`POST /session/switch-project`, the dashboard's project switcher) is refused with 403 when the user has no second factor.
+- While a project or domain requires MFA, a user there cannot switch off the app or remove the last key (409).
+- Setting the flag does not end tokens already issued; they stay valid until they expire.
+
+- **Not covered by MFA:** access keys and application credentials (as in OpenStack), so `cloudx auth login` still saves an access key for later commands after the code was given once; `mfa_required` does not apply to them either. Trust tokens are not affected by `mfa_required`.
+- **Upgrade.** `cloudx-manage db sync` adds the columns and tables (migrations `auth_0010`, `auth_0012` for `mfa_required`, `auth_0013` for security keys); every user starts with MFA off, and no project or domain requires it.

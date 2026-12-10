@@ -28,7 +28,7 @@ import httpx
 import websockets
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from pymemcache.client.base import PooledClient as MemcacheClient
@@ -399,37 +399,71 @@ async def session_login(payload: LoginRequest, response: Response):
         raise HTTPException(status_code=502, detail=f"auth-api unreachable: {exc}")
     
     if resp.status_code >= 400:
-        raise HTTPException(status_code=resp.status_code, detail=resp.json().get("detail", "Login failed"))
-    
-    data = resp.json()
+        detail = resp.json().get("detail", "Login failed")
+        if detail == "mfa_required":   # the page asks for the second factor: say which ones the user has
+            methods = (getattr(resp, "headers", {}) or {}).get("X-Cloudx-MFA-Methods", "") or "totp"
+            return JSONResponse(status_code=401, content={"detail": detail, "methods": [m for m in methods.split(",") if m]})
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return _open_session(resp.json(), response)
+
+
+def _open_session(data: dict, response: Response) -> dict:
+    """A session for the token auth-api gave (password login or security key), as an HTTPOnly cookie."""
     token = data.get("token")
     if not token:
         raise HTTPException(status_code=500, detail="No token returned from auth-api")
-    
-    # Store token and user data in dual-layer session store (TTL: 24h = 86400s)
+    enrolment = bool(data.get("mfa_enrolment_required"))   # mfa_required and no second factor yet: setup only
     session_id = str(uuid.uuid4())
-    session_data = {
-        "token": token,
-        "user": data.get("user"),
-        "project": data.get("project")
-    }
-    _save_session(session_id, session_data)
-    
-    # Set cookie
+    _save_session(session_id, {"token": token, "user": data.get("user"), "project": data.get("project"),
+                               "mfa_enrolment": enrolment})
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=session_id,
         httponly=True,
-        max_age=86400,
+        max_age=int(data.get("expires_in") or 86400),
         path="/",
         samesite="lax",
     )
-    return {
-        "message": "ok",
-        "token": token,
-        "user": data.get("user"),
-        "project": data.get("project"),
-    }
+    out = {"message": "ok", "token": token, "user": data.get("user"), "project": data.get("project")}
+    if enrolment:
+        out["mfa_enrolment_required"] = True
+    return out
+
+
+class WebAuthnBeginRequest(BaseModel):
+    username: str
+    password: str
+    project: str | None = None
+
+
+class WebAuthnFinishRequest(BaseModel):
+    challenge_id: str
+    credential: dict
+
+
+async def _auth_post(path: str, body: dict):
+    try:
+        return await _http_client.post(f"{AUTH_API_URL}{path}", json=body)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"auth-api unreachable: {exc}")
+
+
+@app.post("/api/auth/session/webauthn/begin")
+async def session_webauthn_begin(payload: WebAuthnBeginRequest):
+    """Password first; the answer holds the options for navigator.credentials.get(). No session yet."""
+    resp = await _auth_post("/auth/tokens/webauthn/begin", payload.model_dump(exclude_none=True))
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail=resp.json().get("detail", "Sign-in failed"))
+    return resp.json()
+
+
+@app.post("/api/auth/session/webauthn/finish")
+async def session_webauthn_finish(payload: WebAuthnFinishRequest, response: Response):
+    """The key's answer; auth-api checks it and the session opens like a password login."""
+    resp = await _auth_post("/auth/tokens/webauthn/finish", payload.model_dump())
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=resp.status_code, detail=resp.json().get("detail", "Sign-in failed"))
+    return _open_session(resp.json(), response)
 
 
 class SwitchProjectRequest(BaseModel):
@@ -517,6 +551,7 @@ async def session_me(request: Request):
                         "domain_admin": bool(val.get("domain_admin")),
                         "project_id": val.get("project_id", ""),
                         "project_name": val.get("project_name", ""),
+                        "mfa_enrolment": bool(val.get("mfa_enrolment")),
                     }
             except Exception as exc:
                 log.warning("Token validation failed in session_me: %s", exc)
@@ -535,6 +570,7 @@ async def session_me(request: Request):
         "domain_admin": bool(user.get("is_domain_admin")),
         "project_id": project.get("id") or user.get("project_id", ""),
         "project_name": project.get("name", ""),
+        "mfa_enrolment": bool(data.get("mfa_enrolment")),
     }
 
 # ── XIDE workspace management ─────────────────────────────────────────────────

@@ -138,7 +138,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Notes |
 |---|---|
 | **Federation / SAML / OAuth2** | No SSO |
-| **Multi-factor authentication** | Partly: opt-in TOTP per user (`cloudx auth mfa enable`), secret in key-manager, 10 recovery codes, replay protection and lockout, admin reset; the dashboard login asks for the code. Not run on the lab yet. Not done: MFA required per domain or project, WebAuthn, MFA for access keys and application credentials (as in OpenStack) |
+| **Multi-factor authentication** | Yes: TOTP (secret in key-manager, 10 recovery codes, replay protection, lockout, admin reset) and security keys (WebAuthn, dashboard only); MFA can be required per project or per domain, and a user without a second factor then gets a 15-minute token that can only set one up. Not done: MFA for access keys and application credentials (OpenStack does not cover them either) |
 | **Policy files (oslo.policy)** | Partly: `/etc/cloudx/policy.yaml` (its own rule language, not oslo.policy syntax) overrides the rule of 121 actions (24 of `auth-api`, the 36 admin-only actions of compute, block-store, placement, billing, telemetry, networking, object-store and ha, and 61 create/delete/change actions of project members in compute, block-store, image and networking), reloads without a restart and is checked with `cloudx-manage policy check` (`docs/policy.md`). The file has to be the same on every node that runs an API service. Ownership, visibility and state checks, internal routes and the bulk billing and telemetry routes stay in code. Per-project rules in `auth-api` narrow any action for one project |
 
 **Estimated Identity similarity: ~75%**

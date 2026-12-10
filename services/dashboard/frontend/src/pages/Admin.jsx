@@ -365,6 +365,19 @@ export default function AdminPage() {
 
   const q = filter.trim().toLowerCase()
 
+  // mfa_required: users of the project (or of every project of the domain) need a second factor to sign in
+  const toggleMfa = async (kind, item) => {
+    const value = !item.mfa_required
+    const what = kind === 'project' ? `project ${item.name}` : `domain ${item.name}`
+    if (value && !confirm(`Require a second factor in ${what}? Users without one can only set one up at their next sign-in (you too, if you have none).`)) return
+    try {
+      if (kind === 'project') await api.updateProject(item.id, { mfa_required: value })
+      else await api.updateDomain(item.id, { mfa_required: value })
+      toast(`MFA ${value ? 'required' : 'no longer required'} in ${what}`, 'success')
+      setSelProjects([]); setSelDomains([]); load()
+    } catch (e) { toast(e.message, 'error') }
+  }
+
   const deleteProjects = async () => {
     if (!confirm(`Delete ${selProjects.length} project(s)?`)) return
     for (const p of selProjects) {
@@ -445,6 +458,9 @@ export default function AdminPage() {
                     counter={counterText(projects.length, selProjects.length)}
                     actions={
                       <SpaceBetween direction="horizontal" size="xs">
+                        <Button disabled={selProjects.length !== 1} onClick={() => toggleMfa('project', selProjects[0])}>
+                          {selProjects.length === 1 && selProjects[0].mfa_required ? 'Stop requiring MFA' : 'Require MFA'}
+                        </Button>
                         <Button disabled={!selProjects.length} onClick={deleteProjects}>Delete</Button>
                         <Button variant="primary" onClick={() => setShowProject(true)} data-testid="create-project-btn">Create project</Button>
                       </SpaceBetween>
@@ -467,6 +483,7 @@ export default function AdminPage() {
                   },
                   { id: 'description', header: 'Description', cell: p => p.description || '—' },
                   { id: 'enabled', header: 'Status', cell: p => <BoolStatus value={p.enabled !== false} trueText="Enabled" falseText="Disabled" /> },
+                  { id: 'mfa', header: 'MFA', cell: p => p.mfa_required ? 'Required' : '-' },
                   { id: 'users', header: 'Users', cell: p => users.filter(u => u.project_id === p.id).length },
                 ]}
                 filter={searchFilter('projects')}
@@ -490,6 +507,9 @@ export default function AdminPage() {
                     actions={
                       <SpaceBetween direction="horizontal" size="xs">
                         <Button disabled={selDomains.length !== 1} onClick={() => setQuotaDomain(selDomains[0])}>{isSystem ? 'Quota' : 'View quota'}</Button>
+                        {isSystem && <Button disabled={selDomains.length !== 1} onClick={() => toggleMfa('domain', selDomains[0])}>
+                          {selDomains.length === 1 && selDomains[0].mfa_required ? 'Stop requiring MFA' : 'Require MFA'}
+                        </Button>}
                         {isSystem && <Button disabled={!selDomains.length} onClick={deleteDomains}>Delete</Button>}
                         {isSystem && <Button variant="primary" onClick={() => setShowDomain(true)} data-testid="create-domain-btn">Create domain</Button>}
                       </SpaceBetween>
@@ -501,6 +521,7 @@ export default function AdminPage() {
                   { id: 'name', header: 'Domain name', cell: d => <Box fontWeight="bold">{d.name}</Box>, isRowHeader: true },
                   { id: 'description', header: 'Description', cell: d => d.description || '-' },
                   { id: 'enabled', header: 'Status', cell: d => <BoolStatus value={d.enabled !== false} trueText="Enabled" falseText="Disabled" /> },
+                  { id: 'mfa', header: 'MFA', cell: d => d.mfa_required ? 'Required' : '-' },
                   { id: 'projects', header: 'Projects', cell: d => projects.filter(p => p.domain_id === d.id).length },
                 ]}
                 empty={<TableEmpty title="No domains" description="Create a domain to separate projects and users." action={isSystem ? <Button variant="primary" onClick={() => setShowDomain(true)}>Create domain</Button> : undefined} />}

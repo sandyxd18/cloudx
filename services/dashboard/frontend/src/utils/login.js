@@ -9,3 +9,6 @@ export const loginBody = (form) => {
   if (code) body.totp = code
   return body
 }
+
+// The second factors the user can answer with (auth-api names them; an older auth-api names none: a code then).
+export const mfaMethods = (err) => err?.data?.methods?.length ? err.data.methods : ['totp']

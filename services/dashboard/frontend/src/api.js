@@ -28,19 +28,21 @@ async function request(method, path, body = null, opts = {}, skipJson = false) {
       window.dispatchEvent(new CustomEvent('cloudx:session-expired'))
     }
     let detail = 'Session expired. Please log in again.'
+    let data = null
     try {
-      const err = await resp.json()
-      if (err.detail) detail = err.detail
+      data = await resp.json()
+      if (data.detail) detail = data.detail
     } catch { /* noop */ }
-    throw new Error(detail)
+    throw Object.assign(new Error(detail), { data, status: 401 })
   }
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`
+    let data = null
     try {
-      const err = await resp.json()
-      detail = err.detail || JSON.stringify(err)
+      data = await resp.json()
+      detail = data.detail || JSON.stringify(data)
     } catch { /* noop */ }
-    throw new Error(detail)
+    throw Object.assign(new Error(detail), { data, status: resp.status })
   }
   if (resp.status === 204) return null
   return resp.json()
@@ -68,6 +70,23 @@ export const api = {
     } catch { /* ignore */ }
   },
   getSessionMe: () => request('GET', '/auth/session/me'),
+  // Second factors (the caller's own): TOTP and security keys
+  webauthnLoginBegin: (b) => request('POST', '/auth/session/webauthn/begin', b),
+  webauthnLoginFinish: async (b) => {
+    const res = await request('POST', '/auth/session/webauthn/finish', b)
+    if (res?.token) localStorage.setItem('cloudx_token', res.token)
+    return res
+  },
+  getMfa: () => request('GET', '/auth/auth/mfa'),
+  totpEnrol: () => request('POST', '/auth/auth/mfa/totp'),
+  totpConfirm: (code) => request('POST', '/auth/auth/mfa/totp/confirm', { code }),
+  totpDisable: (code) => request('POST', '/auth/auth/mfa/totp/disable', { code }),
+  webauthnRegisterBegin: () => request('POST', '/auth/auth/mfa/webauthn/register/begin'),
+  webauthnRegisterFinish: (b) => request('POST', '/auth/auth/mfa/webauthn/register/finish', b),
+  getWebauthnKeys: () => request('GET', '/auth/auth/mfa/webauthn/credentials'),
+  deleteWebauthnKey: (id) => request('DELETE', `/auth/auth/mfa/webauthn/credentials/${id}`),
+  updateProject: (id, b) => request('PUT', `/auth/projects/${id}`, b),
+  updateDomain: (id, b) => request('PATCH', `/auth/v3/domains/${id}`, b),
   getProjects: () => request('GET', '/auth/projects'),
   createProject: (b) => request('POST', '/auth/projects', b),
   deleteProject: (id) => request('DELETE', `/auth/projects/${id}`),
