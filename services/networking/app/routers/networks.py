@@ -1,4 +1,6 @@
-from fastapi import APIRouter, HTTPException
+from typing import Annotated
+from fastapi import APIRouter, Depends, HTTPException
+from shared import policy
 from shared.auth_middleware import CurrentUser, UserOrInternal
 from sqlalchemy import select
 
@@ -17,7 +19,7 @@ router = APIRouter()
 
 
 @router.post("/networks", status_code=201)
-def create_network(payload: NetworkIn, current: CurrentUser, db: DB):
+def create_network(payload: NetworkIn, current: Annotated[dict, Depends(policy.require("networking:network:create"))], db: DB):
     if payload.external and current.get("role") != "admin":
         raise HTTPException(status_code=403, detail="admin role required to create an external network")
     if get_by_ref(db, Network, payload.name, current=current):
@@ -73,7 +75,7 @@ def show_network(ref: str, current: UserOrInternal, db: DB):
 
 @router.patch("/networks/{ref}")
 @router.put("/networks/{ref}")
-def update_network(ref: str, payload: NetworkUpdate, current: CurrentUser, db: DB):
+def update_network(ref: str, payload: NetworkUpdate, current: Annotated[dict, Depends(policy.require("networking:network:update"))], db: DB):
     network = require_owned(current, db, Network, ref, "network")
     if "qos_policy_id" in payload.model_fields_set:  # null detaches, a missing field leaves it as it is
         policy = require_owned(current, db, QosPolicy, payload.qos_policy_id, "qos-policy") if payload.qos_policy_id else None
@@ -85,7 +87,7 @@ def update_network(ref: str, payload: NetworkUpdate, current: CurrentUser, db: D
     return network_to_os_dict(db, network, current)
 
 @router.delete("/networks/{ref}")
-def delete_network(ref: str, current: CurrentUser, db: DB):
+def delete_network(ref: str, current: Annotated[dict, Depends(policy.require("networking:network:delete"))], db: DB):
     network = require_owned(current, db, Network, ref, "network")
     # check before touching OVN: removing the logical switch and then failing on the database leaves them out of sync
     if db.scalar(select(Subnet.id).where(Subnet.network_id == network.id).limit(1)):

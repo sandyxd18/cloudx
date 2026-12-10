@@ -1,5 +1,7 @@
-from fastapi import APIRouter, HTTPException
-from shared.auth_middleware import CurrentUser, UserOrInternal
+from typing import Annotated
+from fastapi import APIRouter, Depends, HTTPException
+from shared import policy
+from shared.auth_middleware import CurrentUser, require_user_or_internal
 from sqlalchemy import select
 
 from .. import keys
@@ -16,13 +18,13 @@ router = APIRouter()
 # ── Snapshots ──────────────────────────────────────────────────────────────────
 
 @router.post("/volumes/{ref}/snapshots", status_code=201)
-def create_volume_snapshot(ref: str, payload: SnapshotIn, current: UserOrInternal, db: DB):
+def create_volume_snapshot(ref: str, payload: SnapshotIn, current: Annotated[dict, Depends(policy.require("block-store:snapshot:create", require_user_or_internal))], db: DB):
     require_volume(db, ref, current)
     return _do_create_snapshot(db, ref, payload.name)
 
 
 @router.post("/volumes/{ref}/upload-image", status_code=202)
-def upload_volume_image(ref: str, payload: ImageUploadIn, current: UserOrInternal, db: DB):
+def upload_volume_image(ref: str, payload: ImageUploadIn, current: Annotated[dict, Depends(policy.require("block-store:volume:upload-image", require_user_or_internal))], db: DB):
     """Snapshot the volume and upload the snapshot as an image (Cinder's os-volume_upload_image). The work is done by
     the block-store-worker that owns the volume; the image appears when it ends, and a failure leaves the snapshot in
     `error` with the reason. Returns the snapshot."""
@@ -35,7 +37,7 @@ def upload_volume_image(ref: str, payload: ImageUploadIn, current: UserOrInterna
 
 
 @router.post("/snapshots", status_code=201)
-def create_snapshot(payload: SnapshotIn, volume: str, current: CurrentUser, db: DB):
+def create_snapshot(payload: SnapshotIn, volume: str, current: Annotated[dict, Depends(policy.require("block-store:snapshot:create"))], db: DB):
     require_volume(db, volume, current)
     return _do_create_snapshot(db, volume, payload.name)
 
@@ -54,7 +56,7 @@ def show_snapshot(ref: str, current: CurrentUser, db: DB):
 
 
 @router.delete("/snapshots/{ref}")
-def delete_snapshot(ref: str, current: CurrentUser, db: DB):
+def delete_snapshot(ref: str, current: Annotated[dict, Depends(policy.require("block-store:snapshot:delete"))], db: DB):
     snapshot = require_snapshot(db, ref, current)
     volume = db.get(Volume, snapshot.volume_id)
     if volume and volume.status == "migrating":   # the end of the move renames what the snapshot depends on

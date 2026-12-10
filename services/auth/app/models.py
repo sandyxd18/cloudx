@@ -220,3 +220,13 @@ class Trust(Base):
     remaining_uses:  Mapped[int | None] = mapped_column(Integer, nullable=True)   # None = unlimited
     revoked:         Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     created_at:      Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ProjectPolicyRule(Base):
+    """A per-project policy rule (shared.policy): ANDed with the effective rule of `action`, so it can only narrow."""
+    __tablename__ = "auth_project_policy_rules"
+    project_id: Mapped[str] = mapped_column(String, ForeignKey("auth_projects.id", ondelete="CASCADE"), primary_key=True)
+    action:     Mapped[str] = mapped_column(String, primary_key=True)
+    rule:       Mapped[str] = mapped_column(Text)
+    updated_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

@@ -165,7 +165,7 @@ def test_defaults_prints_every_action_commented(capsys):
     assert status == 0
     commented = [line for line in lines if ACTION_LINE.match(line)]
     assert commented == [f'# {action}: "{rule}"' for action, rule in policy.DEFAULT_RULES.items()]
-    assert len(commented) == 58
+    assert len(commented) == 121
 
 
 def test_defaults_output_is_policy_defaults_yaml_without_an_extra_newline(capsys):

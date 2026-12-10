@@ -1,7 +1,9 @@
+from typing import Annotated
 import ipaddress
 
-from fastapi import APIRouter, HTTPException
-from shared.auth_middleware import CurrentUser, UserOrInternal
+from fastapi import APIRouter, Depends, HTTPException
+from shared import policy
+from shared.auth_middleware import CurrentUser, UserOrInternal, require_user_or_internal
 from sqlalchemy import select
 
 from .. import ovn_cli
@@ -24,7 +26,7 @@ router = APIRouter()
 
 
 @router.post("/security-groups", status_code=201)
-def create_security_group(payload: SecurityGroupIn, current: UserOrInternal, db: DB):
+def create_security_group(payload: SecurityGroupIn, current: Annotated[dict, Depends(policy.require("networking:security-group:create", require_user_or_internal))], db: DB):
     if get_by_ref(db, SecurityGroup, payload.name, current=current):
         raise HTTPException(status_code=409, detail="security-group already exists")
     check_quota(db, current.get("project_id"), SecurityGroup, "security_groups")
@@ -118,7 +120,7 @@ def show_security_group(ref: str, current: UserOrInternal, db: DB):
     return sg_to_os_dict(db, group, current, include_rules=True)
 
 @router.delete("/security-groups/{ref}")
-def delete_security_group(ref: str, current: UserOrInternal, db: DB):
+def delete_security_group(ref: str, current: Annotated[dict, Depends(policy.require("networking:security-group:delete", require_user_or_internal))], db: DB):
     group = require_owned(current, db, SecurityGroup, ref, "security-group")
     in_use = [p.name for p in db.scalars(select(Port).where(Port.security_group_ids.is_not(None))).all() if group.id in parse_id_list(p.security_group_ids)]
     if in_use:
@@ -134,7 +136,7 @@ def delete_security_group(ref: str, current: UserOrInternal, db: DB):
     return {"status": "deleted", "id": group.id, "name": group.name}
 
 @router.post("/security-groups/{ref}/rules", status_code=201)
-def create_security_group_rule(ref: str, payload: SecurityGroupRuleIn, current: UserOrInternal, db: DB):
+def create_security_group_rule(ref: str, payload: SecurityGroupRuleIn, current: Annotated[dict, Depends(policy.require("networking:security-group-rule:create", require_user_or_internal))], db: DB):
     group = require_owned(current, db, SecurityGroup, ref, "security-group")
     if payload.direction not in {"ingress", "egress"}:
         raise HTTPException(status_code=400, detail="direction must be ingress or egress")
@@ -173,7 +175,7 @@ def list_security_group_rules(ref: str, current: CurrentUser, db: DB):
     return {"items": [obj_to_dict(rule) for rule in db.scalars(select(SecurityGroupRule).where(SecurityGroupRule.security_group_id == group.id).order_by(SecurityGroupRule.created_at)).all()]}
 
 @router.delete("/security-group-rules/{rule_id}")
-def delete_security_group_rule(rule_id: str, current: CurrentUser, db: DB):
+def delete_security_group_rule(rule_id: str, current: Annotated[dict, Depends(policy.require("networking:security-group-rule:delete"))], db: DB):
     rule = require_by_ref(db, SecurityGroupRule, rule_id, "security-group-rule")
     group = db.get(SecurityGroup, rule.security_group_id)
     if group:

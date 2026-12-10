@@ -1,6 +1,8 @@
-from fastapi import APIRouter, HTTPException, Query
+from typing import Annotated
+from fastapi import APIRouter, Depends, HTTPException, Query
 from shared.domain import can_see, visible_projects
-from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal
+from shared import policy
+from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal, require_user_or_internal
 from shared.refs import path_ref
 from sqlalchemy import false, or_, select
 
@@ -48,7 +50,7 @@ def ipv6_fixed_ips_of(networking_url: str, net: dict) -> list[dict]:
 
 
 @router.post("/servers", status_code=201)
-def create_server(payload: ServerIn, current: UserOrInternal, db: DB):
+def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.require("compute:server:create", require_user_or_internal))], db: DB):
     if get_active_server_by_name(db, payload.name):
         raise HTTPException(status_code=409, detail="server already exists")
     if bool(payload.image) == bool(payload.boot_volume):

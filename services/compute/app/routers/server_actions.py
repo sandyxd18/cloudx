@@ -1,6 +1,8 @@
+from typing import Annotated
 import requests
-from fastapi import APIRouter, HTTPException
-from shared.auth_middleware import AdminOrInternal, CurrentUser, UserOrInternal
+from fastapi import APIRouter, Depends, HTTPException
+from shared import policy
+from shared.auth_middleware import AdminOrInternal, CurrentUser, require_user_or_internal
 from shared.catalog import CatalogError
 from shared.internal import internal_headers
 from shared.refs import path_ref
@@ -34,7 +36,7 @@ router = APIRouter()
 
 
 @router.post("/servers/{ref}/start")
-def start_server(ref: str, current: CurrentUser, db: DB):
+def start_server(ref: str, current: Annotated[dict, Depends(policy.require("compute:server:start"))], db: DB):
     server = require_settled_server(db, ref, current)
     server.status = "STARTING"
     db.commit()
@@ -44,7 +46,7 @@ def start_server(ref: str, current: CurrentUser, db: DB):
 
 
 @router.post("/servers/{ref}/stop")
-def stop_server(ref: str, current: CurrentUser, db: DB):
+def stop_server(ref: str, current: Annotated[dict, Depends(policy.require("compute:server:stop"))], db: DB):
     server = require_settled_server(db, ref, current)
     server.status = "STOPPING"
     db.commit()
@@ -54,7 +56,7 @@ def stop_server(ref: str, current: CurrentUser, db: DB):
 
 
 @router.post("/servers/{ref}/reboot")
-def reboot_server(ref: str, current: CurrentUser, db: DB, payload: ServerRebootIn = None):
+def reboot_server(ref: str, current: Annotated[dict, Depends(policy.require("compute:server:reboot"))], db: DB, payload: ServerRebootIn = None):
     server = require_settled_server(db, ref, current)
     rtype = payload.type if payload else "soft"
     server.status = "REBOOT"
@@ -107,7 +109,7 @@ def unsuspend_server(ref: str, current: CurrentUser, db: DB):
 
 
 @router.post("/servers/{ref}/resize")
-def resize_server(ref: str, payload: ServerResizeIn, current: CurrentUser, db: DB):
+def resize_server(ref: str, payload: ServerResizeIn, current: Annotated[dict, Depends(policy.require("compute:server:resize"))], db: DB):
     server = require_unlocked_server(db, ref, current)
     if server.status == "VERIFY_RESIZE":
         raise HTTPException(status_code=409, detail="server has a resize to confirm or revert (confirmResize or revertResize) before it can be resized again")
@@ -190,7 +192,7 @@ def ports_of(server) -> tuple[dict, list[dict]]:
 
 
 @router.post("/servers/{ref}/rebuild")
-def rebuild_server(ref: str, payload: ServerRebuildIn, current: CurrentUser, db: DB):
+def rebuild_server(ref: str, payload: ServerRebuildIn, current: Annotated[dict, Depends(policy.require("compute:server:rebuild"))], db: DB):
     server = require_settled_server(db, ref, current)
     image = clients.api_get(f"{image_api_url()}/images/{path_ref(payload.image)}", caller=current)
     refuse_while_root_moves(server)
@@ -204,7 +206,7 @@ def rebuild_server(ref: str, payload: ServerRebuildIn, current: CurrentUser, db:
 
 
 @router.post("/servers/{ref}/rescue")
-def rescue_server(ref: str, payload: ServerRescueIn, current: CurrentUser, db: DB):
+def rescue_server(ref: str, payload: ServerRescueIn, current: Annotated[dict, Depends(policy.require("compute:server:rescue"))], db: DB):
     server = require_settled_server(db, ref, current)
     rescue_image_id = server.image_id
     if payload.image:
@@ -231,14 +233,14 @@ def unrescue_server(ref: str, current: CurrentUser, db: DB):
 
 
 @router.post("/servers/{ref}/password")
-def set_server_password(ref: str, payload: ServerPasswordIn, current: CurrentUser, db: DB):
+def set_server_password(ref: str, payload: ServerPasswordIn, current: Annotated[dict, Depends(policy.require("compute:server:set-password"))], db: DB):
     server = require_settled_server(db, ref, current)
     clients.cast_to_worker("set_password", {**server_worker_payload(server), "password": payload.password})
     return {"server": server.name, "status": "password injection requested"}
 
 
 @router.delete("/servers/{ref}")
-def delete_server(ref: str, current: UserOrInternal, db: DB, keep_root_volume: bool = False):
+def delete_server(ref: str, current: Annotated[dict, Depends(policy.require("compute:server:delete", require_user_or_internal))], db: DB, keep_root_volume: bool = False):
     server = require_settled_server(db, ref, current)
     original_name = server.name
     try:
@@ -303,7 +305,7 @@ def list_migration_candidates(ref: str, current: CurrentUser, db: DB):
 
 
 @router.post("/servers/{ref}/snapshots", status_code=202)
-def create_server_snapshot(ref: str, payload: ServerSnapshotIn, current: CurrentUser, db: DB):
+def create_server_snapshot(ref: str, payload: ServerSnapshotIn, current: Annotated[dict, Depends(policy.require("compute:server:snapshot"))], db: DB):
     """Image of the server's root volume. Block-store snapshots the volume and its worker uploads the snapshot to
     image-api, so the image appears when that ends; a failure leaves the volume snapshot in `error` with the reason."""
     server = require_server(db, ref, current)
@@ -327,7 +329,7 @@ def create_server_snapshot(ref: str, payload: ServerSnapshotIn, current: Current
 
 
 @router.post("/servers/{ref}/ports")
-def add_server_port(ref: str, payload: ServerPortIn, current: CurrentUser, db: DB):
+def add_server_port(ref: str, payload: ServerPortIn, current: Annotated[dict, Depends(policy.require("compute:server:add-port"))], db: DB):
     server = require_unlocked_server(db, ref, current)
     if server.status != "ACTIVE":
         raise HTTPException(status_code=409, detail=f"server must be ACTIVE to add a port; current status is {server.status}")
@@ -350,7 +352,7 @@ def add_server_port(ref: str, payload: ServerPortIn, current: CurrentUser, db: D
 
 
 @router.delete("/servers/{ref}/ports/{port_ref}")
-def remove_server_port(ref: str, port_ref: str, current: CurrentUser, db: DB):
+def remove_server_port(ref: str, port_ref: str, current: Annotated[dict, Depends(policy.require("compute:server:remove-port"))], db: DB):
     server = require_settled_server(db, ref, current)
     extra = comma_list(server.extra_port_ids)
     port = clients.api_get(f"{networking_api_url()}/ports/{path_ref(port_ref)}")

@@ -1,4 +1,6 @@
-from fastapi import APIRouter, HTTPException
+from typing import Annotated
+from fastapi import APIRouter, Depends, HTTPException
+from shared import policy
 from shared.auth_middleware import CurrentUser
 
 from ..db import DB
@@ -12,7 +14,7 @@ router = APIRouter()
 # ── Snapshot Schedules ─────────────────────────────────────────────────────────
 
 @router.post("/volumes/{ref}/schedules", status_code=201)
-def create_volume_schedule(ref: str, payload: SnapshotScheduleIn, current: CurrentUser, db: DB):
+def create_volume_schedule(ref: str, payload: SnapshotScheduleIn, current: Annotated[dict, Depends(policy.require("block-store:schedule:create"))], db: DB):
     vol = require_volume(db, ref, current)
     sch = db.query(VolumeSnapshotSchedule).filter_by(volume_id=vol.id).first()
     if not sch:
@@ -52,7 +54,7 @@ def get_volume_schedule(ref: str, current: CurrentUser, db: DB):
 
 
 @router.delete("/schedules/{sch_id}", status_code=204)
-def delete_volume_schedule(sch_id: str, current: CurrentUser, db: DB):
+def delete_volume_schedule(sch_id: str, current: Annotated[dict, Depends(policy.require("block-store:schedule:delete"))], db: DB):
     sch = db.get(VolumeSnapshotSchedule, sch_id)
     if not sch:
         return

@@ -67,6 +67,10 @@ def _isolate_policy(monkeypatch, tmp_path):
                 module.reset()
 
     monkeypatch.setenv("CLOUDX_POLICY_FILE", str(tmp_path / "absent-policy.yaml"))
+    monkeypatch.setenv("PROJECT_POLICY_CHECK", "false")   # no auth-api to ask; tests of project rules switch it on
+    for name in ("shared.project_policy", "services.shared.project_policy"):
+        if sys.modules.get(name) is not None:
+            sys.modules[name].reset()
     reset()
     yield
     reset()

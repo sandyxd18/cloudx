@@ -1,4 +1,6 @@
-from fastapi import APIRouter, HTTPException
+from typing import Annotated
+from fastapi import APIRouter, Depends, HTTPException
+from shared import policy
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select, text
 
@@ -12,7 +14,7 @@ router = APIRouter()
 # ── Server Lock / Unlock ───────────────────────────────────────────────────────
 
 @router.post("/servers/{ref}/lock")
-def lock_server(ref: str, current: CurrentUser, db: DB):
+def lock_server(ref: str, current: Annotated[dict, Depends(policy.require("compute:server:lock"))], db: DB):
     """Lock a server so only admins can perform destructive operations."""
     server = require_server(db, ref, current)
     server.locked = True

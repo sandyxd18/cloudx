@@ -283,6 +283,40 @@ def project_delete(ctx, ref):
     click.echo(f"✓ Project {ref} deleted")
 
 
+@auth_project.group("policy")
+def project_policy():
+    """Per-project policy rules: they narrow what the cloud policy allows in one project"""
+
+
+@project_policy.command("list")
+@click.argument("project")
+@click.pass_context
+def project_policy_list(ctx, project):
+    data = _api("get", f"{DEFAULT_URLS['auth']}/projects/{project}/policy", ctx.obj["profile"])
+    rows = [{"action": action, "rule": rule} for action, rule in sorted(data["rules"].items())]
+    _output(rows, ctx.obj["fmt"], ["action", "rule"])
+
+
+@project_policy.command("set")
+@click.argument("project")
+@click.argument("action")
+@click.argument("rule")
+@click.pass_context
+def project_policy_set(ctx, project, action, rule):
+    """Narrow ACTION in PROJECT: allowed only when the cloud rule AND RULE allow it (e.g. "role:admin")."""
+    data = _api("put", f"{DEFAULT_URLS['auth']}/projects/{project}/policy/{action}", ctx.obj["profile"], json={"rule": rule})
+    _output(data, ctx.obj["fmt"])
+
+
+@project_policy.command("unset")
+@click.argument("project")
+@click.argument("action")
+@click.pass_context
+def project_policy_unset(ctx, project, action):
+    _api("delete", f"{DEFAULT_URLS['auth']}/projects/{project}/policy/{action}", ctx.obj["profile"])
+    click.echo(f"✓ Rule for {action} removed from {project}")
+
+
 # User subcommands
 @auth.group("user")
 def auth_user():
