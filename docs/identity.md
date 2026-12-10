@@ -37,7 +37,7 @@ Errors:
 
 A domain-scoped token has no project. Every service accepts it:
 
-- Lists show the resources of every project in the domain (only that domain, also for an admin's domain token in object-store).
+- Lists show the resources of every project in the domain, and only that domain, also when the token belongs to an admin (an admin's role still allows admin-only actions).
 - Showing, changing, deleting and actions (`POST /servers/{id}/reboot` and the like) work on resources of those projects; a resource of another domain is 404.
 - Creating needs a project-scoped token: a `POST` or `PUT` on a collection (`POST /servers`, `POST /buckets`) answers `400 creating a resource needs a project-scoped token`, and so does any other request that would write a resource without a project.
 - object-store finds a bucket by name in the domain's projects; when two projects of the domain use the same name the answer is `409`, and a project-scoped token is needed.

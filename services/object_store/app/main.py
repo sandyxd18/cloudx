@@ -32,7 +32,7 @@ from shared.schema import require_schema
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.cors import cors_origins
 from shared import dns_names, domain_scope
-from shared.domain import domain_projects, visible_projects
+from shared.domain import visible_projects
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
@@ -452,10 +452,7 @@ def _own_project(current: dict) -> str:
 
 def _domain_projects(current: dict) -> list[str]:
     """The projects a domain-scoped token covers (its domain only, also for an admin); [] for any other token."""
-    if current.get("scope_type") != "domain":
-        return []
-    ids = visible_projects(current)
-    return domain_projects(current.get("domain_id", "default")) if ids is None else ids
+    return (visible_projects(current) or []) if current.get("scope_type") == "domain" else []
 
 
 def _find_bucket(db: Session, name: str, current: dict) -> Bucket | None:

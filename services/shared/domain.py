@@ -32,7 +32,7 @@ def visible_projects(user: dict, domain_id: str | None = None) -> list[str] | No
 
     `domain_id` narrows a system admin to one domain; a domain admin asking for another domain gets nothing.
     """
-    if user.get("role") == "admin":
+    if user.get("role") == "admin" and user.get("scope_type") != "domain":   # a domain token stays in its domain
         return domain_projects(domain_id) if domain_id else None
     if user.get("domain_admin"):
         own = user.get("domain_id", "default")
