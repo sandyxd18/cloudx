@@ -60,3 +60,16 @@ def test_a_plain_user_cannot_use_the_internal_routes(client):
     secret_id = client.post("/internal/secrets", json={"project_id": "p", "name": "k"}, headers=INTERNAL).json()["id"]
     assert client.get(f"/internal/secrets/{secret_id}", headers=_bearer("member")).status_code == 403
     assert client.get(f"/internal/secrets/{secret_id}").status_code in (401, 403)
+
+
+def test_a_given_payload_is_stored_as_is(client):
+    """auth keeps the client secret of an identity provider here: the value is given, not generated."""
+    res = client.post("/internal/secrets", json={"project_id": "p", "name": "idp-kc", "payload": "s3cr3t-from-idp"}, headers=INTERNAL)
+    assert res.status_code == 201 and set(res.json()) == {"id"}
+    got = client.get(f"/internal/secrets/{res.json()['id']}", headers=INTERNAL).json()
+    assert got["payload"] == "s3cr3t-from-idp"
+
+
+def test_a_given_payload_has_a_size_limit(client):
+    res = client.post("/internal/secrets", json={"project_id": "p", "name": "x", "payload": "a" * 4097}, headers=INTERNAL)
+    assert res.status_code == 422

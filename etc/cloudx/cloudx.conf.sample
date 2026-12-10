@@ -26,6 +26,11 @@ auth_api_url = http://127.0.0.1:8005
 # auth_webauthn_rp_id = cloud.example.org
 # auth_webauthn_origins = https://cloud.example.org
 
+# SSO: the dashboard's address as browsers see it, for the callback URL it gives identity providers
+# (https://<this>/api/auth/session/sso/callback, which must be in the provider's redirect_uris). Without it the
+# dashboard takes the address from each request (X-Forwarded-Proto/Host first).
+# dashboard_public_url = https://cloud.example.org
+
 # Other services are found through the catalog served by auth. The keys below are optional overrides that beat the
 # catalog; leave them commented. URLs of services on other nodes go in /etc/cloudx/auth-api/auth-api.conf and are
 # loaded into the catalog by `cloudx-manage catalog sync`.

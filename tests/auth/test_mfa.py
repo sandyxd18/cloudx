@@ -33,7 +33,8 @@ class FakeKeyManager:
         self._check()
         self.n += 1
         key_id = f"sec-{self.n}"
-        self.store[key_id] = base64.b64encode(bytes([self.n]) * 32).decode()
+        given = (json or {}).get("payload")   # a value auth gives (an IdP client secret), else a random passphrase
+        self.store[key_id] = given if given is not None else base64.b64encode(bytes([self.n]) * 32).decode()
         return self.Resp(201, {"id": key_id})
 
     def get(self, url, **kw):

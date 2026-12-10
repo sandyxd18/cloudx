@@ -85,8 +85,9 @@ def _password_user(db, payload: LoginIn) -> User:
     return user
 
 
-def _issue(db, user: User, payload: LoginIn) -> dict:
-    """The token for the scope in `payload`, once the user is authenticated."""
+def _issue(db, user: User, payload: LoginIn, mfa_satisfied: bool = False) -> dict:
+    """The token for the scope in `payload`, once the user is authenticated. `mfa_satisfied`: the login itself counts
+    as the second factor (SSO through a provider trusted for MFA), so mfa_required gives no enrolment token."""
     scope = payload.scope
     wanted_project = payload.project
     if scope is not None:
@@ -121,7 +122,8 @@ def _issue(db, user: User, payload: LoginIn) -> dict:
         raise HTTPException(status_code=403, detail="project disabled")
 
     system = scope is not None and scope.system
-    if not mfa.has_second_factor(db, user) and mfa.required_in(db, None if system else proj, user.domain_id if system else None):
+    if not mfa_satisfied and not mfa.has_second_factor(db, user) and mfa.required_in(
+            db, None if system else proj, user.domain_id if system else None):
         return _enrolment_login(db, user, proj)
 
     orig_project = user.project_id

@@ -1,5 +1,6 @@
 import configparser
 import sys
+import time
 
 import click
 import requests
@@ -108,9 +109,20 @@ def auth_configure(ctx):
 @click.option("--auth-url", default=None, help="Auth API endpoint URL")
 @click.option("--totp", default=None, help="Code of the authenticator app (or a recovery code) for a user with MFA; asked for when needed")
 @click.option("--scope", default=None, help="domain:<ref> (domain admins), project:<ref> or system (admins); the token is saved as is, no access key")
+@click.option("--sso", "sso", default=None, metavar="IDP",
+              help="Sign in at an identity provider (device code: open the link shown, enter the code); the token is saved, no access key")
 @click.pass_context
-def auth_login(ctx, username, password, project, auth_url, totp, scope):
-    """Authenticate with username + password and configure CLI credentials"""
+def auth_login(ctx, username, password, project, auth_url, totp, scope, sso):
+    """Authenticate with username + password (or --sso) and configure CLI credentials"""
+    if sso:
+        if username or password or totp or scope:
+            click.echo("❌ --sso takes no username, password, --totp or --scope: the identity provider asks for them", err=True)
+            sys.exit(2)
+        from click.core import ParameterSource
+
+        wanted = project if ctx.get_parameter_source("project") != ParameterSource.DEFAULT else None
+        _sso_login(sso, wanted, auth_url or DEFAULT_URLS["auth"])
+        return
     try:
         scope_json = scope_body(scope)
     except ValueError as exc:
@@ -162,35 +174,8 @@ def auth_login(ctx, username, password, project, auth_url, totp, scope):
             timeout=5,
         )
 
-        crd = configparser.ConfigParser()
-        if CREDS_FILE.exists():
-            crd.read(CREDS_FILE)
-        if not crd.has_section("default"):
-            crd["default"] = {}
-
-        if ak_resp is not None and ak_resp.status_code == 201:
-            ak_data = ak_resp.json()
-            crd["default"]["access_key_id"] = ak_data["access_key_id"]
-            crd["default"]["secret_access_key"] = ak_data["secret_access_key"]
-        else:
-            # Fallback to direct token if access key creation is not supported
-            crd["default"]["token"] = token
-
-        with open(CREDS_FILE, "w") as f:
-            crd.write(f)
-        CREDS_FILE.chmod(0o600)
-
-        cfg = configparser.ConfigParser()
-        if CONFIG_FILE.exists():
-            cfg.read(CONFIG_FILE)
-        if not cfg.has_section("default"):
-            cfg["default"] = {}
-        cfg["default"]["auth_url"] = target_auth_url
-        cfg["default"]["project"] = project
-        cfg["default"]["output"] = "table"
-        with open(CONFIG_FILE, "w") as f:
-            cfg.write(f)
-        CONFIG_FILE.chmod(0o600)
+        # an access key when the server made one; otherwise the token itself
+        _save_login(target_auth_url, project, token, ak_resp.json() if ak_resp is not None and ak_resp.status_code == 201 else None)
 
         if enrolment:
             click.echo(f"\n⚠ A second factor is required here and '{username}' has none. This session lasts 15 minutes "
@@ -203,6 +188,80 @@ def auth_login(ctx, username, password, project, auth_url, totp, scope):
     except Exception as e:
         click.echo(f"\n❌ Login error: {e}", err=True)
         sys.exit(1)
+
+
+def _save_login(auth_url: str, project: str, token: str, access_key: dict | None = None) -> None:
+    CLOUDX_DIR.mkdir(parents=True, exist_ok=True)
+    crd = configparser.ConfigParser()
+    if CREDS_FILE.exists():
+        crd.read(CREDS_FILE)
+    if not crd.has_section("default"):
+        crd["default"] = {}
+    if access_key:
+        crd["default"]["access_key_id"] = access_key["access_key_id"]
+        crd["default"]["secret_access_key"] = access_key["secret_access_key"]
+    else:
+        crd["default"]["token"] = token
+    with open(CREDS_FILE, "w") as f:
+        crd.write(f)
+    CREDS_FILE.chmod(0o600)
+
+    cfg = configparser.ConfigParser()
+    if CONFIG_FILE.exists():
+        cfg.read(CONFIG_FILE)
+    if not cfg.has_section("default"):
+        cfg["default"] = {}
+    cfg["default"]["auth_url"] = auth_url
+    cfg["default"]["project"] = project
+    cfg["default"]["output"] = "table"
+    with open(CONFIG_FILE, "w") as f:
+        cfg.write(f)
+    CONFIG_FILE.chmod(0o600)
+
+
+def _sso_login(idp: str, project: str | None, auth_url: str) -> None:
+    """Device-code login: auth-api asks the provider for a code, the user approves it in a browser, the CLI polls."""
+    click.echo(f"☁  cloudx auth login --sso {idp}\n")
+    try:
+        r = requests.post(f"{auth_url}/auth/sso/{idp}/device", json={"project": project} if project else {}, timeout=15)
+    except requests.RequestException as exc:
+        click.echo(f"❌ auth-api unreachable: {exc}", err=True)
+        sys.exit(1)
+    if r.status_code != 200:
+        click.echo(f"❌ SSO login could not start: {_detail(r) or r.status_code}", err=True)
+        sys.exit(1)
+    start = r.json()
+    click.echo("Open this link in a browser and sign in:")
+    click.echo(f"    {start.get('verification_uri_complete') or start['verification_uri']}")
+    click.echo(f"Code: {start['user_code']}\n")
+    interval, left = int(start.get("interval") or 5), int(start.get("expires_in") or 600)
+    click.echo("Waiting for the sign-in...", nl=False)
+    while left > 0:
+        time.sleep(interval)
+        left -= interval
+        try:
+            r = requests.post(f"{auth_url}/auth/sso/device/token", json={"request_id": start["request_id"]}, timeout=15)
+        except requests.RequestException as exc:
+            click.echo(f" ✗\n❌ auth-api unreachable: {exc}", err=True)
+            sys.exit(1)
+        if r.status_code == 201:
+            data = r.json()
+            project_name = (data.get("project") or {}).get("name") or project or ""
+            _save_login(auth_url, project_name, data["token"])
+            click.echo(" ✓")
+            click.echo(f"\n✓ Logged in as '{(data.get('user') or {}).get('username', '?')}' in project '{project_name}'")
+            click.echo(f"✓ Token saved to {CREDS_FILE} (no access key: sign in again when it expires)")
+            return
+        reason = _detail(r)
+        if reason == "authorization_pending":
+            continue
+        if reason == "slow_down":
+            interval += 5
+            continue
+        click.echo(f" ✗\n❌ SSO login failed: {reason or r.status_code}", err=True)
+        sys.exit(1)
+    click.echo(" ✗\n❌ The code expired before the sign-in; run the command again", err=True)
+    sys.exit(1)
 
 
 def _detail(response) -> str:
@@ -380,6 +439,123 @@ def domain_set(ctx, ref, description, enable, mfa_required):
     if not body:
         raise click.UsageError("nothing to change: pass --description, --enable/--disable or --mfa-required/--no-mfa-required")
     _output(_api("patch", f"{DEFAULT_URLS['auth']}/v3/domains/{ref}", ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+
+# Identity providers (SSO)
+@auth.group("idp")
+def auth_idp():
+    """Identity providers for SSO (OpenID Connect) and their group mappings"""
+
+
+_IDP_COLUMNS = ["id", "name", "domain_id", "issuer", "client_id", "enabled", "mfa_trusted"]
+
+
+@auth_idp.command("list")
+@click.pass_context
+def idp_list(ctx):
+    data = _api("get", f"{DEFAULT_URLS['auth']}/identity-providers", ctx.obj["profile"])
+    _output(data["items"], ctx.obj["fmt"], _IDP_COLUMNS)
+
+
+@auth_idp.command("show")
+@click.argument("ref")
+@click.pass_context
+def idp_show(ctx, ref):
+    _output(_api("get", f"{DEFAULT_URLS['auth']}/identity-providers/{ref}", ctx.obj["profile"]), ctx.obj["fmt"])
+
+
+@auth_idp.command("create")
+@click.argument("name")
+@click.option("--domain", required=True, help="Domain (id or name) whose users sign in through this provider")
+@click.option("--issuer", required=True, help="Issuer URL, exactly as in the provider's id_tokens")
+@click.option("--client-id", required=True)
+@click.option("--client-secret", required=True, prompt=True, hide_input=True, help="Kept in key-manager; asked for when not given")
+@click.option("--redirect-uri", "redirect_uris", multiple=True, required=True,
+              help="Dashboard callback, e.g. https://cloud.example/api/auth/session/sso/callback (repeatable)")
+@click.option("--display-name", default=None, help="Text of the login button")
+@click.option("--discovery-url", default=None, help="Where to fetch the discovery document, if not at the issuer")
+@click.option("--scopes", default=None, help="Default: openid profile email")
+@click.option("--groups-claim", default=None, help="Default: groups")
+@click.option("--username-claim", default=None, help="Default: preferred_username")
+@click.option("--mfa-trusted/--no-mfa-trusted", default=False, help="Logins through it satisfy mfa_required (the provider does MFA)")
+@click.pass_context
+def idp_create(ctx, name, domain, issuer, client_id, client_secret, redirect_uris, display_name, discovery_url, scopes,
+               groups_claim, username_claim, mfa_trusted):
+    """Register an OpenID Connect provider for a domain (admin)"""
+    body = {"name": name, "domain": domain, "issuer": issuer, "client_id": client_id, "client_secret": client_secret,
+            "redirect_uris": list(redirect_uris), "mfa_trusted": mfa_trusted}
+    body.update({k: v for k, v in {"display_name": display_name, "discovery_url": discovery_url, "scopes": scopes,
+                                   "groups_claim": groups_claim, "username_claim": username_claim}.items() if v is not None})
+    _output(_api("post", f"{DEFAULT_URLS['auth']}/identity-providers", ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+
+@auth_idp.command("set")
+@click.argument("ref")
+@click.option("--display-name", default=None)
+@click.option("--issuer", default=None)
+@click.option("--client-id", default=None)
+@click.option("--client-secret", default=None, help="A new client secret (the old one is deleted from key-manager)")
+@click.option("--redirect-uri", "redirect_uris", multiple=True, help="Replaces the list (repeatable)")
+@click.option("--scopes", default=None)
+@click.option("--groups-claim", default=None)
+@click.option("--username-claim", default=None)
+@click.option("--enable/--disable", default=None)
+@click.option("--mfa-trusted/--no-mfa-trusted", default=None)
+@click.pass_context
+def idp_set(ctx, ref, display_name, issuer, client_id, client_secret, redirect_uris, scopes, groups_claim, username_claim,
+            enable, mfa_trusted):
+    """Change an identity provider (admin)"""
+    body = {k: v for k, v in {"display_name": display_name, "issuer": issuer, "client_id": client_id,
+                              "client_secret": client_secret, "scopes": scopes, "groups_claim": groups_claim,
+                              "username_claim": username_claim, "enabled": enable, "mfa_trusted": mfa_trusted}.items()
+            if v is not None}
+    if redirect_uris:
+        body["redirect_uris"] = list(redirect_uris)
+    if not body:
+        raise click.UsageError("nothing to change")
+    _output(_api("patch", f"{DEFAULT_URLS['auth']}/identity-providers/{ref}", ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+
+@auth_idp.command("delete")
+@click.argument("ref")
+@click.pass_context
+def idp_delete(ctx, ref):
+    """Delete an identity provider: its mappings go, its users are disabled (admin)"""
+    _api("delete", f"{DEFAULT_URLS['auth']}/identity-providers/{ref}", ctx.obj["profile"])
+    click.echo(f"✓ Identity provider {ref} deleted")
+
+
+@auth_idp.group("mapping")
+def idp_mapping():
+    """Which provider groups get which role in which project"""
+
+
+@idp_mapping.command("list")
+@click.argument("ref")
+@click.pass_context
+def idp_mapping_list(ctx, ref):
+    data = _api("get", f"{DEFAULT_URLS['auth']}/identity-providers/{ref}/mappings", ctx.obj["profile"])
+    _output(data["items"], ctx.obj["fmt"], ["id", "group", "project_id", "role"])
+
+
+@idp_mapping.command("add")
+@click.argument("ref")
+@click.option("--group", required=True, help='A value of the groups claim, or "*" for every user of the provider')
+@click.option("--project", required=True, help="A project of the provider's domain (id or name)")
+@click.option("--role", type=click.Choice(["member", "reader"]), default="member", show_default=True)
+@click.pass_context
+def idp_mapping_add(ctx, ref, group, project, role):
+    body = {"group": group, "project": project, "role": role}
+    _output(_api("post", f"{DEFAULT_URLS['auth']}/identity-providers/{ref}/mappings", ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+
+@idp_mapping.command("remove")
+@click.argument("ref")
+@click.argument("mapping_id")
+@click.pass_context
+def idp_mapping_remove(ctx, ref, mapping_id):
+    _api("delete", f"{DEFAULT_URLS['auth']}/identity-providers/{ref}/mappings/{mapping_id}", ctx.obj["profile"])
+    click.echo(f"✓ Mapping {mapping_id} removed")
 
 
 # User subcommands

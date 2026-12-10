@@ -258,16 +258,21 @@ def delete_secret(secret_id: str, db: DB, user: dict = Depends(require_auth)):
 class InternalKeyIn(BaseModel):
     project_id: str
     name: str = Field(..., max_length=128)
+    payload: str | None = Field(None, min_length=1, max_length=4096)   # a given value (e.g. an IdP client secret); none: a random passphrase
 
 
 @app.post("/internal/secrets", status_code=201)
 def create_internal_key(payload: InternalKeyIn, db: DB, _: dict = Depends(require_admin_or_internal)):
-    """A random 256-bit passphrase for a volume. Only its id is returned; the value is read back with GET."""
-    passphrase = base64.b64encode(_secrets.token_bytes(32)).decode("ascii")
-    secret = Secret(
-        name=payload.name, secret_type="passphrase", algorithm="aes", bit_length=256, mode="xts",
-        encrypted_payload=_cipher.encrypt(passphrase.encode("utf-8")).decode("utf-8"), project_id=payload.project_id,
-    )
+    """A random 256-bit passphrase for a volume, or the value given in `payload`. Only its id is returned; the value is read back with GET."""
+    if payload.payload is not None:
+        secret = Secret(name=payload.name, secret_type="opaque", project_id=payload.project_id,
+                        encrypted_payload=_cipher.encrypt(payload.payload.encode("utf-8")).decode("utf-8"))
+    else:
+        passphrase = base64.b64encode(_secrets.token_bytes(32)).decode("ascii")
+        secret = Secret(
+            name=payload.name, secret_type="passphrase", algorithm="aes", bit_length=256, mode="xts",
+            encrypted_payload=_cipher.encrypt(passphrase.encode("utf-8")).decode("utf-8"), project_id=payload.project_id,
+        )
     db.add(secret)
     db.commit()
     return {"id": secret.id}
