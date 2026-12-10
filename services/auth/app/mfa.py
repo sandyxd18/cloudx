@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from . import mfa_keys, totp
+from . import mfa_keys, totp, webauthn_mfa
 from .models import Domain, Project, User, utcnow
 
 MAX_FAILURES = 5
@@ -27,7 +27,8 @@ def verify(db: Session, user: User, given: str | None) -> None:
     be reached (a login is then refused: the password alone is never enough for a user with MFA).
     """
     if not given:
-        raise HTTPException(status_code=401, detail="mfa_required", headers={"X-Cloudx-MFA": "required"})
+        raise HTTPException(status_code=401, detail="mfa_required",
+                            headers={"X-Cloudx-MFA": "required", "X-Cloudx-MFA-Methods": ",".join(methods(db, user))})
     if _locked(user):
         raise HTTPException(status_code=429, detail="too many wrong codes; try again later")
 
@@ -39,7 +40,7 @@ def verify(db: Session, user: User, given: str | None) -> None:
         _passed(db, user)
         return
 
-    step = totp.verify(mfa_keys.read(db, user.mfa_secret_id), given, last_step=user.mfa_last_step)
+    step = totp.verify(mfa_keys.read(db, user.mfa_secret_id), given, last_step=user.mfa_last_step) if user.mfa_enabled else None
     if step is None:
         user.mfa_failures = (user.mfa_failures or 0) + 1
         if user.mfa_failures >= MAX_FAILURES:
@@ -57,11 +58,29 @@ def _passed(db: Session, user: User) -> None:
     db.commit()
 
 
+def methods(db: Session, user: User) -> list[str]:
+    """The second factors the user can answer with: totp, webauthn, recovery."""
+    out = ["totp"] if user.mfa_enabled else []
+    if webauthn_mfa.has_credentials(db, user.id):
+        out.append("webauthn")
+    if json.loads(user.mfa_recovery or "[]"):
+        out.append("recovery")
+    return out
+
+
 def reset(db: Session, user: User) -> None:
-    """Switch MFA off for `user` and delete the secret in key-manager."""
+    """Switch every second factor off for `user` (an admin's reset): TOTP, security keys, recovery codes."""
+    webauthn_mfa.remove_all(db, user.id)
+    reset_totp(db, user)
+
+
+def reset_totp(db: Session, user: User) -> None:
+    """Switch TOTP off and delete its secret in key-manager. The recovery codes stay while a security key does."""
     secret_id = user.mfa_secret_id
     user.mfa_enabled = False
-    user.mfa_secret_id = user.mfa_recovery = user.mfa_last_step = user.mfa_locked_until = None
+    user.mfa_secret_id = user.mfa_last_step = user.mfa_locked_until = None
+    if not webauthn_mfa.has_credentials(db, user.id):
+        user.mfa_recovery = None
     user.mfa_failures = 0
     db.commit()
     mfa_keys.delete(db, secret_id)
@@ -84,7 +103,7 @@ def enrolment_may(method: str, path: str) -> bool:
 
 
 def has_second_factor(db: Session, user: User) -> bool:
-    return bool(user.mfa_enabled)
+    return bool(user.mfa_enabled) or webauthn_mfa.has_credentials(db, user.id)
 
 
 def required_in(db: Session, project: Project | None = None, domain_id: str | None = None) -> bool:

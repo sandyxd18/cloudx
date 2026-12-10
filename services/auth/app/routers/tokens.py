@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
 from sqlalchemy import select
 
-from .. import mfa
+from .. import mfa, webauthn_mfa
 from ..config import TOKEN_EXPIRE_H
 from ..db import DB
 from ..deps import CurrentUser
@@ -35,7 +36,38 @@ def _check_domain(db, user: User, proj: Project | None = None) -> None:
 # ── Auth / Tokens ──────────────────────────────────────────────────────────────
 @router.post("/auth/tokens", status_code=201)
 def login(payload: LoginIn, db: DB):
-    """Authenticate with username + password, return JWT token."""
+    """Authenticate with username + password (and the second factor of a user with MFA), return a token."""
+    user = _password_user(db, payload)
+    if mfa.has_second_factor(db, user):   # the password alone is not enough; access keys and application credentials do not come through here
+        mfa.verify(db, user, payload.totp)
+    return _issue(db, user, payload)
+
+
+class WebAuthnLoginFinishIn(BaseModel):
+    challenge_id: str
+    credential: dict
+
+
+@router.post("/auth/tokens/webauthn/begin")
+def webauthn_login_begin(payload: LoginIn, db: DB):
+    """First half of a login with a security key: the password, then options for navigator.credentials.get()."""
+    user = _password_user(db, payload)
+    scope = payload.model_dump(include={"project", "domain", "scope"}, mode="json")
+    return webauthn_mfa.begin_login(db, user, scope)
+
+
+@router.post("/auth/tokens/webauthn/finish", status_code=201)
+def webauthn_login_finish(payload: WebAuthnLoginFinishIn, db: DB):
+    """Second half: the key's answer to the challenge of .../begin (within 5 minutes, once) gives the token."""
+    user, scope = webauthn_mfa.finish_login(db, payload.challenge_id, payload.credential)
+    if user is None or not user.enabled:
+        raise HTTPException(status_code=403, detail="user disabled")
+    _check_domain(db, user)
+    return _issue(db, user, LoginIn(username=user.username, password="", **scope))
+
+
+def _password_user(db, payload: LoginIn) -> User:
+    """The user whose password this is (enabled, domain enabled). No second factor checked here."""
     q = select(User).where(User.username == payload.username)
     if payload.domain:
         dom = db.get(Domain, payload.domain) or db.scalar(select(Domain).where(Domain.name == payload.domain))
@@ -50,9 +82,11 @@ def login(payload: LoginIn, db: DB):
     if not user.enabled:
         raise HTTPException(status_code=403, detail="user disabled")
     _check_domain(db, user)
-    if user.mfa_enabled:   # the password alone is not enough; access keys and application credentials do not come through here
-        mfa.verify(db, user, payload.totp)
+    return user
 
+
+def _issue(db, user: User, payload: LoginIn) -> dict:
+    """The token for the scope in `payload`, once the user is authenticated."""
     scope = payload.scope
     wanted_project = payload.project
     if scope is not None:

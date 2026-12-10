@@ -4,9 +4,9 @@ import base64
 import json
 
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from .. import mfa, mfa_keys, totp
+from .. import mfa, mfa_keys, totp, webauthn_mfa
 from ..db import DB
 from ..deps import CurrentUser, DomainAdminUser, scope_domain
 from ..lookups import _get_user_by_ref, _scoped_user
@@ -29,7 +29,8 @@ def _me(db, current: dict) -> User:
 @router.get("/auth/mfa")
 def mfa_status(current: CurrentUser, db: DB):
     user = _me(db, current)
-    return {"enabled": bool(user.mfa_enabled), "recovery_codes_left": len(json.loads(user.mfa_recovery or "[]"))}
+    return {"enabled": bool(user.mfa_enabled), "recovery_codes_left": len(json.loads(user.mfa_recovery or "[]")),
+            "webauthn_credentials": len(webauthn_mfa.credentials_of(db, user.id))}
 
 
 @router.post("/auth/mfa/totp", status_code=201)
@@ -75,7 +76,7 @@ def disable(payload: CodeIn, current: CurrentUser, db: DB):
     mfa.verify(db, user, payload.code)
     if mfa.required_for_token(db, current) and not _other_factor(db, user):
         raise HTTPException(status_code=409, detail="mfa is required here; add another factor before you switch this one off")
-    mfa.reset(db, user)
+    mfa.reset_totp(db, user)
     return Response(status_code=204)
 
 
@@ -89,4 +90,60 @@ def reset_user_mfa(ref: str, current: DomainAdminUser, db: DB):
 
 def _other_factor(db, user: User) -> bool:
     """Whether the user keeps a second factor once TOTP is off (a security key)."""
-    return False
+    return webauthn_mfa.has_credentials(db, user.id)
+
+
+# ── Security keys (WebAuthn) ──────────────────────────────────────────────────
+
+class WebAuthnFinishIn(BaseModel):
+    challenge_id: str
+    credential: dict
+    name: str = Field(default="security key", max_length=webauthn_mfa.MAX_NAME)
+
+
+def _cred_to_dict(c) -> dict:
+    return {"id": c.id, "name": c.name, "created_at": c.created_at.isoformat(),
+            "last_used_at": c.last_used_at.isoformat() if c.last_used_at else None}
+
+
+@router.post("/auth/mfa/webauthn/register/begin")
+def webauthn_register_begin(current: CurrentUser, db: DB):
+    """Options for navigator.credentials.create(); pass them back with the answer to .../finish within 5 minutes."""
+    return webauthn_mfa.begin_registration(db, _me(db, current))
+
+
+@router.post("/auth/mfa/webauthn/register/finish", status_code=201)
+def webauthn_register_finish(payload: WebAuthnFinishIn, current: CurrentUser, db: DB):
+    """Store the key. The first second factor of a user also brings recovery codes, shown here and never again."""
+    user = _me(db, current)
+    first = not mfa.has_second_factor(db, user)
+    cred = webauthn_mfa.finish_registration(db, user, payload.challenge_id, payload.credential, payload.name)
+    out = _cred_to_dict(cred)
+    if first:
+        codes = totp.new_recovery_codes()
+        user.mfa_recovery = json.dumps([totp.hash_recovery(c) for c in codes])
+        user.mfa_failures = 0
+        db.commit()
+        out["recovery_codes"] = codes
+    return out
+
+
+@router.get("/auth/mfa/webauthn/credentials")
+def webauthn_credentials(current: CurrentUser, db: DB):
+    return {"items": [_cred_to_dict(c) for c in webauthn_mfa.credentials_of(db, current["sub"])]}
+
+
+@router.delete("/auth/mfa/webauthn/credentials/{cred_id}", status_code=204)
+def webauthn_remove(cred_id: str, current: CurrentUser, db: DB):
+    user = _me(db, current)
+    creds = webauthn_mfa.credentials_of(db, user.id)
+    cred = next((c for c in creds if c.id == cred_id), None)
+    if cred is None:
+        raise HTTPException(status_code=404, detail="security key not found")
+    if len(creds) == 1 and not user.mfa_enabled:
+        if mfa.required_for_token(db, current):
+            raise HTTPException(status_code=409, detail="mfa is required here; add another factor before you remove this key")
+        user.mfa_recovery = None   # no second factor left: the recovery codes go with it
+    db.delete(cred)
+    db.commit()
+    return Response(status_code=204)

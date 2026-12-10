@@ -5,7 +5,9 @@ from fastapi.testclient import TestClient
 from jose import jwt
 
 from shared import auth_middleware
-from tests.auth.test_mfa import auth, enable, headers, login  # noqa: F401
+import pytest
+
+from tests.auth.test_mfa import auth as _auth, enable, headers, login  # noqa: F401
 from tests.stack import fresh_service
 
 
@@ -15,6 +17,11 @@ def held(a, user):
     if user not in cache:
         cache[user] = headers(a, user)
     return cache[user]
+
+
+@pytest.fixture
+def auth(_auth):  # noqa: F811
+    return _auth
 
 
 def require_on_project(a, project="p1", value=True, by="adm"):
