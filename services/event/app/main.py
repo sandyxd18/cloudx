@@ -1,6 +1,6 @@
 from __future__ import annotations
 import os
-from shared.domain import owns, visible_projects
+from shared.domain import owns, sees_all, visible_projects
 from shared.db import get_db_url
 from shared.config import load_service_config
 load_service_config("event-api")
@@ -345,7 +345,7 @@ def list_event_logs(
     offset: int = Query(0, ge=0),
 ):
     q = select(EventLog)
-    if _is_admin(user):
+    if _is_admin(user) and sees_all(user):   # an admin's domain token sees its domain only
         if project_id:
             q = q.where(EventLog.project_id == project_id)
     elif (ids := visible_projects(user)) is not None:

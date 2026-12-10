@@ -474,7 +474,7 @@ def _public_bucket(name: str, db: Session) -> Bucket | None:
 
 def _get_bucket_for_read(name: str, current: dict | None, db: DB) -> Bucket:
     if current:
-        is_admin = current.get("is_admin", False) or current.get("role") == "admin"
+        is_admin = (current.get("is_admin", False) or current.get("role") == "admin") and current.get("scope_type") != "domain"
         b = _find_bucket(db, name, current)
         if b:
             return b
