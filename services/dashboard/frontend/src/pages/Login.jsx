@@ -11,7 +11,7 @@ import Alert from '@cloudscape-design/components/alert'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import { api } from '../api.js'
 import { useAuth, useToast } from '../context.jsx'
-import { asksForCode, loginBody, mfaMethods } from '../utils/login.js'
+import { asksForCode, loginBody, mfaMethods, ssoErrorOf, ssoStartUrl } from '../utils/login.js'
 import { signWithKey, webauthnAvailable } from '../utils/webauthn.js'
 
 export default function LoginPage() {
@@ -20,7 +20,8 @@ export default function LoginPage() {
   const [methods, setMethods] = useState([])
   const [keyBusy, setKeyBusy] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState(() => ssoErrorOf(window.location.search))
+  const [providers, setProviders] = useState([])
   const { checkSession } = useAuth()
   const toast = useToast()
   const navigate = useNavigate()
@@ -28,6 +29,14 @@ export default function LoginPage() {
   useEffect(() => {
     toast.clear?.()
   }, [toast])
+
+  // identity providers for "Sign in with ..." (none: no buttons; an older auth-api without SSO: none either)
+  useEffect(() => {
+    fetch('/api/auth/auth/sso/providers', { credentials: 'include' })
+      .then(r => (r.ok ? r.json() : { items: [] }))
+      .then(d => setProviders(d?.items || []))
+      .catch(() => setProviders([]))
+  }, [])
 
   const handleSubmit = async (e) => {
     e?.preventDefault?.()
@@ -154,6 +163,18 @@ export default function LoginPage() {
                   </SpaceBetween>
                 </Form>
               </form>
+              {providers.length > 0 && (
+                <Box margin={{ top: 'l' }}>
+                  <SpaceBetween size="xs">
+                    <Box color="text-body-secondary" fontSize="body-s" textAlign="center">or</Box>
+                    {providers.map(p => (
+                      <Button key={p.name} fullWidth iconName="external" href={ssoStartUrl(p.name, form.project)} data-testid={`login-sso-${p.name}`}>
+                        Sign in with {p.display_name}
+                      </Button>
+                    ))}
+                  </SpaceBetween>
+                </Box>
+              )}
             </Container>
 
             <Box textAlign="center" color="text-body-secondary" fontSize="body-s">

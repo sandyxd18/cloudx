@@ -14,3 +14,12 @@ test('the body has the project only when one is typed, and the code only when th
   assert.deepEqual(loginBody({ username: 'u', password: 'p', project: ' demo ', totp: ' 123 456 ' }),
     { username: 'u', password: 'p', project: 'demo', totp: '123456' })
 })
+
+test('the SSO start link carries the provider and the project typed, nothing else', async () => {
+  const { ssoStartUrl, ssoErrorOf } = await import('../login.js')
+  assert.equal(ssoStartUrl('kc', ''), '/api/auth/session/sso/kc/start')
+  assert.equal(ssoStartUrl('kc', ' demo '), '/api/auth/session/sso/kc/start?project=demo')
+  assert.equal(ssoStartUrl('a/b', 'x&y'), '/api/auth/session/sso/a%2Fb/start?project=x%26y')
+  assert.equal(ssoErrorOf('?sso_error=no+project+mapping'), 'no project mapping')
+  assert.equal(ssoErrorOf(''), '')
+})

@@ -19,6 +19,7 @@ from .routers import (
     discovery,
     domains,
     groups,
+    identity_providers,
     mfa,
     policy,
     project_policy,
@@ -28,6 +29,7 @@ from .routers import (
     trusts,
     users,
 )
+from .routers import sso as sso_routes
 
 # ── App ────────────────────────────────────────────────────────────────────────
 app = FastAPI(title="cloudx auth-api", version="1.0.0")
@@ -90,3 +92,5 @@ app.include_router(project_policy.router)
 app.include_router(trusts.router)
 app.include_router(audit.router)
 app.include_router(discovery.router)
+app.include_router(identity_providers.router)
+app.include_router(sso_routes.router)

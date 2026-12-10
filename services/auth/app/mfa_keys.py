@@ -64,3 +64,19 @@ def delete(db: Session, secret_id: str | None) -> None:
             log.warning("mfa secret %s not deleted: key-manager answered %s", secret_id, response.status_code)
     except HTTPException as exc:
         log.warning("mfa secret %s not deleted: %s", secret_id, exc.detail)
+
+
+def store_value(db: Session, project_id: str, name: str, value: str) -> str:
+    """Keep a given value (the client secret of an identity provider) in key-manager; its id is returned."""
+    response = _call("post", db, "/internal/secrets", json={"project_id": project_id, "name": name, "payload": value})
+    if response.status_code != 201:
+        raise HTTPException(status_code=502, detail=f"key-manager answered {response.status_code}")
+    return response.json()["id"]
+
+
+def read_value(db: Session, secret_id: str) -> str:
+    """A value kept with store_value. 502 when key-manager cannot give it."""
+    response = _call("get", db, f"/internal/secrets/{secret_id}")
+    if response.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"key-manager answered {response.status_code}")
+    return response.json()["payload"]

@@ -22,6 +22,7 @@ ADMIN_OR_DOMAIN_ADMIN = {
     "identity:project:create", "identity:project:update", "identity:project:delete",
     "identity:role-assignment:create", "identity:role-assignment:delete",
     "identity:project-policy:set", "identity:project-policy:delete",
+    "identity:idp:list", "identity:idp:mapping-create", "identity:idp:mapping-delete",
 }
 ADMIN_ONLY = {
     "identity:domain:create", "identity:domain:update", "identity:domain:delete",
@@ -29,6 +30,7 @@ ADMIN_ONLY = {
     "identity:service:create", "identity:service:delete",
     "identity:endpoint:create", "identity:endpoint:delete",
     "identity:project:quota-set", "identity:audit-log:list",
+    "identity:idp:create", "identity:idp:update", "identity:idp:delete",
 }
 
 IDENTITIES = {

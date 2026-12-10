@@ -60,7 +60,8 @@ class ProjectQuota(Base):
 class User(Base):
     __tablename__ = "auth_users"
     id:            Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
-    __table_args__ = (UniqueConstraint("domain_id", "username", name="uq_auth_users_domain_username"),)
+    __table_args__ = (UniqueConstraint("domain_id", "username", name="uq_auth_users_domain_username"),
+                      UniqueConstraint("idp_id", "idp_subject", name="uq_auth_users_idp_subject"))
     username:      Mapped[str] = mapped_column(String, index=True)
     email:         Mapped[str] = mapped_column(String, unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String)
@@ -77,6 +78,9 @@ class User(Base):
     mfa_last_step: Mapped[int | None] = mapped_column(Integer, nullable=True)      # last TOTP step used: a code works once
     mfa_failures:  Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     mfa_locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # SSO: a user made by an identity provider on first login (no usable password); the pair is unique
+    idp_id:        Mapped[str | None] = mapped_column(String, ForeignKey("auth_identity_providers.id"), nullable=True, index=True)
+    idp_subject:   Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class Group(Base):
@@ -256,3 +260,52 @@ class WebAuthnChallenge(Base):
     challenge:  Mapped[str] = mapped_column(String)          # base64url
     data:       Mapped[str | None] = mapped_column(Text, nullable=True)   # login: the scope asked for, as JSON
     expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class IdentityProvider(Base):
+    """An external identity provider (OpenID Connect) whose users sign in to one domain."""
+    __tablename__ = "auth_identity_providers"
+    id:               Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    name:             Mapped[str] = mapped_column(String, unique=True, index=True)
+    display_name:     Mapped[str | None] = mapped_column(String, nullable=True)
+    domain_id:        Mapped[str] = mapped_column(String, ForeignKey("auth_domains.id"))
+    protocol:         Mapped[str] = mapped_column(String, default="oidc")
+    issuer:           Mapped[str] = mapped_column(String)
+    discovery_url:    Mapped[str | None] = mapped_column(String, nullable=True)   # when the provider is reached at another address
+    client_id:        Mapped[str] = mapped_column(String)
+    client_secret_id: Mapped[str | None] = mapped_column(String, nullable=True)   # a key-manager secret; the value never in this DB
+    scopes:           Mapped[str] = mapped_column(String, default="openid profile email")
+    username_claim:   Mapped[str] = mapped_column(String, default="preferred_username")
+    groups_claim:     Mapped[str] = mapped_column(String, default="groups")
+    redirect_uris:    Mapped[str] = mapped_column(Text, default="[]")              # JSON list
+    mfa_trusted:      Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    enabled:          Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    created_at:       Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class IdpMapping(Base):
+    """A group of the provider (or "*") gives a role (member or reader) in a project of the provider's domain."""
+    __tablename__ = "auth_idp_mappings"
+    id:         Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    idp_id:     Mapped[str] = mapped_column(String, ForeignKey("auth_identity_providers.id", ondelete="CASCADE"), index=True)
+    group:      Mapped[str] = mapped_column(String)
+    project_id: Mapped[str] = mapped_column(String, ForeignKey("auth_projects.id", ondelete="CASCADE"))
+    role:       Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    __table_args__ = (UniqueConstraint("idp_id", "group", "project_id", name="uq_auth_idp_mappings"),)
+
+
+class SsoRequest(Base):
+    """A login waiting at the provider: the state of a code flow or the request id of a device flow. Used once."""
+    __tablename__ = "auth_sso_requests"
+    id:            Mapped[str] = mapped_column(String, primary_key=True)
+    idp_id:        Mapped[str] = mapped_column(String, ForeignKey("auth_identity_providers.id", ondelete="CASCADE"))
+    kind:          Mapped[str] = mapped_column(String)                     # code | device
+    code_verifier: Mapped[str | None] = mapped_column(String, nullable=True)
+    nonce:         Mapped[str | None] = mapped_column(String, nullable=True)
+    redirect_uri:  Mapped[str | None] = mapped_column(String, nullable=True)
+    project:       Mapped[str | None] = mapped_column(String, nullable=True)
+    device_code:   Mapped[str | None] = mapped_column(Text, nullable=True)
+    interval:      Mapped[int | None] = mapped_column(Integer, nullable=True)
+    next_poll_at:  Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at:    Mapped[datetime] = mapped_column(DateTime)

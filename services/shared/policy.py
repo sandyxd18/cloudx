@@ -170,6 +170,9 @@ DEFAULT_RULES: Mapping[str, str] = MappingProxyType({
             "identity:role-assignment:delete",
             "identity:project-policy:set",
             "identity:project-policy:delete",
+            "identity:idp:list",
+            "identity:idp:mapping-create",
+            "identity:idp:mapping-delete",
         )
     },
     **{
@@ -177,6 +180,9 @@ DEFAULT_RULES: Mapping[str, str] = MappingProxyType({
         for action in (
             "identity:domain:create",
             "identity:domain:update",
+            "identity:idp:create",
+            "identity:idp:update",
+            "identity:idp:delete",
             "identity:domain:delete",
             "identity:domain:quota-set",
             "identity:domain:quota-clear",

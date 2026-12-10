@@ -210,3 +210,43 @@ The dashboard has **Require MFA** buttons on the Projects and Domains tabs (Iden
 
 - **Not covered by MFA:** access keys and application credentials (as in OpenStack), so `cloudx auth login` still saves an access key for later commands after the code was given once; `mfa_required` does not apply to them either. Trust tokens are not affected by `mfa_required`.
 - **Upgrade.** `cloudx-manage db sync` adds the columns and tables (migrations `auth_0010`, `auth_0012` for `mfa_required`, `auth_0013` for security keys); every user starts with MFA off, and no project or domain requires it.
+
+## Single sign-on (OpenID Connect)
+
+Users of a domain can sign in through an external identity provider (IdP) that speaks OpenID Connect, such as Keycloak. auth-api is the OIDC client: it holds the client secret (in key-manager), talks to the provider, checks the id_token and issues an ordinary CloudX token. SAML is not supported yet.
+
+**At the provider** (Keycloak as the example): a confidential client (client authentication on) with the standard flow and the OAuth 2.0 device authorization grant enabled, PKCE method S256, the dashboard callback `https://<dashboard>/api/auth/session/sso/callback` as a valid redirect URI, and a "Group Membership" mapper that puts the user's groups in a `groups` claim of the id_token (full group path off, or map the paths).
+
+**In CloudX** (an admin registers the provider; the admin or the domain admin maps groups):
+
+```bash
+cloudx auth idp create kc --domain acme --issuer https://sso.example.org/realms/acme \
+    --client-id cloudx --redirect-uri https://cloud.example.org/api/auth/session/sso/callback \
+    --display-name "Acme SSO"                                     # asks for the client secret
+cloudx auth idp mapping add kc --group developers --project web --role member
+cloudx auth idp mapping add kc --group auditors --project web --role reader
+cloudx auth idp mapping add kc --group '*' --project sandbox --role member   # every user of the provider
+cloudx auth idp list | show kc | set kc --disable | delete kc
+cloudx auth idp mapping list kc | remove kc MAPPING_ID
+```
+
+API: `GET|POST /identity-providers`, `GET|PATCH|DELETE /identity-providers/{ref}`, `GET|POST /identity-providers/{ref}/mappings`, `DELETE /identity-providers/{ref}/mappings/{id}` (policy actions `identity:idp:*`, see [policy.md](policy.md)). The client secret is write-only: it goes to key-manager and is never returned.
+
+**Signing in.** The dashboard login page shows a "Sign in with ..." button for each enabled provider (`GET /auth/sso/providers`, no token needed). On the CLI:
+
+```bash
+cloudx auth login --sso kc [--project web]
+# Open this link in a browser and sign in: https://sso.example.org/realms/acme/device?user_code=ABCD-EFGH
+```
+
+- **Browser:** the dashboard asks auth-api for the authorization URL (`POST /auth/sso/{idp}/authorize {redirect_uri, project}`), which uses PKCE (S256), a random `state` and a `nonce`. The state is also kept in an HttpOnly cookie of that browser, so a code brought back by another browser is refused. The provider sends the browser back to the callback; the dashboard gives the code to `POST /auth/sso/callback` and opens the session. Errors come back to the login page.
+- **CLI:** device code. `POST /auth/sso/{idp}/device` gives a `request_id`, a user code and a link; the CLI polls `POST /auth/sso/device/token {request_id}` (`authorization_pending`, `slow_down` until the user approves). The CLI saves the token, not an access key, so the user signs in again when it expires.
+- A login request lasts 10 minutes and works once.
+- **What is checked:** the discovery document must name exactly the registered issuer; the id_token must be signed with a key from the provider's JWKS (RS/ES/PS algorithms only), with that issuer, the client id as audience, a valid expiry (60 s leeway), the login's nonce, and a subject.
+- **Users and roles:** the first login makes a user in the provider's domain (the username from `preferred_username`, the email if no one else uses it). The user has no password. At every login the mappings that match the user's groups are applied: one role assignment per mapped project (the highest role if several match), and assignments that no longer match are removed. The home project is the first matching mapping; `--project` (or the project field of the login page) picks another mapped project. No matching group: `403`, and no user is made. A local user with the same name in the domain is never taken over (`409`).
+- **Roles:** a mapping gives `member` or `reader` only. A project admin role is a cloud-wide admin in auth-api today, so a provider group must not be able to grant it; give it by hand if needed.
+- **MFA:** where `mfa_required` is set, an SSO login is accepted only if the provider is registered with `--mfa-trusted` (it does the second factor itself); otherwise `403`. Local TOTP and security keys are not used for SSO users.
+- **Disabling and deleting:** a disabled provider cannot be used. Deleting it removes its mappings and pending logins; its users stay but are disabled.
+- **Not done:** SAML; logout at the provider (dashboard logout ends the CloudX session only); a dashboard page to manage providers (CLI and API only).
+- **Settings:** `dashboard_public_url` in `cloudx.conf` when the dashboard is behind a proxy that does not pass `X-Forwarded-Proto`/`X-Forwarded-Host`: it decides the callback URL sent to the provider. auth-api must reach the provider's discovery, JWKS and token endpoints.
+- **Upgrade.** Migration `auth_0014` (providers, mappings, pending logins, two columns of `auth_users`); key-manager must be upgraded too (it now stores a given value under `/internal/secrets`).

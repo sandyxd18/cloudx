@@ -18,6 +18,7 @@ ADMIN_OR_DOMAIN_ADMIN_ACTIONS = {
     "identity:project:create", "identity:project:update", "identity:project:delete",
     "identity:role-assignment:create", "identity:role-assignment:delete",
     "identity:project-policy:set", "identity:project-policy:delete",
+    "identity:idp:list", "identity:idp:mapping-create", "identity:idp:mapping-delete",
 }
 ADMIN_ONLY_ACTIONS = {
     "identity:domain:create", "identity:domain:update", "identity:domain:delete",
@@ -25,6 +26,7 @@ ADMIN_ONLY_ACTIONS = {
     "identity:service:create", "identity:service:delete",
     "identity:endpoint:create", "identity:endpoint:delete",
     "identity:project:quota-set", "identity:audit-log:list",
+    "identity:idp:create", "identity:idp:update", "identity:idp:delete",
 }
 
 
@@ -85,13 +87,13 @@ def no_logs(caplog):
     return [r for r in caplog.records if r.name == "cloudx-policy"] == []
 
 
-def test_the_24_identity_actions_are_unchanged_inside_the_121():
+def test_the_30_identity_actions_are_unchanged_inside_the_127():
     expected = {a: "role:admin or domain_admin:True" for a in ADMIN_OR_DOMAIN_ADMIN_ACTIONS}
     expected.update({a: "role:admin" for a in ADMIN_ONLY_ACTIONS})
-    assert len(expected) == 24
+    assert len(expected) == 30
     identity = {a: r for a, r in policy.DEFAULT_RULES.items() if a.startswith("identity:")}
     assert identity == expected
-    assert len(policy.DEFAULT_RULES) == 121
+    assert len(policy.DEFAULT_RULES) == 127
 
 
 def test_policy_file_default_path_and_env_read_at_call_time(monkeypatch):

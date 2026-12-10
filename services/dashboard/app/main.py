@@ -11,6 +11,7 @@ load_service_config("dashboard")
 import asyncio
 import datetime
 import fcntl
+import hmac
 import json
 import logging
 import os
@@ -21,14 +22,14 @@ import termios
 import threading
 import uuid
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 
 import httpx
 import websockets
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from pymemcache.client.base import PooledClient as MemcacheClient
@@ -427,6 +428,64 @@ def _open_session(data: dict, response: Response) -> dict:
     out = {"message": "ok", "token": token, "user": data.get("user"), "project": data.get("project")}
     if enrolment:
         out["mfa_enrolment_required"] = True
+    return out
+
+
+# ── SSO (OpenID Connect): the browser goes to the provider and comes back here with a code ──
+SSO_STATE_COOKIE = "cloudx_sso_state"
+SSO_CALLBACK_PATH = "/api/auth/session/sso/callback"
+
+
+def _public_base(request: Request) -> str:
+    """The dashboard's own address as the browser sees it: DASHBOARD_PUBLIC_URL, else the request (proxy headers first)."""
+    configured = os.getenv("DASHBOARD_PUBLIC_URL", "").strip()
+    if configured:
+        return configured.rstrip("/")
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host.split(',')[0].strip()}"
+
+
+def _login_error(message: str) -> RedirectResponse:
+    resp = RedirectResponse(f"/login?{urlencode({'sso_error': message[:300]})}", status_code=302)
+    resp.delete_cookie(SSO_STATE_COOKIE, path="/api/auth/session/sso")
+    return resp
+
+
+@app.get("/api/auth/session/sso/{idp}/start")
+async def session_sso_start(idp: str, request: Request, project: str | None = None):
+    body = {"redirect_uri": _public_base(request) + SSO_CALLBACK_PATH, **({"project": project} if project else {})}
+    try:
+        resp = await _http_client.post(f"{AUTH_API_URL}/auth/sso/{quote(idp, safe='')}/authorize", json=body)
+    except Exception as exc:
+        return _login_error(f"auth-api unreachable: {exc}")
+    if resp.status_code >= 400:
+        return _login_error(str(resp.json().get("detail", "SSO sign-in failed")))
+    data = resp.json()
+    out = RedirectResponse(data["authorization_url"], status_code=302)
+    # the state also lives in this browser: a code brought back by another browser (login CSRF) is refused
+    out.set_cookie(SSO_STATE_COOKIE, data["state"], max_age=600, httponly=True, samesite="lax",
+                   path="/api/auth/session/sso", secure=request.url.scheme == "https")
+    return out
+
+
+@app.get("/api/auth/session/sso/callback")
+async def session_sso_callback(request: Request, state: str = "", code: str = "", error: str = "", error_description: str = ""):
+    if error:
+        return _login_error(error_description or error)
+    expected = request.cookies.get(SSO_STATE_COOKIE, "")
+    if not state or not code or not expected or not hmac.compare_digest(expected, state):
+        return _login_error("the sign-in did not start in this browser; try again")
+    try:
+        resp = await _http_client.post(f"{AUTH_API_URL}/auth/sso/callback",
+                                       json={"state": state, "code": code, "redirect_uri": _public_base(request) + SSO_CALLBACK_PATH})
+    except Exception as exc:
+        return _login_error(f"auth-api unreachable: {exc}")
+    if resp.status_code >= 400:
+        return _login_error(str(resp.json().get("detail", "SSO sign-in failed")))
+    out = RedirectResponse("/", status_code=302)
+    _open_session(resp.json(), out)
+    out.delete_cookie(SSO_STATE_COOKIE, path="/api/auth/session/sso")
     return out
 
 
