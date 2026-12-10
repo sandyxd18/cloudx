@@ -20,7 +20,7 @@ def _wire(svc, monkeypatch, order):
         monkeypatch.setenv(key, "http://peer.test:1")
     casts = []
     monkeypatch.setattr(svc.clients, "cast_to_worker", lambda method, payload: (order.append(method), casts.append((method, payload))))
-    monkeypatch.setattr(svc.clients, "block_get", lambda path: VOLUMES if path == "/volumes" else {"id": "vol1"})
+    monkeypatch.setattr(svc.clients, "block_get", lambda path, caller=None: VOLUMES if path == "/volumes" else {"id": "vol1"})
     monkeypatch.setattr(svc.clients, "api_get", lambda url: {"id": url.rsplit("/", 1)[-1], "mac_address": "00:11:22:33:44:55"})
     monkeypatch.setattr(svc.clients, "release_server_volumes", lambda sid: order.append(f"release:{sid}"))
     ops = importlib.import_module("services.compute.app.routers.ops")

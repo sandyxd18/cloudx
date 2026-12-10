@@ -7,8 +7,30 @@ from shared.domain import owns
 from .models import ConsistencyGroup, Snapshot, Volume, VolumeType
 
 
-def get_volume(db: Session, ref: str):
-    return db.get(Volume, ref) or db.scalar(select(Volume).where(Volume.name == ref))
+def by_name(db: Session, model, ref: str, current: dict | None, label: str, project_of=lambda row: row.project_id):
+    """The row named `ref` among those the caller may see (names are unique per project): the caller's own project
+    first, then the others it may see. Two candidates left is a 409 (the id is needed); none is None."""
+    rows = [r for r in db.scalars(select(model).where(model.name == ref)).all() if can_access(project_of(r), current)]
+    own = current.get("project_id") if current else None
+    mine = [r for r in rows if own and project_of(r) == own]
+    pick = mine or rows
+    if len(pick) > 1:
+        raise HTTPException(status_code=409, detail=f"several {label}s are named '{ref}'; use the id")
+    return pick[0] if pick else None
+
+
+def name_taken(db: Session, model, name: str, project_id: str | None, but: str | None = None) -> bool:
+    """Whether `name` is already used in `project_id` (the scope of a name)."""
+    q = select(model.id).where(model.name == name,
+                               model.project_id.is_(None) if project_id is None else model.project_id == project_id)
+    if but:
+        q = q.where(model.id != but)
+    return db.scalar(q) is not None
+
+
+def get_volume(db: Session, ref: str, current: dict | None = None):
+    """By id, else by name among the volumes `current` may see (None: an internal caller, who sees them all)."""
+    return db.get(Volume, ref) or by_name(db, Volume, ref, current, "volume")
 
 
 def volume_qos(db: Session, volume: Volume) -> dict:
@@ -25,24 +47,29 @@ def can_access(project_id: str | None, current: dict | None) -> bool:
 
 
 def require_volume(db: Session, ref: str, current: dict | None = None) -> Volume:
-    volume = get_volume(db, ref)
+    volume = get_volume(db, ref, current)
     if not volume or not can_access(volume.project_id, current):
         raise HTTPException(status_code=404, detail=f"volume '{ref}' not found")
     return volume
 
 
-def get_snapshot(db: Session, ref: str):
-    return db.get(Snapshot, ref) or db.scalar(select(Snapshot).where(Snapshot.name == ref))
+def snapshot_project(db: Session, snapshot: Snapshot) -> str | None:
+    """The project of a snapshot: its own column, else (rows from before it existed) its volume's. A snapshot without
+    either is for admins and internal callers only."""
+    if snapshot.project_id:
+        return snapshot.project_id
+    vol = db.get(Volume, snapshot.volume_id)
+    return vol.project_id if vol else None
+
+
+def get_snapshot(db: Session, ref: str, current: dict | None = None):
+    return db.get(Snapshot, ref) or by_name(db, Snapshot, ref, current, "snapshot", lambda s: snapshot_project(db, s))
 
 
 def require_snapshot(db: Session, ref: str, current: dict | None = None) -> Snapshot:
-    snapshot = get_snapshot(db, ref)
-    if snapshot and current is not None:  # snapshots have no project column: they follow their volume's project
-        vol = db.get(Volume, snapshot.volume_id)
-        if vol and not can_access(vol.project_id, current):
-            snapshot = None
-        elif not vol and current.get("role") != "admin":  # without its volume, a snapshot is for admins only
-            snapshot = None
+    snapshot = get_snapshot(db, ref, current)
+    if snapshot and not can_access(snapshot_project(db, snapshot), current):
+        snapshot = None
     if not snapshot:
         raise HTTPException(status_code=404, detail=f"snapshot '{ref}' not found")
     return snapshot
@@ -108,9 +135,7 @@ def next_target_device(db: Session, server_id: str) -> str:
 
 
 def require_cg(db: Session, ref: str, current: dict | None = None) -> ConsistencyGroup:
-    cg = db.scalar(select(ConsistencyGroup).where(
-        (ConsistencyGroup.id == ref) | (ConsistencyGroup.name == ref)
-    ))
+    cg = db.get(ConsistencyGroup, ref) or by_name(db, ConsistencyGroup, ref, current, "consistency group")
     if not cg or not can_access(cg.project_id, current):
         raise HTTPException(status_code=404, detail=f"Consistency group '{ref}' not found")
     return cg

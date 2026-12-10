@@ -92,8 +92,9 @@ def release_server_volumes(server_id: str) -> dict | None:
     return response.json()
 
 
-def block_get(path: str) -> dict:
-    return api_get(f"{block_store_api_url()}{path}")
+def block_get(path: str, caller: dict | None = None) -> dict:
+    """GET block-store; with `caller`, as that user (a name is then resolved among that user's volumes)."""
+    return api_get(f"{block_store_api_url()}{path}", caller=caller)
 
 
 def block_post(path: str, payload: dict) -> dict:

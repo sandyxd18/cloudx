@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from .. import clients
 from ..config import log
 from ..db import DB
-from ..lookups import can_access, require_cg, require_volume
+from ..lookups import by_name, can_access, get_volume, require_cg, require_volume
 from ..models import CGSnapshot, ConsistencyGroup, Snapshot, Volume
 from ..schemas import CGSnapshotIn, ConsistencyGroupIn
 from ..service import refuse_if_migrating, snapshot_server, start_snapshot_delete
@@ -49,7 +49,7 @@ def _cgs_to_dict(cgs: CGSnapshot) -> dict:
 
 
 def _add_named(db, row, what: str) -> None:
-    """Write a new group or group snapshot. Its name is unique, across projects too: one already in use is a 409."""
+    """Write a new group or group snapshot. Its name is unique in its project: one already in use there is a 409."""
     db.add(row)
     try:
         db.commit()
@@ -120,7 +120,7 @@ def consistency_group_action(ref: str, payload: dict, current: CurrentUser, db: 
         remove_ids = set()
         for vid in payload["remove_volumes"].get("volumes", []):
             remove_ids.add(vid)
-            vol = db.get(Volume, vid) or db.scalar(select(Volume).where(Volume.name == vid))
+            vol = get_volume(db, vid, current)
             if vol:  # a group stores ids: a name removes the volume it names
                 remove_ids.add(vol.id)
         cg.volume_ids = json.dumps(list(current_ids - remove_ids))
@@ -217,9 +217,7 @@ def list_cgsnapshots(current: CurrentUser, db: DB):
 
 @router.get("/cgsnapshots/{ref}")
 def get_cgsnapshot(ref: str, current: CurrentUser, db: DB):
-    snap = db.scalar(select(CGSnapshot).where(
-        (CGSnapshot.id == ref) | (CGSnapshot.name == ref)
-    ))
+    snap = db.get(CGSnapshot, ref) or by_name(db, CGSnapshot, ref, current, "group snapshot")
     if not snap or not can_access(snap.project_id, current):
         raise HTTPException(status_code=404, detail=f"CG snapshot '{ref}' not found")
     return _cgs_to_dict(snap)
@@ -228,9 +226,7 @@ def get_cgsnapshot(ref: str, current: CurrentUser, db: DB):
 @router.delete("/cgsnapshots/{ref}", status_code=202)
 def delete_cgsnapshot(ref: str, current: CurrentUser, db: DB):
     """Delete a group snapshot and the snapshots of its volumes."""
-    snap = db.scalar(select(CGSnapshot).where(
-        (CGSnapshot.id == ref) | (CGSnapshot.name == ref)
-    ))
+    snap = db.get(CGSnapshot, ref) or by_name(db, CGSnapshot, ref, current, "group snapshot")
     if not snap or not can_access(snap.project_id, current):
         raise HTTPException(status_code=404, detail=f"CG snapshot '{ref}' not found")
     # the worker named the record of each member after the group snapshot and the volume

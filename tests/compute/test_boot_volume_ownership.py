@@ -78,7 +78,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(requests, "get", fake_get)
     monkeypatch.setattr(requests, "post", fake_post)
     monkeypatch.setattr(requests, "delete", fake_delete)
-    monkeypatch.setattr(svc.clients, "block_get", lambda path: seen["block_gets"].append(path) or current_volume["value"])
+    monkeypatch.setattr(svc.clients, "block_get", lambda path, caller=None: seen["block_gets"].append(path) or current_volume["value"])
     monkeypatch.setattr(svc.clients, "cast_to_worker", lambda method, payload: seen["casts"].append(method))
     monkeypatch.setattr(svc.clients, "api_post", lambda url, payload, caller=None: seen["ports"].append(url) or {**PORT, "id": "port9"})
     monkeypatch.setattr(svc.clients, "api_delete", lambda url, payload=None: seen["api_deletes"].append(url))
@@ -237,3 +237,27 @@ def test_the_owner_still_gets_409_for_a_volume_that_is_not_available(env):
     assert r.json() == {"detail": "boot volume must be available; current status is in-use"}
     assert env.seen["released"] == env.seen["claims"]
     assert server_rows(env) == 0 and env.seen["casts"] == []
+
+
+def test_the_boot_volume_is_looked_up_as_the_caller(env, monkeypatch):
+    """Volume names are unique per project: block-store resolves the name among the caller's volumes, so compute
+    sends the caller's identity with the lookup (not the internal admin, who sees every project's 'data')."""
+    callers = []
+    monkeypatch.setattr(env.svc.clients, "block_get",
+                        lambda path, caller=None: callers.append(caller) or volume())
+    env.as_(OWNER)
+    assert create(env).status_code in (200, 201, 202)
+    assert callers and callers[0]["project_id"] == "p1" and callers[0]["sub"] == "u-owner"
+
+
+def test_an_ambiguous_boot_volume_name_is_a_conflict(env, monkeypatch):
+    from fastapi import HTTPException
+
+    def ambiguous(path, caller=None):
+        raise HTTPException(status_code=409, detail="several volumes are named 'vol1'; use the id")
+
+    monkeypatch.setattr(env.svc.clients, "block_get", ambiguous)
+    env.as_(ADMIN)
+    r = create(env)
+    assert r.status_code == 409 and "use the id" in r.json()["detail"]
+    assert server_rows(env) == 0

@@ -61,7 +61,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(svc.clients, "api_get", lambda url, caller=None: {"id": "net1", "name": "private-net"})
     monkeypatch.setattr(svc.clients, "api_post", lambda url, payload, caller=None: seen["ports"].append(url) or PORT)
     monkeypatch.setattr(svc.clients, "api_delete", lambda url, payload=None: None)
-    monkeypatch.setattr(svc.clients, "block_get", lambda path: dict(VOLUME))
+    monkeypatch.setattr(svc.clients, "block_get", lambda path, caller=None: dict(VOLUME))
     monkeypatch.setattr(svc.clients, "cast_to_worker", lambda method, payload: seen["casts"].append(method))
     monkeypatch.setattr(svc.clients, "_rpc", type("Rpc", (), {"publish_event": lambda *a, **k: None})())
     with svc.SessionLocal() as db:

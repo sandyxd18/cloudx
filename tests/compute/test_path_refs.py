@@ -155,17 +155,17 @@ def test_a_dot_segment_as_the_snapshot_name_is_404_and_nothing_is_sent(env, ref)
     assert env.calls == []
 
 
-def test_the_snapshot_name_is_sent_quoted_as_one_segment(env, monkeypatch):
+def test_the_snapshot_name_is_sent_quoted_as_one_query_value(env, monkeypatch):
     def image_get(url, **kw):
         env.calls.append(("get", url))
-        raise env.svc.clients.HTTPException(status_code=404, detail="image not found")
+        return {"items": []}
 
     monkeypatch.setattr(env.svc.clients, "api_get", image_get)
 
-    r = env.client.post("/servers/srv1/snapshots", json={"name": "web/backup"})
+    r = env.client.post("/servers/srv1/snapshots", json={"name": "web/backup&owner=x"})
 
     assert r.status_code == 202, r.text
-    assert ("get", f"{IMG}/images/web%2Fbackup") in env.calls
+    assert ("get", f"{IMG}/images?owner=p1&name=web%2Fbackup%26owner%3Dx&limit=1000") in env.calls
 
 
 @pytest.mark.parametrize("ref", DOTS)

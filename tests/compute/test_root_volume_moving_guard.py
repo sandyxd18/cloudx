@@ -52,7 +52,7 @@ def test_an_action_on_the_root_disk_waits_for_the_move(moving, path, body):
 
 def test_a_settled_root_volume_does_not_stop_the_action(moving, monkeypatch):
     svc, client, casts, asked = moving
-    monkeypatch.setattr(svc.clients, "block_get", lambda path: asked.append(path) or {"id": "vol1", "status": "in-use"})
+    monkeypatch.setattr(svc.clients, "block_get", lambda path, caller=None: asked.append(path) or {"id": "vol1", "status": "in-use"})
 
     r = client.post("/servers/srv1/rescue", json={})
 

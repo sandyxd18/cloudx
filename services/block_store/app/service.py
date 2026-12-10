@@ -13,8 +13,7 @@ from .db import DB
 from .lookups import (
     _resolve_volume_type,
     _validate_backend,
-    get_snapshot,
-    get_volume,
+    name_taken,
     require_snapshot,
     require_volume,
     snapshot_host,
@@ -102,7 +101,7 @@ def _create_volume_record(
     db: Session, payload: VolumeInternalIn, project_id: str | None = None, multiattach: bool = False,
     current: dict | None = None,
 ) -> dict:
-    if get_volume(db, payload.name):
+    if name_taken(db, Volume, payload.name, project_id):   # names are unique per project
         raise HTTPException(status_code=409, detail="volume already exists")
 
     image_ref = payload.image_ref or payload.image_id or getattr(payload, "image", None)
@@ -343,11 +342,14 @@ def snapshot_server(volume: Volume) -> dict | None:
             "target_dev": "sda" if root else volume.target_device}   # no device recorded: the compute worker finds it
 
 
-def _do_create_snapshot(db: Session, volume_ref: str, snap_name: str, upload_image: dict | None = None,
+def _do_create_snapshot(db: Session, volume_id: str, snap_name: str, upload_image: dict | None = None,
                         schedule_id: str | None = None) -> dict:
-    if get_snapshot(db, snap_name):
+    """A snapshot of the volume `volume_id` (an id: the caller resolved and checked the volume)."""
+    source = db.get(Volume, volume_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail=f"volume '{volume_id}' not found")
+    if name_taken(db, Snapshot, snap_name, source.project_id):   # unique in the volume's project
         raise HTTPException(status_code=409, detail="snapshot already exists")
-    source = require_volume(db, volume_ref)
     refuse_if_migrating(source)
     server = snapshot_server(source)
 
@@ -360,6 +362,7 @@ def _do_create_snapshot(db: Session, volume_ref: str, snap_name: str, upload_ima
         id=snapshot_id,
         name=snap_name,
         volume_id=source.id,
+        project_id=source.project_id,
         size_gb=source.size_gb,
         status="creating",
         path="",

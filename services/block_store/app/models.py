@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -35,9 +35,10 @@ class VolumeType(Base):
 
 class Volume(Base):
     __tablename__ = "block_store_volumes"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_block_store_volumes_project_name"),)   # names are per project
 
     id:                    Mapped[str]      = mapped_column(String, primary_key=True, default=new_id)
-    name:                  Mapped[str]      = mapped_column(String, unique=True, index=True)
+    name:                  Mapped[str]      = mapped_column(String, index=True)
     size_gb:               Mapped[int]      = mapped_column(Integer)
     status:                Mapped[str]      = mapped_column(String, default="creating")
     attached_to_server_id: Mapped[str|None] = mapped_column(String, nullable=True)
@@ -65,10 +66,12 @@ class Volume(Base):
 
 class Snapshot(Base):
     __tablename__ = "block_store_snapshots"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_block_store_snapshots_project_name"),)   # names are per project
 
     id:         Mapped[str]      = mapped_column(String, primary_key=True, default=new_id)
-    name:       Mapped[str]      = mapped_column(String, unique=True, index=True)
+    name:       Mapped[str]      = mapped_column(String, index=True)
     volume_id:  Mapped[str]      = mapped_column(String)
+    project_id: Mapped[str|None] = mapped_column(String, nullable=True, index=True)  # its volume's, when it was taken
     size_gb:    Mapped[int]      = mapped_column(Integer)
     status:     Mapped[str]      = mapped_column(String, default="creating")
     path:       Mapped[str]      = mapped_column(String, default="")
@@ -104,8 +107,9 @@ class VolumeQuota(Base):
 class ConsistencyGroup(Base):
     """Group of volumes whose snapshots are taken atomically."""
     __tablename__ = "block_store_consistency_groups"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_block_store_consistency_groups_project_name"),)   # names are per project
     id:          Mapped[str]      = mapped_column(String, primary_key=True, default=new_id)
-    name:        Mapped[str]      = mapped_column(String, unique=True, index=True)
+    name:        Mapped[str]      = mapped_column(String, index=True)
     description: Mapped[str|None] = mapped_column(String, nullable=True)
     status:      Mapped[str]      = mapped_column(String, default="available")
     project_id:  Mapped[str|None] = mapped_column(String, nullable=True, index=True)
@@ -132,8 +136,9 @@ class VolumeBackup(Base):
 class CGSnapshot(Base):
     """Atomic snapshot of all volumes in a consistency group."""
     __tablename__ = "block_store_cgsnapshots"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_block_store_cgsnapshots_project_name"),)   # names are per project
     id:                    Mapped[str]      = mapped_column(String, primary_key=True, default=new_id)
-    name:                  Mapped[str]      = mapped_column(String, unique=True, index=True)
+    name:                  Mapped[str]      = mapped_column(String, index=True)
     description:           Mapped[str|None] = mapped_column(String, nullable=True)
     consistency_group_id:  Mapped[str]      = mapped_column(String, index=True)
     status:                Mapped[str]      = mapped_column(String, default="creating")

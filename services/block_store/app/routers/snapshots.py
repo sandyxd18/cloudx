@@ -19,8 +19,7 @@ router = APIRouter()
 
 @router.post("/volumes/{ref}/snapshots", status_code=201)
 def create_volume_snapshot(ref: str, payload: SnapshotIn, current: Annotated[dict, Depends(policy.require("block-store:snapshot:create", require_user_or_internal))], db: DB):
-    require_volume(db, ref, current)
-    return _do_create_snapshot(db, ref, payload.name)
+    return _do_create_snapshot(db, require_volume(db, ref, current).id, payload.name)
 
 
 @router.post("/volumes/{ref}/upload-image", status_code=202)
@@ -33,13 +32,12 @@ def upload_volume_image(ref: str, payload: ImageUploadIn, current: Annotated[dic
     owner = payload.project_id if current.get("role") == "admin" else None  # only an admin or a service names the owner
     image = {"name": payload.image_name, "project_id": owner or volume.project_id,
              "visibility": payload.visibility, "disk_format": "qcow2"}
-    return _do_create_snapshot(db, ref, f"{payload.image_name}-root", upload_image=image)
+    return _do_create_snapshot(db, volume.id, f"{payload.image_name}-root", upload_image=image)
 
 
 @router.post("/snapshots", status_code=201)
 def create_snapshot(payload: SnapshotIn, volume: str, current: Annotated[dict, Depends(policy.require("block-store:snapshot:create"))], db: DB):
-    require_volume(db, volume, current)
-    return _do_create_snapshot(db, volume, payload.name)
+    return _do_create_snapshot(db, require_volume(db, volume, current).id, payload.name)
 
 
 @router.get("/snapshots")

@@ -144,6 +144,11 @@ cloudx volume disable-replication data-1
 
 Volume types are created by the admin; see `cloudx volume-type create --help` for the examples.
 
+Names of volumes, snapshots, consistency groups and group snapshots are unique within a project. Another project may
+use the same name. A command that takes a name looks in your own project first, then in the other projects you may
+see (a domain admin sees the domain's projects, the admin sees all). When that leaves more than one, the command
+answers 409 `several volumes are named 'X'; use the id`. Volume type names are unique in the whole cloud.
+
 ### Images and objects (`image`, `object-store`)
 
 ```bash
@@ -151,6 +156,9 @@ cloudx image upload ubuntu --file ./ubuntu.qcow2 --disk-format qcow2
 cloudx object-store list
 cloudx object-store --help                        # buckets, objects, visibility
 ```
+
+Image names are unique within a project. A name looks in your own project first, then at public images, then at
+images shared with you. Two images of the same name at the same step give 409 (`use the id`).
 
 ### Secrets (`secret`, `secret-container`)
 

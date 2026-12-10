@@ -21,7 +21,7 @@ def test_the_worker_payload_has_the_key_id_only_when_set(monkeypatch, tmp_path):
 def test_a_migration_entry_reads_the_key_id_of_an_encrypted_volume(monkeypatch, tmp_path):
     _, _, ops = _modules(monkeypatch, tmp_path)
     asked = []
-    monkeypatch.setattr(ops.clients, "block_get", lambda path: asked.append(path) or {"encryption_key_id": "sec-1"})
+    monkeypatch.setattr(ops.clients, "block_get", lambda path, caller=None: asked.append(path) or {"encryption_key_id": "sec-1"})
     sealed = ops._volume_entry({"id": "v1", "path": "/dev/x", "encrypted": True}, "sdb")
     plain = ops._volume_entry({"id": "v2", "path": "/dev/y", "encrypted": False}, "sdc")
     assert sealed["encryption_key_id"] == "sec-1" and asked == ["/internal/volumes/v1"]
