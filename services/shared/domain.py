@@ -32,12 +32,17 @@ def visible_projects(user: dict, domain_id: str | None = None) -> list[str] | No
 
     `domain_id` narrows a system admin to one domain; a domain admin asking for another domain gets nothing.
     """
-    if user.get("role") == "admin":
+    if user.get("role") == "admin" and user.get("scope_type") != "domain":   # a domain token stays in its domain
         return domain_projects(domain_id) if domain_id else None
     if user.get("domain_admin"):
         own = user.get("domain_id", "default")
         return domain_projects(own) if domain_id in (None, own) else []
     return [user["project_id"]] if user.get("project_id") and not domain_id else []
+
+
+def sees_all(user: dict) -> bool:
+    """Whether the caller sees every project: an admin with a project or system token (not a domain token)."""
+    return visible_projects(user) is None
 
 
 def can_see(user: dict, project_id: str | None) -> bool:

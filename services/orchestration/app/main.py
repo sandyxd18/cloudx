@@ -258,9 +258,9 @@ def _own_group(db, user, group_id: str) -> ScalingGroup:
 @app.post("/scaling-groups", response_model=ScalingGroupOut, status_code=status.HTTP_201_CREATED)
 @app.post("/orchestration/scaling-groups", response_model=ScalingGroupOut, status_code=status.HTTP_201_CREATED)
 def create_scaling_group(user: CurrentUser, data: ScalingGroupIn, db: DB):
-    pid = user.get("project_id", "admin") if isinstance(user, dict) else getattr(user, "project_id", "admin")
+    pid = user.get("project_id") if isinstance(user, dict) else getattr(user, "project_id", "")
     group = ScalingGroup(
-        project_id=pid or "admin",
+        project_id=pid or "",   # a domain token has no project: the create is refused
         **data.model_dump(),
     )
     db.add(group)
@@ -275,7 +275,7 @@ def list_scaling_groups(user: UserOrInternal, db: DB, project_id: str | None = N
     q = select(ScalingGroup)
     ids = visible_projects(user)
     if ids is not None or project_id:  # admin (the worker) sees all projects unless it filters
-        want = [project_id] if project_id and (ids is None or project_id in ids) else (ids or [user.get("project_id", "admin")])
+        want = [project_id] if project_id and (ids is None or project_id in ids) else (ids or [user.get("project_id") or ""])
         q = q.where(ScalingGroup.project_id.in_(want))
     if active_only:
         q = q.where(ScalingGroup.is_active.is_(True))

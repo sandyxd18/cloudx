@@ -57,7 +57,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Endpoint | Status |
 |---|---|:---:|
 | Login (username + password + project) | `POST /auth/tokens` | ✅ |
-| **Scoped login**: `scope` is `{"project": ...}`, `{"domain": ...}` (domain admin of that domain, or admin) or `{"system": true}` (admin); a domain-scoped token has no project and only auth-api and billing accept it, the other services answer 403 | `POST /auth/tokens` | ✅ |
+| **Scoped login**: `scope` is `{"project": ...}`, `{"domain": ...}` (domain admin of that domain, or admin) or `{"system": true}` (admin); a domain-scoped token has no project: every service lists, shows, changes and deletes the resources of the domain's projects with it, creating needs a project-scoped token (400); `cloudx auth login --scope` | `POST /auth/tokens` | ✅ |
 | Token validation | `GET /auth/tokens/validate` | ✅ |
 | Logout | `DELETE /auth/tokens/current` | ✅ |
 | Switch the project of a session | `POST /session/switch-project` | ✅ |
@@ -122,7 +122,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Endpoint | Status |
 |---|---|:---:|
 | Create / list a trust (a trustor delegates roles it holds in one project to another user, with an optional expiry and use count) | `POST\|GET /v3/OS-TRUST/trusts` | ✅ |
-| Show / revoke a trust | `GET\|DELETE /v3/OS-TRUST/trusts/{id}` | ✅ |
+| Show / revoke a trust (revoking also ends the tokens issued from it: auth-api at once, other services within 30 s) | `GET\|DELETE /v3/OS-TRUST/trusts/{id}` | ✅ |
 | The trustee exchanges a trust for a token that acts as the trustor, with the delegated roles; read-only on auth-api; each exchange is written to the audit log | `POST /auth/tokens/trust` | ✅ |
 
 #### Policy & Audit
@@ -135,8 +135,6 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 ### ❌ Missing Features (vs. the real Identity service)
 | Feature | Notes |
 |---|---|
-| **Domain scope outside auth-api and billing** | Domain-scoped tokens are refused (403) by every other service |
-| **Trust revocation of issued tokens** | Revoking a trust stops new exchanges; tokens already issued from it stay valid until they expire (`AUTH_TOKEN_EXPIRE_HOURS`) |
 | **Federation / SAML / OAuth2** | No SSO |
 | **Multi-factor authentication** | Partly: opt-in TOTP per user (`cloudx auth mfa enable`), secret in key-manager, 10 recovery codes, replay protection and lockout, admin reset; the dashboard login asks for the code. Not run on the lab yet. Not done: MFA required per domain or project, WebAuthn, MFA for access keys and application credentials (as in OpenStack) |
 | **Fernet token** | JWT only |

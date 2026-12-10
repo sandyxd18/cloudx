@@ -14,6 +14,7 @@ from cloudx_cli.common import (
     _load_config,
     _load_creds,
     _output,
+    scope_body,
 )
 
 
@@ -106,9 +107,15 @@ def auth_configure(ctx):
 @click.option("--project", default="admin", help="Default project scope")
 @click.option("--auth-url", default=None, help="Auth API endpoint URL")
 @click.option("--totp", default=None, help="Code of the authenticator app (or a recovery code) for a user with MFA; asked for when needed")
+@click.option("--scope", default=None, help="domain:<ref> (domain admins), project:<ref> or system (admins); the token is saved as is, no access key")
 @click.pass_context
-def auth_login(ctx, username, password, project, auth_url, totp):
+def auth_login(ctx, username, password, project, auth_url, totp, scope):
     """Authenticate with username + password and configure CLI credentials"""
+    try:
+        scope_json = scope_body(scope)
+    except ValueError as exc:
+        click.echo(f"❌ {exc}", err=True)
+        sys.exit(2)
     click.echo("☁  cloudx auth login\n")
     target_auth_url = auth_url or DEFAULT_URLS["auth"]
 
@@ -119,7 +126,8 @@ def auth_login(ctx, username, password, project, auth_url, totp):
 
     click.echo("Authenticating...", nl=False)
     try:
-        body = {"username": username, "password": password, **({"totp": totp} if totp else {})}
+        body = {"username": username, "password": password, **({"totp": totp} if totp else {}),
+                **({"scope": scope_json} if scope_json else {})}
         r = requests.post(f"{target_auth_url}/auth/tokens", json=body, timeout=5)
         if r.status_code == 401 and _detail(r) == "mfa_required" and not totp:
             click.echo(" MFA")
@@ -135,8 +143,8 @@ def auth_login(ctx, username, password, project, auth_url, totp):
 
         CLOUDX_DIR.mkdir(parents=True, exist_ok=True)
 
-        # Generate a CLI access key for persistent access
-        ak_resp = requests.post(
+        # Generate a CLI access key for persistent access; a scoped login keeps its token (an access key gives a project token)
+        ak_resp = None if scope_json else requests.post(
             f"{target_auth_url}/access-keys",
             headers={"X-Auth-Token": token, "Content-Type": "application/json"},
             json={"name": f"cli-{username}"},
@@ -149,7 +157,7 @@ def auth_login(ctx, username, password, project, auth_url, totp):
         if not crd.has_section("default"):
             crd["default"] = {}
 
-        if ak_resp.status_code == 201:
+        if ak_resp is not None and ak_resp.status_code == 201:
             ak_data = ak_resp.json()
             crd["default"]["access_key_id"] = ak_data["access_key_id"]
             crd["default"]["secret_access_key"] = ak_data["secret_access_key"]

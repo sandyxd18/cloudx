@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, String, Integer, DateTime, ForeignKey, Boolean, select
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from shared.auth_middleware import CurrentUser, InternalAuth, _internal_token_matches
+from shared.domain import owns, visible_projects
 from shared.internal import token_matches
 from shared.schema import require_schema
 
@@ -64,8 +65,10 @@ class K8sNode(Base):
 
 app = FastAPI(title="CloudX Kubernetes Engine Service API", version="1.0.0")
 
-def project_id(current: CurrentUser) -> str:
-    return current["project_id"]
+def _visible(q, model, current: dict):
+    """Rows of the projects the caller may see: its project, its domain's for a domain admin, all for an admin."""
+    ids = visible_projects(current)
+    return q if ids is None else q.where(model.project_id.in_(ids))
 
 def get_db():
     db = SessionLocal()
@@ -124,7 +127,7 @@ def cluster_out(cls: K8sCluster) -> dict:
     }
 
 @app.post("/cluster-templates", status_code=201)
-def create_cluster_template(body: TemplateCreate, x_project_id: str = Depends(project_id), db: Session = Depends(get_db)):
+def create_cluster_template(body: TemplateCreate, current: CurrentUser, db: Session = Depends(get_db)):
     tpl = ClusterTemplate(
         name=body.name,
         k8s_version=body.k8s_version,
@@ -133,7 +136,7 @@ def create_cluster_template(body: TemplateCreate, x_project_id: str = Depends(pr
         image_id=body.image_id,
         network_driver=body.network_driver,
         volume_driver=body.volume_driver,
-        project_id=x_project_id
+        project_id=current["project_id"]
     )
     db.add(tpl)
     db.commit()
@@ -141,27 +144,27 @@ def create_cluster_template(body: TemplateCreate, x_project_id: str = Depends(pr
     return tpl
 
 @app.get("/cluster-templates")
-def list_cluster_templates(x_project_id: str = Depends(project_id), db: Session = Depends(get_db)):
-    return db.scalars(select(ClusterTemplate).where(ClusterTemplate.project_id == x_project_id)).all()
+def list_cluster_templates(current: CurrentUser, db: Session = Depends(get_db)):
+    return db.scalars(_visible(select(ClusterTemplate), ClusterTemplate, current)).all()
 
 @app.get("/cluster-templates/{tpl_id}")
-def get_cluster_template(tpl_id: str, x_project_id: str = Depends(project_id), db: Session = Depends(get_db)):
+def get_cluster_template(tpl_id: str, current: CurrentUser, db: Session = Depends(get_db)):
     tpl = db.get(ClusterTemplate, tpl_id)
-    if not tpl or tpl.project_id != x_project_id:
+    if not tpl or not owns(current, tpl.project_id):
         raise HTTPException(status_code=404, detail="Template not found")
     return tpl
 
 @app.delete("/cluster-templates/{tpl_id}", status_code=204)
-def delete_cluster_template(tpl_id: str, x_project_id: str = Depends(project_id), db: Session = Depends(get_db)):
+def delete_cluster_template(tpl_id: str, current: CurrentUser, db: Session = Depends(get_db)):
     tpl = db.get(ClusterTemplate, tpl_id)
-    if not tpl or tpl.project_id != x_project_id:
+    if not tpl or not owns(current, tpl.project_id):
         raise HTTPException(status_code=404, detail="Template not found")
     db.delete(tpl)
     db.commit()
     return None
 
 @app.post("/clusters", status_code=201)
-def create_cluster(body: ClusterCreate, x_project_id: str = Depends(project_id), db: Session = Depends(get_db)):
+def create_cluster(body: ClusterCreate, current: CurrentUser, db: Session = Depends(get_db)):
     tpl = db.get(ClusterTemplate, body.template_id)
     if not tpl:
         raise HTTPException(status_code=400, detail="Invalid template_id")
@@ -172,7 +175,7 @@ def create_cluster(body: ClusterCreate, x_project_id: str = Depends(project_id),
         worker_count=body.worker_count,
         network_id=body.network_id,
         status="CREATING",
-        project_id=x_project_id,
+        project_id=current["project_id"],
         join_token=secrets.token_urlsafe(24),
         admin_token=secrets.token_urlsafe(24),
     )
@@ -182,21 +185,21 @@ def create_cluster(body: ClusterCreate, x_project_id: str = Depends(project_id),
     return cluster_out(cls)
 
 @app.get("/clusters")
-def list_clusters(x_project_id: str = Depends(project_id), db: Session = Depends(get_db)):
-    clusters = db.scalars(select(K8sCluster).where(K8sCluster.project_id == x_project_id)).all()
+def list_clusters(current: CurrentUser, db: Session = Depends(get_db)):
+    clusters = db.scalars(_visible(select(K8sCluster), K8sCluster, current)).all()
     return [cluster_out(c) for c in clusters]
 
 @app.get("/clusters/{cls_id}")
-def get_cluster(cls_id: str, x_project_id: str = Depends(project_id), db: Session = Depends(get_db)):
+def get_cluster(cls_id: str, current: CurrentUser, db: Session = Depends(get_db)):
     cls = db.get(K8sCluster, cls_id)
-    if not cls or cls.project_id != x_project_id:
+    if not cls or not owns(current, cls.project_id):
         raise HTTPException(status_code=404, detail="Cluster not found")
     return cluster_out(cls)
 
 @app.post("/clusters/{cls_id}/scale")
-def scale_cluster(cls_id: str, body: ClusterScale, x_project_id: str = Depends(project_id), db: Session = Depends(get_db)):
+def scale_cluster(cls_id: str, body: ClusterScale, current: CurrentUser, db: Session = Depends(get_db)):
     cls = db.get(K8sCluster, cls_id)
-    if not cls or cls.project_id != x_project_id:
+    if not cls or not owns(current, cls.project_id):
         raise HTTPException(status_code=404, detail="Cluster not found")
     if cls.status != "ACTIVE":
         raise HTTPException(status_code=409, detail="Cluster must be ACTIVE to scale")
@@ -207,9 +210,9 @@ def scale_cluster(cls_id: str, body: ClusterScale, x_project_id: str = Depends(p
     return cluster_out(cls)
 
 @app.get("/clusters/{cls_id}/kubeconfig")
-def get_cluster_kubeconfig(cls_id: str, x_project_id: str = Depends(project_id), db: Session = Depends(get_db)):
+def get_cluster_kubeconfig(cls_id: str, current: CurrentUser, db: Session = Depends(get_db)):
     cls = db.get(K8sCluster, cls_id)
-    if not cls or cls.project_id != x_project_id:
+    if not cls or not owns(current, cls.project_id):
         raise HTTPException(status_code=404, detail="Cluster not found")
     if cls.status not in ("ACTIVE", "SCALING"):
         raise HTTPException(status_code=409, detail="Cluster must be ACTIVE to get kubeconfig")
@@ -238,9 +241,9 @@ users:
     return {"kubeconfig": yaml_kubeconfig}
 
 @app.delete("/clusters/{cls_id}", status_code=202)
-def delete_cluster(cls_id: str, x_project_id: str = Depends(project_id), db: Session = Depends(get_db)):
+def delete_cluster(cls_id: str, current: CurrentUser, db: Session = Depends(get_db)):
     cls = db.get(K8sCluster, cls_id)
-    if not cls or cls.project_id != x_project_id:
+    if not cls or not owns(current, cls.project_id):
         raise HTTPException(status_code=404, detail="Cluster not found")
     cls.status = "DELETING"
     db.commit()

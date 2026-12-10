@@ -137,7 +137,7 @@ def _bump(z: Zone) -> None:
 
 
 def _pid(current: dict) -> str:
-    return current.get("project_id") or current.get("tenant_id") or "default"
+    return current.get("project_id") or current.get("tenant_id") or ""   # "" for a domain token: no fixed project
 
 
 def _zone_out(z: Zone) -> dict:

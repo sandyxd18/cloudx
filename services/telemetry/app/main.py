@@ -221,7 +221,7 @@ class MetricTypeOut(BaseModel):
 
 def _scope(user: dict, project_id: str | None) -> str | None:
     """Project filter: admin may choose (None = all); others pinned to own project."""
-    if user.get("role") == "admin":
+    if user.get("role") == "admin" and user.get("scope_type") != "domain":   # a domain token has no project: nothing
         return project_id
     return user.get("project_id") or "\0none"
 

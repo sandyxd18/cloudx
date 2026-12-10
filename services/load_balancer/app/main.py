@@ -505,7 +505,7 @@ def _lb_q(db, current: dict):
 
 
 def _project_id(current: dict) -> str:
-    return current.get("project_id") or current.get("tenant_id") or "default"
+    return current.get("project_id") or current.get("tenant_id") or ""   # "" for a domain token: no fixed project
 
 
 def _get_driver(lb: LoadBalancer):

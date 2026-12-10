@@ -185,6 +185,18 @@ def _remember_login_catalog(response) -> None:
         _catalog = catalog
 
 
+def scope_body(value: str | None) -> dict | None:
+    """`domain:<id or name>`, `project:<id or name>` or `system` -> the `scope` of POST /auth/tokens; None for none."""
+    if not value:
+        return None
+    if value == "system":
+        return {"system": True}
+    kind, _, ref = value.partition(":")
+    if kind in ("domain", "project") and ref:
+        return {kind: ref}
+    raise ValueError(f"scope must be domain:<ref>, project:<ref> or system, not {value!r}")
+
+
 def _get_token(profile: str = "default") -> str | None:
     """Obtain a JWT token via access key exchange.
 
@@ -204,6 +216,8 @@ def _get_token(profile: str = "default") -> str | None:
             body = {"username": username, "password": password}
             if os.getenv("CLOUDX_TOTP"):
                 body["totp"] = os.environ["CLOUDX_TOTP"]   # the second factor of a user with MFA
+            if os.getenv("CLOUDX_SCOPE"):
+                body["scope"] = scope_body(os.environ["CLOUDX_SCOPE"])   # domain:<ref>, project:<ref> or system
             r = requests.post(f"{DEFAULT_URLS['auth']}/auth/tokens", json=body, timeout=5)
             if r.status_code == 201:
                 _remember_login_catalog(r)

@@ -1,6 +1,6 @@
 from fastapi import HTTPException
 from shared.domain import can_see as domain_can_see
-from shared.domain import visible_projects
+from shared.domain import sees_all, visible_projects
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import object_session
 
@@ -60,7 +60,7 @@ def _network_granted(current: dict, network) -> bool:
 def can_see(current: dict, obj) -> bool:
     # project_id NULL = created before ownership existed or a global default; visible to everyone
     pid = getattr(obj, "project_id", None)
-    if is_admin(current) or pid is None or pid == current.get("project_id") or domain_can_see(current, pid):
+    if sees_all(current) or pid is None or pid == current.get("project_id") or domain_can_see(current, pid):
         return True
     if _is_network(obj):
         return _network_granted(current, obj)
@@ -78,7 +78,7 @@ def own(current: dict, obj, label: str):
 
 def scope(q, model, current: dict):
     """Restrict a select() to what the caller may see."""
-    if is_admin(current):
+    if sees_all(current):   # an admin, unless its token is domain-scoped
         return q
     cond = [model.project_id.is_(None), model.project_id.in_(visible_projects(current) or [current.get("project_id")])]
     if _is_network(model):

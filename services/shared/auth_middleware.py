@@ -29,7 +29,10 @@ import requests
 from fastapi import Depends, HTTPException, Request
 from jose import JWTError, jwt
 
+from shared import domain_scope
 from shared.internal import CALLER_CLAIMS_HEADER, CALLER_CLAIMS_KEYS, CALLER_CLAIMS_MAX_BYTES, token_matches
+
+domain_scope.install()   # no row with project_id "" is ever written by a service that authenticates users
 
 log = logging.getLogger("cloudx-auth")
 
@@ -126,9 +129,14 @@ def require_auth(request: Request) -> dict:
     if not token:
         raise HTTPException(status_code=401, detail="authentication required: provide X-Auth-Token or access key headers")
     claims = check_reader(_decode_jwt(token), request)
-    # Domain-scoped tokens carry no project; only services that handle that (billing) opt in.
-    if claims.get("scope_type") == "domain" and os.getenv("ACCEPT_DOMAIN_SCOPE", "").lower() not in ("1", "true", "yes"):
-        raise HTTPException(status_code=403, detail="project-scoped token required")
+    # Domain-scoped tokens carry no project: accepted for reading, changing and deleting, but not for creating
+    # (see shared.domain_scope). ACCEPT_DOMAIN_SCOPE=false refuses them; =true (billing) leaves creating to the service.
+    if claims.get("scope_type") == "domain":
+        accept = os.getenv("ACCEPT_DOMAIN_SCOPE", "").lower()
+        if accept in ("0", "false", "no"):
+            raise HTTPException(status_code=403, detail="project-scoped token required")
+        if accept not in ("1", "true", "yes"):
+            domain_scope.refuse_create(request)
     return claims
 
 

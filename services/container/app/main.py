@@ -101,7 +101,7 @@ def health():
     return {"status": "ok"}
 
 def _pid(current: dict) -> str:
-    return current.get("project_id") or current.get("tenant_id") or "default"
+    return current.get("project_id") or current.get("tenant_id") or ""   # "" for a domain token: no fixed project
 
 def _net(method: str, path: str, caller: dict | None = None, **kw) -> dict:
     """Call networking as the internal caller; with `caller`, as that user (X-Caller-Claims), so networking judges the names it was given."""

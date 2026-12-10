@@ -469,8 +469,16 @@ def test_an_empty_trust_id_claim_is_not_a_trust_token(auth, claim):
     assert auth.client.post("/session/switch-project", json={"project_id": "p2"}, headers=h).status_code == 200
 
 
-def test_a_truthy_trust_id_claim_makes_it_a_trust_token(auth):
-    r = auth.client.post("/projects", json={"name": "np"}, headers=forge(auth, "adm", trust_id="anything"))
+@pytest.mark.parametrize("trust_id", ["anything", 1, ["x"]])
+def test_a_truthy_trust_id_claim_without_a_live_trust_is_401(auth, trust_id):
+    r = auth.client.post("/projects", json={"name": "np"}, headers=forge(auth, "adm", trust_id=trust_id))
+    assert (r.status_code, r.json()["detail"]) == (401, "trust revoked")
+
+
+def test_a_live_trust_token_is_still_confined_on_auth_api(auth):
+    t = make_trust(auth, as_user="adm", roles=["admin"]).json()
+    h = {"X-Auth-Token": redeem(auth, t["id"]).json()["token"]}
+    r = auth.client.post("/projects", json={"name": "np"}, headers=h)
     assert (r.status_code, r.json()["detail"]) == (403, TRUST_ONLY)
 
 
@@ -519,3 +527,30 @@ def test_failed_redemption_writes_no_audit_entry(auth):
     redeem(auth, t["id"])
     with auth.db.SessionLocal() as db:
         assert db.query(auth.models.AuditLog).count() == 0
+
+
+# ── tokens already issued from a trust ─────────────────────────────────────────
+def test_revoking_a_trust_kills_its_tokens(auth):
+    t = make_trust(auth).json()
+    h = {"X-Auth-Token": redeem(auth, t["id"]).json()["token"]}
+    assert auth.client.get("/auth/tokens/validate", headers=h).status_code == 200
+    assert auth.client.delete(f"/v3/OS-TRUST/trusts/{t['id']}", headers=login(auth, "u1")).status_code == 204
+    r = auth.client.get("/auth/tokens/validate", headers=h)
+    assert r.status_code == 401 and r.json()["detail"] == "trust revoked"
+
+
+def test_expired_trust_kills_its_tokens(auth):
+    t = make_trust(auth).json()
+    h = {"X-Auth-Token": redeem(auth, t["id"]).json()["token"]}
+    edit_trust(auth, t["id"], expires_at=auth.models.utcnow() - timedelta(seconds=1))
+    r = auth.client.get("/auth/tokens/validate", headers=h)
+    assert r.status_code == 401 and r.json()["detail"] == "trust revoked"
+
+
+def test_deleted_trust_row_kills_its_tokens(auth):
+    t = make_trust(auth).json()
+    h = {"X-Auth-Token": redeem(auth, t["id"]).json()["token"]}
+    with auth.db.SessionLocal() as db:
+        db.delete(db.get(auth.models.Trust, t["id"]))
+        db.commit()
+    assert auth.client.get("/auth/tokens/validate", headers=h).status_code == 401
