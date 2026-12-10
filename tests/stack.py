@@ -34,5 +34,9 @@ def fresh_service(svc: str, monkeypatch, tmp_path) -> ServiceStack:
             delattr(sys.modules[parent], child)   # `from . import x` would otherwise return the stale module
     importlib.import_module(f"{pkg}.main")
     stack = ServiceStack(svc)
-    stack.models.Base.metadata.create_all(bind=stack.db.engine)
+    try:
+        stack.models.Base.metadata.create_all(bind=stack.db.engine)
+    except AttributeError:   # a one-module service: Base and engine live in main
+        main = stack.main
+        main.Base.metadata.create_all(bind=main.engine)
     return stack

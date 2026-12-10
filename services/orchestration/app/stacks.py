@@ -171,7 +171,7 @@ def _create_job(stack_id, api):
 def create_stack(user: CurrentUser, data: StackIn, request: Request, db: DB):
     api = _api(request)
     t, p = _parse(data.template, data.parameters)
-    pid = user.get("project_id") or "admin"
+    pid = user.get("project_id") or ""   # a domain token has no project: the create is refused
     if db.scalar(select(Stack).where(Stack.project_id == pid, Stack.name == data.name)):
         raise HTTPException(status_code=409, detail="Stack name already exists in this project")
     s = Stack(project_id=pid, name=data.name, template=eng.dumps(t), parameters=eng.dumps(p), disable_rollback=data.disable_rollback)

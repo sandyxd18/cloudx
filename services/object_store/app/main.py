@@ -31,7 +31,8 @@ from shared.auth_middleware import CurrentUser, OptionalAuth
 from shared.schema import require_schema
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.cors import cors_origins
-from shared import dns_names
+from shared import dns_names, domain_scope
+from shared.domain import domain_projects, visible_projects
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
@@ -337,7 +338,9 @@ def delete_bucket_type(
 
 @app.post("/buckets", status_code=201)
 def create_bucket(payload: BucketIn, current: CurrentUser, db: DB):
-    project_id = current.get("project_id") or current.get("tenant_id") or "default"
+    project_id = _own_project(current)
+    if not project_id:   # before the backend bucket is made (domain_scope would only stop the row)
+        raise HTTPException(status_code=400, detail=domain_scope.CREATE_REFUSED)
     if payload.bucket_type_id:
         bt = db.query(BucketType).filter_by(id=payload.bucket_type_id).first()
     else:
@@ -375,15 +378,15 @@ def create_bucket(payload: BucketIn, current: CurrentUser, db: DB):
 
 @app.get("/buckets")
 def list_buckets(current: CurrentUser, db: DB):
-    project_id = current.get("project_id") or current.get("tenant_id") or "default"
-    rows = db.query(Bucket).filter_by(project_id=project_id).all()
+    own = _own_project(current)
+    ids = [own] if own else _domain_projects(current)
+    rows = db.query(Bucket).filter(Bucket.project_id.in_(ids)).all() if ids else []
     return {"buckets": [_bucket_to_dict(r) for r in rows]}
 
 
 @app.get("/buckets/{name}")
 def show_bucket(name: str, current: CurrentUser, db: DB):
-    project_id = current.get("project_id") or current.get("tenant_id") or "default"
-    b = db.query(Bucket).filter_by(name=name, project_id=project_id).first()
+    b = _find_bucket(db, name, current)
     if not b:
         raise HTTPException(status_code=404, detail="bucket not found")
     bt = db.query(BucketType).filter_by(id=b.bucket_type_id).first()
@@ -392,8 +395,7 @@ def show_bucket(name: str, current: CurrentUser, db: DB):
 
 @app.patch("/buckets/{name}")
 def update_bucket(name: str, payload: BucketUpdateIn, current: CurrentUser, db: DB):
-    project_id = current.get("project_id") or current.get("tenant_id") or "default"
-    b = db.query(Bucket).filter_by(name=name, project_id=project_id).first()
+    b = _find_bucket(db, name, current)
     if not b:
         raise HTTPException(status_code=404, detail="bucket not found")
 
@@ -407,8 +409,7 @@ def update_bucket(name: str, payload: BucketUpdateIn, current: CurrentUser, db: 
 
 @app.delete("/buckets/{name}")
 def delete_bucket(name: str, current: CurrentUser, db: DB):
-    project_id = current.get("project_id") or current.get("tenant_id") or "default"
-    b = db.query(Bucket).filter_by(name=name, project_id=project_id).first()
+    b = _find_bucket(db, name, current)
     if not b:
         raise HTTPException(status_code=404, detail="bucket not found")
 
@@ -445,6 +446,30 @@ def delete_bucket(name: str, current: CurrentUser, db: DB):
 # User: Objects
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _own_project(current: dict) -> str:
+    return current.get("project_id") or current.get("tenant_id") or ""   # "" for a domain token
+
+
+def _domain_projects(current: dict) -> list[str]:
+    """The projects a domain-scoped token covers (its domain only, also for an admin); [] for any other token."""
+    if current.get("scope_type") != "domain":
+        return []
+    ids = visible_projects(current)
+    return domain_projects(current.get("domain_id", "default")) if ids is None else ids
+
+
+def _find_bucket(db: Session, name: str, current: dict) -> Bucket | None:
+    """The caller's bucket called `name`: in its project, or for a domain token in one project of the domain."""
+    own = _own_project(current)
+    ids = [own] if own else _domain_projects(current)
+    if not ids:
+        return None
+    rows = db.query(Bucket).filter(Bucket.name == name, Bucket.project_id.in_(ids)).limit(2).all()
+    if len(rows) > 1:
+        raise HTTPException(status_code=409, detail="bucket name is used by several projects of the domain; use a project-scoped token")
+    return rows[0] if rows else None
+
+
 def _public_bucket(name: str, db: Session) -> Bucket | None:
     """The oldest, so a project cannot put its own bucket behind the URL of another project's."""
     return db.query(Bucket).filter_by(name=name, visibility="public-read").order_by(Bucket.created_at).first()
@@ -452,9 +477,8 @@ def _public_bucket(name: str, db: Session) -> Bucket | None:
 
 def _get_bucket_for_read(name: str, current: dict | None, db: DB) -> Bucket:
     if current:
-        project_id = current.get("project_id") or current.get("tenant_id") or "default"
         is_admin = current.get("is_admin", False) or current.get("role") == "admin"
-        b = db.query(Bucket).filter_by(name=name, project_id=project_id).first()
+        b = _find_bucket(db, name, current)
         if b:
             return b
         if is_admin:
@@ -491,8 +515,7 @@ def list_objects(name: str, request: Request, prefix: str = "", limit: int = 100
 
 @app.put("/buckets/{name}/objects/{key:path}")
 def put_object(name: str, key: str, file: UploadFile, current: CurrentUser, db: DB):
-    project_id = current.get("project_id") or current.get("tenant_id") or "default"
-    b = db.query(Bucket).filter_by(name=name, project_id=project_id).first()
+    b = _find_bucket(db, name, current)
     if not b:
         raise HTTPException(status_code=404, detail="bucket not found")
     if _held_by_another(db, b, key):
@@ -566,8 +589,7 @@ def get_object(name: str, key: str, request: Request, current: OptionalAuth = No
 
 @app.delete("/buckets/{name}/objects/{key:path}")
 def delete_object(name: str, key: str, current: CurrentUser, db: DB):
-    project_id = current.get("project_id") or current.get("tenant_id") or "default"
-    b = db.query(Bucket).filter_by(name=name, project_id=project_id).first()
+    b = _find_bucket(db, name, current)
     if not b:
         raise HTTPException(status_code=404, detail="bucket not found")
 

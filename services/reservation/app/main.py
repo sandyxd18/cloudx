@@ -93,7 +93,7 @@ def health():
     return {"status": "ok"}
 
 def _pid(current: dict) -> str:
-    return current.get("project_id") or current.get("tenant_id") or "default"
+    return current.get("project_id") or current.get("tenant_id") or ""   # "" for a domain token: no fixed project
 
 def _call(request: Request, service: str, path: str):
     h = {k: v for k, v in request.headers.items() if k.lower() in ("x-auth-token", "authorization")}

@@ -83,7 +83,7 @@ def health():
     return {"status": "ok"}
 
 def _pid(current: dict) -> str:
-    return current.get("project_id") or current.get("tenant_id") or "default"
+    return current.get("project_id") or current.get("tenant_id") or ""   # "" for a domain token: no fixed project
 
 def _queue(db: Session, name: str, current: dict, write: bool = False) -> Queue:
     if not NAME_RE.match(name):
