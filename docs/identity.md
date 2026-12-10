@@ -35,7 +35,15 @@ Errors:
 - 400: `scope` with none or more than one of the three fields; a top-level `project` together with a domain or system scope; a top-level `project` that differs from `scope.project`.
 - 403: a domain scope from a user who is neither admin nor domain admin of that domain. A domain admin who names a domain that does not exist gets the same 403 as for another domain, so the answer does not show which domains exist. An admin gets 404 for an unknown domain. A disabled domain gives 403. A system scope from a non-admin gives 403.
 
-A domain-scoped token has no project, so a service that works per project cannot use it. `auth-api` and `billing-api` accept it; every other service answers `403 project-scoped token required`. On `auth-api`, `POST /groups` and `POST /access-keys` also refuse it. (A service opts in with `ACCEPT_DOMAIN_SCOPE=true` in its environment; `billing-api` sets it itself.)
+A domain-scoped token has no project. Every service accepts it:
+
+- Lists show the resources of every project in the domain (only that domain, also for an admin's domain token in object-store).
+- Showing, changing, deleting and actions (`POST /servers/{id}/reboot` and the like) work on resources of those projects; a resource of another domain is 404.
+- Creating needs a project-scoped token: a `POST` or `PUT` on a collection (`POST /servers`, `POST /buckets`) answers `400 creating a resource needs a project-scoped token`, and so does any other request that would write a resource without a project.
+- object-store finds a bucket by name in the domain's projects; when two projects of the domain use the same name the answer is `409`, and a project-scoped token is needed.
+- On `auth-api`, `POST /groups` and `POST /access-keys` refuse it. `billing-api` accepts it fully (`ACCEPT_DOMAIN_SCOPE=true`, set by billing itself). A service started with `ACCEPT_DOMAIN_SCOPE=false` refuses domain tokens with `403 project-scoped token required`.
+
+From the CLI: `cloudx auth login --scope domain:<ref>` (or `system`, or `project:<ref>`) keeps the scoped token in `~/.cloudx/credentials` instead of making an access key, and `CLOUDX_USERNAME`/`CLOUDX_PASSWORD` logins take the same values in `CLOUDX_SCOPE`. A token lives `AUTH_TOKEN_EXPIRE_HOURS` (default 24); log in again after that.
 
 ## Roles of an application credential
 
@@ -126,7 +134,7 @@ curl -s $AUTH/v3/OS-TRUST/trusts/<id> -H "Authorization: Bearer $TOKEN"         
 curl -s -X DELETE $AUTH/v3/OS-TRUST/trusts/<id> -H "Authorization: Bearer $TOKEN" # trustor or admin; 204
 ```
 
-`DELETE` revokes the trust: it no longer shows in the list and cannot be exchanged. **Tokens already issued from the trust are not revoked.** They stay valid until they expire. A token issued from a trust expires no later than the trust does (and no later than `AUTH_TOKEN_EXPIRE_HOURS`, default 24, after it was issued), and `expires_in` in the answer is the real remaining lifetime. To bound the damage of a leaked token, give the trust a short life and a small `remaining_uses`.
+`DELETE` revokes the trust: it no longer shows in the list and cannot be exchanged, and tokens already issued from it stop working: auth-api answers `401 trust revoked` at once, the other services within 30 seconds (they cache the answer of `/auth/tokens/validate` that long; with `REVOCATION_CHECK=false`, or while auth-api cannot be reached, they do not ask). The same happens when the trust expires or its row is deleted. A token issued from a trust expires no later than the trust does (and no later than `AUTH_TOKEN_EXPIRE_HOURS`, default 24, after it was issued), and `expires_in` in the answer is the real remaining lifetime. To bound the damage of a leaked token, give the trust a short life and a small `remaining_uses`.
 
 ## Second factor (TOTP)
 
