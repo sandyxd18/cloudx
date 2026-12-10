@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Component, useEffect } from 'react'
 import { ToastProvider, AuthProvider, useAuth, useToast } from './context.jsx'
 import { ThemeProvider } from './theme.jsx'
@@ -81,6 +81,7 @@ import StacksPage from './pages/Stacks.jsx'
 import AlarmsPage from './pages/Alarms.jsx'
 import XIDEPage from './pages/XIDE.jsx'
 import XIDECreatePage from './pages/XIDECreate.jsx'
+import SecurityPage from './pages/Security.jsx'
 
 class GlobalErrorBoundary extends Component {
   constructor(props) {
@@ -149,7 +150,11 @@ class XShellErrorBoundary extends Component {
 
 function PrivateRoute({ children }) {
   const { user } = useAuth()
-  return user ? children : <Navigate to="/login" replace />
+  const location = useLocation()
+  if (!user) return <Navigate to="/login" replace />
+  // an enrolment session (mfa_required, no second factor yet) can only set one up
+  if (user.mfa_enrolment && location.pathname !== '/security') return <Navigate to="/security" replace />
+  return children
 }
 
 // Listens for the cloudx:session-expired event dispatched by api.js
@@ -183,6 +188,7 @@ function AppRoutes() {
         <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginPage />} />
         <Route path="/" element={<PrivateRoute><Layout /></PrivateRoute>}>
           <Route index element={<OverviewPage />} />
+          <Route path="security" element={<SecurityPage />} />
           <Route path="servers" element={<ServersPage />} />
           <Route path="servers/create" element={<ServerLaunchPage />} />
           <Route path="servers/:id" element={<ServerDetailPage />} />

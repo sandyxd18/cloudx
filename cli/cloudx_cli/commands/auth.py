@@ -131,7 +131,16 @@ def auth_login(ctx, username, password, project, auth_url, totp, scope):
         r = requests.post(f"{target_auth_url}/auth/tokens", json=body, timeout=5)
         if r.status_code == 401 and _detail(r) == "mfa_required" and not totp:
             click.echo(" MFA")
-            code = click.prompt("Code from your authenticator app (or a recovery code)")
+            methods = [m for m in (getattr(r, "headers", None) or {}).get("X-Cloudx-MFA-Methods", "totp").split(",") if m]
+            if "totp" in methods:
+                code = click.prompt("Code from your authenticator app (or a recovery code)")
+            elif "recovery" in methods:
+                click.echo("This account signs in with a security key, which the CLI cannot use.")
+                code = click.prompt("Recovery code")
+            else:
+                click.echo("❌ This account signs in with a security key only, which the CLI cannot use. Sign in on the "
+                           "dashboard and set up an authenticator app (Security page).", err=True)
+                sys.exit(1)
             r = requests.post(f"{target_auth_url}/auth/tokens", json={**body, "totp": code}, timeout=5)
         if r.status_code != 201:
             reason = _detail(r)
@@ -140,11 +149,13 @@ def auth_login(ctx, username, password, project, auth_url, totp, scope):
         click.echo(" ✓")
         token_data = r.json()
         token = token_data["token"]
+        enrolment = bool(token_data.get("mfa_enrolment_required"))
 
         CLOUDX_DIR.mkdir(parents=True, exist_ok=True)
 
-        # Generate a CLI access key for persistent access; a scoped login keeps its token (an access key gives a project token)
-        ak_resp = None if scope_json else requests.post(
+        # Generate a CLI access key for persistent access; a scoped login keeps its token (an access key gives a project token),
+        # and so does an enrolment login (its token can only set up MFA)
+        ak_resp = None if (scope_json or enrolment) else requests.post(
             f"{target_auth_url}/access-keys",
             headers={"X-Auth-Token": token, "Content-Type": "application/json"},
             json={"name": f"cli-{username}"},
@@ -181,6 +192,11 @@ def auth_login(ctx, username, password, project, auth_url, totp, scope):
             cfg.write(f)
         CONFIG_FILE.chmod(0o600)
 
+        if enrolment:
+            click.echo(f"\n⚠ A second factor is required here and '{username}' has none. This session lasts 15 minutes "
+                       "and can only set one up:")
+            click.echo("    cloudx auth mfa enable      # then log in again: cloudx auth login")
+            return
         click.echo(f"\n✓ Successfully logged in as '{username}' in project '{project}'")
         click.echo(f"✓ Credentials saved to {CREDS_FILE}")
         click.echo(f"✓ Configuration saved to {CONFIG_FILE}")
@@ -229,9 +245,15 @@ def auth_mfa_disable(ctx):
 @auth_mfa.command("status")
 @click.pass_context
 def auth_mfa_status(ctx):
-    """Whether MFA is on for you and how many recovery codes are left"""
+    """Whether you have a second factor (app, security keys) and how many recovery codes are left"""
     state = _api("get", f"{DEFAULT_URLS['auth']}/auth/mfa", ctx.obj["profile"])
-    click.echo(f"MFA is {'on' if state['enabled'] else 'off'}" + (f", {state['recovery_codes_left']} recovery codes left" if state["enabled"] else ""))
+    keys = state.get("webauthn_credentials", 0)
+    parts = [f"authenticator app {'on' if state['enabled'] else 'off'}"]
+    if keys:
+        parts.append(f"{keys} security key{'s' if keys != 1 else ''} (dashboard only)")
+    if state["enabled"] or keys:
+        parts.append(f"{state['recovery_codes_left']} recovery codes left")
+    click.echo(f"MFA is {'on' if state['enabled'] or keys else 'off'}: " + ", ".join(parts))
 
 
 @auth_mfa.command("reset")
@@ -264,7 +286,7 @@ def project_create(ctx, name, description, domain):
 @click.pass_context
 def project_list(ctx):
     data = _api("get", f"{DEFAULT_URLS['auth']}/projects", ctx.obj["profile"])
-    _output(data["items"], ctx.obj["fmt"], ["id", "name", "domain_id", "description", "enabled"])
+    _output(data["items"], ctx.obj["fmt"], ["id", "name", "domain_id", "description", "enabled", "mfa_required"])
 
 
 @auth_project.command("show")
@@ -273,6 +295,21 @@ def project_list(ctx):
 def project_show(ctx, ref):
     data = _api("get", f"{DEFAULT_URLS['auth']}/projects/{ref}", ctx.obj["profile"])
     _output(data, ctx.obj["fmt"])
+
+
+@auth_project.command("set")
+@click.argument("ref")
+@click.option("--description", default=None)
+@click.option("--enable/--disable", default=None)
+@click.option("--mfa-required/--no-mfa-required", default=None,
+              help="Users of the project need a second factor to sign in (those without one can only set one up)")
+@click.pass_context
+def project_set(ctx, ref, description, enable, mfa_required):
+    """Change a project"""
+    body = {k: v for k, v in {"description": description, "enabled": enable, "mfa_required": mfa_required}.items() if v is not None}
+    if not body:
+        raise click.UsageError("nothing to change: pass --description, --enable/--disable or --mfa-required/--no-mfa-required")
+    _output(_api("put", f"{DEFAULT_URLS['auth']}/projects/{ref}", ctx.obj["profile"], json=body), ctx.obj["fmt"])
 
 
 @auth_project.command("delete")
@@ -315,6 +352,34 @@ def project_policy_set(ctx, project, action, rule):
 def project_policy_unset(ctx, project, action):
     _api("delete", f"{DEFAULT_URLS['auth']}/projects/{project}/policy/{action}", ctx.obj["profile"])
     click.echo(f"✓ Rule for {action} removed from {project}")
+
+
+# Domain subcommands
+@auth.group("domain")
+def auth_domain():
+    """Manage domains"""
+
+
+@auth_domain.command("list")
+@click.pass_context
+def domain_list(ctx):
+    data = _api("get", f"{DEFAULT_URLS['auth']}/v3/domains", ctx.obj["profile"])
+    _output(data["domains"], ctx.obj["fmt"], ["id", "name", "description", "enabled", "mfa_required"])
+
+
+@auth_domain.command("set")
+@click.argument("ref")
+@click.option("--description", default=None)
+@click.option("--enable/--disable", default=None)
+@click.option("--mfa-required/--no-mfa-required", default=None,
+              help="Users of every project of the domain need a second factor to sign in (system admin)")
+@click.pass_context
+def domain_set(ctx, ref, description, enable, mfa_required):
+    """Change a domain"""
+    body = {k: v for k, v in {"description": description, "enabled": enable, "mfa_required": mfa_required}.items() if v is not None}
+    if not body:
+        raise click.UsageError("nothing to change: pass --description, --enable/--disable or --mfa-required/--no-mfa-required")
+    _output(_api("patch", f"{DEFAULT_URLS['auth']}/v3/domains/{ref}", ctx.obj["profile"], json=body), ctx.obj["fmt"])
 
 
 # User subcommands

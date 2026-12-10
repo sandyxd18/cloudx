@@ -153,7 +153,7 @@ def test_confirming_with_a_right_code_turns_mfa_on_and_returns_ten_recovery_code
     row = user_row(auth)
     assert row.mfa_enabled and row.mfa_last_step is not None
     assert not any(code in row.mfa_recovery for code in r.json()["recovery_codes"])   # only hashes are stored
-    assert auth.client.get("/auth/mfa", headers=headers(auth, "u2")).json() == {"enabled": False, "recovery_codes_left": 0}
+    assert auth.client.get("/auth/mfa", headers=headers(auth, "u2")).json() == {"enabled": False, "recovery_codes_left": 0, "webauthn_credentials": 0}
 
 
 def test_confirming_with_a_wrong_code_leaves_mfa_off(auth):

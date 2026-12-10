@@ -17,6 +17,7 @@ def _domain_to_dict(d: Domain) -> dict:
         "name": d.name,
         "description": d.description,
         "enabled": d.enabled,
+        "mfa_required": bool(d.mfa_required),
         "created_at": d.created_at.isoformat(),
     }
 

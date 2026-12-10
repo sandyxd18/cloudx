@@ -310,6 +310,7 @@ export default function Layout() {
       description: user?.role ? `Role: ${user.role}` : undefined,
       iconName: 'user-profile',
       items: [
+        { id: 'security', text: 'Security (MFA)' },
         { id: 'api-access', text: 'API access & endpoints' },
         ...(user?.role === 'admin' ? [
           { id: 'keys', text: 'Access keys' },
@@ -321,6 +322,8 @@ export default function Layout() {
         if (detail.id === 'signout') {
           await logout()
           navigate('/login')
+        } else if (detail.id === 'security') {
+          navigate('/security')
         } else if (detail.id === 'api-access') {
           navigate('/')
         } else if (detail.id === 'keys') {

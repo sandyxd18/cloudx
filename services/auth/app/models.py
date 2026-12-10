@@ -34,6 +34,7 @@ class Project(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     enabled:     Mapped[bool] = mapped_column(Boolean, default=True)
     domain_id:   Mapped[str] = mapped_column(String, ForeignKey("auth_domains.id"), default="default", server_default="default")
+    mfa_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")   # users need a second factor here
     created_at:  Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -144,6 +145,7 @@ class Domain(Base):
     name:        Mapped[str] = mapped_column(String, unique=True, index=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     enabled:     Mapped[bool] = mapped_column(Boolean, default=True)
+    mfa_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")   # ... in every project of it
     created_at:  Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -230,3 +232,27 @@ class ProjectPolicyRule(Base):
     rule:       Mapped[str] = mapped_column(Text)
     updated_by: Mapped[str | None] = mapped_column(String, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class WebAuthnCredential(Base):
+    """A security key (WebAuthn credential) a user registered as a second factor. Only the public key is stored."""
+    __tablename__ = "auth_webauthn_credentials"
+    id:            Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    user_id:       Mapped[str] = mapped_column(String, ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
+    credential_id: Mapped[str] = mapped_column(String, unique=True)        # base64url, as the browser reports it
+    public_key:    Mapped[str] = mapped_column(Text)                       # COSE key, base64url
+    sign_count:    Mapped[int] = mapped_column(Integer, default=0)
+    name:          Mapped[str] = mapped_column(String)
+    created_at:    Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used_at:  Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class WebAuthnChallenge(Base):
+    """A pending registration or login ceremony. Used once; kept in the database so any controller can finish it."""
+    __tablename__ = "auth_webauthn_challenges"
+    id:         Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    user_id:    Mapped[str] = mapped_column(String, ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
+    purpose:    Mapped[str] = mapped_column(String)          # "register" | "login"
+    challenge:  Mapped[str] = mapped_column(String)          # base64url
+    data:       Mapped[str | None] = mapped_column(Text, nullable=True)   # login: the scope asked for, as JSON
+    expires_at: Mapped[datetime] = mapped_column(DateTime)

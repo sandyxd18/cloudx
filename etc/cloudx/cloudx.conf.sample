@@ -20,6 +20,12 @@ auth_api_url = http://127.0.0.1:8005
 # auth_token_format = jwt
 # auth_fernet_key_repository = /etc/cloudx/fernet-keys
 
+# Security keys (WebAuthn) as a second factor, for auth-api. The RP id is the host name users type for the dashboard
+# (WebAuthn does not work on an IP address); the origins are the dashboard URLs that may use the keys. Without an RP id
+# the security-key routes answer 503 and TOTP stays the only second factor.
+# auth_webauthn_rp_id = cloud.example.org
+# auth_webauthn_origins = https://cloud.example.org
+
 # Other services are found through the catalog served by auth. The keys below are optional overrides that beat the
 # catalog; leave them commented. URLs of services on other nodes go in /etc/cloudx/auth-api/auth-api.conf and are
 # loaded into the catalog by `cloudx-manage catalog sync`.

@@ -11,11 +11,14 @@ import Alert from '@cloudscape-design/components/alert'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import { api } from '../api.js'
 import { useAuth, useToast } from '../context.jsx'
-import { asksForCode, loginBody } from '../utils/login.js'
+import { asksForCode, loginBody, mfaMethods } from '../utils/login.js'
+import { signWithKey, webauthnAvailable } from '../utils/webauthn.js'
 
 export default function LoginPage() {
   const [form, setForm] = useState({ username: '', password: '', project: '', totp: '' })
   const [needsCode, setNeedsCode] = useState(false)
+  const [methods, setMethods] = useState([])
+  const [keyBusy, setKeyBusy] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const { checkSession } = useAuth()
@@ -32,13 +35,12 @@ export default function LoginPage() {
     toast.clear?.()
     setLoading(true)
     try {
-      await api.login(loginBody(form))
-      await checkSession()
-      toast('Signed in successfully', 'success')
-      navigate('/')
+      const res = await api.login(loginBody(form))
+      await signedIn(res)
     } catch (err) {
       if (asksForCode(err)) {
         setNeedsCode(true)
+        setMethods(mfaMethods(err))
         setForm(f => ({ ...f, totp: '' }))
       } else {
         setError(err.message || 'Sign-in failed')
@@ -47,6 +49,35 @@ export default function LoginPage() {
       setLoading(false)
     }
   }
+
+  const signedIn = async (res) => {
+    await checkSession()
+    if (res?.mfa_enrolment_required) {
+      toast('Your project requires a second factor. Set one up, then sign in again.', 'warning')
+      navigate('/security')
+    } else {
+      toast('Signed in successfully', 'success')
+      navigate('/')
+    }
+  }
+
+  const signInWithKey = async () => {
+    setError('')
+    setKeyBusy(true)
+    try {
+      const body = loginBody({ ...form, totp: '' })
+      const begin = await api.webauthnLoginBegin(body)
+      const credential = await signWithKey(begin.options)
+      await signedIn(await api.webauthnLoginFinish({ challenge_id: begin.challenge_id, credential }))
+    } catch (err) {
+      setError(err?.name === 'NotAllowedError' ? 'The security key was not used (cancelled or timed out).' : (err.message || 'Sign-in failed'))
+    } finally {
+      setKeyBusy(false)
+    }
+  }
+
+  const codeAllowed = methods.length === 0 || methods.includes('totp') || methods.includes('recovery')
+  const keyAllowed = methods.includes('webauthn')
 
   return (
     <Box padding={{ top: 'xxxl' }}>
@@ -90,8 +121,17 @@ export default function LoginPage() {
                       />
                     </FormField>
 
-                    {needsCode && (
-                      <FormField label="Authentication code" description="From your authenticator app, or one of your recovery codes">
+                    {needsCode && keyAllowed && (
+                      <SpaceBetween size="xs">
+                        <Button onClick={signInWithKey} loading={keyBusy} disabled={!webauthnAvailable()} iconName="key" data-testid="login-security-key">
+                          Use security key
+                        </Button>
+                        {!webauthnAvailable() && <Box color="text-status-error" fontSize="body-s">This browser cannot use security keys here (they need https or localhost).</Box>}
+                      </SpaceBetween>
+                    )}
+
+                    {needsCode && codeAllowed && (
+                      <FormField label="Authentication code" description={methods.includes('totp') ? 'From your authenticator app, or one of your recovery codes' : 'One of your recovery codes'}>
                         <Input
                           value={form.totp}
                           onChange={({ detail }) => setForm(f => ({ ...f, totp: detail.value }))}
