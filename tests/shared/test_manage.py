@@ -135,3 +135,27 @@ def test_catalog_sync_on_a_database_that_cannot_be_reached_exits_with_a_message(
     assert message.startswith("cannot sync the catalog: ")
     assert "Connection refused" in message
     assert "Traceback" not in capsys.readouterr().err
+
+
+# ── fernet ─────────────────────────────────────────────────────────────────────
+def test_fernet_setup_then_rotate(tmp_path, capsys):
+    repo = tmp_path / "fernet-keys"
+    assert manage.main(["fernet", "setup", "--repository", str(repo)]) == 0
+    assert sorted(os.listdir(repo)) == ["0", "1"]
+    assert manage.main(["fernet", "rotate", "--repository", str(repo)]) == 0
+    assert sorted(os.listdir(repo), key=int) == ["0", "1", "2"]
+    out = capsys.readouterr().out
+    assert "created key 1" in out and "key 0 is now primary key 2" in out
+
+
+def test_fernet_rotate_honours_max_active(tmp_path):
+    repo = tmp_path / "k"
+    manage.main(["fernet", "setup", "--repository", str(repo)])
+    for _ in range(3):
+        manage.main(["fernet", "rotate", "--repository", str(repo), "--max-active", "4"])
+    assert sorted(os.listdir(repo), key=int) == ["0", "2", "3", "4"]
+
+
+def test_fernet_rotate_without_setup_fails(tmp_path, capsys):
+    assert manage.main(["fernet", "rotate", "--repository", str(tmp_path / "none")]) == 1
+    assert "fernet setup" in capsys.readouterr().err

@@ -119,6 +119,14 @@ def main(argv: list[str] | None = None) -> int:
     pol_check.add_argument("file", nargs="?", help="the file to check (default: the configured policy file)")
     pol.add_parser("defaults", help="print the built-in policy as a commented YAML file")
 
+    fer = groups.add_parser("fernet", help="Fernet token keys (token_format = fernet)").add_subparsers(dest="action", required=True)
+    for name, text in (("setup", "create the key repository (staged key 0, primary key 1); existing keys are kept"),
+                       ("rotate", "staged key -> primary, new staged key, oldest keys removed beyond --max-active")):
+        sp = fer.add_parser(name, help=text)
+        sp.add_argument("--repository", default=None, help="key directory (default: [auth] fernet_key_repository or /etc/cloudx/fernet-keys)")
+        if name == "rotate":
+            sp.add_argument("--max-active", type=int, default=3, help="keys kept, the staged key included (at least 3)")
+
     tls = groups.add_parser("tls", help="internal TLS: CA, node certificates").add_subparsers(dest="action", required=True)
     tls_ca = tls.add_parser("init-ca", help="create the internal CA (keep ca.key off the nodes)")
     tls_ca.add_argument("--dir", required=True)
@@ -163,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_ha(args)
     if args.group == "tls":
         return run_tls(args)
+    if args.group == "fernet":
+        return run_fernet(args)
     if (args.group, args.action) == ("db", "sync"):
         migrate.main(args.services)  # exits non-zero by itself when a migration fails
         return 0
@@ -185,6 +195,41 @@ def main(argv: list[str] | None = None) -> int:
         print(policy.defaults_yaml(), end="")
         return 0
     return 2
+
+
+def run_fernet(args) -> int:
+    from . import fernet_tokens
+
+    if args.repository:
+        repo = Path(args.repository)
+    else:
+        load_service_config("auth-api")   # [auth] fernet_key_repository -> AUTH_FERNET_KEY_REPOSITORY
+        repo = fernet_tokens.repository()
+    try:
+        done = fernet_tokens.setup(repo) if args.action == "setup" else fernet_tokens.rotate(repo, args.max_active)
+    except (OSError, ValueError) as exc:
+        print(f"cloudx-manage fernet {args.action}: {exc}", file=sys.stderr)
+        return 1
+    _give_to_service_user(repo)
+    if not done:
+        print(f"{repo}: keys already present")
+        return 0
+    print("\n".join(done))
+    print(f"copy {repo} to every node that runs an API service (same files, mode 0600, owner cloudx)")
+    return 0
+
+
+def _give_to_service_user(repo: Path) -> None:
+    """Run as root (sudo cloudx-manage): the services run as `cloudx` and must read the keys."""
+    if os.geteuid() != 0:
+        return
+    try:
+        import pwd
+        pw = pwd.getpwnam("cloudx")
+    except KeyError:
+        return
+    for p in [repo, *repo.iterdir()]:
+        os.chown(p, pw.pw_uid, pw.pw_gid)
 
 
 def run_ha(args) -> int:

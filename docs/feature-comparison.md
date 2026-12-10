@@ -59,6 +59,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Login (username + password + project) | `POST /auth/tokens` | ✅ |
 | **Scoped login**: `scope` is `{"project": ...}`, `{"domain": ...}` (domain admin of that domain, or admin) or `{"system": true}` (admin); a domain-scoped token has no project: every service lists, shows, changes and deletes the resources of the domain's projects with it, creating needs a project-scoped token (400); `cloudx auth login --scope` | `POST /auth/tokens` | ✅ |
 | Token validation | `GET /auth/tokens/validate` | ✅ |
+| Fernet tokens (`auth_token_format = fernet`), key repository with staged/primary/secondary keys, `cloudx-manage fernet setup\|rotate`; JWTs stay accepted | Integrated | ✅ |
 | Logout | `DELETE /auth/tokens/current` | ✅ |
 | Switch the project of a session | `POST /session/switch-project` | ✅ |
 | JWT-based token (stateless) | Internal | ✅ |
@@ -137,7 +138,6 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|---|
 | **Federation / SAML / OAuth2** | No SSO |
 | **Multi-factor authentication** | Partly: opt-in TOTP per user (`cloudx auth mfa enable`), secret in key-manager, 10 recovery codes, replay protection and lockout, admin reset; the dashboard login asks for the code. Not run on the lab yet. Not done: MFA required per domain or project, WebAuthn, MFA for access keys and application credentials (as in OpenStack) |
-| **Fernet token** | JWT only |
 | **Policy files (oslo.policy)** | Partly: `/etc/cloudx/policy.yaml` (its own rule language, not oslo.policy syntax) overrides the rule of 58 actions (22 of `auth-api` and the 36 admin-only actions of compute, block-store, placement, billing, telemetry, networking, object-store and ha), reloads without a restart and is checked with `cloudx-manage policy check` (`docs/policy.md`). The file has to be the same on every node that runs an API service. Ownership, visibility and state checks, internal routes and the bulk billing and telemetry routes stay in code; there is no per-project policy |
 
 **Estimated Identity similarity: ~75%**

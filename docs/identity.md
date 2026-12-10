@@ -136,6 +136,35 @@ curl -s -X DELETE $AUTH/v3/OS-TRUST/trusts/<id> -H "Authorization: Bearer $TOKEN
 
 `DELETE` revokes the trust: it no longer shows in the list and cannot be exchanged, and tokens already issued from it stop working: auth-api answers `401 trust revoked` at once, the other services within 30 seconds (they cache the answer of `/auth/tokens/validate` that long; with `REVOCATION_CHECK=false`, or while auth-api cannot be reached, they do not ask). The same happens when the trust expires or its row is deleted. A token issued from a trust expires no later than the trust does (and no later than `AUTH_TOKEN_EXPIRE_HOURS`, default 24, after it was issued), and `expires_in` in the answer is the real remaining lifetime. To bound the damage of a leaked token, give the trust a short life and a small `remaining_uses`.
 
+## Fernet tokens
+
+auth-api issues JWTs (signed with `auth_secret_key`) unless `auth_token_format = fernet` is set in `cloudx.conf`. A Fernet token carries the same claims, encrypted, so a client cannot read them, and its keys can be rotated without logging anybody out.
+
+Set up once, on one node, as root:
+
+```bash
+sudo cloudx-manage fernet setup        # /etc/cloudx/fernet-keys: 0 (staged) and 1 (primary), mode 0600, owner cloudx
+```
+
+Copy the directory to every node that runs an API service (each service reads the keys to check tokens), then set `auth_token_format = fernet` on the auth-api nodes and restart auth-api:
+
+```bash
+for n in ctl02 ctl03 comp01 comp02; do sudo rsync -a --delete /etc/cloudx/fernet-keys/ root@$n:/etc/cloudx/fernet-keys/; done
+```
+
+Rotation, as in Keystone: `0` is the staged key (accepted, not yet used to issue), the highest number is the primary key (issues tokens), the others are kept so tokens issued before a rotation stay valid.
+
+```bash
+sudo cloudx-manage fernet rotate                  # staged -> new primary, new staged key, keeps 3 keys (--max-active)
+```
+
+Rotate on one node and copy the directory to the others right after. A node that has not got the new files yet still accepts the new tokens, because their key was its staged key; that is why the staged key exists. Keep `--max-active` large enough that a key is not removed while tokens made with it are still valid: with the default 24-hour tokens and a daily rotation, 3 is enough.
+
+- Both formats are always accepted, whatever `auth_token_format` says, so switching does not log anybody out; JWTs keep working until they expire.
+- `auth_fernet_key_repository` moves the directory (default `/etc/cloudx/fernet-keys`); the services read it within 2 seconds of a change.
+- With `auth_token_format = fernet` and no primary key, a login answers `503 token keys are not available` rather than falling back to a JWT.
+- The console tokens of the noVNC proxy stay JWTs signed with a key derived from `auth_secret_key`.
+
 ## Second factor (TOTP)
 
 A user can ask for a code from an authenticator app (any RFC 6238 app: 30 seconds, 6 digits, SHA-1) at every password login. It is off until the user turns it on.

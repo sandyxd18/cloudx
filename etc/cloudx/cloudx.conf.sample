@@ -14,6 +14,12 @@ memcached_url = 127.0.0.1:11211
 
 auth_api_url = http://127.0.0.1:8005
 
+# Tokens issued by auth: jwt (default) or fernet (encrypted, keys rotated with `cloudx-manage fernet rotate`).
+# Fernet needs the key repository on every node that runs an API service: `sudo cloudx-manage fernet setup` on one node,
+# then copy the directory to the others (docs/identity.md). Tokens of the other format stay valid until they expire.
+# auth_token_format = jwt
+# auth_fernet_key_repository = /etc/cloudx/fernet-keys
+
 # Other services are found through the catalog served by auth. The keys below are optional overrides that beat the
 # catalog; leave them commented. URLs of services on other nodes go in /etc/cloudx/auth-api/auth-api.conf and are
 # loaded into the catalog by `cloudx-manage catalog sync`.
