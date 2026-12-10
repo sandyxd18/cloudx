@@ -1,4 +1,6 @@
-from fastapi import APIRouter, HTTPException
+from typing import Annotated
+from fastapi import APIRouter, Depends, HTTPException
+from shared import policy
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
 
@@ -14,7 +16,7 @@ router = APIRouter()
 
 
 @router.post("/volumes/{ref}/backup", status_code=202)
-def backup_volume(ref: str, payload: BackupIn, current: CurrentUser, db: DB):
+def backup_volume(ref: str, payload: BackupIn, current: Annotated[dict, Depends(policy.require("block-store:backup:create"))], db: DB):
     """Create a full-data backup of a volume to object storage (MinIO/S3).
 
     Unlike a snapshot (which stays on the same backend), a backup exports the
@@ -78,7 +80,7 @@ def show_backup(backup_id: str, current: CurrentUser, db: DB):
 
 
 @router.delete("/backups/{backup_id}", status_code=202)
-def delete_backup(backup_id: str, current: CurrentUser, db: DB):
+def delete_backup(backup_id: str, current: Annotated[dict, Depends(policy.require("block-store:backup:delete"))], db: DB):
     b = db.get(VolumeBackup, backup_id)
     if not b or not can_access(b.project_id, current):
         raise HTTPException(status_code=404, detail=f"backup '{backup_id}' not found")
@@ -93,7 +95,7 @@ def delete_backup(backup_id: str, current: CurrentUser, db: DB):
 
 
 @router.post("/backups/{backup_id}/restore", status_code=202)
-def restore_backup(backup_id: str, payload: RestoreIn, current: CurrentUser, db: DB):
+def restore_backup(backup_id: str, payload: RestoreIn, current: Annotated[dict, Depends(policy.require("block-store:backup:restore"))], db: DB):
     """Restore a backup into a new volume."""
     b = db.get(VolumeBackup, backup_id)
     if not b or not can_access(b.project_id, current):

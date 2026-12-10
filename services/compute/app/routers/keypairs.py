@@ -1,9 +1,11 @@
+from typing import Annotated
 import base64
 import hashlib
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from shared import policy
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
 
@@ -54,7 +56,7 @@ def generate_keypair_material(key_type: str = "rsa") -> tuple[str, str]:
 
 
 @router.post("/keypairs", status_code=201)
-def create_keypair(payload: KeypairIn, _: CurrentUser, db: DB):
+def create_keypair(payload: KeypairIn, _: Annotated[dict, Depends(policy.require("compute:keypair:create"))], db: DB):
     if get_keypair(db, payload.name):
         raise HTTPException(status_code=409, detail="keypair already exists")
     key_type = payload.key_type if payload.key_type in ("rsa", "ed25519") else "rsa"
@@ -69,7 +71,7 @@ def create_keypair(payload: KeypairIn, _: CurrentUser, db: DB):
 
 
 @router.post("/keypairs/import", status_code=201)
-def import_keypair(payload: KeypairImportIn, _: CurrentUser, db: DB):
+def import_keypair(payload: KeypairImportIn, _: Annotated[dict, Depends(policy.require("compute:keypair:create"))], db: DB):
     if get_keypair(db, payload.name):
         raise HTTPException(status_code=409, detail="keypair already exists")
     public_key = payload.public_key.strip()
@@ -91,7 +93,7 @@ def show_keypair(name: str, _: CurrentUser, db: DB):
 
 
 @router.delete("/keypairs/{name}")
-def delete_keypair(name: str, _: CurrentUser, db: DB):
+def delete_keypair(name: str, _: Annotated[dict, Depends(policy.require("compute:keypair:delete"))], db: DB):
     keypair = require_keypair(db, name)
     db.delete(keypair)
     db.commit()

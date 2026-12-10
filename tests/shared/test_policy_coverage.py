@@ -12,7 +12,7 @@ from tests.stack import fresh_service  # noqa: E402
 INLINE_ACTIONS = {"block-store:volume:force-delete", "block-store:volume:reset-status"}
 
 # services whose app is one main.py; they are imported anew so that every require() runs again
-SINGLE_MODULE_SERVICES = ("placement", "billing", "telemetry", "object_store", "ha")
+SINGLE_MODULE_SERVICES = ("placement", "billing", "telemetry", "object_store", "ha", "image")
 
 
 def _import_every_service(monkeypatch, tmp_path):
@@ -41,4 +41,4 @@ def test_every_action_is_used_by_a_route_or_is_a_known_inline_action(monkeypatch
         f"in the table but gated nowhere: {sorted(set(policy.DEFAULT_RULES) - used)}; "
         f"gated but not in the table: {sorted(used - set(policy.DEFAULT_RULES))}"
     )
-    assert len(policy.DEFAULT_RULES) == 58
+    assert len(policy.DEFAULT_RULES) == 121

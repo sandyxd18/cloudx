@@ -15,6 +15,7 @@ evaluating a request never has to cope with a broken rule.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import stat
@@ -32,6 +33,7 @@ _log = logging.getLogger("cloudx-policy")
 
 _ADMIN_OR_DOMAIN_ADMIN = "role:admin or domain_admin:True"
 _ADMIN = "role:admin"
+_ANYONE = "@"
 
 _NEW_ADMIN_ACTIONS = (
     # compute
@@ -80,6 +82,76 @@ _NEW_ADMIN_ACTIONS = (
     "ha:host:reset",
 )
 
+# What every authenticated user of a project may do today (ownership is checked by the route itself; the reader role is
+# refused earlier, by shared.auth_middleware). Listed so an operator or a project can narrow them.
+_PROJECT_USER_ACTIONS = (
+    # compute
+    "compute:server:create",
+    "compute:server:delete",
+    "compute:server:start",
+    "compute:server:stop",
+    "compute:server:reboot",
+    "compute:server:resize",
+    "compute:server:rebuild",
+    "compute:server:rescue",
+    "compute:server:shelve",
+    "compute:server:snapshot",
+    "compute:server:lock",
+    "compute:server:set-password",
+    "compute:server:add-port",
+    "compute:server:remove-port",
+    "compute:keypair:create",
+    "compute:keypair:delete",
+    "compute:server-group:create",
+    "compute:server-group:delete",
+    # block-store
+    "block-store:volume:create",
+    "block-store:volume:delete",
+    "block-store:volume:extend",
+    "block-store:volume:attach",
+    "block-store:volume:detach",
+    "block-store:backup:create",
+    "block-store:backup:delete",
+    "block-store:backup:restore",
+    "block-store:snapshot:create",
+    "block-store:snapshot:delete",
+    "block-store:volume:upload-image",
+    "block-store:consistency-group:create",
+    "block-store:consistency-group:delete",
+    "block-store:schedule:create",
+    "block-store:schedule:delete",
+    # image
+    "image:image:create",
+    "image:image:delete",
+    "image:image:update",
+    "image:image:deactivate",
+    "image:image:reactivate",
+    "image:member:create",
+    "image:member:delete",
+    # networking
+    "networking:network:create",
+    "networking:network:update",
+    "networking:network:delete",
+    "networking:subnet:create",
+    "networking:subnet:delete",
+    "networking:port:create",
+    "networking:port:update",
+    "networking:port:delete",
+    "networking:router:create",
+    "networking:router:update",
+    "networking:router:delete",
+    "networking:router:add-interface",
+    "networking:router:remove-interface",
+    "networking:router:set-gateway",
+    "networking:floating-ip:create",
+    "networking:floating-ip:delete",
+    "networking:floating-ip:associate",
+    "networking:security-group:create",
+    "networking:security-group:delete",
+    "networking:security-group-rule:create",
+    "networking:security-group-rule:delete",
+)
+
 # Read-only: no caller can add or change an action at runtime.
 DEFAULT_RULES: Mapping[str, str] = MappingProxyType({
     **{
@@ -96,6 +168,8 @@ DEFAULT_RULES: Mapping[str, str] = MappingProxyType({
             "identity:project:delete",
             "identity:role-assignment:create",
             "identity:role-assignment:delete",
+            "identity:project-policy:set",
+            "identity:project-policy:delete",
         )
     },
     **{
@@ -115,6 +189,7 @@ DEFAULT_RULES: Mapping[str, str] = MappingProxyType({
         )
     },
     **{action: _ADMIN for action in _NEW_ADMIN_ACTIONS},
+    **{action: _ANYONE for action in _PROJECT_USER_ACTIONS},
 })
 
 CHECK_INTERVAL = 2.0  # seconds between two stat() calls of the policy file
@@ -433,10 +508,61 @@ def sources() -> dict[str, str]:
     return dict(_current().sources)
 
 
-def authorize(action: str, token: dict) -> bool:
-    """Whether `token` may perform `action`. KeyError for an action that does not exist."""
+# ── per-project rules ─────────────────────────────────────────────────────────
+# Stored by auth-api (PUT /projects/{ref}/policy/{action}). A project rule can only narrow: the action is allowed
+# when the effective rule (file or default) AND the project rule allow it. check() and require() get the rules of the
+# token's project from `project_rules_loader` (shared.project_policy.rules_for: auth-api, cached 30 s; auth-api itself
+# reads its database). authorize() takes them as an argument and does no I/O.
+
+PROJECT_POLICY_ACTIONS_EXCLUDED = ("identity:project-policy:",)   # a project cannot lock out who fixes its rules
+
+def _fetch_project_rules(token: dict) -> Mapping[str, str]:
+    from . import project_policy   # lazy: it talks HTTP, and this module must import without the service settings
+    return project_policy.rules_for(token)
+
+
+project_rules_loader: Callable[[dict], Mapping[str, str] | None] | None = _fetch_project_rules
+
+
+@functools.lru_cache(maxsize=1024)
+def _project_expr(text: str) -> Expr:
+    expr = parse(text)
+    if references(expr):
+        raise RuleError("a project rule cannot use rule:NAME (named rules live in the policy file)")
+    return expr
+
+
+def validate_project_rule(action: str, rule: str) -> None:
+    """RuleError when `rule` cannot be a project rule of `action`; KeyError for an unknown action."""
     if action not in DEFAULT_RULES:
         raise KeyError(action)
+    if action.startswith(PROJECT_POLICY_ACTIONS_EXCLUDED):
+        raise RuleError(f"{action} cannot have a project rule")
+    _project_expr(rule)
+
+
+def _project_allows(action: str, token: dict, rules: Mapping[str, str] | None) -> bool:
+    text = (rules or {}).get(action)
+    if text is None:
+        return True
+    try:
+        expr = _project_expr(text)
+    except (RuleError, TypeError):
+        return False   # a stored rule that no longer parses denies: project rules only ever narrow
+    return evaluate(expr, token, lambda name: False)
+
+
+def authorize(action: str, token: dict, project_rules: Mapping[str, str] | None = None) -> bool:
+    """Whether `token` may perform `action`: the effective rule, narrowed by `project_rules` ({action: rule}) if given.
+
+    KeyError for an action that does not exist.
+    """
+    if action not in DEFAULT_RULES:
+        raise KeyError(action)
+    return _base_allows(action, token) and _project_allows(action, token, project_rules)
+
+
+def _base_allows(action: str, token: dict) -> bool:
     exprs = _current().exprs
 
     memo: dict[str, bool] = {}  # the token is fixed during this call, so a rule has one answer; keeps the work
@@ -517,23 +643,27 @@ def defaults_yaml() -> str:
     return _HEADER + "".join(f'# {action}: "{rule}"\n' for action, rule in DEFAULT_RULES.items())
 
 
-def check(action: str, token: dict) -> None:
+def check(action: str, token: dict, project_rules: Callable[[dict], Mapping[str, str] | None] | None = None) -> None:
     """For a gate that cannot be a route dependency: 403 "Policy does not allow <action>" unless the policy allows it.
 
-    KeyError for an action that does not exist, like authorize().
+    `project_rules` gives the rules of the token's project (default: project_rules_loader). KeyError for an action
+    that does not exist, like authorize().
     """
-    if not authorize(action, token):
+    loader = project_rules or project_rules_loader
+    if not authorize(action, token, loader(token) if loader else None):
         raise HTTPException(status_code=403, detail=f"Policy does not allow {action}")
 
 
 _required: set[str] = set()
 
 
-def require(action: str, authenticate: Callable | None = None) -> Callable:
+def require(action: str, authenticate: Callable | None = None,
+            project_rules: Callable[[dict], Mapping[str, str] | None] | None = None) -> Callable:
     """FastAPI dependency that lets a request through only when the policy allows `action`.
 
     `authenticate` is the dependency that yields the token payload (default: shared.auth_middleware.
     require_auth). It runs first, so its 401 is never turned into a 403. The dependency returns the payload.
+    `project_rules` replaces project_rules_loader (auth-api reads its own database).
     KeyError at once (not at request time) for an action that does not exist.
     """
     if action not in DEFAULT_RULES:
@@ -544,7 +674,7 @@ def require(action: str, authenticate: Callable | None = None) -> Callable:
     _required.add(action)
 
     def dependency(token: dict = Depends(authenticate)) -> dict:
-        check(action, token)
+        check(action, token, project_rules)
         return token
 
     dependency.action = action  # lets a test read which action gates a route without calling it

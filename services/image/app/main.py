@@ -25,7 +25,8 @@ from pydantic import BaseModel
 from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text, create_engine, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from shared.auth_middleware import CurrentUser, InternalAuth, OptionalUserOrInternal, UserOrInternal
+from shared import policy
+from shared.auth_middleware import CurrentUser, InternalAuth, OptionalUserOrInternal, UserOrInternal, require_user_or_internal
 from shared.schema import require_schema
 
 # Import shared modules
@@ -514,7 +515,7 @@ def healthcheck():
 @app.post("/images", status_code=201)
 def upload_image(
     db: DB,
-    current: UserOrInternal,
+    current: Annotated[dict, Depends(policy.require("image:image:create", require_user_or_internal))],
     name: str = Form(...),
     file: UploadFile = File(...),
     disk_format: str = Form("qcow2"),
@@ -721,7 +722,7 @@ def download_image(ref: str, current: OptionalUserOrInternal, db: DB):
 
 
 @app.delete("/images/{ref}")
-def delete_image(ref: str, current: UserOrInternal, db: DB):
+def delete_image(ref: str, current: Annotated[dict, Depends(policy.require("image:image:delete", require_user_or_internal))], db: DB):
     image = require_owned_image(db, ref, current)
     if image.protected:
         raise HTTPException(status_code=403, detail="image is protected; clear 'protected' first")
@@ -816,7 +817,7 @@ def verify_image(ref: str, current: CurrentUser, db: DB):
 
 
 @app.post("/images/{ref}/deactivate")
-def deactivate_image(ref: str, current: CurrentUser, db: DB):
+def deactivate_image(ref: str, current: Annotated[dict, Depends(policy.require("image:image:deactivate"))], db: DB):
     image = require_owned_image(db, ref, current)
     image.status = "deactivated"
     db.commit()
@@ -824,7 +825,7 @@ def deactivate_image(ref: str, current: CurrentUser, db: DB):
 
 
 @app.post("/images/{ref}/reactivate")
-def reactivate_image(ref: str, current: CurrentUser, db: DB):
+def reactivate_image(ref: str, current: Annotated[dict, Depends(policy.require("image:image:reactivate"))], db: DB):
     image = require_owned_image(db, ref, current)
     image.status = "ACTIVE"
     db.commit()
@@ -844,7 +845,7 @@ def prefetch_image(ref: str, current: CurrentUser, db: DB):
 
 
 @app.patch("/images/{ref}")
-def update_image(ref: str, payload: dict, current: UserOrInternal, db: DB):
+def update_image(ref: str, payload: dict, current: Annotated[dict, Depends(policy.require("image:image:update", require_user_or_internal))], db: DB):
     """Partially update image attributes (visibility, name, status, etc.). Also called by image-worker."""
     image = require_owned_image(db, ref, current)
     if current.get("role") != "admin":
@@ -915,7 +916,7 @@ def list_image_members(ref: str, current: CurrentUser, db: DB):
 
 
 @app.post("/images/{ref}/members", status_code=201)
-def share_image(ref: str, payload: ImageMemberIn, current: CurrentUser, db: DB):
+def share_image(ref: str, payload: ImageMemberIn, current: Annotated[dict, Depends(policy.require("image:member:create"))], db: DB):
     image = require_owned_image(db, ref, current)
     existing = db.get(ImageMember, (image.id, payload.member))
     if not existing:
@@ -942,7 +943,7 @@ def update_image_member_status(ref: str, member_id: str, payload: ImageMemberSta
 
 
 @app.delete("/images/{ref}/members/{member_id}", status_code=204)
-def remove_image_member(ref: str, member_id: str, current: CurrentUser, db: DB):
+def remove_image_member(ref: str, member_id: str, current: Annotated[dict, Depends(policy.require("image:member:delete"))], db: DB):
     image = require_owned_image(db, ref, current)
     member = db.get(ImageMember, (image.id, member_id))
     if member:

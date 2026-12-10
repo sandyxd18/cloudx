@@ -21,6 +21,7 @@ from .routers import (
     groups,
     mfa,
     policy,
+    project_policy,
     projects,
     role_assignments,
     tokens,
@@ -85,6 +86,7 @@ app.include_router(app_credentials.router)
 app.include_router(catalog.router)
 app.include_router(domains.router)
 app.include_router(policy.router)
+app.include_router(project_policy.router)
 app.include_router(trusts.router)
 app.include_router(audit.router)
 app.include_router(discovery.router)

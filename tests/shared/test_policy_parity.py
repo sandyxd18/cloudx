@@ -21,6 +21,7 @@ ADMIN_OR_DOMAIN_ADMIN = {
     "identity:domain:list", "identity:domain:show", "identity:domain:quota-show",
     "identity:project:create", "identity:project:update", "identity:project:delete",
     "identity:role-assignment:create", "identity:role-assignment:delete",
+    "identity:project-policy:set", "identity:project-policy:delete",
 }
 ADMIN_ONLY = {
     "identity:domain:create", "identity:domain:update", "identity:domain:delete",

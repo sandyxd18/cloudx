@@ -29,14 +29,16 @@ ADMIN = {"role": "admin"}
 MEMBER = {"role": "member"}
 
 
-def test_the_table_has_58_actions_36_of_them_new_and_role_admin():
+def test_the_table_has_121_actions_36_admin_only_and_61_for_project_users():
     assert len(NEW_ACTIONS) == 36
-    assert len(policy.DEFAULT_RULES) == 58
+    assert len(policy.DEFAULT_RULES) == 121
     for action in NEW_ACTIONS:
         assert policy.DEFAULT_RULES[action] == "role:admin", action
-    new = set(policy.DEFAULT_RULES) - {a for a in policy.DEFAULT_RULES if a.startswith("identity:")}
+    users = {a for a, rule in policy.DEFAULT_RULES.items() if rule == "@"}
+    assert len(users) == 61 and not any(a.startswith("identity:") for a in users)
+    new = set(policy.DEFAULT_RULES) - {a for a in policy.DEFAULT_RULES if a.startswith("identity:")} - users
     assert new == NEW_ACTIONS
-    assert len([a for a in policy.DEFAULT_RULES if a.startswith("identity:")]) == 22
+    assert len([a for a in policy.DEFAULT_RULES if a.startswith("identity:")]) == 24
     assert not any(a.startswith("identity:") for a in NEW_ACTIONS)
     for action in policy.DEFAULT_RULES:
         assert re.fullmatch(r"[a-z-]+:[a-z-]+:[a-z_-]+", action), action

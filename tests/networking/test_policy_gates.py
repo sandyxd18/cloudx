@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from shared import policy  # noqa: E402
 from shared.auth_middleware import require_auth
 from tests.gates import assert_gated, route_actions
 
@@ -25,7 +26,7 @@ def api(networking, pfile):
 
 
 def test_each_gated_route_has_its_action(api):
-    found = {key: action for key, action in route_actions(api.app).items() if action.startswith("networking:")}
+    found = {key: action for key, action in route_actions(api.app).items() if action.startswith("networking:") and policy.DEFAULT_RULES[action] != "@"}
 
     assert found == EXPECTED
 

@@ -6,6 +6,7 @@ from shared import policy
 from shared.auth_middleware import READ_ONLY_METHODS, check_reader
 from shared.internal import token_matches
 
+from . import project_rules
 from .db import DB
 from .models import RevokedToken, Trust, utcnow
 from .tokens import _decode_token
@@ -81,7 +82,7 @@ def in_scope(current: dict, domain_id: str) -> bool:
 def gate(action: str):
     """Route dependency: the central policy must allow `action`. The token is checked by _require_token
     (revocation, reader rule, trust confinement) and, being cached per request, only once."""
-    return Depends(policy.require(action, _require_token))
+    return Depends(policy.require(action, _require_token, project_rules.for_token))
 
 
 CurrentUser = Annotated[dict, Depends(_require_token)]

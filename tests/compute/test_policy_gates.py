@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "services"))
 
+from shared import policy  # noqa: E402
 from shared.auth_middleware import require_auth  # noqa: E402
 from tests.gates import assert_gated, route_actions  # noqa: E402
 from tests.stack import fresh_service  # noqa: E402
@@ -44,7 +45,7 @@ def _fill(template):
 
 
 def test_each_gated_route_has_its_action(compute):
-    found = {key: action for key, action in route_actions(compute.app).items() if action.startswith("compute:")}
+    found = {key: action for key, action in route_actions(compute.app).items() if action.startswith("compute:") and policy.DEFAULT_RULES[action] != "@"}
 
     assert found == EXPECTED
     assert len(found) == 13
