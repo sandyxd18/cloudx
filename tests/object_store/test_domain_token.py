@@ -22,8 +22,8 @@ def dom(store, monkeypatch):  # noqa: F811
     return store
 
 
-def names(store):
-    return sorted(b["name"] for b in store.client.get("/buckets").json()["buckets"])
+def names(s):
+    return sorted(b["name"] for b in s.client.get("/buckets").json()["buckets"])
 
 
 def test_lists_the_buckets_of_the_domain_only(dom):
