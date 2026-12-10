@@ -49,9 +49,10 @@ def new_request(db: Session, idp: IdentityProvider, kind: str, **fields) -> SsoR
     return req
 
 
-def find_request(db: Session, request_id: str, kind: str) -> SsoRequest:
+def find_request(db: Session, request_id: str, kind: str | tuple[str, ...]) -> SsoRequest:
+    kinds = (kind,) if isinstance(kind, str) else kind
     req = db.get(SsoRequest, request_id) if request_id else None
-    if req is None or req.kind != kind:
+    if req is None or req.kind not in kinds:
         raise HTTPException(status_code=400, detail="unknown or used login request")
     if req.expires_at < _now():
         db.delete(req)

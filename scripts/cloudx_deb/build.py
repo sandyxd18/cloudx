@@ -316,7 +316,8 @@ def _stage_unit(staging: Path, version: str, u: Unit, bundled: list[Unit]) -> No
     _write(staging / "DEBIAN/conffiles", "".join(f"{c}\n" for c in conffiles))
     depends += [d for b in bundled for d in b.depends if d not in depends]
     port = f", port {u.port}" if u.port else ""
-    _write(staging / "DEBIAN/control", control_file(u.package, version, depends, f"CloudX {u.name} ({u.kind}{port})"))
+    _write(staging / "DEBIAN/control", control_file(u.package, version, depends, f"CloudX {u.name} ({u.kind}{port})",
+                                                    list(u.recommends) or None))
     scripts = _systemd_scripts([u.unit_file, *(b.unit_file for b in bundled)], u.unit_file)
     if nginx:
         scripts["postinst"] = scripts["postinst"].removesuffix("exit 0\n") + _nginx_postinst(u).lstrip("\n") + "exit 0\n"

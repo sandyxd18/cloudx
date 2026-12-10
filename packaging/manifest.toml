@@ -10,6 +10,7 @@ frontend = "nginx"
 user = "cloudx"
 catalog = "identity"
 roles = ["controller"]
+recommends = ["xmlsec1"]   # SAML sign-in verifies signatures with it
 
 [[unit]]
 name = "bgp-worker"
