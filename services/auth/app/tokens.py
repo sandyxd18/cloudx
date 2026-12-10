@@ -1,3 +1,4 @@
+import os
 import secrets
 import string
 import uuid
@@ -6,10 +7,11 @@ from datetime import datetime, timedelta
 import bcrypt
 from fastapi import HTTPException
 from jose import JWTError, jwt
+from shared import fernet_tokens
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .config import ALGORITHM, SECRET_KEY, TOKEN_EXPIRE_H
+from .config import ALGORITHM, SECRET_KEY, TOKEN_EXPIRE_H, log
 from .models import RoleAssignment, ServiceCatalogEntry, ServiceEndpoint, User, utcnow
 
 
@@ -103,6 +105,12 @@ def _create_token(
         payload["trust_id"] = trust_id
     if trustee_id:
         payload["trustee_id"] = trustee_id
+    if os.getenv("AUTH_TOKEN_FORMAT", "jwt").strip().lower() == "fernet":
+        try:
+            return fernet_tokens.encode(payload)
+        except ValueError as exc:   # no key repository: refuse to log in rather than fall back to another format
+            log.error("cannot issue a Fernet token: %s", exc)
+            raise HTTPException(status_code=503, detail="token keys are not available") from None
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 
@@ -130,6 +138,12 @@ def _build_catalog(db: Session) -> list:
 
 
 def _decode_token(token: str) -> dict:
+    """A JWT or a Fernet token (by its prefix): both are accepted whatever token_format issues now."""
+    if fernet_tokens.is_fernet(token):
+        try:
+            return fernet_tokens.decode(token)
+        except ValueError as e:
+            raise HTTPException(status_code=401, detail=f"invalid token: {e}") from None
     try:
         return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
     except JWTError as e:

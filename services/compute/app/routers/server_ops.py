@@ -1,6 +1,8 @@
+from typing import Annotated
 import time
 
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from shared import policy
 from shared.auth_middleware import CurrentUser
 from shared.catalog import CatalogError
 
@@ -99,7 +101,7 @@ async def console_websocket(websocket: WebSocket, ref: str):
 
 
 @router.post("/servers/{ref}/shelve")
-def shelve_server(ref: str, current: CurrentUser, db: DB):
+def shelve_server(ref: str, current: Annotated[dict, Depends(policy.require("compute:server:shelve"))], db: DB):
     """
     Shelve a server: the worker removes the domain, its taps and the volume sessions from the node and the placement
     allocation is released. The server record, its ports and its volumes stay.

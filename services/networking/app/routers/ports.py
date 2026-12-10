@@ -1,7 +1,9 @@
+from typing import Annotated
 import json
 
-from fastapi import APIRouter, HTTPException, Request
-from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal, is_service_call
+from fastapi import APIRouter, Depends, HTTPException, Request
+from shared import policy
+from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal, is_service_call, require_user_or_internal
 from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
@@ -56,7 +58,7 @@ def _default_security_group(db: Session, current: dict) -> SecurityGroup:
 
 
 @router.post("/ports", status_code=201)
-def create_port(payload: PortIn, current: UserOrInternal, request: Request, db: DB):
+def create_port(payload: PortIn, current: Annotated[dict, Depends(policy.require("networking:port:create", require_user_or_internal))], request: Request, db: DB):
     # compute-api names the node it picked, on behalf of the user. By hand it is admin only: else a user could ask node by node
     # which segment each one reaches.
     if payload.host and not (is_admin(current) or is_service_call(request)):
@@ -233,7 +235,7 @@ def disable_port_security(ref: str, current: CurrentUser, db: DB):
 
 @router.patch("/ports/{ref}")
 @router.put("/ports/{ref}")
-def update_port(ref: str, payload: PortUpdate, current: CurrentUser, db: DB):
+def update_port(ref: str, payload: PortUpdate, current: Annotated[dict, Depends(policy.require("networking:port:update"))], db: DB):
     port = require_owned(current, db, Port, ref, "port")
     if payload.name is not None:
         port.name = payload.name
@@ -270,7 +272,7 @@ def port_ovn_show(ref: str, current: CurrentUser, db: DB):
     }
 
 @router.delete("/ports/{ref}")
-def delete_port(ref: str, current: UserOrInternal, db: DB):
+def delete_port(ref: str, current: Annotated[dict, Depends(policy.require("networking:port:delete", require_user_or_internal))], db: DB):
     port = require_owned(current, db, Port, ref, "port")
     if port.device_owner == META_OWNER:
         raise HTTPException(status_code=409, detail="the metadata port of a network goes with its subnet")

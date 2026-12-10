@@ -7,7 +7,7 @@ from ..config import ADMIN_PROJECT
 from ..db import DB
 from ..deps import CurrentUser, UserOrInternal, gate, scope_domain
 from ..lookups import _get_project_by_ref, _scoped_project
-from ..models import AccessKey, ApplicationCredential, Domain, Group, GroupMember, Project, DomainQuota, ProjectQuota, User, utcnow
+from ..models import AccessKey, ApplicationCredential, Domain, Group, GroupMember, Project, ProjectPolicyRule, DomainQuota, ProjectQuota, User, utcnow
 from ..schemas import ProjectIn, ProjectUpdate, QuotaUpdate
 from ..serializers import _project_to_dict
 
@@ -113,6 +113,7 @@ def delete_project(ref: str, current: CurrentUser, db: DB):
         db.execute(delete(Group).where(Group.id.in_(group_ids)))
     db.execute(delete(ApplicationCredential).where(ApplicationCredential.project_id == p.id))
     db.execute(delete(AccessKey).where(AccessKey.project_id == p.id))
+    db.execute(delete(ProjectPolicyRule).where(ProjectPolicyRule.project_id == p.id))
     db.delete(p)
     db.commit()
 

@@ -1,7 +1,9 @@
+from typing import Annotated
 import ipaddress
 import json
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from shared import policy
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
 
@@ -37,7 +39,7 @@ def _snat(router_name: str, router_ip: str, port_ip: str) -> None:
 
 
 @router.post("/routers", status_code=201)
-def create_router(payload: RouterIn, current: CurrentUser, db: DB):
+def create_router(payload: RouterIn, current: Annotated[dict, Depends(policy.require("networking:router:create"))], db: DB):
     if get_by_ref(db, Router, payload.name, current=current):
         raise HTTPException(status_code=409, detail="router already exists")
     check_quota(db, current.get("project_id"), Router, "routers")
@@ -53,7 +55,7 @@ def create_router(payload: RouterIn, current: CurrentUser, db: DB):
 
 @router.patch("/routers/{ref}")
 @router.put("/routers/{ref}")
-def update_router(ref: str, payload: RouterUpdate, current: CurrentUser, db: DB):
+def update_router(ref: str, payload: RouterUpdate, current: Annotated[dict, Depends(policy.require("networking:router:update"))], db: DB):
     router = require_owned(current, db, Router, ref, "router")
     if "qos_policy_id" in payload.model_fields_set:  # null detaches, a missing field leaves it as it is
         policy = require_owned(current, db, QosPolicy, payload.qos_policy_id, "qos-policy") if payload.qos_policy_id else None
@@ -90,7 +92,7 @@ def show_router(ref: str, current: CurrentUser, db: DB):
     return router_to_os_dict(db, require_owned(current, db, Router, ref, "router"), current)
 
 @router.delete("/routers/{ref}")
-def delete_router(ref: str, current: CurrentUser, db: DB):
+def delete_router(ref: str, current: Annotated[dict, Depends(policy.require("networking:router:delete"))], db: DB):
     router = require_owned(current, db, Router, ref, "router")
     qos_ovn.clear_router_qos(db, router)  # its rows hang on the external switch, which the router's removal does not touch
 
@@ -114,7 +116,7 @@ def delete_router(ref: str, current: CurrentUser, db: DB):
     return {"status": "deleted", "id": router.id, "name": router.name}
 
 @router.post("/routers/{ref}/gateway")
-def set_router_gateway(ref: str, payload: RouterGatewayIn, current: CurrentUser, db: DB):
+def set_router_gateway(ref: str, payload: RouterGatewayIn, current: Annotated[dict, Depends(policy.require("networking:router:set-gateway"))], db: DB):
     network_ref = payload.resolved_network
     if not network_ref:
         raise HTTPException(status_code=422, detail="'external_network' field is required")
@@ -159,7 +161,7 @@ def clear_router_gateway(ref: str, current: CurrentUser, db: DB):
     return {"router": router.name, "external_network": None, "status": "DOWN"}
 
 @router.post("/routers/{ref}/interfaces", status_code=201)
-def add_router_interface(ref: str, payload: RouterInterfaceIn, current: CurrentUser, db: DB):
+def add_router_interface(ref: str, payload: RouterInterfaceIn, current: Annotated[dict, Depends(policy.require("networking:router:add-interface"))], db: DB):
     router = require_owned(current, db, Router, ref, "router")
     subnet = require_owned(current, db, Subnet, payload.subnet, "subnet")
     network = db.get(Network, subnet.network_id)
@@ -202,7 +204,7 @@ def add_router_interface(ref: str, payload: RouterInterfaceIn, current: CurrentU
     return obj_to_dict(iface)
 
 @router.delete("/routers/{ref}/interfaces/{subnet_ref}")
-def remove_router_interface(ref: str, subnet_ref: str, current: CurrentUser, db: DB):
+def remove_router_interface(ref: str, subnet_ref: str, current: Annotated[dict, Depends(policy.require("networking:router:remove-interface"))], db: DB):
     router = require_owned(current, db, Router, ref, "router")
     subnet = require_owned(current, db, Subnet, subnet_ref, "subnet")
     iface = db.scalar(select(RouterInterface).where(RouterInterface.router_id == router.id, RouterInterface.subnet_id == subnet.id))

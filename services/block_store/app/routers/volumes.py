@@ -4,7 +4,7 @@ from typing import Annotated
 import requests
 from fastapi import APIRouter, Depends, HTTPException
 from shared import policy
-from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal
+from shared.auth_middleware import InternalAuth, UserOrInternal, require_user_or_internal
 from shared.catalog import CatalogError
 from shared.domain import can_see
 from shared.internal import internal_headers
@@ -34,7 +34,7 @@ router = APIRouter()
 # ── Volume CRUD ────────────────────────────────────────────────────────────────
 
 @router.post("/volumes", status_code=201)
-def create_volume(payload: VolumeIn, current: UserOrInternal, db: DB):
+def create_volume(payload: VolumeIn, current: Annotated[dict, Depends(policy.require("block-store:volume:create", require_user_or_internal))], db: DB):
     size = payload.size_gb or payload.size
     if not size:
         raise HTTPException(status_code=400, detail="size_gb is required")
@@ -206,7 +206,7 @@ def show_volume(ref: str, current: UserOrInternal, db: DB):
 
 
 @router.delete("/volumes/{ref}")
-def delete_volume(ref: str, current: UserOrInternal, db: DB):
+def delete_volume(ref: str, current: Annotated[dict, Depends(policy.require("block-store:volume:delete", require_user_or_internal))], db: DB):
     volume = require_volume(db, ref, current)
     refuse_while_moving(volume, "delete")
     if volume.status == "in-use":
@@ -226,7 +226,7 @@ def delete_volume(ref: str, current: UserOrInternal, db: DB):
 
 
 @router.post("/volumes/{ref}/extend")
-def extend_volume(ref: str, payload: dict, current: CurrentUser, db: DB):
+def extend_volume(ref: str, payload: dict, current: Annotated[dict, Depends(policy.require("block-store:volume:extend"))], db: DB):
     volume = require_volume(db, ref, current)
     refuse_while_moving(volume, "extend")
     if volume.status == "in-use":
@@ -309,7 +309,7 @@ def force_detach_volume(
 
 
 @router.post("/volumes/{ref}/attach")
-def attach_volume(ref: str, payload: AttachIn, current: CurrentUser, db: DB):
+def attach_volume(ref: str, payload: AttachIn, current: Annotated[dict, Depends(policy.require("block-store:volume:attach"))], db: DB):
     """Hotplug attach via compute-api → compute-worker (hotplug path)."""
     volume = require_volume(db, ref, current)
     refuse_while_moving(volume, "attach")
@@ -356,7 +356,7 @@ def attach_volume(ref: str, payload: AttachIn, current: CurrentUser, db: DB):
 
 
 @router.post("/volumes/{ref}/detach")
-def detach_volume(ref: str, current: CurrentUser, db: DB):
+def detach_volume(ref: str, current: Annotated[dict, Depends(policy.require("block-store:volume:detach"))], db: DB):
     """Hotplug detach via compute-api → compute-worker (hotplug path).
     If compute-api returns 404 (the instance was already deleted), still
     release the attachment locally so the volume does not get stuck 'in-use'.

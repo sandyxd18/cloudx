@@ -1,4 +1,6 @@
-from fastapi import APIRouter
+from typing import Annotated
+from fastapi import APIRouter, Depends
+from shared import policy
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
 
@@ -13,7 +15,7 @@ router = APIRouter()
 
 # ── Server Groups ─────────────────────────────────────────────────────────────
 @router.post("/server-groups", status_code=201)
-def create_server_group(payload: ServerGroupIn, current: CurrentUser, db: DB):
+def create_server_group(payload: ServerGroupIn, current: Annotated[dict, Depends(policy.require("compute:server-group:create"))], db: DB):
     sg = ServerGroup(
         name=payload.name,
         policy=payload.policy,
@@ -39,7 +41,7 @@ def show_server_group(ref: str, current: CurrentUser, db: DB):
 
 
 @router.delete("/server-groups/{ref}", status_code=204)
-def delete_server_group(ref: str, current: CurrentUser, db: DB):
+def delete_server_group(ref: str, current: Annotated[dict, Depends(policy.require("compute:server-group:delete"))], db: DB):
     sg = require_server_group(db, ref, current)
     db.delete(sg)
     db.commit()

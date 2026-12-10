@@ -2,7 +2,6 @@ import json
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
-from jose import jwt
 from sqlalchemy import or_, select, update
 
 from ..db import DB
@@ -10,7 +9,7 @@ from ..deps import CurrentUser
 from ..lookups import _get_project_by_ref, _get_user_by_ref
 from ..models import AuditLog, Project, Trust, User, utcnow
 from ..schemas import ROLES, TrustIn, TrustTokenIn
-from ..tokens import _create_token, role_held
+from ..tokens import _create_token, _decode_token, role_held
 from .tokens import _check_domain, _member_projects
 
 router = APIRouter()
@@ -178,7 +177,7 @@ def login_with_trust(payload: TrustTokenIn, current: CurrentUser, db: DB):
         domain_admin=False,   # the trustor's domain-admin right is not part of what a trust delegates
         expires_at=t.expires_at,   # a token never outlives the trust it came from
     )
-    issued = jwt.get_unverified_claims(token)
+    issued = _decode_token(token)   # JWT or Fernet
     expires_in = max(0, int(issued["exp"] - issued["iat"]))   # the real lifetime of this token, not the default
     db.add(AuditLog(
         user_id=current["sub"], username=current.get("username"), project_id=proj.id,

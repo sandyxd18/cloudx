@@ -29,7 +29,7 @@ import requests
 from fastapi import Depends, HTTPException, Request
 from jose import JWTError, jwt
 
-from shared import domain_scope
+from shared import domain_scope, fernet_tokens
 from shared.internal import CALLER_CLAIMS_HEADER, CALLER_CLAIMS_KEYS, CALLER_CLAIMS_MAX_BYTES, token_matches
 
 domain_scope.install()   # no row with project_id "" is ever written by a service that authenticates users
@@ -102,9 +102,13 @@ def _check_revoked(token: str, claims: dict) -> None:
 
 
 def _decode_jwt(token: str) -> dict:
+    """A JWT, or a Fernet token when auth-api issues those (token_format = fernet; keys in AUTH_FERNET_KEY_REPOSITORY)."""
     try:
-        claims = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError as e:
+        if fernet_tokens.is_fernet(token):
+            claims = fernet_tokens.decode(token)
+        else:
+            claims = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    except (JWTError, ValueError) as e:
         raise HTTPException(status_code=401, detail=f"invalid token: {e}")
     _check_revoked(token, claims)
     return claims

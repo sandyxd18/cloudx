@@ -59,6 +59,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Login (username + password + project) | `POST /auth/tokens` | ✅ |
 | **Scoped login**: `scope` is `{"project": ...}`, `{"domain": ...}` (domain admin of that domain, or admin) or `{"system": true}` (admin); a domain-scoped token has no project: every service lists, shows, changes and deletes the resources of the domain's projects with it, creating needs a project-scoped token (400); `cloudx auth login --scope` | `POST /auth/tokens` | ✅ |
 | Token validation | `GET /auth/tokens/validate` | ✅ |
+| Fernet tokens (`auth_token_format = fernet`), key repository with staged/primary/secondary keys, `cloudx-manage fernet setup\|rotate`; JWTs stay accepted | Integrated | ✅ |
 | Logout | `DELETE /auth/tokens/current` | ✅ |
 | Switch the project of a session | `POST /session/switch-project` | ✅ |
 | JWT-based token (stateless) | Internal | ✅ |
@@ -128,8 +129,9 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 #### Policy & Audit
 | Feature | Endpoint | Status |
 |---|---|:---:|
-| The effective rule of each of the 58 actions that a policy file can change (22 of `auth-api`, 36 admin-only actions of the other services), and whether it comes from the file or the built-in default | `GET /policy` | ✅ |
-| Check whether the caller's token may perform one of those actions (the rule is evaluated against the token; the other service is not called) | `POST /policy/enforce` | ✅ |
+| The effective rule of each of the 121 actions that a policy file can change (24 of `auth-api`, 36 admin-only actions of the other services, 61 actions of project members in compute, block-store, image and networking), and whether it comes from the file or the built-in default | `GET /policy` | ✅ |
+| Per-project rules that narrow any of those actions in one project (admin, or domain admin in its domain), seen by every service within 30 s | `GET /projects/{ref}/policy`, `PUT\|DELETE /projects/{ref}/policy/{action}`, `cloudx auth project policy` | ✅ |
+| Check whether the caller's token may perform one of those actions (the rule and the caller's project rule are evaluated against the token; the other service is not called) | `POST /policy/enforce` | ✅ |
 | Audit log | `GET\|POST /audit-logs` | ✅ |
 
 ### ❌ Missing Features (vs. the real Identity service)
@@ -137,8 +139,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|---|
 | **Federation / SAML / OAuth2** | No SSO |
 | **Multi-factor authentication** | Partly: opt-in TOTP per user (`cloudx auth mfa enable`), secret in key-manager, 10 recovery codes, replay protection and lockout, admin reset; the dashboard login asks for the code. Not run on the lab yet. Not done: MFA required per domain or project, WebAuthn, MFA for access keys and application credentials (as in OpenStack) |
-| **Fernet token** | JWT only |
-| **Policy files (oslo.policy)** | Partly: `/etc/cloudx/policy.yaml` (its own rule language, not oslo.policy syntax) overrides the rule of 58 actions (22 of `auth-api` and the 36 admin-only actions of compute, block-store, placement, billing, telemetry, networking, object-store and ha), reloads without a restart and is checked with `cloudx-manage policy check` (`docs/policy.md`). The file has to be the same on every node that runs an API service. Ownership, visibility and state checks, internal routes and the bulk billing and telemetry routes stay in code; there is no per-project policy |
+| **Policy files (oslo.policy)** | Partly: `/etc/cloudx/policy.yaml` (its own rule language, not oslo.policy syntax) overrides the rule of 121 actions (24 of `auth-api`, the 36 admin-only actions of compute, block-store, placement, billing, telemetry, networking, object-store and ha, and 61 create/delete/change actions of project members in compute, block-store, image and networking), reloads without a restart and is checked with `cloudx-manage policy check` (`docs/policy.md`). The file has to be the same on every node that runs an API service. Ownership, visibility and state checks, internal routes and the bulk billing and telemetry routes stay in code. Per-project rules in `auth-api` narrow any action for one project |
 
 **Estimated Identity similarity: ~75%**
 

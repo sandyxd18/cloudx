@@ -1,7 +1,9 @@
+from typing import Annotated
 import ipaddress
 import os
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from shared import policy
 from shared.auth_middleware import CurrentUser, UserOrInternal
 from sqlalchemy import select
 
@@ -34,7 +36,7 @@ def default_nameservers(ip_version: int) -> list[str]:
 
 
 @router.post("/subnets", status_code=201)
-def create_subnet(payload: SubnetIn, current: CurrentUser, db: DB):
+def create_subnet(payload: SubnetIn, current: Annotated[dict, Depends(policy.require("networking:subnet:create"))], db: DB):
     if get_by_ref(db, Subnet, payload.name, current=current):
         raise HTTPException(status_code=409, detail="subnet already exists")
     check_quota(db, current.get("project_id"), Subnet, "subnets")
@@ -141,7 +143,7 @@ def show_subnet(ref: str, current: UserOrInternal, db: DB):
     return subnet_to_os_dict(db, require_owned(current, db, Subnet, ref, "subnet"), current)
 
 @router.delete("/subnets/{ref}")
-def delete_subnet(ref: str, current: CurrentUser, db: DB):
+def delete_subnet(ref: str, current: Annotated[dict, Depends(policy.require("networking:subnet:delete"))], db: DB):
     subnet = require_owned(current, db, Subnet, ref, "subnet")
     if db.scalar(select(Port.id).where(Port.subnet_id == subnet.id, Port.device_owner.is_distinct_from(META_OWNER)).limit(1)):
         raise HTTPException(status_code=409, detail="subnet still has ports; delete them first")

@@ -1,8 +1,10 @@
+from typing import Annotated
 import uuid
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from shared import dns_names
-from shared.auth_middleware import UserOrInternal
+from shared import policy
+from shared.auth_middleware import UserOrInternal, require_user_or_internal
 from sqlalchemy import select
 
 from .. import ovn_cli, qos_ovn
@@ -26,7 +28,7 @@ router = APIRouter()
 
 
 @router.post("/floating-ips", status_code=201)
-def create_floating_ip(payload: FloatingIPIn, current: UserOrInternal, db: DB):
+def create_floating_ip(payload: FloatingIPIn, current: Annotated[dict, Depends(policy.require("networking:floating-ip:create", require_user_or_internal))], db: DB):
     if payload.name and get_by_ref(db, FloatingIP, payload.name, current=current):
         raise HTTPException(status_code=409, detail="floating-ip already exists")
     check_quota(db, current.get("project_id"), FloatingIP, "floating_ips")
@@ -99,7 +101,7 @@ def update_floating_ip(ref: str, payload: FloatingIPUpdate, current: UserOrInter
     return fip_to_os_dict(db, fip, current)
 
 @router.post("/floating-ips/{ref}/associate")
-def associate_floating_ip(ref: str, payload: FloatingIPAssociateIn, current: UserOrInternal, db: DB):
+def associate_floating_ip(ref: str, payload: FloatingIPAssociateIn, current: Annotated[dict, Depends(policy.require("networking:floating-ip:associate", require_user_or_internal))], db: DB):
     fip = own(current, require_floating_ip(db, ref), "floating-ip")
     port = resolve_association_port(db, payload)
     router = find_router_for_fip(db, payload.router)
@@ -145,7 +147,7 @@ def disassociate_floating_ip(ref: str, current: UserOrInternal, db: DB):
     return fip_to_os_dict(db, fip)
 
 @router.delete("/floating-ips/{ref}")
-def delete_floating_ip(ref: str, current: UserOrInternal, db: DB):
+def delete_floating_ip(ref: str, current: Annotated[dict, Depends(policy.require("networking:floating-ip:delete", require_user_or_internal))], db: DB):
     fip = own(current, require_floating_ip(db, ref), "floating-ip")
     qos_ovn.clear_fip_qos(db, fip)
     if fip.router_id and fip.floating_ip:

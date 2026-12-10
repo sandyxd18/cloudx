@@ -1,6 +1,8 @@
+from typing import Annotated
 import json
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from shared import policy
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -58,7 +60,7 @@ def _add_named(db, row, what: str) -> None:
 
 
 @router.post("/consistencygroups", status_code=201)
-def create_consistency_group(payload: ConsistencyGroupIn, current: CurrentUser, db: DB):
+def create_consistency_group(payload: ConsistencyGroupIn, current: Annotated[dict, Depends(policy.require("block-store:consistency-group:create"))], db: DB):
     """Create a new consistency group optionally pre-populated with volumes."""
     # Every volume must exist and belong to the caller's project before the group is written
     volume_ids = [require_volume(db, vid, current).id for vid in payload.volume_ids]
@@ -136,7 +138,7 @@ def consistency_group_action(ref: str, payload: dict, current: CurrentUser, db: 
 
 
 @router.delete("/consistencygroups/{ref}", status_code=202)
-def delete_consistency_group(ref: str, current: CurrentUser, db: DB):
+def delete_consistency_group(ref: str, current: Annotated[dict, Depends(policy.require("block-store:consistency-group:delete"))], db: DB):
     """Delete a consistency group (does NOT delete the volumes inside it)."""
     cg = require_cg(db, ref, current)
     db.delete(cg)
