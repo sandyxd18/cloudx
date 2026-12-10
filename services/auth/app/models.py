@@ -34,6 +34,7 @@ class Project(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     enabled:     Mapped[bool] = mapped_column(Boolean, default=True)
     domain_id:   Mapped[str] = mapped_column(String, ForeignKey("auth_domains.id"), default="default", server_default="default")
+    mfa_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")   # users need a second factor here
     created_at:  Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -144,6 +145,7 @@ class Domain(Base):
     name:        Mapped[str] = mapped_column(String, unique=True, index=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     enabled:     Mapped[bool] = mapped_column(Boolean, default=True)
+    mfa_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")   # ... in every project of it
     created_at:  Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import select
@@ -7,7 +7,7 @@ from .. import mfa
 from ..config import TOKEN_EXPIRE_H
 from ..db import DB
 from ..deps import CurrentUser
-from ..models import AccessKey, Domain, Group, GroupMember, Project, RevokedToken, RoleAssignment, User
+from ..models import AccessKey, Domain, Group, GroupMember, Project, RevokedToken, RoleAssignment, User, utcnow
 from ..schemas import LoginIn, SwitchProjectIn
 from ..serializers import _project_to_dict, _user_to_dict
 from ..tokens import _build_catalog, _create_token, _verify_password, project_role
@@ -86,9 +86,12 @@ def login(payload: LoginIn, db: DB):
     if not proj or not proj.enabled:
         raise HTTPException(status_code=403, detail="project disabled")
 
+    system = scope is not None and scope.system
+    if not mfa.has_second_factor(db, user) and mfa.required_in(db, None if system else proj, user.domain_id if system else None):
+        return _enrolment_login(db, user, proj)
+
     orig_project = user.project_id
     user.project_id = target_project_id
-    system = scope is not None and scope.system
     if system:
         token = _create_token(user, scope_type="system", project_name=proj.name, role="admin")
     else:
@@ -117,6 +120,8 @@ def _domain_scoped_login(db, user: User, ref: str) -> dict:
         raise HTTPException(status_code=404, detail="domain not found")
     if not dom.enabled:
         raise HTTPException(status_code=403, detail="domain disabled")
+    if not mfa.has_second_factor(db, user) and mfa.required_in(db, domain_id=dom.id):
+        return _enrolment_login(db, user, None, domain_id=dom.id)
     token = _create_token(user, scope_type="domain", project_id="", domain_id=dom.id)
     return {
         "token": token,
@@ -125,6 +130,22 @@ def _domain_scoped_login(db, user: User, ref: str) -> dict:
         "scope": {"type": "domain", "domain_id": dom.id},
         "catalog": _build_catalog(db),
     }
+
+
+def _enrolment_login(db, user: User, proj: Project | None, domain_id: str | None = None) -> dict:
+    """mfa_required where the user logs in and no second factor yet: a 15-minute token that can only set one up."""
+    expires = utcnow().replace(tzinfo=None) + timedelta(seconds=mfa.ENROLMENT_SECONDS)
+    if proj is not None:
+        token = _create_token(user, project_id=proj.id, project_name=proj.name, role=project_role(db, user, proj.id),
+                              expires_at=expires, mfa_enrolment=True)
+    else:
+        token = _create_token(user, scope_type="domain", project_id="", domain_id=domain_id, expires_at=expires,
+                              mfa_enrolment=True)
+    out = {"token": token, "expires_in": mfa.ENROLMENT_SECONDS, "mfa_enrolment_required": True,
+           "user": _user_to_dict(user), "catalog": []}
+    if proj is not None:
+        out["project"] = _project_to_dict(proj)
+    return out
 
 
 @router.post("/auth/tokens/access-key", status_code=201)
@@ -189,6 +210,8 @@ def switch_project(payload: SwitchProjectIn, current: CurrentUser, db: DB):
     if current.get("role") != "admin":
         if proj.id not in _member_projects(db, user):
             raise HTTPException(status_code=403, detail="you are not a member of that project")
+    if not mfa.has_second_factor(db, user) and mfa.required_in(db, proj):
+        raise HTTPException(status_code=403, detail="that project requires a second factor; set one up and log in again")
     # Temporarily set the user's active project for token generation
     orig_project = user.project_id
     user.project_id = proj.id

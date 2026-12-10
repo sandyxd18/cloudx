@@ -67,6 +67,7 @@ def _create_token(
     trustee_id: str | None = None,
     domain_admin: bool | None = None,
     expires_at: datetime | None = None,
+    mfa_enrolment: bool = False,
 ) -> str:
     """Create a JWT token.
 
@@ -81,6 +82,7 @@ def _create_token(
         domain_admin: None = from the user row (and True for domain scope); False drops the user's domain-admin flag.
         trust_id, trustee_id: set on a token issued from a trust (sub is then the trustor).
         expires_at: naive UTC; the token never lives past it (the default lifetime still applies when that is shorter).
+        mfa_enrolment: a token that may only set up a second factor (mfa_required where the user has none).
     """
     jti = str(uuid.uuid4())
     now = utcnow()
@@ -101,6 +103,8 @@ def _create_token(
         "exp":          exp,
         "iat":          now,
     }
+    if mfa_enrolment:
+        payload["mfa_enrolment"] = True
     if trust_id:
         payload["trust_id"] = trust_id
     if trustee_id:

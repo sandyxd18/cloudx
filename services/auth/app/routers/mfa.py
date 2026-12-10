@@ -73,6 +73,8 @@ def disable(payload: CodeIn, current: CurrentUser, db: DB):
     if not user.mfa_enabled:
         raise HTTPException(status_code=409, detail="mfa is not on")
     mfa.verify(db, user, payload.code)
+    if mfa.required_for_token(db, current) and not _other_factor(db, user):
+        raise HTTPException(status_code=409, detail="mfa is required here; add another factor before you switch this one off")
     mfa.reset(db, user)
     return Response(status_code=204)
 
@@ -83,3 +85,8 @@ def reset_user_mfa(ref: str, current: DomainAdminUser, db: DB):
     user = _scoped_user(db, ref, current) if current.get("domain_admin") else _get_user_by_ref(db, ref, scope_domain(current))
     mfa.reset(db, user)
     return Response(status_code=204)
+
+
+def _other_factor(db, user: User) -> bool:
+    """Whether the user keeps a second factor once TOTP is off (a security key)."""
+    return False

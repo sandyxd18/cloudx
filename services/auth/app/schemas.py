@@ -7,11 +7,13 @@ class ProjectIn(BaseModel):
     description: str | None = None
     enabled: bool = True
     domain_id: str | None = None
+    mfa_required: bool = False
 
 
 class ProjectUpdate(BaseModel):
     description: str | None = None
     enabled: bool | None = None
+    mfa_required: bool | None = None
 
 
 class QuotaUpdate(BaseModel):
@@ -154,6 +156,7 @@ class DomainUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
     enabled: bool | None = None
+    mfa_required: bool | None = None
 
 
 # ── Centralized Audit Logging ──────────────────────────────────────────────────

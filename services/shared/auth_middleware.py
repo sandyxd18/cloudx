@@ -133,6 +133,8 @@ def require_auth(request: Request) -> dict:
     if not token:
         raise HTTPException(status_code=401, detail="authentication required: provide X-Auth-Token or access key headers")
     claims = check_reader(_decode_jwt(token), request)
+    if claims.get("mfa_enrolment"):   # auth-api's enrolment token: it can only set up a second factor there
+        raise HTTPException(status_code=403, detail="mfa enrolment required: set up a second factor (an authenticator app or a security key), then log in again")
     # Domain-scoped tokens carry no project: accepted for reading, changing and deleting, but not for creating
     # (see shared.domain_scope). ACCEPT_DOMAIN_SCOPE=false refuses them; =true (billing) leaves creating to the service.
     if claims.get("scope_type") == "domain":

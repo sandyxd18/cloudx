@@ -6,7 +6,7 @@ from shared import policy
 from shared.auth_middleware import READ_ONLY_METHODS, check_reader
 from shared.internal import token_matches
 
-from . import project_rules
+from . import mfa, project_rules
 from .db import DB
 from .models import RevokedToken, Trust, utcnow
 from .tokens import _decode_token
@@ -38,6 +38,8 @@ def _require_token(request: Request, db: DB) -> dict:
     if revoked:
         raise HTTPException(status_code=401, detail="token has been revoked")
     check_reader(payload, request)
+    if payload.get("mfa_enrolment") and not mfa.enrolment_may(request.method, request.url.path):
+        raise HTTPException(status_code=403, detail=mfa.ENROLMENT_REFUSED)
     if payload.get("trust_id"):
         _check_trust_alive(db, payload["trust_id"])
     if payload.get("trust_id") and not _trust_token_may(request):

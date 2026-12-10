@@ -4,7 +4,7 @@ from .models import AccessKey, Group, Project, User
 def _project_to_dict(p: Project) -> dict:
     return {
         "id": p.id, "name": p.name, "description": p.description,
-        "enabled": p.enabled, "domain_id": p.domain_id, "created_at": p.created_at.isoformat(),
+        "enabled": p.enabled, "domain_id": p.domain_id, "mfa_required": bool(p.mfa_required), "created_at": p.created_at.isoformat(),
     }
 
 
