@@ -33,6 +33,8 @@ os_mod = os  # shadow to keep linter happy
 
 # These imports resolve when the module is imported from the worker package.
 from .drivers import lvm, ceph  # noqa: E402
+from . import images  # noqa: E402
+from shared import catalog  # noqa: E402
 
 log = logging.getLogger("block-store-reconciler")
 
@@ -285,6 +287,19 @@ def reconcile_snapshots(rpc_client) -> None:
 # Daemon loop (mirrors sync_power_states_loop in compute_worker)
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def reconcile_images() -> None:
+    """Remove the bases and cached files of deleted images (see images.sweep). Needs image-api from the catalog."""
+    try:
+        url = catalog.url("image").rstrip("/")
+    except catalog.CatalogError as exc:
+        log.info("[reconcile] image sweep skipped: %s", exc)
+        return
+    try:
+        images.sweep(url)
+    except Exception as exc:   # best-effort: the next pass tries again
+        log.warning("[reconcile] image sweep failed: %s", exc)
+
+
 def reconcile_loop(rpc_client) -> None:
     """Background thread — runs reconciliation every RECONCILE_INTERVAL seconds."""
     log.info(
@@ -295,6 +310,7 @@ def reconcile_loop(rpc_client) -> None:
         time.sleep(RECONCILE_INTERVAL)
         reconcile_volumes(rpc_client)
         reconcile_snapshots(rpc_client)
+        reconcile_images()
 
 
 def start_reconcile_thread(rpc_client) -> threading.Thread:

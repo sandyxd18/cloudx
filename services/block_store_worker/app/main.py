@@ -40,6 +40,7 @@ from shared import iscsi_initiator  # noqa: E402
 from shared.rpc import RPCClient, RPCConsumer, host_queue  # noqa: E402
 
 from .drivers import lvm, ceph, nfs, nfs_fence, iscsi  # noqa: E402
+from . import images  # noqa: E402
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
@@ -151,77 +152,9 @@ def _image_api_url(args: dict) -> str:
     return (args.get("_image_api_url") or "http://image-api:8000").rstrip("/")
 
 
-def download_image(image_ref: str, image_api_url: str) -> tuple[str, dict]:
-    """Download an image to a tmp file. Returns (tmp_path, image_dict)."""
-    resp = requests.get(f"{image_api_url}/images/{image_ref}", headers=internal_headers(), timeout=15)
-    resp.raise_for_status()
-    image = resp.json()
-    tmp = tempfile.NamedTemporaryFile(prefix=".img-", delete=False)
-    try:
-        with requests.get(f"{image_api_url}/images/{image['id']}/download",
-                          headers=internal_headers(), timeout=300, stream=True) as dl:
-            dl.raise_for_status()
-            for chunk in dl.iter_content(chunk_size=4 * 1024 * 1024):
-                if chunk:
-                    tmp.write(chunk)
-    finally:
-        tmp.close()
-    return tmp.name, image
-
-
 # ═══════════════════════════════════════════════════════════════════════════════
 # Backend operations
 # ═══════════════════════════════════════════════════════════════════════════════
-
-def _create_backend(volume_id: str, backend: str, size_gb: int,
-                    image_ref: str | None, snapshot_id: str | None,
-                    source_volume_id: str | None,
-                    image_api_url: str) -> str:
-    """Create block storage and return its device path."""
-    lv = _lv_name(volume_id)
-
-    if image_ref:
-        tmp_path, _ = download_image(image_ref, image_api_url)
-        try:
-            if backend == "lvm":
-                return lvm.create_from_source(lv, tmp_path, size_gb)
-            else:
-                return ceph.create_from_source(lv, tmp_path, size_gb)
-        finally:
-            try:
-                os.unlink(tmp_path)
-            except OSError as exc:
-                log.warning("could not remove temp file %s: %s", tmp_path, exc)
-
-    if snapshot_id:
-        # For LVM: restore from snapshot device path stored in DB
-        # For Ceph: clone from snapshot
-        # We need the snapshot path — it's passed as "snapshot_path" in the message
-        snap_path = snapshot_id  # caller passes snapshot_path separately
-        if backend == "lvm":
-            dev = lvm.create(lv, size_gb)
-            run(["dd", f"if={snap_path}", f"of={dev}", "bs=4M", "status=none"], timeout=None)
-            return dev
-        else:
-            snap_img, _, snap_name = snap_path.partition("@")
-            snap_img = snap_img.replace("rbd:", "").split("/", 1)[-1]
-            return ceph.clone(snap_img, snap_name, lv)
-
-    if source_volume_id:
-        # source_path passed in message
-        if backend == "lvm":
-            # passed as "source_path" in message
-            dev = lvm.create(lv, size_gb)
-            return dev  # caller fills in source_path dd
-        else:
-            return ceph.create(lv, size_gb)
-
-    # Blank volume
-    if backend == "lvm":
-        return lvm.create(lv, size_gb)
-    else:
-        return ceph.create(lv, size_gb)
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Handlers
@@ -250,20 +183,8 @@ def handle_create_volume(args: dict) -> None:
     try:
         if key_id and image_ref:
             raise RuntimeError("an encrypted volume cannot be created from an image")
-        if image_ref:
-            tmp_path, _ = download_image(image_ref, image_api_url)
-            try:
-                if backend == "lvm":
-                    path = lvm.create_from_source(lv, tmp_path, size_gb)
-                elif backend == "ceph":
-                    path = ceph.create_from_source(lv, tmp_path, size_gb)
-                else:
-                    path = nfs.create_from_source(lv, tmp_path, size_gb)
-            finally:
-                try:
-                    os.unlink(tmp_path)
-                except OSError as exc:
-                    log.warning("could not remove temp file %s: %s", tmp_path, exc)
+        if image_ref:   # a clone of the image's base on Ceph, else a conversion of the cached image file
+            path = images.make_volume(lv, backend, size_gb, images.record(image_ref, image_api_url), image_api_url)
 
         elif snapshot_id and snapshot_path:
             snap_lv = _snap_lv_name(snapshot_id)
@@ -341,7 +262,10 @@ def handle_delete_volume(args: dict) -> None:
                 iscsi.remove(lv)  # an exported LV is busy until its target is gone
             lvm.delete(lv)
         elif backend == "ceph":
+            base = images.base_parent(lv)
             ceph.delete(lv)
+            if base:   # the last volume of a deleted image takes its base along
+                images.release_base(base, _image_api_url(args))
         else:
             nfs.delete(lv)
     except Exception as exc:

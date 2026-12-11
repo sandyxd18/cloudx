@@ -50,6 +50,27 @@ NFS volumes were run on the lab on 2026-11-29: create, boot from one, attach, sn
 
 The compute side needs no setting for the backend: it looks at the path of the volume and builds an LVM, RBD or file disk for libvirt.
 
+### Volumes from an image
+
+Every server boots from a volume, so `cloudx server create --image IMG` makes a volume from the image first.
+
+- **Ceph.** The first volume of an image converts the image to raw once, into a base RBD in the volume pool
+  (`img-<image id without dashes>`, with a protected snapshot `base` and the image's id and checksum in its metadata).
+  That volume and every later one is a copy-on-write clone of the base, so it is made in seconds with no download and no
+  conversion. Backups, migrations and copies of a clone read through the base and get the whole disk. The base stays
+  while any volume depends on it, also after the image is deleted. It is removed when the last of those volumes is
+  deleted, or by the worker's reconciler (every 60 s, `reconcile_interval_seconds`) once the image is gone and nothing
+  depends on it. A base whose checksum no longer matches the image is not used: the volume is then a full copy. Set
+  `ceph_image_clone = false` in `block-store-worker.conf` to make every volume a full copy, with no base.
+  `rbd ls volumes | grep ^img-` lists the bases.
+- **LVM and NFS.** The image is converted into the logical volume or the qcow2 file each time.
+- **Node image cache (all backends).** The worker keeps the images it downloaded in `image_cache_dir`
+  (default `/var/lib/cloudx/image-cache`) up to `image_cache_max_gb` (default 20; `0` turns the cache off), checked
+  against the image's SHA-256. When it is full, the images used longest ago are dropped; an image larger than the
+  cache is not kept. Cached files of deleted images are dropped by the reconciler.
+- A volume smaller than the image is refused (`the volume (N GB) is smaller than the image (M GB)`). Before
+  2026-12-11 Ceph cut such a volume to the size asked for.
+
 ### Sharing volumes between nodes, and moving VMs
 
 LVM nodes do not share a disk. A volume lives on the one node whose volume group holds it. A VM on another node reaches it over iSCSI: the storage node publishes the volume at `iscsi_portal_ip` on port 3260 and lets in only the initiator name of the compute node that attaches it. A VM on the node that holds the volume uses the block device directly.

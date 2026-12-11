@@ -148,7 +148,7 @@ cloudx volume attach data-1 --server vm-rbd
 cloudx volume detach data-1
 ```
 
-For the root volume, CloudX creates an RBD image in `volumes` and converts the CirrOS image into it. Both root and data volumes are reached by QEMU directly over the network; no iSCSI is involved, so any compute node can run the VM.
+For the root volume, CloudX converts the CirrOS image once into a base image in `volumes` (`img-...`) and makes the root volume a copy-on-write clone of it; the next server from CirrOS is a clone too, with no conversion (`rbd info volumes/<volume>` shows the base as `parent`). See "Volumes from an image" in [storage-backends.md](../storage-backends.md). Both root and data volumes are reached by QEMU directly over the network; no iSCSI is involved, so any compute node can run the VM.
 
 ## LVM and Ceph volumes in one cloud
 

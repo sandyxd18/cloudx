@@ -1,4 +1,6 @@
-from services.block_store_worker.app import main as worker
+import io
+
+from services.block_store_worker.app import images
 
 
 class Resp:
@@ -25,11 +27,11 @@ def _download(monkeypatch):
         calls.append((url, kw.get("headers")))
         return Resp()
 
-    monkeypatch.setattr(worker.requests, "get", get)
-    path, image = worker.download_image("img", "http://img-host:8002")
-    import os
-    os.unlink(path)
-    assert image == {"id": "i1"}
+    monkeypatch.setattr(images.requests, "get", get)
+    image = images.record("img", "http://img-host:8002")
+    out = io.BytesIO()
+    images.fetcher(image, "http://img-host:8002")(out)
+    assert image == {"id": "i1"} and out.getvalue() == b"data"
     return calls
 
 

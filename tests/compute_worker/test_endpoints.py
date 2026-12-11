@@ -71,7 +71,7 @@ def test_block_store_worker_downloads_images_from_its_own_configured_image_api(m
 
     seen = []
     monkeypatch.setenv("IMAGE_API_URL", "http://172.20.0.131:8002")
-    monkeypatch.setattr(worker, "download_image", lambda ref, url: seen.append(url) or (_ for _ in ()).throw(RuntimeError("stop")))
+    monkeypatch.setattr(worker.images, "record", lambda ref, url: seen.append(url) or (_ for _ in ()).throw(RuntimeError("stop")))
     monkeypatch.setattr(worker, "conductor_mark_volume_error", lambda *a: None)
     worker.handle_create_volume({"volume_id": "v", "size_gb": 1, "backend": "lvm", "image_ref": "img", "_image_api_url": "http://127.0.0.1:8002"})
     assert seen == ["http://172.20.0.131:8002"]
