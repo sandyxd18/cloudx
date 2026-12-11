@@ -44,10 +44,14 @@ def env(monkeypatch, tmp_path):
                               project_id=project, volume_type="std"))
         db.add(svc.Snapshot(id="s1", name="snap", volume_id="v1", size_gb=1, status="available", project_id="p1"))
         db.add(svc.Snapshot(id="s2", name="snap", volume_id="v2", size_gb=1, status="available", project_id="p2"))
-        db.add(svc.ConsistencyGroup(id="g1", name="grp", status="available", project_id="p1", volume_ids=json.dumps(["v1"])))
-        db.add(svc.ConsistencyGroup(id="g2", name="grp", status="available", project_id="p2", volume_ids=json.dumps(["v2"])))
-        db.add(svc.CGSnapshot(id="c1", name="cgs", consistency_group_id="g1", status="available", project_id="p1"))
-        db.add(svc.CGSnapshot(id="c2", name="cgs", consistency_group_id="g2", status="available", project_id="p2"))
+        db.add(svc.GroupType(id="t-con", name="consistency", specs=json.dumps({"consistent_snapshot": True})))
+        for gid, project, vid in (("g1", "p1", "v1"), ("g2", "p2", "v2")):
+            db.add(svc.VolumeGroup(id=gid, name="grp", status="available", project_id=project, group_type_id="t-con",
+                                   volume_types=json.dumps(["std"])))
+            db.flush()
+            db.get(svc.Volume, vid).group_id = gid
+        db.add(svc.GroupSnapshot(id="c1", name="cgs", group_id="g1", status="available", project_id="p1"))
+        db.add(svc.GroupSnapshot(id="c2", name="cgs", group_id="g2", status="available", project_id="p2"))
         db.commit()
 
     def as_(identity):
@@ -69,8 +73,8 @@ def test_two_projects_may_use_the_same_name_but_one_project_may_not(env):
     svc = env.svc
     rows = [lambda: svc.Volume(id="vz", name="data", size_gb=1, project_id="p1"),
             lambda: svc.Snapshot(id="sz", name="snap", volume_id="v1", size_gb=1, project_id="p1"),
-            lambda: svc.ConsistencyGroup(id="gz", name="grp", project_id="p1", volume_ids="[]"),
-            lambda: svc.CGSnapshot(id="cz", name="cgs", consistency_group_id="g1", project_id="p1")]
+            lambda: svc.VolumeGroup(id="gz", name="grp", project_id="p1", group_type_id="t-con"),
+            lambda: svc.GroupSnapshot(id="cz", name="cgs", group_id="g1", project_id="p1")]
     for make in rows:
         with svc.SessionLocal() as db:
             db.add(make())
@@ -158,10 +162,9 @@ def test_a_snapshot_of_a_name_is_taken_of_the_callers_volume(env):
 def test_group_names_are_per_project_and_volume_names_resolve_in_the_callers_project(env):
     assert env.client.post("/consistencygroups", json={"name": "grp"}).status_code == 409
     env.as_(P2)
-    r = env.client.post("/consistencygroups", json={"name": "grp2", "volume_ids": ["data"]})
+    r = env.client.post("/consistencygroups", json={"name": "grp2", "volume_ids": ["solo"]})
     assert r.status_code == 201, r.text
-    with env.svc.SessionLocal() as db:
-        assert json.loads(db.get(env.svc.ConsistencyGroup, r.json()["id"]).volume_ids) == ["v2"]
+    assert r.json()["volume_ids"] == ["v3"]
     assert env.client.post("/cgsnapshots", json={"name": "cgs", "consistency_group_id": "grp"}).status_code == 409
 
 

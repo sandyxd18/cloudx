@@ -19,7 +19,7 @@ from .lookups import (
     snapshot_host,
 )
 from shared.domain import check_domain_caps, visible_projects
-from .models import Snapshot, Volume, VolumeBackup, new_id
+from .models import Snapshot, Volume, VolumeBackup, VolumeQuota, new_id
 from .schemas import VolumeInternalIn
 from .serializers import obj_to_dict
 
@@ -49,6 +49,22 @@ def _check_auth_volume_quota(project_id: str, size: int, db: Session):
         raise
     except Exception as exc:
         log.warning("Auth project volume quota check skipped: %s", exc)
+
+
+def check_volume_quota(db: Session, project_id: str | None, count: int, size_gb: int) -> None:
+    """413 when `count` more volumes of `size_gb` GB in all would pass the project's quota (auth-api's GB limit, then the
+    block-store quota row when the project has one)."""
+    _check_auth_volume_quota(project_id, size_gb, db)
+    quota = db.get(VolumeQuota, project_id) if project_id else None
+    if not quota:
+        return
+    current_vols = db.scalars(select(Volume).where(Volume.project_id == project_id,
+                                                   Volume.status.not_in(["deleting", "error"]))).all()
+    if len(current_vols) + count > quota.volumes:
+        raise HTTPException(status_code=413, detail=f"Volume quota exceeded: {len(current_vols)}/{quota.volumes} volumes used")
+    used_gb = sum(v.size_gb for v in current_vols)
+    if used_gb + size_gb > quota.gigabytes:
+        raise HTTPException(status_code=413, detail=f"Volume GB quota exceeded: {used_gb + size_gb}/{quota.gigabytes} GB would be used")
 
 
 def resolve_readable_image(ref: str, current: dict) -> str:
@@ -99,8 +115,9 @@ def pick_lvm_host(db: Session, hosts: list[str] | None = None) -> str | None:
 
 def _create_volume_record(
     db: Session, payload: VolumeInternalIn, project_id: str | None = None, multiattach: bool = False,
-    current: dict | None = None,
+    current: dict | None = None, group=None,
 ) -> dict:
+    """`group`: the VolumeGroup the new volume goes into (the caller checked that it may use it)."""
     if name_taken(db, Volume, payload.name, project_id):   # names are unique per project
         raise HTTPException(status_code=409, detail="volume already exists")
 
@@ -118,6 +135,9 @@ def _create_volume_record(
 
     vt = _resolve_volume_type(db, payload.volume_type)
     _validate_backend(vt)
+    if group is not None:
+        from .groups import refuse_type_outside
+        refuse_type_outside(group, vt.name)
     backend = vt.backend
     host = None  # storage node (LVM only); clones and snapshot restores must stay on the source's node
 
@@ -197,6 +217,7 @@ def _create_volume_record(
         project_id=project_id,
         multiattach=multiattach,
         encryption_key_id=key_id,
+        group_id=group.id if group is not None else None,
     )
     db.add(volume)
     db.commit()
@@ -320,6 +341,22 @@ def start_snapshot_delete(db: Session, snapshot: Snapshot) -> None:
         clients.cast_to_worker("delete_snapshot", message)
 
 
+def start_volume_delete(db: Session, volume: Volume) -> None:
+    """Mark the volume `deleting` (it leaves its group), have its worker remove it and drop its key unless a clone,
+    snapshot or backup still needs it. The caller checked that it may go."""
+    volume.status = "deleting"
+    volume.group_id = None
+    db.commit()
+    # Cast to worker for backend cleanup, then conductor will delete the record
+    clients.cast_to_worker("delete_volume", {
+        "volume_id": volume.id,
+        "name":      volume.name,
+        "path":      volume.path,
+        "backend":   volume.backend,
+    })
+    keys.release(db, volume.encryption_key_id, volume_id=volume.id)
+
+
 def snapshot_server(volume: Volume) -> dict | None:
     """The guest that may be writing to an NFS volume, for the worker that snapshots it: its node has to make the copy while
     it runs. None for a volume no server uses, and for LVM and Ceph, which snapshot a volume in use themselves."""
@@ -338,8 +375,18 @@ def snapshot_server(volume: Volume) -> dict | None:
 
 
 def _do_create_snapshot(db: Session, volume_id: str, snap_name: str, upload_image: dict | None = None,
-                        schedule_id: str | None = None) -> dict:
+                        schedule_id: str | None = None, group_snapshot_id: str | None = None) -> dict:
     """A snapshot of the volume `volume_id` (an id: the caller resolved and checked the volume)."""
+    snap, message = snapshot_record(db, volume_id, snap_name, schedule_id=schedule_id, group_snapshot_id=group_snapshot_id)
+    if upload_image:  # the worker uploads the snapshot as an image, then drops it
+        message["_upload_image"] = upload_image
+    clients.cast_to_worker("create_snapshot", message)
+    return obj_to_dict(snap)
+
+
+def snapshot_record(db: Session, volume_id: str, snap_name: str, schedule_id: str | None = None,
+                    group_snapshot_id: str | None = None) -> tuple[Snapshot, dict]:
+    """The `creating` row of a snapshot of the volume `volume_id`, and the `create_snapshot` message that makes it."""
     source = db.get(Volume, volume_id)
     if source is None:
         raise HTTPException(status_code=404, detail=f"volume '{volume_id}' not found")
@@ -364,6 +411,7 @@ def _do_create_snapshot(db: Session, volume_id: str, snap_name: str, upload_imag
         backend=source.backend,
         encryption_key_id=source.encryption_key_id,
         schedule_id=schedule_id,
+        group_snapshot_id=group_snapshot_id,
     )
     db.add(snap)
     db.commit()
@@ -381,8 +429,4 @@ def _do_create_snapshot(db: Session, volume_id: str, snap_name: str, upload_imag
         message["encrypted"] = True
     if server:
         message["server"] = server
-    if upload_image:  # the worker uploads the snapshot as an image, then drops it
-        message["_upload_image"] = upload_image
-    clients.cast_to_worker("create_snapshot", message)
-
-    return obj_to_dict(snap)
+    return snap, message

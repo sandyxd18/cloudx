@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from .config import STORAGE_CEPH_RBD_DRIVER, STORAGE_LVM_DRIVER, STORAGE_NFS_DRIVER
 from shared.domain import owns
-from .models import ConsistencyGroup, Snapshot, Volume, VolumeType
+from .models import GroupSnapshot, GroupType, Snapshot, Volume, VolumeGroup, VolumeType
 
 
 def by_name(db: Session, model, ref: str, current: dict | None, label: str, project_of=lambda row: row.project_id):
@@ -134,8 +134,23 @@ def next_target_device(db: Session, server_id: str) -> str:
     raise HTTPException(status_code=409, detail="no available disk target devices for server")
 
 
-def require_cg(db: Session, ref: str, current: dict | None = None) -> ConsistencyGroup:
-    cg = db.get(ConsistencyGroup, ref) or by_name(db, ConsistencyGroup, ref, current, "consistency group")
-    if not cg or not can_access(cg.project_id, current):
-        raise HTTPException(status_code=404, detail=f"Consistency group '{ref}' not found")
-    return cg
+def require_group_type(db: Session, ref: str) -> GroupType:
+    """By id or name (names are unique in the whole cloud); every user may see the group types."""
+    gt = db.get(GroupType, ref) or db.scalar(select(GroupType).where(GroupType.name == ref))
+    if not gt:
+        raise HTTPException(status_code=404, detail=f"group type '{ref}' not found")
+    return gt
+
+
+def require_group(db: Session, ref: str, current: dict | None = None, label: str = "group") -> VolumeGroup:
+    group = db.get(VolumeGroup, ref) or by_name(db, VolumeGroup, ref, current, label)
+    if not group or not can_access(group.project_id, current):
+        raise HTTPException(status_code=404, detail=f"{label} '{ref}' not found")
+    return group
+
+
+def require_group_snapshot(db: Session, ref: str, current: dict | None = None, label: str = "group snapshot") -> GroupSnapshot:
+    snap = db.get(GroupSnapshot, ref) or by_name(db, GroupSnapshot, ref, current, label)
+    if not snap or not can_access(snap.project_id, current):
+        raise HTTPException(status_code=404, detail=f"{label} '{ref}' not found")
+    return snap

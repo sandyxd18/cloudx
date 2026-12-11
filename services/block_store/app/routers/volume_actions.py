@@ -7,8 +7,9 @@ from sqlalchemy import select
 from .. import clients, keys
 from ..config import STORAGE_NFS_DRIVER, log
 from ..db import DB
+from ..groups import refuse_type_outside
 from ..lookups import _resolve_volume_type, require_snapshot, require_volume, volume_qos
-from ..models import Snapshot, Volume
+from ..models import Snapshot, Volume, VolumeGroup
 from ..service import lvm_hosts, pick_lvm_host, refuse_during_backup, refuse_if_snapshots, refuse_while_moving, running_backup
 from ..schemas import RetypedIn
 from ..serializers import obj_to_dict
@@ -384,6 +385,8 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
         if volume.status not in ("available", "in-use"):
             raise HTTPException(status_code=409, detail=f"cannot retype a volume in '{volume.status}'")
         vt = _resolve_volume_type(db, data.get("new_type"))
+        if volume.group_id and (group := db.get(VolumeGroup, volume.group_id)):
+            refuse_type_outside(group, vt.name)
         if vt.backend != volume.backend:
             # ponytail: no data copy; a backend change needs os-migrate_volume first.
             raise HTTPException(status_code=409, detail=f"type '{vt.name}' uses backend '{vt.backend}', volume is on '{volume.backend}'")

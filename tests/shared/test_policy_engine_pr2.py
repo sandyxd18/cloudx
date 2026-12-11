@@ -1,4 +1,5 @@
-"""PR 2 of the policy file: the 36 admin actions of the other services, check() and the .action marker."""
+"""PR 2 of the policy file: the admin actions of the other services (36, then 3 for group types in M2), check() and the
+.action marker."""
 import re
 
 import pytest
@@ -15,6 +16,7 @@ NEW_ACTIONS = {
     "compute:server:live_migrate",
     "block-store:volume-type:create", "block-store:volume-type:update", "block-store:volume-type:delete",
     "block-store:quota:set", "block-store:quota:clear",
+    "block-store:group-type:create", "block-store:group-type:update", "block-store:group-type:delete",
     "block-store:volume:force-detach", "block-store:volume:force-delete", "block-store:volume:reset-status",
     "placement:resource-provider:create", "placement:resource-provider:delete",
     "placement:inventory:set", "placement:allocation:create", "placement:allocation:delete",
@@ -29,13 +31,13 @@ ADMIN = {"role": "admin"}
 MEMBER = {"role": "member"}
 
 
-def test_the_table_has_127_actions_36_admin_only_and_61_for_project_users():
-    assert len(NEW_ACTIONS) == 36
-    assert len(policy.DEFAULT_RULES) == 127
+def test_the_table_has_133_actions_39_admin_only_and_64_for_project_users():
+    assert len(NEW_ACTIONS) == 39
+    assert len(policy.DEFAULT_RULES) == 133
     for action in NEW_ACTIONS:
         assert policy.DEFAULT_RULES[action] == "role:admin", action
     users = {a for a, rule in policy.DEFAULT_RULES.items() if rule == "@"}
-    assert len(users) == 61 and not any(a.startswith("identity:") for a in users)
+    assert len(users) == 64 and not any(a.startswith("identity:") for a in users)
     new = set(policy.DEFAULT_RULES) - {a for a in policy.DEFAULT_RULES if a.startswith("identity:")} - users
     assert new == NEW_ACTIONS
     assert len([a for a in policy.DEFAULT_RULES if a.startswith("identity:")]) == 30

@@ -26,6 +26,7 @@ from .db import DB, engine
 from .routers import (
     backups,
     consistency_groups,
+    groups,
     discovery,
     quotas,
     pools,
@@ -140,6 +141,7 @@ app.include_router(backups.router)
 app.include_router(volume_types.router)
 app.include_router(quotas.router)
 app.include_router(consistency_groups.router)
+app.include_router(groups.router)
 app.include_router(volume_actions.router)
 app.include_router(discovery.router)
 app.include_router(replication.router)

@@ -10,22 +10,23 @@ from shared.domain import can_see
 from shared.internal import internal_headers
 from sqlalchemy import select
 
-from .. import clients, keys
+from .. import clients
 from ..clients import _response_detail, get_server, server_locked
 from ..config import compute_api_url
 from ..db import DB
-from ..lookups import next_target_device, require_volume, volume_qos
-from ..models import Volume, VolumeQuota
+from ..lookups import next_target_device, require_group, require_volume, volume_qos
+from ..models import Volume
 from ..schemas import AttachIn, InternalAttachIn, VolumeIn, VolumeInternalIn
 from ..serializers import obj_to_dict, volume_to_os_dict
 from ..service import (
-    _check_auth_volume_quota,
     _create_volume_record,
+    check_volume_quota,
     _list_volumes_query,
     _reconcile_orphan_volumes,
     resolve_readable_image,
     refuse_if_snapshots,
     refuse_while_moving,
+    start_volume_delete,
 )
 
 router = APIRouter()
@@ -39,27 +40,14 @@ def create_volume(payload: VolumeIn, current: Annotated[dict, Depends(policy.req
     if not size:
         raise HTTPException(status_code=400, detail="size_gb is required")
     project_id = current["project_id"]
-    # ── Quota validation ───────────────────────────────────────────
-    _check_auth_volume_quota(project_id, size, db)
-    quota = db.get(VolumeQuota, project_id)
-    if quota:
-        current_vols = db.scalars(
-            select(Volume).where(
-                Volume.project_id == project_id,
-                Volume.status.not_in(["deleting", "error"]),
-            )
-        ).all()
-        if len(current_vols) >= quota.volumes:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Volume quota exceeded: {len(current_vols)}/{quota.volumes} volumes used",
-            )
-        used_gb = sum(v.size_gb for v in current_vols)
-        if used_gb + size > quota.gigabytes:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Volume GB quota exceeded: {used_gb + size}/{quota.gigabytes} GB would be used",
-            )
+    check_volume_quota(db, project_id, 1, size)
+    group = None
+    if payload.group:   # a group of the caller's project (the new volume is in that project)
+        group = require_group(db, payload.group, current)
+        if group.project_id != project_id:
+            raise HTTPException(status_code=409, detail=f"group '{payload.group}' belongs to another project")
+        if group.status != "available":
+            raise HTTPException(status_code=409, detail=f"group '{payload.group}' is {group.status}")
     image_ref = payload.image or payload.image_id
     if image_ref:  # the caller must be allowed to read the image; nothing is created before image-api has said so
         image_ref = resolve_readable_image(image_ref, current)
@@ -73,7 +61,8 @@ def create_volume(payload: VolumeIn, current: Annotated[dict, Depends(policy.req
         volume_type=payload.volume_type,
         encrypted=payload.encrypted,
     )
-    return _create_volume_record(db, internal, project_id=project_id, multiattach=payload.multiattach, current=current)
+    return _create_volume_record(db, internal, project_id=project_id, multiattach=payload.multiattach, current=current,
+                                 group=group)
 
 
 @router.post("/internal/volumes", status_code=201, dependencies=[InternalAuth])
@@ -180,15 +169,7 @@ def delete_volume_internal(ref: str, db: DB):
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="volume is in-use, detach first")
     refuse_if_snapshots(db, volume)  # the server goes, its root volume stays (available) until the snapshots are deleted
-    volume.status = "deleting"
-    db.commit()
-    clients.cast_to_worker("delete_volume", {
-        "volume_id": volume.id,
-        "name":      volume.name,
-        "path":      volume.path,
-        "backend":   volume.backend,
-    })
-    keys.release(db, volume.encryption_key_id, volume_id=volume.id)  # an encrypted root disk; a clone or snapshot may still need the key
+    start_volume_delete(db, volume)  # an encrypted root disk's key goes too, unless a clone or snapshot still needs it
     return {"status": "deleting", "id": volume.id}
 
 
@@ -211,16 +192,7 @@ def delete_volume(ref: str, current: Annotated[dict, Depends(policy.require("blo
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="detach volume before delete")
     refuse_if_snapshots(db, volume)
-    volume.status = "deleting"
-    db.commit()
-    # Cast to worker for backend cleanup, then conductor will delete the record
-    clients.cast_to_worker("delete_volume", {
-        "volume_id": volume.id,
-        "name":      volume.name,
-        "path":      volume.path,
-        "backend":   volume.backend,
-    })
-    keys.release(db, volume.encryption_key_id, volume_id=volume.id)  # a clone or snapshot may still need the key
+    start_volume_delete(db, volume)   # a member of a group leaves it
     return {"status": "deleting", "id": volume.id, "name": volume.name}
 
 

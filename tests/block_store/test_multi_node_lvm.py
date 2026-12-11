@@ -95,14 +95,19 @@ def test_volumes_without_a_host_use_the_shared_queue(block):
     assert casts[-1][0] == "block-store"
 
 
-def test_a_consistency_group_cannot_span_nodes(block):
-    svc, db, _ = block
+def test_a_consistency_group_may_span_nodes(block):
+    # one worker takes the snapshots at one moment; it asks the other node's worker for that node's LVM volume
+    svc, db, casts = block
     a = svc.create_volume(svc.VolumeIn(name="a", size_gb=5), USER, db)
     b = svc.create_volume(svc.VolumeIn(name="b", size_gb=1), USER, db)
     assert a["host"] != b["host"]
-    cg = svc.ConsistencyGroup(name="cg", volume_ids=f'["{a["id"]}", "{b["id"]}"]', project_id="proj-1", status="available")
-    db.add(cg)
+    db.add(svc.GroupType(id="t-con", name="consistency", specs='{"consistent_snapshot": true}'))
     db.commit()
-    with pytest.raises(svc.HTTPException) as exc:
-        svc.create_cgsnapshot(svc.CGSnapshotIn(name="cgs", consistency_group_id=cg.id), USER, db)
-    assert exc.value.status_code == 409
+    for vid in (a["id"], b["id"]):
+        db.get(svc.Volume, vid).status = "available"
+    db.commit()
+    cg = svc.create_consistency_group(svc.ConsistencyGroupIn(name="cg", volume_ids=[a["id"], b["id"]]), USER, db)
+    svc.create_cgsnapshot(svc.CGSnapshotIn(name="cgs", consistency_group_id=cg["id"]), USER, db)
+    method, sent = casts[-1][1], casts[-1][2]
+    assert method == "create_group_snapshot"
+    assert {m["host"] for m in sent["members"]} == {a["host"], b["host"]}

@@ -61,6 +61,7 @@ class Volume(Base):
     replication_mode:      Mapped[str|None] = mapped_column(String, nullable=True, default="async")
     last_replicated_at:    Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
     encryption_key_id:     Mapped[str|None] = mapped_column(String, nullable=True)  # key-manager secret; NULL = not encrypted
+    group_id:              Mapped[str|None] = mapped_column(String, nullable=True, index=True)  # the volume group it is in (at most one)
     created_at:            Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
@@ -80,6 +81,7 @@ class Snapshot(Base):
     schedule_id: Mapped[str|None] = mapped_column(String, nullable=True)  # the schedule that took it; None: somebody did
     host:        Mapped[str|None] = mapped_column(String, nullable=True)  # the volume moved away: the LVM node the snapshot stayed on
     kept_volume: Mapped[str|None] = mapped_column(String, nullable=True)  # and the name of the old volume it depends on
+    group_snapshot_id: Mapped[str|None] = mapped_column(String, nullable=True, index=True)  # taken as part of this group snapshot
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
@@ -101,20 +103,33 @@ class VolumeQuota(Base):
     volumes:     Mapped[int]     = mapped_column(Integer, default=10)     # max number of volumes
     gigabytes:   Mapped[int]     = mapped_column(Integer, default=1000)   # max total GB
     snapshots:   Mapped[int]     = mapped_column(Integer, default=10)     # max snapshots
+    groups:      Mapped[int]     = mapped_column(Integer, default=10)     # max volume groups
     created_at:  Mapped[datetime]= mapped_column(DateTime, default=datetime.utcnow)
 
 
-class ConsistencyGroup(Base):
-    """Group of volumes whose snapshots are taken atomically."""
-    __tablename__ = "block_store_consistency_groups"
-    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_block_store_consistency_groups_project_name"),)   # names are per project
+class GroupType(Base):
+    """What a kind of volume group does; `specs` is a JSON object (known: consistent_snapshot). Admins make them."""
+    __tablename__ = "block_store_group_types"
     id:          Mapped[str]      = mapped_column(String, primary_key=True, default=new_id)
-    name:        Mapped[str]      = mapped_column(String, index=True)
+    name:        Mapped[str]      = mapped_column(String, unique=True, index=True)   # unique in the whole cloud, like volume types
     description: Mapped[str|None] = mapped_column(String, nullable=True)
-    status:      Mapped[str]      = mapped_column(String, default="available")
-    project_id:  Mapped[str|None] = mapped_column(String, nullable=True, index=True)
-    volume_ids:  Mapped[str|None] = mapped_column(String, nullable=True)  # JSON list
+    specs:       Mapped[str]      = mapped_column(String, default="{}")
     created_at:  Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class VolumeGroup(Base):
+    """A set of volumes of one project, of the volume types the group allows. Its members point at it (volumes.group_id)."""
+    __tablename__ = "block_store_groups"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_block_store_groups_project_name"),)   # names are per project
+    id:            Mapped[str]      = mapped_column(String, primary_key=True, default=new_id)
+    name:          Mapped[str]      = mapped_column(String, index=True)
+    description:   Mapped[str|None] = mapped_column(String, nullable=True)
+    status:        Mapped[str]      = mapped_column(String, default="available")   # creating | available | error
+    project_id:    Mapped[str|None] = mapped_column(String, nullable=True, index=True)
+    group_type_id: Mapped[str]      = mapped_column(String, index=True)
+    volume_types:  Mapped[str]      = mapped_column(String, default="[]")   # JSON list of volume type names
+    error_message: Mapped[str|None] = mapped_column(String, nullable=True)
+    created_at:    Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
 class VolumeBackup(Base):
@@ -133,14 +148,15 @@ class VolumeBackup(Base):
     created_at:    Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
-class CGSnapshot(Base):
-    """Atomic snapshot of all volumes in a consistency group."""
-    __tablename__ = "block_store_cgsnapshots"
-    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_block_store_cgsnapshots_project_name"),)   # names are per project
-    id:                    Mapped[str]      = mapped_column(String, primary_key=True, default=new_id)
-    name:                  Mapped[str]      = mapped_column(String, index=True)
-    description:           Mapped[str|None] = mapped_column(String, nullable=True)
-    consistency_group_id:  Mapped[str]      = mapped_column(String, index=True)
-    status:                Mapped[str]      = mapped_column(String, default="creating")
-    project_id:            Mapped[str|None] = mapped_column(String, nullable=True)
-    created_at:            Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+class GroupSnapshot(Base):
+    """A snapshot of every volume of a group, taken together. Its member snapshots point at it (snapshots.group_snapshot_id)."""
+    __tablename__ = "block_store_group_snapshots"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_block_store_group_snapshots_project_name"),)   # per project
+    id:            Mapped[str]      = mapped_column(String, primary_key=True, default=new_id)
+    name:          Mapped[str]      = mapped_column(String, index=True)
+    description:   Mapped[str|None] = mapped_column(String, nullable=True)
+    group_id:      Mapped[str]      = mapped_column(String, index=True)
+    status:        Mapped[str]      = mapped_column(String, default="creating")   # creating | available | error | deleting
+    project_id:    Mapped[str|None] = mapped_column(String, nullable=True, index=True)
+    error_message: Mapped[str|None] = mapped_column(String, nullable=True)
+    created_at:    Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
