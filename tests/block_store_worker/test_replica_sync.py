@@ -298,3 +298,28 @@ def test_nfs_promote_converts_the_raw_replica_as_raw(monkeypatch, tmp_path):
 
 def test_hashes_are_sha256_of_each_chunk():
     assert rs.chunk_hashes([b"x", b"y"]) == [hashlib.sha256(b"x").digest(), hashlib.sha256(b"y").digest()]
+
+
+def test_a_file_source_reads_only_the_changed_chunks_the_second_time(tmp_path):
+    data = bytearray(image(4))
+    rs.sync(source_file(tmp_path, bytes(data)), rs.FileReplica(str(tmp_path / "rep.raw")), full=True)
+    data[2 * C] = ord("z")
+    p = tmp_path / "src2"
+    p.write_bytes(bytes(data))
+
+    class Counting(rs.FileSource):
+        read_bytes = 0
+
+        def chunks(self):
+            for c in super().chunks():
+                Counting.read_bytes += len(c)
+                yield c
+
+        def pick(self, indexes):
+            for i, c in super().pick(indexes):
+                Counting.read_bytes += len(c)
+                yield i, c
+
+    assert rs.sync(Counting(str(p)), rs.FileReplica(str(tmp_path / "rep.raw"))) == C
+    assert Counting.read_bytes == 4 * C + C          # the hashes, then the one chunk that changed
+    assert (tmp_path / "rep.raw").read_bytes() == bytes(data)

@@ -82,6 +82,13 @@ class Source:
     def chunks(self) -> Iterator[bytes]:
         raise NotImplementedError
 
+    def pick(self, indexes: list[int]) -> Iterator[tuple[int, bytes]]:
+        """(index, chunk) for the chunks asked for, in order. A stream is read through to them."""
+        want = set(indexes)
+        for i, data in enumerate(self.chunks()):
+            if i in want:
+                yield i, data
+
 
 class FileSource(Source):
     """An LVM snapshot device, or a file."""
@@ -93,6 +100,13 @@ class FileSource(Source):
     def chunks(self) -> Iterator[bytes]:
         with open(self.path, "rb") as f:
             yield from read_exactly(f, self.size)
+
+    def pick(self, indexes: list[int]) -> Iterator[tuple[int, bytes]]:
+        """A device or a file seeks to the chunks asked for."""
+        with open(self.path, "rb") as f:
+            for i in sorted(indexes):
+                f.seek(i * CHUNK)
+                yield i, next(read_exactly(f, chunk_len(self.size, i)))
 
 
 class CommandSource(Source):
@@ -326,13 +340,10 @@ def sync(source: Source, replica: Replica, full: bool = False) -> int:
         todo = [i for i in range(len(ours)) if full or i >= len(theirs) or theirs[i] != ours[i]]
         nbytes = sum(chunk_len(size, i) for i in todo)
         replica.begin(len(todo), nbytes)
-        if todo:
-            want = set(todo)
-            for i, data in enumerate(source.chunks()):
-                if i in want:
-                    if digest(data) != ours[i]:
-                        raise ReplicationError(f"the source changed between two reads (chunk {i})")
-                    replica.write(i * CHUNK, data)
+        for i, data in source.pick(todo) if todo else ():
+            if digest(data) != ours[i]:
+                raise ReplicationError(f"the source changed between two reads (chunk {i})")
+            replica.write(i * CHUNK, data)
         replica.commit()
         return nbytes
     except BaseException:
