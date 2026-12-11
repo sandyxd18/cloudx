@@ -1,6 +1,6 @@
 # Policy file
 
-The file now covers every service's admin-only actions: `auth-api` and the other API services decide who may call 127 actions with one rule per action. 30 of them are `auth-api` routes (the `identity:*` actions); 36 are the admin-only routes of compute, block-store, placement, billing, telemetry, networking, object-store and ha; 61 are what every member of a project may do today in compute, block-store, image and networking (create and delete servers, volumes, images, networks, ports, routers and so on). The built-in rules are the checks those routes had before the file existed (admin, or admin and domain admin for some `auth-api` routes, and `@`, anybody with a token of the project, for the 61). The optional file `/etc/cloudx/policy.yaml` replaces the rule of any action you list in it, so an operator can open or close an action without a code change. Besides the file, an admin or a domain admin can narrow any of these actions for one project, in the database of `auth-api` ([per-project rules](#per-project-rules)). This page covers the file, the rule language, the 127 actions, per-project rules, reloading, what happens when the file is wrong, and what the file cannot do.
+The file now covers every service's admin-only actions: `auth-api` and the other API services decide who may call 133 actions with one rule per action. 30 of them are `auth-api` routes (the `identity:*` actions); 39 are the admin-only routes of compute, block-store, placement, billing, telemetry, networking, object-store and ha; 64 are what every member of a project may do today in compute, block-store, image and networking (create and delete servers, volumes, images, networks, ports, routers and so on). The built-in rules are the checks those routes had before the file existed (admin, or admin and domain admin for some `auth-api` routes, and `@`, anybody with a token of the project, for the 64). The optional file `/etc/cloudx/policy.yaml` replaces the rule of any action you list in it, so an operator can open or close an action without a code change. Besides the file, an admin or a domain admin can narrow any of these actions for one project, in the database of `auth-api` ([per-project rules](#per-project-rules)). This page covers the file, the rule language, the 133 actions, per-project rules, reloading, what happens when the file is wrong, and what the file cannot do.
 
 ## Where the file lives
 
@@ -73,7 +73,7 @@ policy file: line 2: duplicate entry 'identity:domain:create' (first at line 1)
 
 ### Named rules
 
-An entry whose key is not one of the 127 actions is a named rule that other rules can use with `rule:NAME`:
+An entry whose key is not one of the 133 actions is a named rule that other rules can use with `rule:NAME`:
 
 ```yaml
 ops: "role:admin or domain_admin:True"
@@ -82,9 +82,9 @@ identity:user:list: "rule:ops"
 
 That pair is the same as the built-in rule of `identity:user:list`; it shows how the reference works. A named rule that no rule uses is reported as a probable typo (WARNING). Rules that reference each other in a cycle, a reference to a name that does not exist, and chains of more than 10 `rule:` references in a row are errors.
 
-## The 127 actions
+## The 133 actions
 
-The 30 `identity:*` actions come first, then the 36 admin-only actions of the other services, then the 61 actions of project members, one section each. The `Route` column is the route that the action gates; the policy is checked after the token is validated and before the request body is.
+The 30 `identity:*` actions come first, then the 39 admin-only actions of the other services, then the 64 actions of project members, one section each. The `Route` column is the route that the action gates; the policy is checked after the token is validated and before the request body is.
 
 ### auth-api: 30 identity actions
 
@@ -125,9 +125,9 @@ The 30 `identity:*` actions come first, then the 36 admin-only actions of the ot
 
 These checks run before the policy and a rule cannot change them: a missing, invalid, expired or revoked token is `401`, a token with the `reader` role is refused (`403 reader role is read-only`) on every method except `GET`, `HEAD` and `OPTIONS` (logout stays allowed), and a token issued from a trust is refused (`403 trust tokens cannot modify identity`) on every call that changes something.
 
-A denied request answers `403` with `{"detail": "Policy does not allow <action>"}`. This is the text of all 127 actions.
+A denied request answers `403` with `{"detail": "Policy does not allow <action>"}`. This is the text of all 133 actions.
 
-### The other services: 36 admin-only actions
+### The other services: 39 admin-only actions
 
 Every one of them has the built-in rule `role:admin`, the exact check the route had before (`role` claim equal to `admin`; `domain_admin` was never looked at). A domain admin who is not an admin gets `403` on all of them until a rule says otherwise, for example `role:admin or domain_admin:True`. The internal token (`X-Internal-Token`, used by the HA monitor) counts as a token with `role: admin` on the two routes that accept it, `compute:service:update` and `compute:server:evacuate`. A service that states its caller's identity in `X-Caller-Claims` (compute, towards networking and image-api) is judged as that identity, not as that token.
 
@@ -162,6 +162,9 @@ The same checks run before the policy on every service and a rule cannot change 
 | `block-store:volume-type:delete` | `DELETE /volume-types/{ref}` | `role:admin` |
 | `block-store:quota:set` | `PUT /os-quota-sets/{project_id}` | `role:admin` |
 | `block-store:quota:clear` | `DELETE /os-quota-sets/{project_id}` | `role:admin` |
+| `block-store:group-type:create` | `POST /group-types` | `role:admin` |
+| `block-store:group-type:update` | `PATCH /group-types/{ref}` | `role:admin` |
+| `block-store:group-type:delete` | `DELETE /group-types/{ref}` | `role:admin` |
 | `block-store:volume:force-detach` | `POST /volumes/{ref}/force-detach` | `role:admin` |
 | `block-store:volume:force-delete` | `POST /volumes/{ref}/action` with `os-force_delete` | `role:admin` |
 | `block-store:volume:reset-status` | `POST /volumes/{ref}/action` with `os-reset_status` | `role:admin` |
@@ -215,7 +218,7 @@ Creating a QoS policy or a subnet pool stays open to members; only the delete is
 |---|---|---|
 | `ha:host:reset` | `POST /hosts/{host}/reset` | `role:admin` |
 
-### compute, block-store, image, networking: 61 actions of project members
+### compute, block-store, image, networking: 64 actions of project members
 
 Their built-in rule is `@`: any token that reaches the route passes, as before the actions existed. The route still decides the rest: the resource must belong to the caller's project (or be visible to it), quotas apply, a reader is refused before the policy. They are in the table so that they can be narrowed, in the file for the whole cloud (`networking:router:create: "role:admin"`) or for one project ([per-project rules](#per-project-rules)). A rule can only take away here: the route's own checks stay, so `@` is already the widest rule.
 
@@ -258,8 +261,11 @@ A service that calls another one for a user (compute asking networking for a por
 | `block-store:snapshot:create` | `POST /snapshots`, `POST /volumes/{ref}/snapshots` |
 | `block-store:snapshot:delete` | `DELETE /snapshots/{ref}` |
 | `block-store:volume:upload-image` | `POST /volumes/{ref}/upload-image` |
-| `block-store:consistency-group:create` | `POST /consistencygroups` |
-| `block-store:consistency-group:delete` | `DELETE /consistencygroups/{ref}` |
+| `block-store:group:create` | `POST /groups`, `POST /consistencygroups` |
+| `block-store:group:update` | `PATCH /groups/{ref}`, `POST /groups/{ref}/action`, `POST /consistencygroups/{ref}/action` |
+| `block-store:group:delete` | `DELETE /groups/{ref}`, `DELETE /consistencygroups/{ref}` |
+| `block-store:group-snapshot:create` | `POST /group-snapshots`, `POST /cgsnapshots` |
+| `block-store:group-snapshot:delete` | `DELETE /group-snapshots/{ref}`, `DELETE /cgsnapshots/{ref}` |
 | `block-store:schedule:create` | `POST /volumes/{ref}/schedules` |
 | `block-store:schedule:delete` | `DELETE /schedules/{sch_id}` |
 
@@ -419,7 +425,7 @@ sudo -u cloudx cloudx-manage policy check
 
 ## The API
 
-`GET /policy` and `POST /policy/enforce` are routes of `auth-api`. They answer for all 127 actions, those of the other services included: `auth-api` reads the same file and evaluates the rule of the action, without calling the other service. `GET /policy` returns the effective rule of each of the 127 actions and where it comes from:
+`GET /policy` and `POST /policy/enforce` are routes of `auth-api`. They answer for all 133 actions, those of the other services included: `auth-api` reads the same file and evaluates the rule of the action, without calling the other service. `GET /policy` returns the effective rule of each of the 133 actions and where it comes from:
 
 ```json
 {"policy": {"identity:user:create": "role:admin or domain_admin:True", "compute:flavor:create": "role:admin", "...": "..."},
@@ -440,7 +446,7 @@ sudo -u cloudx cloudx-manage policy check
 
 The same call with `{"action": "compute:flavor:create"}` evaluates the rule of that action against the caller's token and answers the same way, `{"action": "compute:flavor:create", "allowed": false, "role": "member"}` for a member. It does not call compute or look at its route: it only evaluates the rule against the token you send. So it answers for the action alone (not for a second door such as placement's `/internal/...` routes), and it cannot tell what the internal token would get on `compute:service:update`, because it only takes a user token.
 
-It answers `400 {"detail": "'action' is required"}` when `action` is missing or empty, and `400 {"detail": "unknown action '...'"}` for a name that is not one of the 127 actions or is not a string. The answer includes the rules of the caller's project. A `target_project_id` in the body is accepted and ignored: rules do not look at a target.
+It answers `400 {"detail": "'action' is required"}` when `action` is missing or empty, and `400 {"detail": "unknown action '...'"}` for a name that is not one of the 133 actions or is not a string. The answer includes the rules of the caller's project. A `target_project_id` in the body is accepted and ignored: rules do not look at a target.
 
 ## Per-project rules
 
@@ -457,7 +463,7 @@ The API is `GET /projects/{ref}/policy` (admins, the domain admin of the project
 
 - A project rule uses the same language as the file without `rule:NAME` (named rules live in the file). A rule that does not parse, a named rule, an unknown action, or a rule longer than 2000 characters is refused (`400`, `422` for the length). The two `identity:project-policy:*` actions cannot have a project rule, so a project cannot lock out the people who fix its rules.
 - The rule is evaluated against the token of the request, so `role:admin` means a token with the admin role in that project, and `domain_admin:True` a domain admin.
-- Any of the 127 actions can have one. A rule on an admin-only action can only make it narrower still, for example to keep a domain admin's token of that project from `identity:user:create`.
+- Any of the 133 actions can have one. A rule on an admin-only action can only make it narrower still, for example to keep a domain admin's token of that project from `identity:user:create`.
 - The services ask `auth-api` (`GET /internal/projects/{id}/policy`, internal token) and keep the answer 30 seconds per project, so a change takes up to 30 seconds to reach every node. When `auth-api` does not answer, the last rules known for that project stay in force; a project never seen since the service started has no project rules until `auth-api` answers (the same choice as the revocation check: an `auth-api` outage does not stop the other APIs). After a failure a service asks again after 5 seconds. `PROJECT_POLICY_CHECK=false` in a service's environment switches the lookup off.
 - Only tokens of a project have project rules. A domain-scoped token, a system-scoped token and the internal token are judged by the cloud rule alone.
 - Deleting a project deletes its rules. `POST /policy/enforce` includes the caller's project rules.
@@ -465,7 +471,7 @@ The API is `GET /projects/{ref}/policy` (admins, the domain admin of the project
 ## What the file does not do
 
 - It decides whether the caller may call the route. What the handler then returns stays in code and is not in the file: which rows a list shows, "owner or admin" checks, scoping to the caller's domain. No rule looks at the owner of a resource; per-project rules narrow an action for every caller in that project, they do not look at a resource either.
-- Only pure role gates are in the file: the 24 `identity:*` actions, the 36 admin-only actions and the 61 actions of project members above. Everything else stays in code and no rule changes it:
+- Only pure role gates are in the file: the 24 `identity:*` actions, the 39 admin-only actions and the 64 actions of project members above. Everything else stays in code and no rule changes it:
   - ownership and visibility checks (a member sees and changes the resources of their own project);
   - state checks that an admin bypasses (a locked server, a quota that its own project may read);
   - the internal routes (`/internal/...`, `X-Internal-Token`), which workers and monitors call;
@@ -474,7 +480,7 @@ The API is `GET /projects/{ref}/policy` (admins, the domain admin of the project
 
   The 11 admin-only `identity:*` actions are worse: their handlers have no domain scoping at all, because they were written for the system admin. Opening one to domain admins lets them act on every domain. For example, `identity:project:quota-set: "role:admin or domain_admin:True"` lets a domain admin change the quota of a project in any domain, and the same goes for `identity:domain:update`, `identity:domain:quota-set` and `identity:domain:quota-clear`, which then work on any domain, and for the catalog and audit-log actions, which are global.
 
-  The 36 actions of the other services have the same property: they were written for the system admin, have no domain scoping, and a domain admin who is allowed acts on every project and host of the cloud.
+  The 39 actions of the other services have the same property: they were written for the system admin, have no domain scoping, and a domain admin who is allowed acts on every project and host of the cloud.
 - You can lock yourself out. `"!"`, or a typo in a role name (`role:admn`), closes an action for everyone, admins included, and the change is live within seconds. Keep a root shell open on the node while you edit, and run `cloudx-manage policy check` first: an API session cannot undo a lock-out, because the policy cannot be changed through the API, so only a shell on the node can edit the file back.
 - The file cannot be changed through the API; edit it. Per-project rules can be, but they only narrow.
 

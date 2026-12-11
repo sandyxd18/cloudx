@@ -134,6 +134,34 @@ from its image. It works on LVM, Ceph and NFS.
 - **Check.** On the storage side the bytes are not readable: `strings` on the LV or the NFS file, or `rbd export`, shows no file system
   content.
 
+## Volume groups
+
+A volume group holds volumes that are snapshotted together. A volume is in one group at most, and only volumes of the
+types the group lists can join it (`cloudx volume-group create db --volume-type gp2 --volume-type ceph-rbd --volume a`).
+Members may live on different backends and storage nodes. `cloudx volume create c --size 10 --group db` makes a volume
+in the group; a retype to a type the group does not list answers 409.
+
+- **Group types** (admin, `cloudx group-type`): `default` and `consistency` come built in. A type with
+  `consistent_snapshot` set takes every snapshot of the group at the same moment: the servers using the group's volumes
+  are paused, the volumes are snapshotted, and the servers are resumed, also when a snapshot fails. The pause lasts as
+  long as the LVM and Ceph snapshots take and the copies of NFS disks in use need to begin (libvirt copies the disks of
+  one guest in one job, as they were when it began). A compute node resumes a guest by itself after 120 seconds if
+  nobody does. Snapshots of the `default` type are taken volume by volume, without a pause. A multi-attach volume in
+  use cannot be in a consistent snapshot (409): not every server writing to it is known.
+- **Group snapshots** (`cloudx group-snapshot create db --name nightly`): one ordinary snapshot per volume, named
+  `<group snapshot>-<volume>`. They are deleted together (`cloudx group-snapshot delete nightly`); deleting one of them
+  alone answers 409. A group snapshot is `available` when all its snapshots are, `error` when one failed.
+- **New groups from old ones**: `--from-group-snapshot nightly` restores every snapshot into a new volume of the new
+  group, `--from-group db` clones every volume (none may be attached). The new volumes are named `<new group>-<volume>`;
+  a name already in use stops the request before anything is made.
+- **Deleting**: a group that still has volumes answers 409; `--delete-volumes` deletes them too, but not when one is
+  attached or has snapshots, and a group with group snapshots is not deleted. A volume of a group may be deleted on its
+  own; it leaves the group.
+- **Quota**: 10 groups per project (`groups` in `os-quota-sets`).
+- **Consistency groups**: `/consistencygroups` and `/cgsnapshots` still answer, as groups of type `consistency`. They
+  are deprecated and go after v2. Since this release a volume is in one group at most, a group holds volumes of its own
+  project only, and a consistency group may span storage nodes.
+
 ## Image storage
 
 One backend for the whole image service, files by default or MinIO. See [image-storage.md](image-storage.md). Images are not stored in Ceph.

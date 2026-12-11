@@ -118,8 +118,8 @@ cloudx volume detach v1                               # the session and the targ
   lose their disk. There is no multipath or CHAP (only the initiator ACL). Cross-host replication exists (`cloudx volume enable-replication`, `sync-replication`, `failover`) but is a manual full copy, not continuous mirroring; limits are in docs/releases/v0.7.19.md.
 - A server's node is chosen when it is created (fewest servers; capacity is not compared per node). Live migration of a
   VM with a remote iSCSI volume attached works since the live migration release (see docs/live-migration.md; unit tests only, not run on this lab).
-- Snapshots, clones and consistency groups stay on one node (a group spanning two nodes is refused with 409);
-  `migrate_volume` changes backend on the same node, not the node.
+- Snapshots and clones stay on one node; `migrate_volume` changes backend on the same node, not the node. A volume group
+  may span nodes: the worker taking a group snapshot asks the other node's worker for that node's volumes.
 - Servers created before the upgrade have `host = single-node` and keep using the shared queue; delete and recreate them
   so they get a node.
 - Two block-store workers share the `block-store` queue for host-less volumes (the old NFS ones): do not keep such volumes
