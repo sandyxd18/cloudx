@@ -309,6 +309,12 @@ export const api = {
   retypeVolume: (id, b) => request('POST', `/block-store/volumes/${id}/action`, { 'os-retype': b }),
   attachVolume: (id, b) => request('POST', `/block-store/volumes/${id}/attach`, b),
   detachVolume: (id) => request('POST', `/block-store/volumes/${id}/detach`, {}),
+  enableReplication: (id, b) => request('POST', `/block-store/volumes/${id}/enable-replication`, b),
+  setReplication: (id, b) => request('POST', `/block-store/volumes/${id}/set-replication`, b),
+  syncReplication: (id, full = false) => request('POST', `/block-store/volumes/${id}/sync-replication`, { full }),
+  failoverVolume: (id, force = false) => request('POST', `/block-store/volumes/${id}/failover${force ? '?force=true' : ''}`),
+  disableReplication: (id) => request('POST', `/block-store/volumes/${id}/disable-replication`),
+  getStoragePools: () => request('GET', '/block-store/scheduler-stats/get_pools'),
 
   // Block Store — Snapshots
   getSnapshots: () => request('GET', '/block-store/snapshots'),
