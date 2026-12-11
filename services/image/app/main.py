@@ -22,7 +22,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text, create_engine, select, text
+from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text, UniqueConstraint, create_engine, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from shared import policy
@@ -92,9 +92,10 @@ def new_id() -> str:
 
 class Image(Base):
     __tablename__ = "image_images"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_image_images_project_name"),)   # names are per project
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
-    name: Mapped[str] = mapped_column(String, unique=True, index=True)
+    name: Mapped[str] = mapped_column(String, index=True)
     filename: Mapped[str] = mapped_column(String)
     storage_backend: Mapped[str] = mapped_column(String, default="file")
     object_name: Mapped[str] = mapped_column(String)
@@ -417,12 +418,45 @@ def _apply_conversion(image, backend: "StorageBackend") -> None:
     image.virtual_size = image.size
 
 
+def _pick(candidates: list, rank, ref: str):
+    """The candidate of the best rank; two of that rank is a 409, because names are unique per project only."""
+    if not candidates:
+        return None
+    best = min(rank(i) for i in candidates)
+    top = [i for i in candidates if rank(i) == best]
+    if len(top) > 1:
+        raise HTTPException(status_code=409, detail=f"several images are named '{ref}'; use the id")
+    return top[0]
+
+
+def _named(db: Session, ref: str) -> list:
+    return list(db.scalars(select(Image).where(Image.name == ref).order_by(Image.created_at)).all())
+
+
+def name_taken(db: Session, name: str, project_id: str | None, but: str | None = None) -> bool:
+    """Whether `name` is already an image name in `project_id` (the scope of a name)."""
+    q = select(Image.id).where(Image.name == name,
+                               Image.project_id.is_(None) if project_id is None else Image.project_id == project_id)
+    if but:
+        q = q.where(Image.id != but)
+    return db.scalar(q) is not None
+
+
 def get_image(db: Session, ref: str):
-    return db.get(Image, ref) or db.scalar(select(Image).where(Image.name == ref))
+    """By id, else by name among all images (internal use; a name of several projects is a 409)."""
+    return db.get(Image, ref) or _pick(_named(db, ref), lambda i: 0, ref)
 
 
-def require_image(db: Session, ref: str):
-    image = get_image(db, ref)
+def require_image(db: Session, ref: str, current: dict | None = None):
+    """By id, else by name among the images the caller can read or was offered (a member answering an invitation)."""
+    image = db.get(Image, ref)
+    if image is None and current is not None:
+        project_id = current.get("project_id")
+        offered = lambda i: project_id is not None and db.get(ImageMember, (i.id, project_id)) is not None  # noqa: E731
+        usable = [i for i in _named(db, ref) if can_read_image(db, current, i) or offered(i)]
+        image = _pick(usable, lambda i: 0 if project_id and i.project_id == project_id else 1, ref)
+    elif image is None:
+        image = get_image(db, ref)
     if not image:
         raise HTTPException(status_code=404, detail=f"image '{ref}' not found")
     return image
@@ -430,8 +464,18 @@ def require_image(db: Session, ref: str):
 
 def require_owned_image(db: Session, ref: str, current: dict):
     """The image, if the caller may change it: its owner, an admin of the owner's domain, or a system admin
-    (the internal token counts as one). An image without an owner is for system admins only."""
-    image = require_image(db, ref)
+    (the internal token counts as one). An image without an owner is for system admins only. A name means one of the
+    images the caller may change (its own project's first); a name only others use is a 403 if the caller can see it."""
+    image = db.get(Image, ref)
+    if image is None:
+        named = _named(db, ref)
+        project_id = current.get("project_id")
+        image = _pick([i for i in named if owns(current, i.project_id)],
+                      lambda i: 0 if project_id and i.project_id == project_id else 1, ref)
+        if image is None:
+            if any(can_read_image(db, current, i) for i in named):
+                raise HTTPException(status_code=403, detail="not authorized to modify this image")
+            raise HTTPException(status_code=404, detail=f"image '{ref}' not found")
     if not owns(current, image.project_id):
         raise HTTPException(status_code=403, detail="not authorized to modify this image")
     return image
@@ -455,12 +499,11 @@ def can_read_image(db: Session, current: dict | None, image) -> bool:
 
 def find_readable_image(db: Session, ref: str, current: dict | None):
     """The image `ref` names (id first, then name) that the caller may read, else None. Among images of one name:
-    the caller's own project first, then public, then the rest, each by creation time."""
+    the caller's own project first, then public, then the rest; two of the same rank is a 409 (use the id)."""
     image = db.get(Image, ref)
     if image is not None:
         return image if can_read_image(db, current, image) else None
-    named = db.scalars(select(Image).where(Image.name == ref).order_by(Image.created_at)).all()
-    readable = [i for i in named if can_read_image(db, current, i)]
+    readable = [i for i in _named(db, ref) if can_read_image(db, current, i)]
     project_id = current.get("project_id") if current else None
 
     def rank(i) -> int:
@@ -468,14 +511,14 @@ def find_readable_image(db: Session, ref: str, current: dict | None):
             return 0
         return 1 if i.visibility == "public" else 2
 
-    return min(readable, key=rank) if readable else None  # min keeps the first of equals: created_at order
+    return _pick(readable, rank, ref)
 
 
 def require_readable_image(db: Session, ref: str, current: dict | None):
     """The image, if the caller may read it; else the same 404 as for a missing image."""
     image = find_readable_image(db, ref, current)
     if image is None:
-        if current is None and get_image(db, ref) is not None:
+        if current is None and (db.get(Image, ref) is not None or _named(db, ref)):   # exists, says nothing more
             log.warning("anonymous read of a non-public image refused: %r", ref)  # %r: ref is user input
         raise HTTPException(status_code=404, detail=f"image '{ref}' not found")
     return image
@@ -524,10 +567,10 @@ def upload_image(
     project_id: str | None = Form(None),   # only a service may name the owner: it uploads on a user's behalf
     convert_to: str | None = Form(None),   # "raw": store the image converted
 ):
-    if get_image(db, name):
-        raise HTTPException(status_code=409, detail="image already exists")
     convert = _check_convert_to(convert_to, storage_backend())
     owner = project_id if project_id and current.get("sub") == "internal" else current["project_id"]
+    if name_taken(db, name, owner):   # names are unique per project
+        raise HTTPException(status_code=409, detail="image already exists")
     image_id = new_id()
     object_name = f"{image_id}-{Path(file.filename or name).name}"
     backend = storage_backend()
@@ -583,7 +626,7 @@ def upload_image(
 
 @app.post("/images/import-path", status_code=201, dependencies=[InternalAuth])
 def import_image_from_path(payload: ImageImportIn, db: DB):
-    if get_image(db, payload.name):
+    if name_taken(db, payload.name, None):   # imported images have no owner
         raise HTTPException(status_code=409, detail="image already exists")
     source = Path(payload.path)
     if not source.exists() or not source.is_file():
@@ -634,10 +677,11 @@ def list_images(
     sort: str | None = None,         # e.g. "name:asc", "created_at:desc"
     limit: int = 50,
     marker: str | None = None,       # id of the last image of the previous page
+    owner: str | None = None,        # the owning project (Glance's `owner` filter)
 ):
     limit = max(limit, 0)
     # Build a cache key from all filter params
-    cache_key = f"list:{current.get('role')}:{current.get('project_id')}:{visibility}:{status}:{name}:{disk_format}:{min_disk}:{sort}:{limit}:{marker}"
+    cache_key = f"list:{current.get('role')}:{current.get('project_id')}:{visibility}:{status}:{name}:{disk_format}:{min_disk}:{sort}:{limit}:{marker}:{owner}"
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached
@@ -654,6 +698,8 @@ def list_images(
         q = q.where(Image.visibility == visibility)
     if status:
         q = q.where(Image.status == status)
+    if owner:
+        q = q.where(Image.project_id == owner)
     if name:
         q = q.where(Image.name.ilike(f"%{name}%"))
     if disk_format:
@@ -747,7 +793,7 @@ def sign_image(ref: str, current: CurrentUser, db: DB):
     set on the image record, marking it as signed. Compute workers can call
     GET /images/{ref}/verify before booting to confirm integrity.
     """
-    image = require_image(db, ref)
+    image = require_image(db, ref, current)
     # Ownership check
     if not owns(current, image.project_id):
         raise HTTPException(status_code=403, detail="not authorized to sign this image")
@@ -852,6 +898,8 @@ def update_image(ref: str, payload: dict, current: Annotated[dict, Depends(polic
         system = sorted(SYSTEM_IMAGE_FIELDS & payload.keys())
         if system:
             raise HTTPException(status_code=403, detail=f"only an administrator may change: {', '.join(system)}")
+    if isinstance(payload.get("name"), str) and name_taken(db, payload["name"], image.project_id, but=image.id):
+        raise HTTPException(status_code=409, detail=f"image '{payload['name']}' already exists")
     allowed = {"visibility", "name", "disk_format", "container_format", "min_ram_mb", "protected",
                "status", "size", "checksum", "object_name", "filename", "storage_backend"}
     for key, value in payload.items():
@@ -928,7 +976,7 @@ def share_image(ref: str, payload: ImageMemberIn, current: Annotated[dict, Depen
 
 @app.put("/images/{ref}/members/{member_id}")
 def update_image_member_status(ref: str, member_id: str, payload: ImageMemberStatusIn, current: CurrentUser, db: DB):
-    image = require_image(db, ref)
+    image = require_image(db, ref, current)
     member = db.get(ImageMember, (image.id, member_id))
     if not member:
         raise HTTPException(status_code=404, detail="member not found")
@@ -1008,6 +1056,8 @@ def create_task(payload: TaskIn, current: CurrentUser, db: DB):
         raise HTTPException(status_code=400, detail="input.import_from is required")
 
     image_name = image_props.get("name") or f"imported-{new_id()[:8]}"
+    if name_taken(db, image_name, current["project_id"]):
+        raise HTTPException(status_code=409, detail=f"image '{image_name}' already exists")
 
     # Pre-create image record in 'importing' status
     image_id = new_id()

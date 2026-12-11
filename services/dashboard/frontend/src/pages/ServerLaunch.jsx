@@ -181,7 +181,7 @@ export default function ServerLaunchPage() {
           <Select
             selectedOption={form.image}
             onChange={({ detail }) => setForm(f => ({ ...f, image: detail.selectedOption }))}
-            options={images.map(im => ({ value: im.name, label: im.name, description: im.disk_format }))}
+            options={images.map(im => ({ value: im.id, label: im.name, description: im.disk_format }))}
             placeholder="Search and choose an image"
             empty="No active images"
             filteringType="auto"

@@ -246,10 +246,7 @@ def test_anonymous_refusal_logs_one_warning_and_a_signed_in_refusal_logs_none(im
 
 
 def test_name_lookup_prefers_the_callers_own_image(img):
-    # `name` is unique in the real schema, so a second image of the same name is put in the table directly
-    with img.engine.begin() as c:
-        c.exec_driver_sql("DROP INDEX ix_image_images_name")
-        c.exec_driver_sql("CREATE INDEX ix_image_images_name ON image_images (name)")
+    # names are unique per project: p2 has an image of the same name, put in the table directly
     first = make_image(img, name="base", as_=OWNER)
     now = datetime.utcnow()
     with img.SessionLocal() as db:
@@ -268,7 +265,7 @@ def test_name_lookup_prefers_the_callers_own_image(img):
     # both private
     assert get(OWNER) == mine and get(OTHER) == theirs
     assert get(ACCEPTED) == 404 and get(ANON) == 404
-    assert get(ADMIN) == mine  # nobody's own: the earliest
+    assert get(ADMIN) == 409  # nobody's own, two of one rank: the id is needed
     # p2's is public: a stranger gets it, p1 still gets its own, p2 its own
     edit(img, mine, visibility="private")
     with img.SessionLocal() as db:
@@ -282,11 +279,11 @@ def test_name_lookup_prefers_the_callers_own_image(img):
         db.get(img.Image, theirs).visibility = "private"
         db.commit()
     assert get(OTHER) == theirs and get(OWNER) == mine and get(ACCEPTED) == mine
-    # both public, neither the caller's: the earliest
+    # both public, neither the caller's: ambiguous
     with img.SessionLocal() as db:
         db.get(img.Image, theirs).visibility = "public"
         db.commit()
-    assert get(ACCEPTED) == mine and get(ANON) == mine
+    assert get(ACCEPTED) == 409 and get(ANON) == 409
     # the same lookup behind the other routes
     img.as_(OWNER)
     assert img.client.get("/images/base/download").content == b"hello"  # p1's own, the one with a file

@@ -397,13 +397,13 @@ def test_a_cgsnapshot_stays_while_one_of_its_volumes_migrates(env):
 
 # ── a name already in use ─────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("identity", [OWNER, OTHER])  # names are unique across projects
-def test_a_group_name_in_use_is_a_conflict(env, identity):
-    env.as_(identity)
+def test_a_group_name_in_use_is_a_conflict_in_its_project_only(env):
     before = env.count(env.svc.ConsistencyGroup)
     r = env.client.post("/consistencygroups", json={"name": "cg1"})
     assert r.status_code == 409 and "already exists" in r.json()["detail"]
     assert env.count(env.svc.ConsistencyGroup) == before
+    env.as_(OTHER)   # names are unique per project
+    assert env.client.post("/consistencygroups", json={"name": "cg1"}).status_code == 201
 
 
 def test_a_group_snapshot_name_in_use_is_a_conflict_and_nothing_is_snapshotted(env):

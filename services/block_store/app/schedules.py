@@ -41,7 +41,7 @@ def _take_snapshot(db, schedule: VolumeSnapshotSchedule) -> None:
         _do_create_snapshot(db, volume.id, name, schedule_id=schedule_id)
     except Exception:
         db.rollback()   # the record may be there with no worker told to make the snapshot
-        db.execute(update(Snapshot).where(Snapshot.name == name).values(status="error"))
+        db.execute(update(Snapshot).where(Snapshot.name == name, Snapshot.volume_id == volume.id).values(status="error"))
         db.commit()
         raise
 

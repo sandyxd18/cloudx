@@ -118,7 +118,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(requests, "get", fake_get)
     monkeypatch.setattr(requests, "post", fake_post)
     monkeypatch.setattr(requests, "delete", fake_delete)
-    monkeypatch.setattr(svc.clients, "block_get", lambda path: dict(VOLUME))
+    monkeypatch.setattr(svc.clients, "block_get", lambda path, caller=None: dict(VOLUME))
     monkeypatch.setattr(svc.clients, "block_delete", lambda path: seen["block_deletes"].append(path))
     monkeypatch.setattr(svc.clients, "cast_to_worker", lambda method, payload: seen["casts"].append(method))
     monkeypatch.setattr(svc.clients, "_rpc", type("Rpc", (), {"publish_event": lambda *a, **k: None})())

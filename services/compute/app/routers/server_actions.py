@@ -1,4 +1,5 @@
 from typing import Annotated
+from urllib.parse import urlencode
 import requests
 from fastapi import APIRouter, Depends, HTTPException
 from shared import policy
@@ -315,13 +316,12 @@ def create_server_snapshot(ref: str, payload: ServerSnapshotIn, current: Annotat
         image_url = image_api_url()  # resolved before the first side effect: no orphan volume snapshot on failure
     except CatalogError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    name_ref = path_ref(payload.name)  # outside the try below: its 404 means "no image has this name"
-    try:
-        clients.api_get(f"{image_url}/images/{name_ref}")
-    except HTTPException as exc:
-        if exc.status_code != 404:
-            raise
-    else:
+    path_ref(payload.name)   # a name that cannot be a path segment ('.', '..') could never be addressed: 404 as before
+    # image names are unique per project: only an image of the server's project takes the name (the list's `name`
+    # filter is a substring, so the match is checked here)
+    query = urlencode({"owner": server.project_id or "", "name": payload.name, "limit": 1000})
+    listed = clients.api_get(f"{image_url}/images?{query}").get("items", [])
+    if any(i.get("name") == payload.name for i in listed):
         raise HTTPException(status_code=409, detail=f"image '{payload.name}' already exists")
     snap = clients.block_post(f"/volumes/{server.root_volume_id}/upload-image",
                               {"image_name": payload.name, "project_id": server.project_id})

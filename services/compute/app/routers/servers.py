@@ -121,9 +121,9 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
             boot_source = "image"
             auto_root_volume = True
         else:
-            root_volume = clients.block_get(f"/volumes/{path_ref(payload.boot_volume)}")
-            # block-store answers compute as an admin, so the caller's right to the volume is checked here, before
-            # anything about the volume (bootable, status) is reported.
+            # as the caller: volume names are unique per project, so block-store picks the caller's own "data"
+            root_volume = clients.block_get(f"/volumes/{path_ref(payload.boot_volume)}", caller=current)
+            # checked here as well, before anything about the volume (bootable, status) is reported.
             if "project_id" not in root_volume or (root_volume["project_id"] and not can_see(current, root_volume["project_id"])):
                 raise HTTPException(status_code=404, detail=f"volume '{payload.boot_volume}' not found")
             if not root_volume.get("bootable"):
