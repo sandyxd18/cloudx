@@ -477,7 +477,9 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Endpoint | Status |
 |---|---|:---:|
 | Enable / disable replication | `POST /volumes/{ref}/enable-replication\|disable-replication` | ✅ |
-| Sync and failover | `POST /volumes/{ref}/sync-replication\|failover` | ✅ |
+| Sync (only changed chunks) and failover | `POST /volumes/{ref}/sync-replication\|failover` | ✅ |
+| Replica on LVM of another node, Ceph or NFS; failover moves the volume there | `enable-replication {"target_type", "target"}` | ✅ |
+| Sync schedule | `POST /volumes/{ref}/set-replication {"interval"}` | ✅ |
 
 #### Volume Groups & Quotas
 | Feature | Endpoint | Status |
@@ -544,7 +546,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|---|
 | **Volume encryption** | Partly: volumes (blank or from an image, and clones, snapshots, backups and restores of them) and root disks of servers are LUKS-encrypted with a key in key-manager on LVM, Ceph and NFS, see docs/storage-backends.md. Extend (detached), backup and retype to or from encrypted (detached volumes) work. Not for replication, upload as an image, or rebuild and rescue of a server with an encrypted root |
 | **Online volume migration** | Partly: a volume of a running server, root disk included, moves between LVM, Ceph and NFS with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; LVM <-> Ceph lab-tested on a running guest in both directions, local and over iSCSI. An attached LVM volume, root disks included, can also move to the LVM of another storage node (`--node`; lab-tested). A running online move can be cancelled before the switch (`cloudx volume migrate-cancel`). Snapshots stay restorable on the storage the volume leaves. Not done: volumes with replication, cancelling a cold move, cold moves from or to NFS |
-| **Volume replication** | Cross-host replica, promote/failover (full copy, not 1:1) |
+| **Volume replication** | Partly: a replica on the LVM of another node, on Ceph or on NFS, synced by changed chunks, by hand or on a schedule; failover of a detached volume, back to the last good sync after a failed one. Not done: replication of NFS volumes, group replication, failover of an attached volume, replicating to another cloud |
 | **Generic volume groups** | Partly: group types, groups, group snapshots, groups from a group snapshot or another group. Not done: group replication, a consistent snapshot of a multi-attach volume in use, and quiescing guest file systems (the guests are paused, as after a power cut) |
 | **FC backend** | LVM (with iSCSI), Ceph and NFS only |
 | **QoS limits that follow a type change** | `PATCH /volume-types/{ref}` with a new `max_iops` / `max_throughput` reaches the volumes of that type that are attached now: an LVM or NFS disk (the root disk too) is re-throttled by libvirt on the node that runs the server, live and in the saved definition; the limits of a Ceph image are replaced by the block-store worker. The message is a cast: if the broker is down or the server has no host yet, the volume takes the limits at its next attach. A Ceph image already open by a guest may keep its old limit until the guest reopens it (librbd reads the image config when it opens the image). The limit is one total for reads and writes together; there are no separate read and write limits |

@@ -284,6 +284,8 @@ ALLOWED_VOLUME_FIELDS = {
     "status", "path", "size_gb", "error_message", "backend",
     "attached_to_server_id", "target_device",
     "replication_status", "replication_target", "replication_mode", "last_replicated_at", "host",
+    "volume_type", "replication_target_type", "replication_interval", "replication_next_at", "last_replication_bytes",
+    "replication_error",   # a failover moves the volume to the backend and type of its replica
 }
 
 ALLOWED_SNAPSHOT_FIELDS = {"status", "path", "error_message"}

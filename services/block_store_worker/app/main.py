@@ -66,7 +66,7 @@ INTERNAL_TOKEN = os.getenv("INTERNAL_TOKEN", "") or _worker_cfg.get("internal_to
 REPLICATION_PORT = int(os.getenv("REPLICATION_PORT", "") or _worker_cfg.get("replication_port", 9870))
 REPLICATION_PEERS = os.getenv("REPLICATION_PEERS", "") or _worker_cfg.get("replication_peers", "")
 
-from . import luks, replication
+from . import luks, replica_sync, replication
 
 MINIO_ENDPOINT   = os.getenv("MINIO_ENDPOINT", "http://127.0.0.1:9000").rstrip("/")
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
@@ -1208,111 +1208,100 @@ def _maybe_start_receiver() -> None:
             log.warning("Failed to start replication receiver: %s", exc)
 
 
-def handle_replica_create(args: dict) -> None:
-    volume_id = args["volume_id"]
-    size_gb = int(args["size_gb"])
-    sync_from = args.get("sync_from")
-    try:
-        lvm.replica_create(volume_id, size_gb)
-        if sync_from:
-            try:
-                _rpc.cast(host_queue("block-store", sync_from), "replica_sync", {
-                    "volume_id": volume_id,
-                    "size_gb": size_gb,
-                    "target_host": BLOCK_STORE_HOST,
-                })
-            except Exception as exc:
-                log.error("Failed to cast replica_sync to %s: %s", sync_from, exc)
-                conductor_update_volume(volume_id, {"replication_status": "error"})
-    except Exception as exc:
-        log.error("Failed to create replica %s: %s", volume_id, exc, exc_info=True)
-        conductor_update_volume(volume_id, {"replication_status": "error"})
+def _same_node(host: str | None) -> bool:
+    return bool(host) and host.split(".")[0] == BLOCK_STORE_HOST.split(".")[0]
+
+
+def _replica_source(args: dict):
+    """Snapshot the volume of a `replica_sync`; (the source to read, what removes the snapshot)."""
+    src, volume_id = args["source"], args["volume_id"]
+    snap = f"repsnap-{volume_id.replace('-', '')[:12]}-{int(time.time())}"
+    name = src["path"].rsplit("/", 1)[-1]
+    if src["backend"] == "lvm":
+        path = lvm.snapshot(name, snap, max(1, int(args.get("size_gb") or 1) // 5))
+        return replica_sync.FileSource(path), lambda: lvm.delete(snap)
+    path = ceph.snapshot(name, snap)
+    size = ceph.size_bytes(f"{name}@{snap}")
+    return (replica_sync.CommandSource(ceph.rbd_cmd("export", f"{ceph.pool()}/{name}@{snap}", "-"), size),
+            lambda: ceph.delete_snapshot(path))
+
+
+def _replica(target: dict, volume_id: str):
+    """The replica a sync writes: this node's own (LVM, Ceph, NFS) or the LVM of another node over TCP."""
+    if target["backend"] == "lvm" and not _same_node(target.get("host")):
+        if not INTERNAL_TOKEN:
+            raise replication.ReplicationError("internal_token is not set: the stream to another node cannot be authenticated")
+        address = _parse_replication_peers().get(target["host"], target["host"])
+        return replication.RemoteReplica(socket.gethostbyname(address), REPLICATION_PORT, INTERNAL_TOKEN, volume_id)
+    return replica_sync.local_replica(target["backend"], volume_id)
 
 
 def handle_replica_sync(args: dict) -> None:
+    """Bring the replica to a snapshot of the volume, sending only the chunks that differ (all of them with `full`)."""
     volume_id = args["volume_id"]
-    size_gb = int(args.get("size_gb", 1))
-    target_host = args.get("target_host")
-
-    if not INTERNAL_TOKEN:
-        log.warning("Replica sync refused: INTERNAL_TOKEN is empty")
-        try:
-            conductor_update_volume(volume_id, {"replication_status": "error"})
-        except Exception:  # best-effort: conductor update failure ignored
-            pass
-        return
-
-    peer_map = _parse_replication_peers()
-    target_addr = peer_map.get(target_host, target_host)
+    drop = None
     try:
-        target_ip = socket.gethostbyname(target_addr)
+        replica = _replica(args["target"], volume_id)
+        source, drop = _replica_source(args)
+        sent = replica_sync.sync(source, replica, bool(args.get("full")))
+        conductor_update_volume(volume_id, {"replication_status": "synced", "replication_error": None,
+                                            "last_replicated_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
+                                            "last_replication_bytes": sent})
+        log.info("Replica of %s synced to %s: %d bytes sent", volume_id, args["target"], sent)
     except Exception as exc:
-        log.error("Could not resolve replication target host %s: %s", target_host, exc)
-        try:
-            conductor_update_volume(volume_id, {"replication_status": "error"})
-        except Exception:  # best-effort: conductor update failure ignored
-            pass
-        return
+        log.error("Replica sync of %s failed: %s", volume_id, exc, exc_info=not isinstance(exc, replication.ReplicationError))
+        conductor_update_volume(volume_id, {"replication_status": "error", "replication_error": str(exc)[:1000]})
+    finally:
+        if drop:
+            try:
+                drop()
+            except Exception as exc:
+                log.warning("Snapshot of the replica sync of %s not removed: %s", volume_id, exc)
 
-    snap_name = f"repsnap-{volume_id}-{int(time.time())}"
-    source_lv = _lv_name(volume_id)
-    try:
-        snap_path = lvm.snapshot(source_lv, snap_name, max(1, size_gb // 5))
-        try:
-            actual_size = replication._lv_size(snap_path)
-            replication.send(snap_path, volume_id, actual_size, target_ip, REPLICATION_PORT, INTERNAL_TOKEN)
-            try:
-                conductor_update_volume(volume_id, {
-                    "replication_status": "synced",
-                    "last_replicated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                })
-            except Exception:  # best-effort: conductor update failure ignored
-                pass
-        except Exception as exc:
-            log.error("Replication send failed: %s", exc)
-            try:
-                conductor_update_volume(volume_id, {"replication_status": "error"})
-            except Exception:  # best-effort: conductor update failure ignored
-                pass
-        finally:
-            try:
-                lvm.delete(snap_name)
-            except Exception:  # best-effort: snapshot cleanup on replication failure
-                pass
-    except Exception as exc:
-        log.error("Replica sync snapshot creation failed: %s", exc)
-        try:
-            if lvm.exists(snap_name):
-                lvm.delete(snap_name)
-        except Exception:  # best-effort: snapshot cleanup
-            pass
-        try:
-            conductor_update_volume(volume_id, {"replication_status": "error"})
-        except Exception:  # best-effort: conductor update failure ignored
-            pass
+
+def _place(location: dict) -> str:
+    backend = location.get("backend") or "lvm"
+    return f"the LVM of {location.get('host')}" if backend == "lvm" else backend.upper() if backend == "nfs" else "Ceph"
 
 
 def handle_replica_promote(args: dict) -> None:
-    volume_id = args["volume_id"]
-    volume_name = _lv_name(volume_id)
+    """Failover: the replica becomes the volume, with the replica's backend and type. The earlier copy is left where it
+    was (its node may be down); its snapshots stay there and stay usable."""
+    volume_id, target, old = args["volume_id"], args["target"], args.get("old") or {}
+    final = _lv_name(volume_id)
     try:
-        path = lvm.replica_promote(volume_id, volume_name)
-        conductor_update_volume(volume_id, {
-            "replication_status": "failed-over",
-            "host": BLOCK_STORE_HOST,
-            "path": path,
-        })
+        path, aside = replica_sync.promote(target["backend"], volume_id, final, bool(args.get("rollback")))
     except Exception as exc:
-        log.error("Failed to promote replica %s: %s", volume_id, exc, exc_info=True)
-        conductor_update_volume(volume_id, {"replication_status": "error"})
+        log.error("Failover of %s failed: %s", volume_id, exc, exc_info=True)
+        conductor_update_volume(volume_id, {"status": "available", "replication_status": "error",
+                                            "replication_error": f"failover failed: {exc}"})
+        return
+    try:
+        _rpc.call("conductor", "keep_moved_volume", {
+            "volume_id": volume_id, "backend": old.get("backend") or "lvm",
+            "host": old.get("host") if (old.get("backend") or "lvm") == "lvm" else None,
+            "name": final, "kept_volume": None}, timeout=60)
+    except Exception as exc:
+        log.warning("Failover of %s: the snapshots of the earlier copy were not pinned to it: %s", volume_id, exc)
+    note = f"failed over; the earlier copy stays on {_place(old)} ({old.get('path')}): remove it when it is not needed"
+    if aside:
+        note += f"; an older volume of the same name on {_place(target)} was renamed {aside}"
+    conductor_update_volume(volume_id, {
+        "status": "available", "backend": target["backend"], "path": path, "volume_type": target.get("type"),
+        "host": target.get("host") if target["backend"] == "lvm" else None,
+        "replication_status": "failed-over", "replication_target": None, "replication_target_type": None,
+        "replication_interval": None, "replication_next_at": None, "replication_error": note})
+    log.info("Volume %s failed over to %s at %s", volume_id, _place(target), path)
 
 
 def handle_replica_delete(args: dict) -> None:
     volume_id = args["volume_id"]
+    backend = (args.get("target") or {}).get("backend") or "lvm"
     try:
-        lvm.replica_delete(volume_id)
+        replica_sync.delete_replica(backend, volume_id)
+        log.info("Replica of %s removed from %s", volume_id, backend)
     except Exception as exc:
-        log.warning("Failed to delete replica %s: %s", volume_id, exc)
+        log.warning("Failed to delete the replica of %s (%s): %s", volume_id, backend, exc)
 
 
 HANDLERS = {
@@ -1341,7 +1330,6 @@ HANDLERS = {
     "backup_volume":    handle_backup_volume,
     "restore_backup":   handle_restore_backup,
     "delete_backup":    handle_delete_backup,
-    "replica_create":   handle_replica_create,
     "replica_sync":     handle_replica_sync,
     "replica_promote":  handle_replica_promote,
     "replica_delete":   handle_replica_delete,

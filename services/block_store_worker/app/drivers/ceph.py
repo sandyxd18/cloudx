@@ -36,14 +36,18 @@ CEPH_KEYRING = os.getenv("CEPH_KEYRING", "")
 CEPH_USER    = os.getenv("CEPH_USER", "")  # cephx user without the "client." prefix; empty = the client library default (admin)
 
 
-def _rbd(*args: str, timeout: float | None = 300) -> str:
+def rbd_cmd(*args: str) -> list[str]:
+    """The `rbd` command line with the cluster settings, for a caller that streams its input or output."""
     cmd = ["rbd", "--conf", CEPH_CONF]
     if CEPH_USER:
         cmd += ["--id", CEPH_USER]
     if CEPH_KEYRING:
         cmd += ["--keyring", CEPH_KEYRING]
-    cmd += list(args)
-    return output(cmd, timeout=timeout)  # CommandError (a RuntimeError) on failure
+    return cmd + list(args)
+
+
+def _rbd(*args: str, timeout: float | None = 300) -> str:
+    return output(rbd_cmd(*args), timeout=timeout)  # CommandError (a RuntimeError) on failure
 
 
 def _ceph(*args: str, timeout: float | None = 60) -> str:

@@ -79,7 +79,7 @@ LVM nodes do not share a disk. A volume lives on the one node whose volume group
 - CloudX does not require or set up a separate network interface for iSCSI. `iscsi_portal_ip` is only the address that compute nodes are told to connect to; the lab used the management address. An address on a storage network should work the same way, but no guide describes it and it was not tried.
 - Instance HA restarts a protected VM on another compute node when its node dies. The disk is reached over iSCSI from the storage node, so this works only when that node is still alive. A VM with a root or data volume on the dead node is skipped ([ha.md](ha.md)).
 - Live migration works for a server whose LVM volumes the target can reach over iSCSI, including a volume on the node the server leaves (the target then logs in to the source node). `cloudx host drain` does not move a server whose volume is on the node being emptied, unless `--move-volumes --target NODE` first copies that volume to NODE while the server runs. See [live-migration.md](live-migration.md), which also says what was tested on a lab. Cold migration (`POST /servers/{id}/migrate`, which restarts the server on the target node) and evacuate were tried in a lab with LVM data volumes that switch between local and iSCSI.
-- Replication of a volume to another storage node is manual and asynchronous (`cloudx volume enable-replication`, `sync-replication`, `failover`). It is a copy made when you ask, not a mirror.
+- A volume can keep a replica on the LVM of another node, on Ceph or on NFS, synced by hand or on a schedule; a failover makes the replica the volume ([Volume replication](#volume-replication)). It is a copy as of the last sync, not a mirror.
 
 With Ceph RBD the disk is reachable from every compute node, so a VM can restart on any node as long as the cluster is healthy, and none of the limits above for LVM apply. Live migration works with RBD disks too, without iSCSI ([live-migration.md](live-migration.md)).
 
@@ -130,7 +130,7 @@ from its image. It works on LVM, Ceph and NFS.
   in `error_message`. Encrypting makes a new key; decrypting deletes the old key unless a backup or a clone still uses it. A retype
   that only changes the type works on encrypted volumes too. The dashboard has it as "Change type or encryption" on Volumes.
 - **Not supported yet** (the API answers 409): rebuild, rescue and saving as an image of a server whose root disk is encrypted, upload of
-  an encrypted volume as an image, replication, and a retype that changes the encryption of an attached volume (a root disk included).
+  an encrypted volume as an image, replication of an encrypted volume to NFS (to LVM and Ceph it works), and a retype that changes the encryption of an attached volume (a root disk included).
 - **Check.** On the storage side the bytes are not readable: `strings` on the LV or the NFS file, or `rbd export`, shows no file system
   content.
 
@@ -182,6 +182,68 @@ The `s3` driver is meant for MinIO, AWS S3 and Ceph Object Gateway. Only the S3 
 ## File store
 
 NFS shares exported by NFS-Ganesha from a local path on the node named in `file_store_host`. CephFS was not tried. See [file-store.md](file-store.md).
+
+## Volume replication
+
+A volume can keep one replica: on the LVM of another storage node, on Ceph, or on NFS. A sync copies the volume to the
+replica; a failover makes the replica the volume. The replica is as of the last good sync, not a mirror: what the guest wrote
+after it is not there.
+
+```bash
+cloudx volume enable-replication data-1 --target-type gp2 --target comp02 --interval 15   # LVM of comp02, every 15 min
+cloudx volume enable-replication data-2 --target-type ceph-rbd                            # Ceph: no node
+cloudx volume set-replication data-1 --no-interval        # sync by hand from now on (--interval N sets it again)
+cloudx volume sync-replication data-1                     # only the chunks that changed
+cloudx volume sync-replication data-1 --full              # every chunk
+cloudx volume failover data-1                             # detached volumes only
+cloudx volume disable-replication data-1                  # removes the replica
+```
+
+The dashboard has the same on the Volumes page (Actions: Enable replication, Sync replica, Fail over to replica, Disable
+replication) and a Replication section on the volume page. The routes are `POST /volumes/{ref}/enable-replication`
+(`{"target_type", "target", "interval"}`), `set-replication` (`{"interval"}`), `sync-replication` (`{"full"}`), `failover`
+(`?force=true`) and `disable-replication`; the actions are `block-store:volume:replicate` and `block-store:volume:failover`,
+open to project members by default ([policy.md](policy.md)).
+
+- **What goes where.** The source is an LVM or a Ceph volume. The target is a volume type of another backend, or the LVM
+  type with `--target NODE`, a node of `block_store_lvm_hosts` that is not the volume's own. A node is named only for an LVM
+  target. An LVM replica is the LV `rep-<volume id>` on that node; a Ceph replica the image `rep-<volume id>` in the pool; an
+  NFS replica the raw file `rep-<volume id>.raw` in the NFS directory.
+- **How a sync works.** The worker takes a snapshot of the source (an LVM snapshot `repsnap-...`, or an RBD snapshot), reads
+  it in 4 MiB chunks and compares the sha256 of each with the replica's; only the chunks that differ are sent. Nothing is kept
+  between syncs, so a sync that stopped half way is mended by the next. The first sync sends everything; a later one sends
+  what changed (on the lab, 8 MiB written into a 1 GiB volume: 8 MiB sent; nothing written: 0). The source is read whole once
+  for its hashes; an LVM source is then read only at the chunks that changed, a Ceph source is read through again.
+  `last_replication_bytes` says what the last good sync sent. A sync of an attached volume works: the snapshot is what the
+  guest had written at that moment, as after a power cut.
+- **LVM to the LVM of another node** goes over TCP port 9870 from the source node to the target node's `block-store-worker`
+  (protocol 2, HMAC with the internal token). **Each LVM node needs `replication_peers`** in
+  `/etc/cloudx/block-store-worker/block-store-worker.conf`, the nodes it accepts and reaches, for example
+  `replication_peers = comp01=172.20.0.177,comp02=172.20.0.178`, then a restart of `cloudx-block-store-worker`. Without it the
+  receiver accepts only loopback and a sync ends in `error`. An LVM source is synced by the worker of its own node, a Ceph source to
+  an LVM replica by the worker of the target node, a Ceph source to NFS by any worker.
+- **Safe point.** Before a sync writes into the replica, it keeps a safe point: an LVM snapshot `repgood-<id>` on the target or
+  the RBD snapshot `repgood`. A good sync drops it. A sync that fails (`replication_status` `error`, the reason in
+  `replication_error`) leaves it, so the replica can go back to the last good sync. An NFS replica has no safe point.
+- **Schedule.** `--interval N` (minutes, at least 5) makes block-store start a sync every N minutes; `replication_next_at` says
+  when. A sync is not started while one runs. `--no-interval` stops it.
+- **Failover.** Only for a detached volume (`available`): an attached one is refused even with `force`, because the guest
+  would keep the old disk. The replica must have had a good sync. After a failed sync, `?force=true` first takes the replica
+  back to the safe point (`lvconvert --merge` or `rbd snap rollback`) and then promotes it; not possible with an NFS replica.
+  The promotion renames the replica to the volume's own name (an existing volume of that name on the target is renamed
+  aside to `old-<name>-<time>`, not deleted), converts an NFS raw replica to qcow2, and changes the record: backend, node,
+  path and volume type are now the replica's. Replication ends (`failed-over`); enable it again to have a new replica.
+- **The old copy stays.** The volume's earlier LV, image or file is not removed; `replication_error` names it. Remove it by hand
+  when it is not needed. Its snapshots stay with it and keep it pinned.
+- **Delete and disable.** Disabling replication or deleting the volume removes the replica. Both, and a failover, are refused
+  (409) while a sync runs; the sync ends with `synced` or `error` within the transfer time (a sync that has not ended a day
+  after it started is treated as lost).
+- **Refused.** An NFS source (not supported yet), an encrypted volume to NFS (an encrypted replica on LVM or Ceph is the LUKS
+  container as it is, and opens with the same key after a failover), a target on the same node or backend, a volume of a group
+  whose types do not include the target type, a volume that is not `available` or `in-use`. Groups are not replicated as a whole.
+- **Lab (2026-12-11, 5 nodes):** LVM comp01 to LVM comp02 on an attached running server, LVM to Ceph, Ceph to LVM of comp02,
+  LVM to NFS, an encrypted LVM volume to Ceph: each synced, failed over, attached to a server; a sync cut by stopping the target
+  worker, then a failover with force that gave back the last good sync; the 5 minute schedule; delete and disable.
 
 ## Moving a volume to another backend or storage node
 

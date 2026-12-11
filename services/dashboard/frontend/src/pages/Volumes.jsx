@@ -139,6 +139,125 @@ function RetypeModal({ volume, onDismiss, onRetype }) {
   )
 }
 
+// ── Replication ──────────────────────────────────────────────────────────────
+function ReplicationModal({ volume, onDismiss, onEnable }) {
+  const [types, setTypes] = useState([])
+  const [type, setType] = useState(null)
+  const [nodes, setNodes] = useState([])
+  const [node, setNode] = useState('')
+  const [interval, setIntervalMin] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    api.getVolumeTypes()
+      .then(d => {
+        const all = (d.items || d || []).filter(t => ['lvm', 'ceph', 'nfs'].includes(t.backend))
+        setTypes(all)
+        const own = all.find(t => t.name === (volume.type || volume.volume_type))
+        if (own) setType({ value: own.name, label: own.name, backend: own.backend })
+      })
+      .catch(e => setError(e.message))
+    api.getStoragePools()   // node names are listed for admins; others type the node
+      .then(d => setNodes((d.pools || []).map(p => p.capabilities?.host).filter(h => h && h !== volume.host)))
+      .catch(() => setNodes([]))
+  }, [volume.type, volume.volume_type, volume.host])
+
+  const lvm = type?.backend === 'lvm'
+  const submit = async () => {
+    if (!type) { setError('Choose the volume type of the replica.'); return }
+    if (lvm && !node.trim()) { setError('An LVM replica needs the storage node it goes to.'); return }
+    const body = { target_type: type.value }
+    if (lvm) body.target = node.trim()
+    if (interval) body.interval = Number(interval)
+    setLoading(true); setError('')
+    try { await onEnable(volume.id, body); onDismiss() }
+    catch (e) { setError(e.message) } finally { setLoading(false) }
+  }
+
+  return (
+    <Modal
+      visible
+      onDismiss={onDismiss}
+      header={`Enable replication — ${volume.name}`}
+      footer={
+        <Box float="right">
+          <SpaceBetween direction="horizontal" size="xs">
+            <Button onClick={onDismiss}>Cancel</Button>
+            <Button variant="primary" loading={loading} onClick={submit} data-testid="vol-replication-submit">Enable replication</Button>
+          </SpaceBetween>
+        </Box>
+      }
+    >
+      <Form>
+        <SpaceBetween size="m">
+          {error && <Alert type="error" statusIconAriaLabel="Error">{error}</Alert>}
+          <FormField label="Replica volume type" description="Where the replica is kept. A failover moves the volume to this backend and type.">
+            <Select
+              selectedOption={type}
+              onChange={({ detail }) => setType(detail.selectedOption)}
+              options={types.map(t => ({ value: t.name, label: t.name, backend: t.backend, description: String(t.backend || '').toUpperCase() }))}
+              placeholder="Choose a type"
+              controlId="vol-replication-type"
+            />
+          </FormField>
+          {lvm && (
+            <FormField label="Storage node" description="The LVM node that keeps the replica; not the volume's own node.">
+              {nodes.length
+                ? <Select
+                    selectedOption={node ? { value: node, label: node } : null}
+                    onChange={({ detail }) => setNode(detail.selectedOption.value)}
+                    options={nodes.map(h => ({ value: h, label: h }))}
+                    placeholder="Choose a node"
+                    controlId="vol-replication-node"
+                  />
+                : <Input value={node} onChange={({ detail }) => setNode(detail.value)} placeholder="node name" controlId="vol-replication-node" />}
+            </FormField>
+          )}
+          <FormField label="Sync every (minutes)" description="Leave empty to sync by hand. 5 minutes or more.">
+            <Input type="number" value={interval} onChange={({ detail }) => setIntervalMin(detail.value)} placeholder="e.g. 15" controlId="vol-replication-interval" />
+          </FormField>
+        </SpaceBetween>
+      </Form>
+    </Modal>
+  )
+}
+
+function FailoverModal({ volume, onDismiss, onFailover }) {
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const failed = volume.replication_status === 'error'
+  const submit = async () => {
+    setLoading(true); setError('')
+    try { await onFailover(volume.id, failed); onDismiss() }
+    catch (e) { setError(e.message) } finally { setLoading(false) }
+  }
+  return (
+    <Modal
+      visible
+      onDismiss={onDismiss}
+      header={`Fail over to the replica — ${volume.name}`}
+      footer={
+        <Box float="right">
+          <SpaceBetween direction="horizontal" size="xs">
+            <Button onClick={onDismiss}>Cancel</Button>
+            <Button variant="primary" loading={loading} onClick={submit} data-testid="vol-failover-submit">Fail over</Button>
+          </SpaceBetween>
+        </Box>
+      }
+    >
+      <SpaceBetween size="m">
+        {error && <Alert type="error" statusIconAriaLabel="Error">{error}</Alert>}
+        <Box>
+          The replica ({volume.replication_target_type}{volume.replication_target ? ` on ${volume.replication_target}` : ''}) becomes
+          the volume. The current copy stays where it is; remove it yourself once it is not needed.
+        </Box>
+        {failed && <Alert type="warning">The last sync failed. The replica goes back to the last good sync first.</Alert>}
+      </SpaceBetween>
+    </Modal>
+  )
+}
+
 // ── Page ─────────────────────────────────────────────────────────────────────
 export default function VolumesPage() {
   const navigate = useNavigate()
@@ -150,6 +269,8 @@ export default function VolumesPage() {
   const [selected, setSelected] = useState([])
   const [extendVol, setExtendVol]   = useState(null)
   const [retypeVol, setRetypeVol]   = useState(null)
+  const [replicateVol, setReplicateVol] = useState(null)
+  const [failoverVol, setFailoverVol] = useState(null)
   const [deleteModal, setDeleteModal] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
@@ -195,12 +316,18 @@ export default function VolumesPage() {
     } catch (e) { toast(e.message, 'error') }
   }
 
+  const replicaAction = async (fn, text) => {
+    try { await fn(); toast(text, 'success'); load() }
+    catch (e) { toast(e.message, 'error') }
+  }
+  const replicated = one && one.replication_status && !['disabled', 'failed-over'].includes(one.replication_status)
+
   const q = filter.trim().toLowerCase()
   const filtered = q
     ? volumes.filter(v =>
         v.name?.toLowerCase().includes(q) ||
         v.status?.toLowerCase().includes(q) ||
-        v.volume_type?.toLowerCase().includes(q))
+        (v.type || v.volume_type)?.toLowerCase().includes(q))
     : volumes
   const pageItems = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
 
@@ -224,6 +351,10 @@ export default function VolumesPage() {
                   { id: 'snapshot', text: 'Create snapshot', disabled: !one },
                   { id: 'backup',   text: 'Back up to object storage', disabled: !one },
                   { id: 'detach',   text: 'Detach volume',   disabled: !one || one.status !== 'in-use' },
+                  { id: 'replicate', text: 'Enable replication', disabled: !one || !!replicated },
+                  { id: 'sync',      text: 'Sync replica', disabled: !replicated || one.replication_status === 'replicating' },
+                  { id: 'failover',  text: 'Fail over to replica', disabled: !replicated || one.status !== 'available' },
+                  { id: 'unreplicate', text: 'Disable replication', disabled: !replicated },
                   { id: 'delete',   text: 'Delete volume' },
                 ]}
                 onItemClick={({ detail }) => {
@@ -234,6 +365,10 @@ export default function VolumesPage() {
                   else if (detail.id === 'snapshot') navigate(`/snapshots/create?volume=${one.id}`)
                   else if (detail.id === 'backup') backup(one)
                   else if (detail.id === 'detach') detach(one)
+                  else if (detail.id === 'replicate') setReplicateVol(one)
+                  else if (detail.id === 'sync') replicaAction(() => api.syncReplication(one.id), 'Replica sync started')
+                  else if (detail.id === 'failover') setFailoverVol(one)
+                  else if (detail.id === 'unreplicate') replicaAction(() => api.disableReplication(one.id), 'Replication disabled; the replica is being removed')
                 }}
               >
                 Actions
@@ -273,7 +408,7 @@ export default function VolumesPage() {
           },
           { id: 'status', header: 'Volume state', cell: item => <ResourceStatus status={item.status} />, sortingField: 'status' },
           { id: 'size', header: 'Size', cell: item => `${item.size_gb || item.size || 0} GiB`, sortingField: 'size_gb' },
-          { id: 'type', header: 'Volume type', cell: item => item.volume_type || item.backend || '—' },
+          { id: 'type', header: 'Volume type', cell: item => item.type || item.volume_type || item.backend || '—' },
           { id: 'backend', header: 'Backend', cell: item => String(item.backend || '—').toUpperCase() },
           {
             id: 'attached',
@@ -288,6 +423,8 @@ export default function VolumesPage() {
           { id: 'bootable', header: 'Bootable', cell: item => <BoolStatus value={item.bootable} /> },
           { id: 'encrypted', header: 'Encrypted', cell: item => <BoolStatus value={item.encrypted} /> },
           { id: 'multiattach', header: 'Multi-attach', cell: item => <BoolStatus value={item.multiattach} /> },
+          { id: 'replication', header: 'Replication', cell: item => item.replication_status && item.replication_status !== 'disabled'
+              ? <ResourceStatus status={item.replication_status} /> : '—' },
           { id: 'az', header: 'Availability zone', cell: item => item.availability_zone || 'default' },
         ]}
         filter={
@@ -329,6 +466,20 @@ export default function VolumesPage() {
           volume={retypeVol}
           onDismiss={() => setRetypeVol(null)}
           onRetype={async (id, body) => { await api.retypeVolume(id, body); toast('Volume type change started', 'success'); load() }}
+        />
+      )}
+      {replicateVol && (
+        <ReplicationModal
+          volume={replicateVol}
+          onDismiss={() => setReplicateVol(null)}
+          onEnable={async (id, body) => { await api.enableReplication(id, body); toast('Replication enabled — first sync started', 'success'); load() }}
+        />
+      )}
+      {failoverVol && (
+        <FailoverModal
+          volume={failoverVol}
+          onDismiss={() => setFailoverVol(null)}
+          onFailover={async (id, force) => { await api.failoverVolume(id, force); toast('Failover started', 'success'); load() }}
         />
       )}
       {deleteModal && (

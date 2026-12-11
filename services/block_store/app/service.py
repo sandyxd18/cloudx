@@ -344,6 +344,9 @@ def start_snapshot_delete(db: Session, snapshot: Snapshot) -> None:
 def start_volume_delete(db: Session, volume: Volume) -> None:
     """Mark the volume `deleting` (it leaves its group), have its worker remove it and drop its key unless a clone,
     snapshot or backup still needs it. The caller checked that it may go."""
+    from .replicas import ACTIVE, delete_replica
+    if volume.replication_status in ACTIVE:   # the replica goes with the volume
+        delete_replica(db, volume)
     volume.status = "deleting"
     volume.group_id = None
     db.commit()

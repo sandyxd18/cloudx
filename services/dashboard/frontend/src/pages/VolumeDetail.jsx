@@ -14,7 +14,7 @@ import Table from '@cloudscape-design/components/table'
 import Tabs from '@cloudscape-design/components/tabs'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
-import { ResourceStatus, BoolStatus, PageLoading, TableEmpty, fmtDate, shortId } from '../components/common.jsx'
+import { ResourceStatus, BoolStatus, PageLoading, TableEmpty, fmtDate, fmtBytes, shortId } from '../components/common.jsx'
 
 export default function VolumeDetail() {
   const { id } = useParams()
@@ -120,7 +120,7 @@ export default function VolumeDetail() {
             items={[
               { label: 'Volume state', value: <ResourceStatus status={volume.status} /> },
               { label: 'Size', value: `${size} GiB` },
-              { label: 'Volume type', value: volume.volume_type || '—' },
+              { label: 'Volume type', value: volume.type || volume.volume_type || '—' },
               { label: 'Backend', value: String(volume.backend || '—').toUpperCase() },
             ]}
           />
@@ -167,6 +167,26 @@ export default function VolumeDetail() {
                         },
                       ]}
                     />
+                  </Container>
+
+                  <Container header={<Header variant="h2" description="A copy of the volume on another node or backend, synced by chunks that changed">Replication</Header>}>
+                    {volume.replication_status && volume.replication_status !== 'disabled' ? (
+                      <KeyValuePairs
+                        columns={3}
+                        items={[
+                          { label: 'Replication state', value: <ResourceStatus status={volume.replication_status} /> },
+                          { label: 'Replica volume type', value: volume.replication_target_type || '—' },
+                          { label: 'Replica storage node', value: volume.replication_target || '—' },
+                          { label: 'Last good sync', value: volume.last_replicated_at ? fmtDate(volume.last_replicated_at) : 'never' },
+                          { label: 'Sent by the last good sync', value: volume.last_replication_bytes != null ? fmtBytes(volume.last_replication_bytes) : '—' },
+                          { label: 'Sync schedule', value: volume.replication_interval ? `every ${volume.replication_interval} min` : 'by hand' },
+                          { label: 'Next scheduled sync', value: volume.replication_next_at ? fmtDate(volume.replication_next_at) : '—' },
+                          { label: 'Note', value: volume.replication_error || '—' },
+                        ]}
+                      />
+                    ) : (
+                      <Box color="text-body-secondary">This volume has no replica. Enable replication from the Volumes page.</Box>
+                    )}
                   </Container>
 
                   <Container header={<Header variant="h2">Attachment</Header>}>

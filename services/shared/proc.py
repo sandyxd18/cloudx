@@ -6,6 +6,7 @@
     rc = run(["lvdisplay", dev], check=False).returncode        # never raises for a failing command
     out = output(["lvs", "--noheadings", vg])                   # stripped stdout
     run(["qemu-img", "convert", src, dst], timeout=None)        # long copy: unlimited, and says so
+    p = stream(["rbd", "export", spec, "-"], stdout=True)       # a stream of bytes, read as it comes
 
 Why a wrapper instead of `subprocess.run` at every call site:
   * arguments are always a list (a string raises TypeError), so nothing is ever interpreted by a shell;
@@ -102,3 +103,18 @@ def succeeds(cmd: Sequence[Any], **kwargs) -> bool:
     if res.returncode in (NOT_FOUND, TIMED_OUT):
         raise CommandError(res.args, res.returncode, res.stdout, res.stderr, kwargs.get("timeout", DEFAULT_TIMEOUT))
     return res.returncode == 0
+
+
+def stream(cmd: Sequence[Any], *, stdin: bool = False, stdout: bool = False) -> subprocess.Popen:
+    """Start `cmd` (a list) with a pipe to its input and/or from its output, for data too large to capture
+    (`rbd export -`, `rbd import-diff -`). Its stderr is always a pipe. No timeout: the caller reads or writes until the end,
+    then checks `wait()`, and kills it when it gives up. A missing binary raises CommandError as with run()."""
+    if isinstance(cmd, (str, bytes)) or not cmd:
+        raise TypeError("cmd must be a non-empty list of arguments, not a string")
+    argv = [str(a) for a in cmd]
+    log.debug("stream %s", " ".join(argv)[:300])
+    try:
+        return subprocess.Popen(argv, stdin=subprocess.PIPE if stdin else None, stdout=subprocess.PIPE if stdout else None,
+                                stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        raise CommandError(argv, NOT_FOUND, "", f"{argv[0]}: command not found") from None

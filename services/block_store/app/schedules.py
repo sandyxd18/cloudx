@@ -7,6 +7,7 @@ from sqlalchemy import select, update
 from .config import log
 from .db import SessionLocal
 from .models import Snapshot, Volume, VolumeSnapshotSchedule
+from .replicas import start_sync, sync_running
 from .service import _do_create_snapshot, start_snapshot_delete
 
 # ── Snapshot schedules: every block-store-api instance runs this loop ──────────
@@ -79,10 +80,40 @@ def _run_snapshot_schedules():
                     log.warning("snapshot schedule %s: %s", schedule_id, getattr(exc, "detail", None) or exc)
 
 
+# ── Replication schedules: a volume with replication_interval syncs when replication_next_at has come ─────────────────
+
+def _claim_sync(db, volume: Volume, now: datetime) -> bool:
+    """Take this sync. Of the instances that found it due, the database lets one move the next time on."""
+    taken = db.execute(update(Volume).where(Volume.id == volume.id, Volume.replication_next_at == volume.replication_next_at)
+                       .values(replication_next_at=now + timedelta(minutes=volume.replication_interval))
+                       .execution_options(synchronize_session=False)).rowcount == 1
+    db.commit()
+    return taken
+
+
+def _run_replication_schedules():
+    now = datetime.utcnow()
+    with SessionLocal() as db:
+        due = db.scalars(select(Volume).where(Volume.replication_interval.is_not(None),
+                                              Volume.replication_next_at <= now,
+                                              Volume.replication_status.in_(("synced", "error", "replicating")))).all()
+        for volume in due:
+            try:
+                if sync_running(volume) or volume.status not in ("available", "in-use"):
+                    continue
+                if _claim_sync(db, volume, now):
+                    db.refresh(volume)
+                    start_sync(db, volume, full=False)
+            except Exception as exc:
+                db.rollback()
+                log.warning("replication schedule of %s: %s", volume.id, getattr(exc, "detail", None) or exc)
+
+
 def _snapshot_schedule_loop():
     while True:
         time.sleep(10)
-        try:
-            _run_snapshot_schedules()
-        except Exception as exc:   # a database that is away must not end the thread
-            log.warning("snapshot schedules: %s", exc)
+        for run in (_run_snapshot_schedules, _run_replication_schedules):
+            try:
+                run()
+            except Exception as exc:   # a database that is away must not end the thread
+                log.warning("%s: %s", run.__name__, exc)

@@ -178,27 +178,49 @@ def volume_transfer_accept(ctx, transfer_id, auth_key):
 
 @volume.command("enable-replication")
 @click.argument("ref")
-@click.option("--target", required=True, help="Replication target node")
-@click.option("--mode", default="async", help="Replication mode")
+@click.option("--target", help="Storage node of an LVM replica")
+@click.option("--target-type", help="Volume type of the replica (LVM, Ceph or NFS); the volume's own type by default")
+@click.option("--interval", type=click.IntRange(min=5), help="Sync every N minutes (5 or more); by hand when left out")
+@click.option("--mode", default="async", help="Replication mode (a label)")
 @click.pass_context
-def volume_enable_replication(ctx, ref, target, mode):
-    data = _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/enable-replication", ctx.obj["profile"], json={"target": target, "mode": mode})
+def volume_enable_replication(ctx, ref, target, target_type, interval, mode):
+    """Make a replica of the volume and start its first (full) sync."""
+    body = {k: v for k, v in (("target", target), ("target_type", target_type), ("interval", interval)) if v is not None}
+    data = _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/enable-replication", ctx.obj["profile"],
+                json={**body, "mode": mode})
+    _output(data, ctx.obj["fmt"])
+
+
+@volume.command("set-replication")
+@click.argument("ref")
+@click.option("--interval", type=click.IntRange(min=5), help="Sync every N minutes (5 or more)")
+@click.option("--no-interval", is_flag=True, help="Stop the scheduled syncs (sync by hand)")
+@click.pass_context
+def volume_set_replication(ctx, ref, interval, no_interval):
+    """Change how often the replica is synced."""
+    if (interval is None) == (not no_interval):
+        raise click.UsageError("give --interval N or --no-interval")
+    data = _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/set-replication", ctx.obj["profile"],
+                json={"interval": interval})
     _output(data, ctx.obj["fmt"])
 
 
 @volume.command("sync-replication")
 @click.argument("ref")
+@click.option("--full", is_flag=True, help="Send every chunk, not only those that differ")
 @click.pass_context
-def volume_sync_replication(ctx, ref):
-    data = _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/sync-replication", ctx.obj["profile"])
+def volume_sync_replication(ctx, ref, full):
+    """Bring the replica to the volume as it is now."""
+    data = _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/sync-replication", ctx.obj["profile"], json={"full": full})
     _output(data, ctx.obj["fmt"])
 
 
 @volume.command("failover")
 @click.argument("ref")
-@click.option("--force", is_flag=True, help="Failover even if the volume is in-use")
+@click.option("--force", is_flag=True, help="After a failed sync: go back to the last good sync (not for an NFS replica)")
 @click.pass_context
 def volume_failover(ctx, ref, force):
+    """Turn the replica of a detached volume into the volume; it then has the replica's backend and type."""
     data = _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/failover{'?force=true' if force else ''}", ctx.obj["profile"])
     _output(data, ctx.obj["fmt"])
 

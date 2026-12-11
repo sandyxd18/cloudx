@@ -182,5 +182,15 @@ class VolumeMigrateIn(BaseModel):
 # ── Volume Replication & DR (Phase 7.3) ──────────────────────────────────────
 
 class ReplicationEnableIn(BaseModel):
-    target: str
+    target: str | None = None              # the storage node of an LVM replica
+    target_type: str | None = None         # the volume type of the replica; the volume's own type when left out
+    interval: int | None = Field(None, ge=5, le=525600)   # minutes between scheduled syncs; none = sync by hand
     mode: str = "async"
+
+
+class ReplicationSetIn(BaseModel):
+    interval: int | None = Field(None, ge=5, le=525600)
+
+
+class ReplicationSyncIn(BaseModel):
+    full: bool = False                     # send every chunk, not only those that differ
