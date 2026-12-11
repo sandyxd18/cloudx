@@ -56,6 +56,49 @@ def create_blank(backend: str, lv: str, size_gb: int, key_id: str, lvm_type: str
     return str(path)
 
 
+def guest_bytes(backend: str, size_gb: int) -> int:
+    """What the guest sees of a new encrypted volume of `size_gb` (see create_blank: an LV also holds the LUKS header)."""
+    return size_gb * GIB - (LUKS_OVERHEAD if backend == "lvm" else 0)
+
+
+def target_opts(backend: str, lv: str, path: str) -> str:
+    """qemu-img `--target-image-opts` that open the encrypted volume `lv` (at `path`) through its LUKS layer."""
+    if backend == "nfs":
+        return f"driver=qcow2,encrypt.key-secret={SECRET_ID},file.driver=file,file.filename={path}"
+    if backend == "ceph":
+        return f"driver=luks,key-secret={SECRET_ID},file.driver=rbd,file.filename={ceph.qemu_target(lv)}"
+    return f"driver=luks,key-secret={SECRET_ID},file.driver=host_device,file.filename={path}"
+
+
+def write_args(source: str, source_format: str, target: str, secret_file: str) -> list[str]:
+    """qemu-img argv that writes the image file `source` into an existing encrypted volume (`target`: target_opts)."""
+    return ["qemu-img", "convert", "-n", "--object", f"secret,id={SECRET_ID},file={secret_file}", "-f", source_format, source,
+            "--target-image-opts", target]
+
+
+def create_from_image(backend: str, lv: str, size_gb: int, source: str, source_format: str, key_id: str,
+                      lvm_type: str = "default") -> str:
+    """A new encrypted volume holding the image file `source`; returns its path. The container is formatted first and the
+    image written through its LUKS layer. What was made is removed again when writing fails."""
+    path = create_blank(backend, lv, size_gb, key_id, lvm_type=lvm_type)
+    try:
+        with key_client.passphrase_file(key_id) as secret_file:
+            run(write_args(source, source_format, target_opts(backend, lv, path), secret_file), timeout=None)
+    except Exception:
+        _remove(backend, lv, path)
+        raise
+    return path
+
+
+def _remove(backend: str, lv: str, path: str) -> None:
+    if backend == "lvm":
+        _quietly(lvm.delete, lv)
+    elif backend == "ceph":
+        _quietly(ceph.delete, lv)
+    else:
+        _quietly(Path.unlink, Path(path), True)
+
+
 MIN_HEADER = 4040 * 512   # a LUKS1 header with its eight key slots, as qemu-img and cryptsetup write it (512-bit key)
 SECTOR = 512
 

@@ -117,6 +117,17 @@ class QuotaIn(BaseModel):
 # or in 'in-use' state with live_migration=True for live migration.
 # Reference: Block storage volume migration specification
 
+class RetypedIn(BaseModel):
+    """What block-store's worker reports when the copy of a retype that changes the encryption is over."""
+    ok: bool
+    new_type: str
+    path: str | None = None          # the volume under its usual name, now with the new encryption
+    error: str | None = None
+    intact: bool = True              # False: the old volume may be gone too (the volume is then `error`)
+    old_key_id: str | None = None
+    new_key_id: str | None = None
+
+
 class VolumeMigrateIn(BaseModel):
     host: str                        # target host (e.g. "block_store@lvm#lvm")
     force_host_copy: bool = False    # force copy even if driver-assisted migration is possible

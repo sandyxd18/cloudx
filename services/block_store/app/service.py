@@ -116,9 +116,6 @@ def _create_volume_record(
     if source_count > 1:
         raise HTTPException(status_code=400, detail="choose only one source: image, snapshot, or source_volume")
 
-    if payload.encrypted and (image_ref or payload.bootable):
-        raise HTTPException(status_code=400, detail="an encrypted volume cannot be created from an image or be bootable yet")
-
     vt = _resolve_volume_type(db, payload.volume_type)
     _validate_backend(vt)
     backend = vt.backend
@@ -181,8 +178,6 @@ def _create_volume_record(
     if payload.encrypted and not key_id:  # asked before anything exists, so a key-manager failure leaves nothing behind
         key_id = keys.create(project_id, f"volume-{payload.name}")
         new_key = True
-    if key_id:
-        bootable = False  # an encrypted volume is a data disk
 
     # Create DB record immediately with status='creating'
     volume = Volume(

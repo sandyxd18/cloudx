@@ -52,13 +52,37 @@ def test_the_os_dict_says_encrypted(enc):
     assert svc.volume_to_os_dict(db.get(svc.Volume, "v1"))["encrypted"] is False
 
 
-@pytest.mark.parametrize("extra", [{"image": "ubuntu"}, {"bootable": True}])
-def test_an_encrypted_volume_cannot_come_from_an_image_or_be_bootable(enc, extra):
+@pytest.fixture
+def image_ok(enc, monkeypatch):
+    vols = importlib.import_module("services.block_store.app.routers.volumes")
+    monkeypatch.setattr(vols, "resolve_readable_image", lambda ref, current: "img-1")
+    monkeypatch.setattr(importlib.import_module("services.block_store.app.service"), "image_api_url", lambda: "http://image:8002")
+    return enc
+
+
+def test_an_encrypted_volume_from_an_image_is_bootable_and_casts_the_key_with_the_image(image_ok):
+    svc, db, casts, calls, _ = image_ok
+    out = svc.create_volume(svc.VolumeIn(name="root", size_gb=5, image="cirros", encrypted=True), USER, db)
+    vol = db.get(svc.Volume, out["id"])
+    assert vol.encryption_key_id == KEY and vol.bootable is True and calls["create"] == [("proj-1", "volume-root")]
+    method, payload = casts[-1]
+    assert method == "create_volume" and payload["image_ref"] == "img-1" and payload["encryption_key_id"] == KEY
+    assert payload["bootable"] is True
+
+
+def test_an_encrypted_blank_volume_may_be_bootable(enc):
     svc, db, casts, calls, _ = enc
-    with pytest.raises(HTTPException) as e:
-        svc.create_volume(svc.VolumeIn(name="x", size_gb=5, encrypted=True, **extra), USER, db)
-    assert e.value.status_code == 400 and "encrypted" in e.value.detail
-    assert calls["create"] == [] and casts == []
+    out = svc.create_volume(svc.VolumeIn(name="b", size_gb=5, encrypted=True, bootable=True), USER, db)
+    assert db.get(svc.Volume, out["id"]).bootable is True and casts[-1][1]["encryption_key_id"] == KEY
+
+
+def test_the_internal_create_makes_an_encrypted_root_volume(enc, monkeypatch):
+    svc, db, casts, calls, _ = enc
+    monkeypatch.setattr(importlib.import_module("services.block_store.app.service"), "image_api_url", lambda: "http://image:8002")
+    out = svc.create_volume_internal(svc.VolumeInternalIn(name="vm-root-1", size_gb=5, image_ref="img-1", bootable=True,
+                                                          encrypted=True, project_id="proj-1"), db)
+    vol = db.get(svc.Volume, out["id"])
+    assert vol.encryption_key_id == KEY and vol.bootable and casts[-1][1]["encryption_key_id"] == KEY
 
 
 def test_key_manager_failure_leaves_no_volume(enc, monkeypatch):
@@ -137,18 +161,115 @@ def test_deleting_a_plain_volume_never_calls_key_manager(enc):
     assert calls["delete"] == [] and casts[-1][0] == "delete_volume"
 
 
-@pytest.mark.parametrize("call", ["retype", "replication"])
-def test_what_encrypted_volumes_cannot_do_yet_is_refused(enc, call):
+def test_replication_of_an_encrypted_volume_is_still_refused(enc):
     svc, db, casts, calls, _ = enc
     _encrypted_volume(svc, db)
-    attempts = {
-        "retype": lambda: svc.volume_action("secret", {"os-retype": {"new_type": "default"}}, USER, db),
-        "replication": lambda: svc.enable_volume_replication("secret", svc.ReplicationEnableIn(target="peer"), USER, db),
-    }
     with pytest.raises(HTTPException) as e:
-        attempts[call]()
+        svc.enable_volume_replication("secret", svc.ReplicationEnableIn(target="peer"), USER, db)
     assert e.value.status_code in (400, 409) and "encrypted" in e.value.detail
     assert casts == []
+
+
+def _detached_plain(svc, db):
+    db.query(svc.Snapshot).delete()
+    db.commit()
+
+
+def _retype(svc, db, ref, **body):
+    return svc.volume_action(ref, {"os-retype": body}, USER, db)
+
+
+@pytest.fixture
+def types(enc):
+    svc, db, *_ = enc
+    db.add(svc.VolumeType(id="vt2", name="fast", backend="lvm", is_public=True, lvm_type="thin"))
+    db.commit()
+    return enc
+
+
+def test_an_encrypted_volume_changes_type_without_a_copy(types):
+    svc, db, casts, calls, _ = types
+    _encrypted_volume(svc, db)
+    assert _retype(svc, db, "secret", new_type="fast")["volume_type"] == "fast"
+    assert casts == [] and db.get(svc.Volume, "e1").encryption_key_id == KEY
+
+
+def test_encrypting_a_volume_makes_a_key_first_and_casts_the_copy(types):
+    svc, db, casts, calls, _ = types
+    _detached_plain(svc, db)
+    out = _retype(svc, db, "src", new_type="fast", encrypted=True)
+    vol = db.get(svc.Volume, "v1")
+    assert out["status"] == "retyping" and vol.status == "retyping" and vol.encryption_key_id is None
+    assert calls["create"] == [("proj-1", "volume-src")]
+    method, payload = casts[-1]
+    assert method == "retype_volume" and payload["new_key_id"] == KEY and payload.get("old_key_id") is None
+    assert payload["new_type"] == "fast" and payload["lvm_type"] == "thin" and payload["path"] == "/dev/vg/src"
+
+
+def test_decrypting_a_volume_casts_the_old_key_and_no_new_one(types):
+    svc, db, casts, calls, _ = types
+    _encrypted_volume(svc, db)
+    _retype(svc, db, "secret", new_type="default", encrypted=False)
+    method, payload = casts[-1]
+    assert method == "retype_volume" and payload["old_key_id"] == KEY and payload.get("new_key_id") is None
+    assert calls["create"] == []
+
+
+def test_asking_for_the_encryption_a_volume_has_is_only_a_type_change(types):
+    svc, db, casts, calls, _ = types
+    _retype(svc, db, "src", new_type="fast", encrypted=False)
+    assert casts == [] and calls["create"] == []
+
+
+@pytest.mark.parametrize("state", ["in-use", "snapshot", "backup"])
+def test_changing_the_encryption_is_refused_unless_the_volume_is_detached_and_alone(types, state):
+    svc, db, casts, calls, _ = types
+    vol = db.get(svc.Volume, "v1")
+    if state == "in-use":
+        vol.status, vol.attached_to_server_id = "in-use", "srv-1"
+    elif state == "backup":
+        db.query(svc.Snapshot).delete()
+        db.add(svc.VolumeBackup(id="b1", name="bk", volume_id="v1", size_gb=5, status="creating", backend="lvm",
+                                project_id="proj-1"))
+    db.commit()   # "snapshot": the fixture's volume v1 has snapshots
+    with pytest.raises(HTTPException) as e:
+        _retype(svc, db, "src", new_type="fast", encrypted=True)
+    assert e.value.status_code == 409 and calls["create"] == [] and casts == []
+    assert db.get(svc.Volume, "v1").status == ("in-use" if state == "in-use" else "available")
+
+
+def test_the_worker_reporting_success_swaps_the_key_and_type_and_releases_the_old_key(types):
+    svc, db, casts, calls, _ = types
+    _encrypted_volume(svc, db)
+    _retype(svc, db, "secret", new_type="fast", encrypted=False)
+    svc.volume_retyped("e1", svc.RetypedIn(ok=True, path="/dev/vg/vol-e1", new_type="fast", old_key_id=KEY), db)
+    vol = db.get(svc.Volume, "e1")
+    assert (vol.status, vol.volume_type, vol.encryption_key_id, vol.path) == ("available", "fast", None, "/dev/vg/vol-e1")
+    assert calls["delete"] == [KEY]
+
+
+def test_a_failed_copy_keeps_the_volume_as_it_was_and_gives_the_new_key_back(types):
+    svc, db, casts, calls, _ = types
+    _detached_plain(svc, db)
+    _retype(svc, db, "src", new_type="fast", encrypted=True)
+    svc.volume_retyped("v1", svc.RetypedIn(ok=False, error="qemu-img failed", new_type="fast", new_key_id=KEY), db)
+    vol = db.get(svc.Volume, "v1")
+    assert (vol.status, vol.encryption_key_id) == ("available", None) and vol.volume_type != "fast"
+    assert "qemu-img failed" in vol.error_message and calls["delete"] == [KEY]
+
+
+def test_a_report_for_a_volume_that_is_not_retyping_changes_nothing(types):
+    svc, db, casts, calls, _ = types
+    with pytest.raises(HTTPException) as e:
+        svc.volume_retyped("v1", svc.RetypedIn(ok=True, path="/x", new_type="fast", new_key_id="other"), db)
+    assert e.value.status_code == 409 and db.get(svc.Volume, "v1").encryption_key_id is None
+
+
+def test_another_project_cannot_retype(types):
+    svc, db, casts, calls, _ = types
+    with pytest.raises(HTTPException) as e:
+        svc.volume_action("src", {"os-retype": {"new_type": "fast", "encrypted": True}}, {"project_id": "proj-2", "role": "member"}, db)
+    assert e.value.status_code == 404 and calls["create"] == [] and casts == []
 
 
 def test_attach_passes_the_key_id_to_compute_only_when_set(enc, monkeypatch):
@@ -236,14 +357,14 @@ def test_a_backup_of_a_plain_volume_is_not_encrypted(enc):
     assert out["encrypted"] is False
 
 
-def test_a_backup_of_an_encrypted_nfs_volume_is_refused(enc):
+def test_a_backup_of_an_encrypted_nfs_volume_keeps_the_key(enc):
     svc, db, casts, calls, _ = enc
     db.add(svc.Volume(id="n1", name="nfsenc", size_gb=5, status="available", path="/srv/n1.qcow2", backend="nfs",
                       project_id="proj-1", encryption_key_id=KEY))
     db.commit()
-    with pytest.raises(HTTPException) as e:
-        svc.backup_volume("nfsenc", svc.BackupIn(name="b"), USER, db)
-    assert e.value.status_code == 409 and "NFS" in e.value.detail and casts == []
+    out = svc.backup_volume("nfsenc", svc.BackupIn(name="b"), USER, db)
+    assert out["encrypted"] is True and db.get(svc.VolumeBackup, out["id"]).encryption_key_id == KEY
+    assert casts[-1][0] == "backup_volume" and casts[-1][1]["backend"] == "nfs"
 
 
 def test_a_backup_keeps_the_key_after_its_volume_is_deleted_and_gives_it_back_with_the_last_backup(enc):
