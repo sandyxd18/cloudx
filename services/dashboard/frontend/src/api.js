@@ -328,6 +328,19 @@ export const api = {
   updateVolumeType:  (ref, b) => request('PATCH', `/block-store/volume-types/${ref}`, b),
   deleteVolumeType:  (ref) => request('DELETE', `/block-store/volume-types/${ref}`),
 
+  // Block Store — Volume groups, group types (admin) and group snapshots
+  getGroupTypes:     () => request('GET', '/block-store/group-types'),
+  createGroupType:   (b) => request('POST', '/block-store/group-types', b),
+  updateGroupType:   (ref, b) => request('PATCH', `/block-store/group-types/${ref}`, b),
+  deleteGroupType:   (ref) => request('DELETE', `/block-store/group-types/${ref}`),
+  getVolumeGroups:   () => request('GET', '/block-store/groups'),
+  createVolumeGroup: (b) => request('POST', '/block-store/groups', b),
+  volumeGroupAction: (ref, b) => request('POST', `/block-store/groups/${ref}/action`, b),
+  deleteVolumeGroup: (ref, deleteVolumes) => request('DELETE', `/block-store/groups/${ref}${deleteVolumes ? '?delete_volumes=true' : ''}`),
+  getGroupSnapshots: () => request('GET', '/block-store/group-snapshots'),
+  createGroupSnapshot: (b) => request('POST', '/block-store/group-snapshots', b),
+  deleteGroupSnapshot: (ref) => request('DELETE', `/block-store/group-snapshots/${ref}`),
+
   // Object Store
   getBuckets: () => request('GET', '/object-store/buckets'),
   getBucket: (name) => request('GET', `/object-store/buckets/${name}`),
