@@ -756,7 +756,8 @@ def handle_build_instance(args: dict) -> None:
             # Inject the real path into args so worker.spawn_server can use it
             if args.get("root_volume") is not None:
                 args["root_volume"]["path"] = ready_volume.get("path", "")
-                for key in ("max_iops", "max_throughput"):  # the limits of the volume's type, for the root disk's <iotune>
+                # the limits of the volume's type, for the root disk's <iotune>; the key id of an encrypted one
+                for key in ("max_iops", "max_throughput", "encryption_key_id"):
                     args["root_volume"][key] = ready_volume.get(key)
             else:
                 args["root_volume"] = ready_volume
@@ -844,7 +845,12 @@ def handle_delete_instance(args: dict) -> None:
         for volume in released.get("detached", []):
             _disconnect_volume(volume["id"], volume.get("host"))
         if root_volume_id:
-            _disconnect_volume(root_volume_id, _volume_host(bs_url, root_volume_id))
+            root_info = _volume_info(bs_url, root_volume_id)
+            _disconnect_volume(root_volume_id, root_info.get("host"))
+            try:   # the domain is gone: the secret of an encrypted root goes unless another disk here names it
+                volume_manager.release_luks_secret(root_info)
+            except Exception as exc:
+                log.warning("could not drop the secret of root volume %s: %s", root_volume_id, exc)
         if root_volume_id and not keep_root_volume:
             _http_delete(f"{bs_url}/internal/volumes/{root_volume_id}")
 
@@ -999,12 +1005,17 @@ def handle_get_console_info(args: dict) -> dict:
 # Volume/Port hotplug handlers (RPC Cast)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def _volume_host(bs_url: str, volume_id: str) -> str | None:
+def _volume_info(bs_url: str, volume_id: str) -> dict:
+    """block-store's internal record of a volume (with the key id of an encrypted one); {} when it cannot be read."""
     try:
-        return requests.get(f"{bs_url}/internal/volumes/{volume_id}", headers=internal_headers(), timeout=10).json().get("host")
+        return requests.get(f"{bs_url}/internal/volumes/{volume_id}", headers=internal_headers(), timeout=10).json() or {}
     except (requests.RequestException, ValueError) as exc:
-        log.warning("could not look up the storage node of volume %s: %s", volume_id, exc)
-        return None
+        log.warning("could not look up volume %s: %s", volume_id, exc)
+        return {}
+
+
+def _volume_host(bs_url: str, volume_id: str) -> str | None:
+    return _volume_info(bs_url, volume_id).get("host")
 
 
 def _disconnect_volume(volume_id: str, host: str | None) -> None:

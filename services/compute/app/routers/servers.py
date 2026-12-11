@@ -55,6 +55,9 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
         raise HTTPException(status_code=409, detail="server already exists")
     if bool(payload.image) == bool(payload.boot_volume):
         raise HTTPException(status_code=400, detail="create server requires exactly one boot source: --image or --boot-volume")
+    if payload.encrypted_root and payload.boot_volume:
+        raise HTTPException(status_code=400, detail="encrypted_root is for a root volume made from an image; a boot volume "
+                                                    "keeps the encryption it has")
     free_deleted_server_name(db, payload.name)
     backend = selected_backend(payload.backend)
     keypair_ref = payload.key_name or payload.keypair
@@ -116,6 +119,7 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
                     "source_type": "image",
                     "volume_type": payload.volume_type,
                     "project_id": project_id,
+                    **({"encrypted": True} if payload.encrypted_root else {}),
                 },
             )
             boot_source = "image"

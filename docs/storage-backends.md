@@ -99,7 +99,9 @@ The test should answer: does a Ceph request reach the wrong worker, what happens
 ### Encrypted volumes
 
 `cloudx volume create NAME --size N --encrypted` (or `"encrypted": true` in `POST /volumes`, or the checkbox in the dashboard) makes a
-blank data volume that is LUKS-encrypted. It works on LVM, Ceph and NFS.
+LUKS-encrypted volume: blank, or from an image with `--image` (bootable). `cloudx server create ... --encrypted-root` (or
+`"encrypted_root": true`, or "Encrypt the root disk" when launching in the dashboard) gives a server an encrypted root volume made
+from its image. It works on LVM, Ceph and NFS.
 
 - **Key.** block-store asks key-manager for a random 256-bit passphrase. Only the id of that secret is stored on the volume. The worker
   that formats the volume and the compute node that attaches it read the passphrase from key-manager with the internal token. It is never in
@@ -113,13 +115,22 @@ blank data volume that is LUKS-encrypted. It works on LVM, Ceph and NFS.
 - **Extend.** `cloudx volume extend` works on a detached encrypted volume like on any other: the logical volume, RBD image or qcow2 file
   grows and the guest sees the new size minus the header. The LUKS container runs to the end of the device, so nothing inside it is
   rewritten. As for every volume, an attached volume cannot be extended.
-- **Backup.** `cloudx backup create` on an encrypted LVM or Ceph volume uploads the container as it is on the volume (the bytes in the
-  backup bucket are as unreadable as the volume), and a restore writes it back into a new volume that uses the same key. A backup of an
-  encrypted NFS volume is refused (409).
+- **From an image.** The worker formats the container and writes the image (from the node's image cache) into it through the LUKS
+  layer. On Ceph this is a full copy, never a clone of the image's base: the encrypted bytes differ per key. The image must fit what
+  the guest will see (on LVM the volume minus the header), else the volume is refused.
+- **Backup.** `cloudx backup create` on an encrypted volume uploads the container as it is on the volume (the bytes in the backup
+  bucket are as unreadable as the volume), and a restore writes it back into a new volume that uses the same key. On NFS the backup is
+  the encrypted qcow2 copy of one moment (made by libvirt while the guest runs) and a restore copies that file as it is.
 - **Running guests.** Attach, detach, stop, start and live migration work as for any volume. The target node of a live migration reads the
-  key before the guest arrives.
-- **Not supported yet** (the API answers 400 or 409): creating an encrypted volume from an image or marking it bootable (so no encrypted
-  root disk), a backup on NFS, replication, retype and upload as an image.
+  key before the guest arrives. An encrypted root disk also survives stop/start, cold migration, resize, evacuation and shelve/unshelve:
+  every node that builds the guest defines the key's libvirt secret first, and deleting the server drops it.
+- **Retype.** `cloudx volume retype VOL TYPE --encrypt` (or `--decrypt`; `{"os-retype": {"new_type": T, "encrypted": true}}`) copies a
+  detached volume without snapshots into a new volume with (or without) LUKS, on the same backend, and puts it in the place of the old
+  one under the same name. The volume is `retyping` meanwhile; when the copy fails it is `available` again as it was, with the reason
+  in `error_message`. Encrypting makes a new key; decrypting deletes the old key unless a backup or a clone still uses it. A retype
+  that only changes the type works on encrypted volumes too. The dashboard has it as "Change type or encryption" on Volumes.
+- **Not supported yet** (the API answers 409): rebuild, rescue and saving as an image of a server whose root disk is encrypted, upload of
+  an encrypted volume as an image, replication, and a retype that changes the encryption of an attached volume (a root disk included).
 - **Check.** On the storage side the bytes are not readable: `strings` on the LV or the NFS file, or `rbd export`, shows no file system
   content.
 

@@ -88,6 +88,8 @@ def env(monkeypatch, tmp_path):
             return Reply(200, {"id": "net1", "name": "private-net"})
         if "/ports/" in url:
             return Reply(200, PORT)
+        if url.startswith("http://block.test/volumes/"):   # rebuild asks whether the root disk is encrypted
+            return Reply(200, {"id": url.rsplit("/", 1)[1], "status": "in-use", "encrypted": False})
         raise AssertionError(f"unexpected GET {url}")
 
     def fake_post(url, headers=None, json=None, timeout=None, **kw):  # placement claim

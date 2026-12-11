@@ -180,29 +180,31 @@ def _add_iotune(disk: ET.Element, max_iops: int | None, max_throughput: int | No
 
 
 def _build_boot_disk_element(devices: ET.Element, disk_path: str | Path,
-                             max_iops: int | None = None, max_throughput: int | None = None) -> None:
-    """Append the correct root-disk XML element to <devices> based on path type."""
+                             max_iops: int | None = None, max_throughput: int | None = None,
+                             encryption_secret: str | None = None) -> None:
+    """Append the correct root-disk XML element to <devices> based on path type. `encryption_secret`: the libvirt secret
+    that unlocks an encrypted root volume (LUKS on LVM and Ceph, LUKS inside the qcow2 on NFS)."""
     path_type = _disk_path_type(disk_path)
 
     if path_type == "block":
         # LVM block device
         disk = ET.SubElement(devices, "disk", type="block", device="disk")
         ET.SubElement(disk, "driver", name="qemu", type="raw", cache="none", io="native")
-        ET.SubElement(disk, "source", dev=str(disk_path))
+        _add_encryption(ET.SubElement(disk, "source", dev=str(disk_path)), encryption_secret)
         ET.SubElement(disk, "target", dev="sda", bus="scsi")
         ET.SubElement(disk, "address", type="drive", controller="0", bus="0", target="0", unit="0")
         _add_iotune(disk, max_iops, max_throughput)
 
     elif path_type == "rbd":
         # Ceph RBD network disk
-        disk = _rbd_disk_element(devices, disk_path, "sda", "scsi")
+        disk = _rbd_disk_element(devices, disk_path, "sda", "scsi", encryption_secret=encryption_secret)
         ET.SubElement(disk, "address", type="drive", controller="0", bus="0", target="0", unit="0")
 
     else:
         # Legacy file disk (qcow2)
         disk = ET.SubElement(devices, "disk", type="file", device="disk")
         ET.SubElement(disk, "driver", name="qemu", type="qcow2", cache="none")
-        ET.SubElement(disk, "source", file=str(disk_path))
+        _add_encryption(ET.SubElement(disk, "source", file=str(disk_path)), encryption_secret)
         ET.SubElement(disk, "target", dev="sda", bus="scsi")
         ET.SubElement(disk, "address", type="drive", controller="0", bus="0", target="0", unit="0")
         _add_iotune(disk, max_iops, max_throughput)
@@ -219,6 +221,7 @@ def domain_xml(
     extra_interfaces: list[tuple[str, str]] | None = None,
     root_max_iops: int | None = None,
     root_max_throughput: int | None = None,
+    root_encryption_secret: str | None = None,
 ) -> str:
     domain = ET.Element("domain", type="kvm")
     ET.SubElement(domain, "name").text = name
@@ -252,7 +255,7 @@ def domain_xml(
     ET.SubElement(devices, "watchdog", model="i6300esb", action="reset")
 
     # Root disk — auto-detect LVM block / Ceph RBD / legacy file
-    _build_boot_disk_element(devices, disk_path, root_max_iops, root_max_throughput)
+    _build_boot_disk_element(devices, disk_path, root_max_iops, root_max_throughput, root_encryption_secret)
 
     cdrom = ET.SubElement(devices, "disk", type="file", device="cdrom")
     ET.SubElement(cdrom, "driver", name="qemu", type="raw")

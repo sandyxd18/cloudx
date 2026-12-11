@@ -109,3 +109,20 @@ def require_keypair(db: Session, ref: str):
     if not keypair:
         raise HTTPException(status_code=404, detail=f"keypair '{ref}' not found")
     return keypair
+
+
+def refuse_encrypted_root(server, action: str, strict: bool = False) -> None:
+    """409 for what a server with an encrypted root disk cannot do yet. With `strict` (rebuild, which would put a plain disk
+    in place of the encrypted one) no answer from block-store stops the action (503); otherwise the action goes on, as with
+    the check above (rescue cannot open the disk without its key, and block-store itself refuses to upload it)."""
+    if not server.root_volume_id:
+        return
+    try:
+        volume = clients.block_get(f"/volumes/{server.root_volume_id}")
+    except Exception as exc:
+        log.warning("could not read root volume %s of server %s: %s", server.root_volume_id, server.id, exc)
+        if strict:
+            raise HTTPException(status_code=503, detail="block-store did not answer; retry later") from exc
+        return
+    if volume.get("encrypted"):
+        raise HTTPException(status_code=409, detail=f"{action} is not supported yet for a server whose root disk is encrypted")

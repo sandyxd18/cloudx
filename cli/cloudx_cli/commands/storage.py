@@ -20,7 +20,7 @@ def volume(ctx):
 @click.option("--image", help="Create from image (name or ID)")
 @click.option("--snapshot", help="Create from snapshot (name or ID)")
 @click.option("--source", "source_volume", help="Clone from existing volume")
-@click.option("--encrypted", is_flag=True, help="LUKS-encrypt the volume (key in key-manager); blank data volumes and copies of encrypted ones only")
+@click.option("--encrypted", is_flag=True, help="LUKS-encrypt the volume (key in key-manager); a blank volume, one from an image, or a copy of an encrypted one")
 @click.pass_context
 def volume_create(ctx, name, size, volume_type, image, snapshot, source_volume, encrypted):
     payload: dict = {"name": name, "size": size}
@@ -65,6 +65,24 @@ def volume_extend(ctx, ref, size):
     _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/extend",
          ctx.obj["profile"], json={"new_size": size})
     click.echo(f"✓ Volume {ref} extended to {size} GB")
+
+
+@volume.command("retype")
+@click.argument("ref")
+@click.argument("new_type")
+@click.option("--encrypt", is_flag=True, help="Encrypt the volume (a copy: detached, no snapshots)")
+@click.option("--decrypt", is_flag=True, help="Decrypt the volume (a copy: detached, no snapshots)")
+@click.pass_context
+def volume_retype(ctx, ref, new_type, encrypt, decrypt):
+    """Change the type of a volume (same backend). With --encrypt or --decrypt the volume is copied into a new one with or
+    without LUKS; it is `retyping` meanwhile."""
+    if encrypt and decrypt:
+        raise click.UsageError("give --encrypt or --decrypt, not both")
+    body: dict = {"new_type": new_type}
+    if encrypt or decrypt:
+        body["encrypted"] = encrypt
+    data = _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/action", ctx.obj["profile"], json={"os-retype": body})
+    _output(data, ctx.obj["fmt"])
 
 
 @volume.command("migrate")

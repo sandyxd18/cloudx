@@ -64,6 +64,7 @@ cloudx image list                             # 50 a page; when there are more i
 
 cloudx server create web-1 --image ubuntu --flavor small --network app-net --key-name my-key --security-group web-sg
 cloudx server create web-2 --image ubuntu --flavor small --network app-net --network db-net   # one NIC per --network, the first is the primary (multi-network.md)
+cloudx server create web-3 --image ubuntu --flavor small --network app-net --volume-type ceph --encrypted-root   # LUKS root disk (storage-backends.md)
 cloudx server list
 cloudx server show web-1
 cloudx server console web-1                     # serial console, Ctrl+] to leave
@@ -131,6 +132,8 @@ cloudx volume create data-1 --size 20 --type gp2
 cloudx volume attach data-1 --server web-1
 cloudx volume detach data-1
 cloudx volume extend data-1 --size 40
+cloudx volume create secret-1 --size 20 --encrypted               # LUKS, key in key-manager
+cloudx volume retype data-1 gp3 --encrypt                          # detached, no snapshots: copied into an encrypted volume
 cloudx volume snapshot data-1 --name data-1-snap
 cloudx snapshot list
 cloudx volume backup data-1 --name data-1-backup   # full backup to object storage

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Alert from '@cloudscape-design/components/alert'
 import Button from '@cloudscape-design/components/button'
+import Checkbox from '@cloudscape-design/components/checkbox'
 import Container from '@cloudscape-design/components/container'
 import FileUpload from '@cloudscape-design/components/file-upload'
 import FormField from '@cloudscape-design/components/form-field'
@@ -28,6 +29,7 @@ export default function ServerLaunchPage() {
   const [count, setCount]           = useState('1')
   const [rootSizeGb, setRootSizeGb] = useState(String(DEFAULT_ROOT_GB))
   const [volumeType, setVolumeType] = useState(null)
+  const [encryptedRoot, setEncryptedRoot] = useState(false)
   const [selectedSecGroups, setSelectedSecGroups] = useState([])
   const [selectedServerGroup, setSelectedServerGroup] = useState(null)
   const [userData, setUserData]     = useState('')
@@ -119,6 +121,7 @@ export default function ServerLaunchPage() {
         key_name: form.keypair?.value || undefined,
         volume_size: rootSizeGb !== '' ? Number(rootSizeGb) : DEFAULT_ROOT_GB,
         volume_type: volumeType?.value || undefined,
+        encrypted_root: encryptedRoot || undefined,
         security_groups: selectedSecGroups.map(s => s.value),
         server_group: selectedServerGroup?.value || undefined,
         user_data: userData.trim() || undefined,
@@ -308,6 +311,18 @@ export default function ServerLaunchPage() {
               />
             </FormField>
           )}
+          <FormField
+            label="Root disk encryption"
+            description="The root volume is LUKS-encrypted with a key kept in key-manager. Rebuild, rescue and saving the instance as an image are not available for it yet."
+          >
+            <Checkbox
+              checked={encryptedRoot}
+              onChange={({ detail }) => setEncryptedRoot(detail.checked)}
+              controlId="server-encrypted-root"
+            >
+              Encrypt the root disk
+            </Checkbox>
+          </FormField>
         </SpaceBetween>
       </Container>
 

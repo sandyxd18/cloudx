@@ -15,6 +15,8 @@ import Form from '@cloudscape-design/components/form'
 import FormField from '@cloudscape-design/components/form-field'
 import Input from '@cloudscape-design/components/input'
 import Alert from '@cloudscape-design/components/alert'
+import RadioGroup from '@cloudscape-design/components/radio-group'
+import Select from '@cloudscape-design/components/select'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import useEventStream from '../hooks/useEventStream.js'
@@ -65,6 +67,78 @@ function ExtendModal({ volume, onDismiss, onExtend }) {
   )
 }
 
+// ── Retype volume ────────────────────────────────────────────────────────────
+function RetypeModal({ volume, onDismiss, onRetype }) {
+  const [types, setTypes] = useState([])
+  const [type, setType] = useState(null)
+  const [encryption, setEncryption] = useState('keep')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const encrypted = !!volume.encrypted
+
+  useEffect(() => {
+    api.getVolumeTypes()
+      .then(d => setTypes((d.items || d || []).filter(t => !volume.backend || t.backend === volume.backend)))
+      .catch(e => setError(e.message))
+  }, [volume.backend])
+
+  const submit = async () => {
+    if (!type) { setError('Choose a volume type.'); return }
+    const body = { new_type: type.value }
+    if (encryption !== 'keep') body.encrypted = encryption === 'encrypt'
+    setLoading(true); setError('')
+    try { await onRetype(volume.id, body); onDismiss() }
+    catch (e) { setError(e.message) } finally { setLoading(false) }
+  }
+
+  return (
+    <Modal
+      visible
+      onDismiss={onDismiss}
+      header={`Change type — ${volume.name}`}
+      footer={
+        <Box float="right">
+          <SpaceBetween direction="horizontal" size="xs">
+            <Button onClick={onDismiss}>Cancel</Button>
+            <Button variant="primary" loading={loading} onClick={submit} data-testid="vol-retype-submit">Change type</Button>
+          </SpaceBetween>
+        </Box>
+      }
+    >
+      <Form>
+        <SpaceBetween size="m">
+          {error && <Alert type="error" statusIconAriaLabel="Error">{error}</Alert>}
+          <FormField label="New volume type" description="Types of the volume's backend only; moving to another backend is a migration.">
+            <Select
+              selectedOption={type}
+              onChange={({ detail }) => setType(detail.selectedOption)}
+              options={types.map(t => ({ value: t.name, label: t.name, description: `${t.disk_type} · ${String(t.backend || '').toUpperCase()}` }))}
+              placeholder="Choose a type"
+              empty="No volume types for this backend"
+              controlId="vol-retype-type"
+            />
+          </FormField>
+          <FormField
+            label="Encryption"
+            description="Encrypting or decrypting copies the volume into a new one: it must be detached and have no snapshots."
+          >
+            <RadioGroup
+              value={encryption}
+              onChange={({ detail }) => setEncryption(detail.value)}
+              items={[
+                { value: 'keep', label: encrypted ? 'Keep it encrypted' : 'Keep it unencrypted' },
+                encrypted
+                  ? { value: 'decrypt', label: 'Decrypt the volume' }
+                  : { value: 'encrypt', label: 'Encrypt the volume (LUKS, key in key-manager)' },
+              ]}
+            />
+          </FormField>
+        </SpaceBetween>
+      </Form>
+    </Modal>
+  )
+}
+
 // ── Page ─────────────────────────────────────────────────────────────────────
 export default function VolumesPage() {
   const navigate = useNavigate()
@@ -75,6 +149,7 @@ export default function VolumesPage() {
   const [page, setPage]       = useState(1)
   const [selected, setSelected] = useState([])
   const [extendVol, setExtendVol]   = useState(null)
+  const [retypeVol, setRetypeVol]   = useState(null)
   const [deleteModal, setDeleteModal] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
@@ -145,6 +220,7 @@ export default function VolumesPage() {
                 disabled={!selected.length}
                 items={[
                   { id: 'extend',   text: 'Extend volume',   disabled: !one },
+                  { id: 'retype',   text: 'Change type or encryption', disabled: !one },
                   { id: 'snapshot', text: 'Create snapshot', disabled: !one },
                   { id: 'backup',   text: 'Back up to object storage', disabled: !one },
                   { id: 'detach',   text: 'Detach volume',   disabled: !one || one.status !== 'in-use' },
@@ -154,6 +230,7 @@ export default function VolumesPage() {
                   if (detail.id === 'delete') setDeleteModal(true)
                   else if (!one) return
                   else if (detail.id === 'extend') setExtendVol(one)
+                  else if (detail.id === 'retype') setRetypeVol(one)
                   else if (detail.id === 'snapshot') navigate(`/snapshots/create?volume=${one.id}`)
                   else if (detail.id === 'backup') backup(one)
                   else if (detail.id === 'detach') detach(one)
@@ -245,6 +322,13 @@ export default function VolumesPage() {
           volume={extendVol}
           onDismiss={() => setExtendVol(null)}
           onExtend={async (id, size) => { await api.extendVolume(id, { new_size_gb: size }); toast('Volume extend started', 'success'); load() }}
+        />
+      )}
+      {retypeVol && (
+        <RetypeModal
+          volume={retypeVol}
+          onDismiss={() => setRetypeVol(null)}
+          onRetype={async (id, body) => { await api.retypeVolume(id, body); toast('Volume type change started', 'success'); load() }}
         />
       )}
       {deleteModal && (
