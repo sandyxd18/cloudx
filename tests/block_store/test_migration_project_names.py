@@ -20,7 +20,7 @@ def url(tmp_path):
                           "('v0', 'old', 1, 'available', '', NULL, 0, 0, 'disabled', '2026-12-01')"))
         conn.execute(text("INSERT INTO block_store_snapshots (id, name, volume_id, size_gb, status, path, created_at) VALUES "
                           "('s1', 'snap', 'v1', 1, 'available', '', '2026-12-01'), ('s0', 'gone', 'vx', 1, 'available', '', '2026-12-01')"))
-    upgrade("block_store", url, ROOT)
+    upgrade("block_store", url, ROOT, "block_store_0007")   # 0008 replaces the consistency group tables
     return url
 
 
@@ -48,6 +48,6 @@ def test_a_name_is_free_in_another_project_and_taken_in_the_same(url, table, col
 
 
 def test_running_it_again_changes_nothing(url):
-    upgrade("block_store", url, ROOT)
+    upgrade("block_store", url, ROOT, "block_store_0007")   # 0008 replaces the consistency group tables
     with create_engine(url).connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM block_store_snapshots")).scalar() == 2

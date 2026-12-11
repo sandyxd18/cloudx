@@ -87,13 +87,13 @@ def no_logs(caplog):
     return [r for r in caplog.records if r.name == "cloudx-policy"] == []
 
 
-def test_the_30_identity_actions_are_unchanged_inside_the_127():
+def test_the_30_identity_actions_are_unchanged_inside_the_133():
     expected = {a: "role:admin or domain_admin:True" for a in ADMIN_OR_DOMAIN_ADMIN_ACTIONS}
     expected.update({a: "role:admin" for a in ADMIN_ONLY_ACTIONS})
     assert len(expected) == 30
     identity = {a: r for a, r in policy.DEFAULT_RULES.items() if a.startswith("identity:")}
     assert identity == expected
-    assert len(policy.DEFAULT_RULES) == 127
+    assert len(policy.DEFAULT_RULES) == 133
 
 
 def test_policy_file_default_path_and_env_read_at_call_time(monkeypatch):

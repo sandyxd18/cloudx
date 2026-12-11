@@ -80,14 +80,6 @@ def test_one_unanswered_question_does_not_fail_the_copy(seen, tmp_path, monkeypa
     assert seen[-1][1] == "available"
 
 
-def test_a_group_snapshot_copies_the_disk_of_a_running_guest_the_same_way(seen, tmp_path, monkeypatch):
-    calls = rpc(monkeypatch, {"state": "running"}, {"state": "done"})
-    monkeypatch.setattr(w._rpc, "cast", lambda svc, op, args: seen.append((op, args.get("status"))))
-    w.handle_create_cgsnapshot({"cgsnapshot_id": "cg-12345678", "volumes": [{
-        "volume_id": "v-aaaaaaaa", "name": "v", "backend": "nfs", "size_gb": 1, "path": str(tmp_path / "vol-abc.qcow2"), "server": SERVER}]})
-    assert calls[0][1] == "start_disk_backup" and ("create_snapshot_record", "available") in seen
-
-
 def test_an_image_made_of_an_nfs_snapshot_is_read_as_qcow2(monkeypatch):
     cmds = []
     monkeypatch.setattr(w, "run", lambda cmd, **k: cmds.append(cmd))

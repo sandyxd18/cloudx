@@ -38,7 +38,7 @@ from shared import catalog  # noqa: E402
 from shared.internal import internal_headers  # noqa: E402
 from shared.rpc import RPCClient, RPCConsumer, host_queue  # noqa: E402
 
-from . import console_proxy, disk_backup, iscsi, libvirt_driver, live_migration, network_manager, volume_manager, worker  # noqa: E402
+from . import console_proxy, disk_backup, guest_freeze, iscsi, libvirt_driver, live_migration, network_manager, volume_manager, worker  # noqa: E402
 from .config import COMPUTE_HOST, CONSOLE_PROXY_HOST, LIBVIRT_URI, OVS_BRIDGE, ROOT_VOLUME_WAIT_TIMEOUT, endpoint  # noqa: E402
 FENCED_FLAG = Path("/var/lib/cloudx/ha-watchdog/fenced")  # written by cloudx-ha-watchdog after it destroyed VMs
 from shared.proc import CommandError, succeeds
@@ -337,6 +337,7 @@ def sync_power_states() -> None:
         log.warning("[sync] could not read libvirt domain states, skipping pass: %s", exc)
         return
 
+    frozen = guest_freeze.frozen()
     for server in servers:
         db_status = server.get("status")
         if db_status not in _SYNC_MANAGED_STATUSES:
@@ -345,6 +346,8 @@ def sync_power_states() -> None:
         domain_name = server.get("libvirt_domain_name")
         if not domain_name:
             continue  # not spawned yet / no hypervisor domain to check
+        if domain_name in frozen:
+            continue  # paused for a moment by a group snapshot: its status does not change
 
         power_state = domain_states.get(domain_name, "MISSING")
         expected_status = _EXPECTED_STATUS_FOR_POWER_STATE[power_state]
@@ -1337,6 +1340,8 @@ HANDLERS = {
     "cancel_volume_migration": handle_cancel_volume_migration,
     "guest_disk_size":  handle_guest_disk_size,
     "set_disk_qos":     handle_set_disk_qos,
+    "freeze_guest":     guest_freeze.freeze,
+    "thaw_guest":       guest_freeze.thaw,
     "start_disk_backup":  disk_backup.start,
     "disk_backup_status": disk_backup.status,
     "attach_port":      handle_attach_port,

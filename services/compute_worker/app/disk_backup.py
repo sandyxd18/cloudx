@@ -20,36 +20,46 @@ _lock = threading.Lock()
 
 
 def start(args: dict) -> dict:
-    domain, path = args["libvirt_domain_name"], args["path"]
-    target = args.get("target_dev") or volume_manager._target_dev(args["volume_id"])
+    """Start the copy of one disk (`target_dev` or `volume_id`, and `path`) or of several (`disks`, a list of those), all
+    in one job: the copies are of one moment, the moment the job begins (status says `begun` from then on)."""
+    domain = args["libvirt_domain_name"]
+    disks = [(d.get("target_dev") or volume_manager._target_dev(d["volume_id"]), d["path"]) for d in (args.get("disks") or [args])]
     if libvirt_driver.domain_state(domain) in (None, "SHUTOFF", "SUSPENDED"):
         return {"state": "not-running"}
+    paths = [path for _, path in disks]
     with _lock:
-        if (_jobs.get(path) or {}).get("state") == "running":   # the message came twice
+        if any((_jobs.get(p) or {}).get("state") == "running" for p in paths):   # the message came twice
             return {"state": "running"}
-        while len(_jobs) >= KEEP_JOBS:
+        while len(_jobs) + len(paths) > KEEP_JOBS:
             finished = next((p for p, job in _jobs.items() if job["state"] != "running"), None)
             if finished is None:
                 break
             del _jobs[finished]
-        _jobs.pop(path, None)
-        _jobs[path] = {"state": "running"}
+        job = {"state": "running", "begun": False}   # one dict for all the paths of the job
+        for p in paths:
+            _jobs[p] = job
         domain_lock = _domain_locks.setdefault(domain, threading.Lock())
-    threading.Thread(target=_copy, args=(domain, target, path, domain_lock), name=f"disk-backup-{domain}-{target}", daemon=True).start()
+    threading.Thread(target=_copy, args=(domain, disks, job, domain_lock),
+                     name=f"disk-backup-{domain}-{'-'.join(t for t, _ in disks)}", daemon=True).start()
     return {"state": "running"}
 
 
-def _copy(domain: str, target: str, path: str, domain_lock: threading.Lock) -> None:
+def _copy(domain: str, disks: list[tuple[str, str]], job: dict, domain_lock: threading.Lock) -> None:
+    def begun():
+        with _lock:
+            job["begun"] = True
+
     try:
         with domain_lock:
-            libvirt_driver.backup_disk(domain, target, path, timeout=BACKUP_TIMEOUT)
+            libvirt_driver.backup_disks(domain, disks, timeout=BACKUP_TIMEOUT, begun=begun)
         result = {"state": "done"}
-        log.info("copied %s of %s to %s", target, domain, path)
+        log.info("copied %s of %s", ", ".join(f"{t} to {p}" for t, p in disks), domain)
     except Exception as exc:
-        log.error("could not copy %s of %s to %s: %s", target, domain, path, exc)
+        log.error("could not copy %s of %s: %s", ", ".join(t for t, _ in disks), domain, exc)
         result = {"state": "failed", "reason": str(exc)}
     with _lock:
-        _jobs[path] = result
+        job.clear()
+        job.update(result)
 
 
 def status(args: dict) -> dict:

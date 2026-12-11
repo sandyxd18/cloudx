@@ -14,6 +14,7 @@ class VolumeIn(BaseModel):
     volume_type:   str | None = None
     multiattach:   bool = False
     encrypted:     bool = False
+    group:         str | None = None   # a volume group (id or name) the new volume goes into
 
 
 class VolumeInternalIn(BaseModel):
@@ -80,6 +81,49 @@ class VolumeTypeUpdateIn(BaseModel):
     is_public:      bool = True
 
 
+class GroupTypeIn(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name:        str
+    description: str | None = None
+    specs:       dict = {}   # known: consistent_snapshot (true/false)
+
+
+class GroupTypeUpdateIn(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name:        str | None = None
+    description: str | None = None
+    specs:       dict | None = None   # replaces all of them
+
+
+class GroupIn(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name:           str
+    description:    str | None = None
+    group_type:     str | None = None   # id or name; "default" when not given
+    volume_types:   list[str] = []      # ids or names of the volume types its members may have
+    volumes:        list[str] = []      # volumes (ids or names) that go into it now
+    group_snapshot: str | None = None   # make it from a group snapshot: a new volume per member snapshot
+    source_group:   str | None = None   # make it from another group: a clone of each of its volumes
+
+
+class GroupUpdateIn(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name:        str | None = None
+    description: str | None = None
+
+
+class GroupSnapshotIn(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name:        str
+    description: str | None = None
+    group:       str
+
+
 class ConsistencyGroupIn(BaseModel):
     name:        str
     description: str | None = None
@@ -109,6 +153,7 @@ class QuotaIn(BaseModel):
     volumes:   int | None = None
     gigabytes: int | None = None
     snapshots: int | None = None
+    groups:    int | None = None
 
 
 # ── Volume Migration ─────────────────────────────────────────────────────────

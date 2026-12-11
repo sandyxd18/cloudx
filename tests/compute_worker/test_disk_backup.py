@@ -114,17 +114,17 @@ def test_a_guest_that_does_not_run_here_has_nothing_to_copy(domain, monkeypatch,
 def test_start_runs_the_copy_and_status_tells_how_it_went(domain, monkeypatch):
     go = threading.Event()
     calls = []
-    monkeypatch.setattr(libvirt_driver, "backup_disk", lambda *a, **k: (calls.append(a), go.wait(5)))
+    monkeypatch.setattr(libvirt_driver, "backup_disks", lambda *a, **k: (calls.append(a), go.wait(5)))
     assert disk_backup.start(ARGS) == {"state": "running"}
     assert disk_backup.start(ARGS) == {"state": "running"}   # the message came twice
     assert disk_backup.status(ARGS)["state"] == "running"
     go.set()
     wait()
-    assert disk_backup.status(ARGS)["state"] == "done" and calls == [("dom", "sdb", "/nfs/s.qcow2")]
+    assert disk_backup.status(ARGS)["state"] == "done" and calls == [("dom", [("sdb", "/nfs/s.qcow2")])]
 
 
 def test_a_failed_copy_gives_its_reason(domain, monkeypatch):
-    monkeypatch.setattr(libvirt_driver, "backup_disk", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(libvirt_driver, "backup_disks", lambda *a, **k: 1 / 0)
     disk_backup.start(ARGS)
     wait()
     assert disk_backup.status(ARGS) == {"state": "failed", "reason": "division by zero"}
@@ -139,9 +139,42 @@ def test_two_copies_of_one_guest_run_one_after_the_other(domain, monkeypatch):
         most.append(len(running))
         go.wait(5)
         running.remove(a)
-    monkeypatch.setattr(libvirt_driver, "backup_disk", copy_one)
+    monkeypatch.setattr(libvirt_driver, "backup_disks", copy_one)
     disk_backup.start(ARGS)
     disk_backup.start({**ARGS, "target_dev": "sdc", "path": "/nfs/t.qcow2"})
     go.set()
     wait()
     assert most == [1, 1]
+
+
+def test_several_disks_of_one_guest_are_copied_by_one_job_as_they_were_at_one_moment(domain, tmp_path):
+    seen = []
+    libvirt_driver.backup_disks("dom", [("sdb", tmp_path / "b.qcow2"), ("sdc", tmp_path / "c.qcow2")], poll=0,
+                                begun=lambda: seen.append(len(domain.began)))
+    [xml] = domain.began
+    assert [(d.get("name"), d.find("target").get("file")) for d in xml.findall("./disks/disk")] == [
+        ("sdb", str(tmp_path / "b.qcow2")), ("sdc", str(tmp_path / "c.qcow2"))]
+    assert xml.find("./disks/disk[@name='sdc']/target/encryption") is not None
+    assert seen == [1]   # told once the job has begun, which is the moment the copies are of
+
+
+def test_status_tells_when_the_copy_has_begun(domain, monkeypatch):
+    go, began = threading.Event(), threading.Event()
+
+    def copy_all(domain_name, disks, begun=None, **k):
+        began.wait(5)
+        begun()
+        go.wait(5)
+    monkeypatch.setattr(libvirt_driver, "backup_disks", copy_all)
+    disks = [{"target_dev": "sdb", "path": "/nfs/s.qcow2"}, {"target_dev": "sdc", "path": "/nfs/t.qcow2"}]
+    assert disk_backup.start({"libvirt_domain_name": "dom", "disks": disks}) == {"state": "running"}
+    assert disk_backup.status({"path": "/nfs/t.qcow2"}) == {"state": "running", "begun": False}
+    began.set()
+    for _ in range(500):
+        if disk_backup.status({"path": "/nfs/t.qcow2"}).get("begun"):
+            break
+        threading.Event().wait(0.01)
+    assert disk_backup.status({"path": "/nfs/s.qcow2"}) == {"state": "running", "begun": True}
+    go.set()
+    wait()
+    assert disk_backup.status({"path": "/nfs/s.qcow2"})["state"] == disk_backup.status({"path": "/nfs/t.qcow2"})["state"] == "done"

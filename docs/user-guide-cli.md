@@ -147,7 +147,19 @@ cloudx volume disable-replication data-1
 
 Volume types are created by the admin; see `cloudx volume-type create --help` for the examples.
 
-Names of volumes, snapshots, consistency groups and group snapshots are unique within a project. Another project may
+Volume groups snapshot several volumes together (see docs/storage-backends.md):
+
+```bash
+cloudx volume-group create db --volume-type gp2 --volume data-1 --group-type consistency
+cloudx volume create data-2 --size 20 --type gp2 --group db
+cloudx group-snapshot create db --name db-nightly            # every volume of the group, at one moment
+cloudx volume-group create db-copy --from-group-snapshot db-nightly
+cloudx group-snapshot delete db-nightly
+cloudx volume-group delete db-copy --delete-volumes
+cloudx group-type list                                       # admins: group-type create|set|delete
+```
+
+Names of volumes, snapshots, volume groups and group snapshots are unique within a project. Another project may
 use the same name. A command that takes a name looks in your own project first, then in the other projects you may
 see (a domain admin sees the domain's projects, the admin sees all). When that leaves more than one, the command
 answers 409 `several volumes are named 'X'; use the id`. Volume type names are unique in the whole cloud.

@@ -46,7 +46,7 @@ def volume_to_os_dict(volume: Volume) -> dict:
         "created_at": _fmt_ts(volume.created_at),
         "description": "",
         "encrypted": volume.encryption_key_id is not None,
-        "group_id": None,
+        "group_id": volume.group_id,
         "id": volume.id,
         "multiattach": bool(volume.multiattach),
         "name": volume.name or "",

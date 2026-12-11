@@ -43,6 +43,8 @@ import SnapshotsPage from './pages/Snapshots.jsx'
 import SnapshotCreatePage from './pages/SnapshotCreate.jsx'
 import SnapshotDetailPage from './pages/SnapshotDetail.jsx'
 import VolumeTypesPage from './pages/VolumeTypes.jsx'
+import VolumeGroupsPage from './pages/VolumeGroups.jsx'
+import GroupTypesPage from './pages/GroupTypes.jsx'
 import ObjectStorePage from './pages/ObjectStore.jsx'
 import BucketCreatePage from './pages/BucketCreate.jsx'
 import BucketDetailPage from './pages/BucketDetail.jsx'
@@ -235,6 +237,8 @@ function AppRoutes() {
           <Route path="volumes/create" element={<VolumeCreatePage />} />
           <Route path="volumes/:id" element={<VolumeDetailPage />} />
           <Route path="volume-types" element={<VolumeTypesPage />} />
+          <Route path="volume-groups" element={<VolumeGroupsPage />} />
+          <Route path="group-types" element={<GroupTypesPage />} />
           <Route path="volume-types/create" element={<VolumeTypeCreatePage />} />
           <Route path="bucket-types" element={<BucketTypesPage />} />
           <Route path="snapshots" element={<SnapshotsPage />} />

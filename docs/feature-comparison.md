@@ -129,7 +129,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 #### Policy & Audit
 | Feature | Endpoint | Status |
 |---|---|:---:|
-| The effective rule of each of the 127 actions that a policy file can change (30 of `auth-api`, 36 admin-only actions of the other services, 61 actions of project members in compute, block-store, image and networking), and whether it comes from the file or the built-in default | `GET /policy` | ✅ |
+| The effective rule of each of the 133 actions that a policy file can change (30 of `auth-api`, 39 admin-only actions of the other services, 64 actions of project members in compute, block-store, image and networking), and whether it comes from the file or the built-in default | `GET /policy` | ✅ |
 | Per-project rules that narrow any of those actions in one project (admin, or domain admin in its domain), seen by every service within 30 s | `GET /projects/{ref}/policy`, `PUT\|DELETE /projects/{ref}/policy/{action}`, `cloudx auth project policy` | ✅ |
 | Check whether the caller's token may perform one of those actions (the rule and the caller's project rule are evaluated against the token; the other service is not called) | `POST /policy/enforce` | ✅ |
 | Audit log | `GET\|POST /audit-logs` | ✅ |
@@ -139,7 +139,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|---|
 | **Federation / SAML / OAuth2** | Partly: SSO with OpenID Connect and SAML 2.0 (Keycloak tested): providers registered per domain, users made on first login, provider groups mapped to member/reader roles per project, dashboard login (OIDC code + PKCE, SAML with a signed answer) and `cloudx auth login --sso` (OIDC device code). Not done: logout at the provider, roles above member through a mapping, SAML on the CLI |
 | **Multi-factor authentication** | Yes: TOTP (secret in key-manager, 10 recovery codes, replay protection, lockout, admin reset) and security keys (WebAuthn, dashboard only); MFA can be required per project or per domain, and a user without a second factor then gets a 15-minute token that can only set one up. Not done: MFA for access keys and application credentials (OpenStack does not cover them either) |
-| **Policy files (oslo.policy)** | Partly: `/etc/cloudx/policy.yaml` (its own rule language, not oslo.policy syntax) overrides the rule of 121 actions (24 of `auth-api`, the 36 admin-only actions of compute, block-store, placement, billing, telemetry, networking, object-store and ha, and 61 create/delete/change actions of project members in compute, block-store, image and networking), reloads without a restart and is checked with `cloudx-manage policy check` (`docs/policy.md`). The file has to be the same on every node that runs an API service. Ownership, visibility and state checks, internal routes and the bulk billing and telemetry routes stay in code. Per-project rules in `auth-api` narrow any action for one project |
+| **Policy files (oslo.policy)** | Partly: `/etc/cloudx/policy.yaml` (its own rule language, not oslo.policy syntax) overrides the rule of 127 actions (24 of `auth-api`, the 39 admin-only actions of compute, block-store, placement, billing, telemetry, networking, object-store and ha, and 64 create/delete/change actions of project members in compute, block-store, image and networking), reloads without a restart and is checked with `cloudx-manage policy check` (`docs/policy.md`). The file has to be the same on every node that runs an API service. Ownership, visibility and state checks, internal routes and the bulk billing and telemetry routes stay in code. Per-project rules in `auth-api` narrow any action for one project |
 
 **Estimated Identity similarity: ~75%**
 
@@ -479,11 +479,15 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Enable / disable replication | `POST /volumes/{ref}/enable-replication\|disable-replication` | ✅ |
 | Sync and failover | `POST /volumes/{ref}/sync-replication\|failover` | ✅ |
 
-#### Consistency Groups & Quotas
+#### Volume Groups & Quotas
 | Feature | Endpoint | Status |
 |---|---|:---:|
-| Consistency groups | `/consistencygroups` | ✅ |
-| Consistency group snapshots | `/cgsnapshots` | ✅ |
+| Group types (admin), `consistent_snapshot` spec | `/group-types` | ✅ |
+| Volume groups: create, add/remove volumes, delete with or without their volumes | `/groups`, `POST /groups/{ref}/action` | ✅ |
+| Group snapshots (consistent types pause the guests while the snapshots are taken) | `/group-snapshots` | ✅ |
+| Group from a group snapshot or from another group | `POST /groups` with `group_snapshot` or `source_group` | ✅ |
+| Volume created in a group | `POST /volumes` with `group` | ✅ |
+| Consistency groups (deprecated aliases of groups of type `consistency`) | `/consistencygroups`, `/cgsnapshots` | ✅ |
 | Volume quota per project | `GET\|PUT\|DELETE /os-quota-sets/{project}` | ✅ |
 
 #### Volume Types — AWS EBS-style Performance Profiles
@@ -541,7 +545,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **Volume encryption** | Partly: volumes (blank or from an image, and clones, snapshots, backups and restores of them) and root disks of servers are LUKS-encrypted with a key in key-manager on LVM, Ceph and NFS, see docs/storage-backends.md. Extend (detached), backup and retype to or from encrypted (detached volumes) work. Not for replication, upload as an image, or rebuild and rescue of a server with an encrypted root |
 | **Online volume migration** | Partly: a volume of a running server, root disk included, moves between LVM, Ceph and NFS with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; LVM <-> Ceph lab-tested on a running guest in both directions, local and over iSCSI. An attached LVM volume, root disks included, can also move to the LVM of another storage node (`--node`; lab-tested). A running online move can be cancelled before the switch (`cloudx volume migrate-cancel`). Snapshots stay restorable on the storage the volume leaves. Not done: volumes with replication, cancelling a cold move, cold moves from or to NFS |
 | **Volume replication** | Cross-host replica, promote/failover (full copy, not 1:1) |
-| **Generic volume groups** | Consistency groups only |
+| **Generic volume groups** | Partly: group types, groups, group snapshots, groups from a group snapshot or another group. Not done: group replication, a consistent snapshot of a multi-attach volume in use, and quiescing guest file systems (the guests are paused, as after a power cut) |
 | **FC backend** | LVM (with iSCSI), Ceph and NFS only |
 | **QoS limits that follow a type change** | `PATCH /volume-types/{ref}` with a new `max_iops` / `max_throughput` reaches the volumes of that type that are attached now: an LVM or NFS disk (the root disk too) is re-throttled by libvirt on the node that runs the server, live and in the saved definition; the limits of a Ceph image are replaced by the block-store worker. The message is a cast: if the broker is down or the server has no host yet, the volume takes the limits at its next attach. A Ceph image already open by a guest may keep its old limit until the guest reopens it (librbd reads the image config when it opens the image). The limit is one total for reads and writes together; there are no separate read and write limits |
 

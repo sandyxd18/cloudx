@@ -429,7 +429,10 @@ def test_a_migrating_volume_cannot_be_snapshotted(block, path, body):
 def test_a_group_with_a_migrating_volume_cannot_be_snapshotted(block):
     volume(block, status="migrating")
     with block.SessionLocal() as db:
-        db.add(block.ConsistencyGroup(id="g1", name="g", status="available", project_id="p1", volume_ids='["v1"]'))
+        db.add(block.GroupType(id="t-con", name="consistency", specs='{"consistent_snapshot": true}'))
+        db.add(block.VolumeGroup(id="g1", name="g", status="available", project_id="p1", group_type_id="t-con", volume_types="[]"))
+        db.flush()
+        db.get(block.Volume, "v1").group_id = "g1"
         db.commit()
 
     r = TestClient(block.app, raise_server_exceptions=False).post("/cgsnapshots", json={"name": "s", "consistency_group_id": "g1"})
@@ -437,7 +440,7 @@ def test_a_group_with_a_migrating_volume_cannot_be_snapshotted(block):
     assert r.status_code == 409 and "migrating" in r.json()["detail"], r.text
     assert block.casts == []
     with block.SessionLocal() as db:
-        assert db.query(block.CGSnapshot).count() == 0
+        assert db.query(block.GroupSnapshot).count() == 0
 
 
 # ── NFS ───────────────────────────────────────────────────────────────────────

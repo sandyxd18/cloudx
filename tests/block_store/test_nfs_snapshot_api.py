@@ -69,12 +69,18 @@ def test_a_multi_attach_volume_in_use_is_refused(block):
 
 def test_a_group_snapshot_names_the_guest_too(block):
     add(block)
+    with block.SessionLocal() as db:
+        db.add(block.GroupType(id="t-con", name="consistency", specs='{"consistent_snapshot": true}'))
+        db.commit()
     client = TestClient(block.app, raise_server_exceptions=False)
     cg = client.post("/consistencygroups", json={"name": "g", "volume_ids": ["v1"]})
+    assert cg.status_code == 201, cg.text
     r = client.post("/cgsnapshots", json={"name": "gs", "consistency_group_id": cg.json()["id"]})
     assert r.status_code == 201, r.text
-    [volume] = block.casts[-1][1]["volumes"]
-    assert volume["server"]["libvirt_domain_name"] == "dom-1"
+    method, sent = block.casts[-1]
+    [member] = sent["members"]
+    assert method == "create_group_snapshot" and member["server"]["libvirt_domain_name"] == "dom-1"
+    assert [g["libvirt_domain_name"] for g in sent["guests"]] == ["dom-1"]   # paused while the copy begins
 
 
 def back_up(svc):

@@ -1,4 +1,4 @@
-"""The 6 admin-only routes and 2 admin-only volume sub-actions of block-store are gated by the central policy."""
+"""The 9 admin-only routes and 2 admin-only volume sub-actions of block-store are gated by the central policy."""
 import os
 import sys
 
@@ -19,6 +19,9 @@ EXPECTED = {
     ("PUT", "/os-quota-sets/{project_id}"): "block-store:quota:set",
     ("DELETE", "/os-quota-sets/{project_id}"): "block-store:quota:clear",
     ("POST", "/volumes/{ref}/force-detach"): "block-store:volume:force-detach",
+    ("POST", "/group-types"): "block-store:group-type:create",
+    ("PATCH", "/group-types/{ref}"): "block-store:group-type:update",
+    ("DELETE", "/group-types/{ref}"): "block-store:group-type:delete",
 }
 ROUTES = [(method, path, action) for (method, path), action in EXPECTED.items()]
 SUB_ACTIONS = [
@@ -53,7 +56,7 @@ def test_each_gated_route_has_its_action(block):
     found = {key: action for key, action in route_actions(block.app).items() if action.startswith("block-store:") and policy.DEFAULT_RULES[action] != "@"}
 
     assert found == EXPECTED
-    assert len(found) == 6
+    assert len(found) == 9
     # the two sub-actions are decided inside the handler, so no route carries them
     assert "block-store:volume:force-delete" not in found.values()
     assert "block-store:volume:reset-status" not in found.values()

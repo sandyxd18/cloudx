@@ -38,6 +38,7 @@ from cloudx_cli.commands import (  # noqa: F401
     observability,
     orchestration,
     role_assignment,
+    volume_groups,
     service,
     stack,
     storage,
