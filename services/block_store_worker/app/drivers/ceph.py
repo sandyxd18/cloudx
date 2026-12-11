@@ -23,6 +23,8 @@ Volumes are accessed by VMs via libvirt XML network disk:
 import json
 import logging
 import os
+import secrets
+from datetime import datetime
 
 from shared.proc import output, run
 
@@ -180,6 +182,135 @@ def copy(source_image: str, dest_image: str) -> str:
     p = pool()
     _rbd("cp", f"{p}/{source_image}", f"{p}/{dest_image}")
     return f"rbd:{p}/{dest_image}"
+
+
+# ── Base images: one RBD per image, cloned for every volume made from it ──────────────────────────────────────────
+
+BASE_PREFIX = "img-"
+BASE_SNAP = "base"
+VOLUME_FEATURES = "layering,exclusive-lock"   # what create() gives a volume
+GB = 1024 ** 3
+
+
+def base_name(image_id: str) -> str:
+    """The RBD that holds the image `image_id` converted to raw, the parent of every volume made from it."""
+    return BASE_PREFIX + image_id.replace("-", "")
+
+
+def _missing(exc: Exception) -> bool:
+    return "No such file or directory" in str(exc)
+
+
+def _meta(name: str, key: str) -> str | None:
+    """A metadata value of the image `name`; None when the image or the key is not there."""
+    try:
+        return _rbd("image-meta", "get", f"{pool()}/{name}", key)
+    except RuntimeError as exc:
+        if _missing(exc):
+            return None
+        raise
+
+
+def base_checksum(name: str) -> str | None:
+    """The checksum of the image the base `name` was made from; None when there is no base."""
+    return _meta(name, "cloudx.checksum")
+
+
+def base_image_id(name: str) -> str | None:
+    return _meta(name, "cloudx.image_id")
+
+
+def drop_temp_base(name: str) -> None:
+    """Remove an image with its snapshot `base` (a half-made base), whatever state it is in."""
+    spec = f"{pool()}/{name}"
+    for args in (("snap", "unprotect", f"{spec}@{BASE_SNAP}"), ("snap", "rm", f"{spec}@{BASE_SNAP}"), ("rm", spec)):
+        try:
+            _rbd(*args)
+        except RuntimeError as exc:   # best-effort: a step that has nothing left to undo fails
+            log.debug("cleanup of %s: %s", name, exc)
+
+
+def create_base(name: str, image_id: str, checksum: str, source_path: str) -> None:
+    """Make the base `name` from an image file: convert it to raw under a temporary name, record the image, snapshot
+    and protect it, then rename it into place. Another worker that made the same base first wins: the copy made here is
+    removed. Any other failure removes the copy and raises."""
+    p = pool()
+    tmp = f"{name}-tmp-{secrets.token_hex(4)}"
+    try:
+        run(["qemu-img", "convert", "-O", "raw", source_path, qemu_target(tmp)], timeout=None)
+        _rbd("image-meta", "set", f"{p}/{tmp}", "cloudx.image_id", image_id)
+        _rbd("image-meta", "set", f"{p}/{tmp}", "cloudx.checksum", checksum)
+        _rbd("snap", "create", f"{p}/{tmp}@{BASE_SNAP}")
+        _rbd("snap", "protect", f"{p}/{tmp}@{BASE_SNAP}")
+        try:
+            _rbd("rename", f"{p}/{tmp}", f"{p}/{name}")
+        except RuntimeError as exc:
+            if "File exists" not in str(exc):
+                raise
+            log.info("Base %s was made by another worker first; dropping %s", name, tmp)
+            drop_temp_base(tmp)
+            return
+    except Exception:
+        drop_temp_base(tmp)
+        raise
+    log.info("Made base %s for image %s", name, image_id)
+
+
+def size_bytes(name: str) -> int:
+    return int((_rbd_json("info", f"{pool()}/{name}") or {})["size"])
+
+
+def clone_base(name: str, dest_image: str, size_gb: int) -> str:
+    """A volume of `size_gb` that is a copy-on-write clone of the base `name`. A volume smaller than the image is
+    refused: it would cut the image's end."""
+    p = pool()
+    have, want = size_bytes(name), size_gb * GB
+    if have > want:
+        raise RuntimeError(f"the volume ({size_gb} GB) is smaller than the image ({have / GB:.1f} GB)")
+    _rbd("clone", f"{p}/{name}@{BASE_SNAP}", f"{p}/{dest_image}", "--image-feature", VOLUME_FEATURES)
+    if want > have:
+        _rbd("resize", f"{p}/{dest_image}", "--size", f"{size_gb * 1024}M")
+    return f"rbd:{p}/{dest_image}"
+
+
+def parent_of(image_name: str) -> str | None:
+    """The base the volume `image_name` was cloned from, or None (not a clone, or a clone of a snapshot)."""
+    parent = (_rbd_json("info", f"{pool()}/{image_name}") or {}).get("parent") or {}
+    image = parent.get("image") or ""
+    if parent.get("pool") == pool() and parent.get("snapshot") == BASE_SNAP and image.startswith(BASE_PREFIX):
+        return image
+    return None
+
+
+def remove_base(name: str) -> bool:
+    """Remove the base `name` if no volume depends on it any more; False (and nothing changed) while one does."""
+    spec = f"{pool()}/{name}@{BASE_SNAP}"
+    if _children(spec):
+        return False
+    try:
+        _rbd("snap", "unprotect", spec)
+    except RuntimeError as exc:
+        if "not protected" not in str(exc):   # busy: a clone in the trash, or one made just now
+            log.info("Base %s kept: %s", name, exc)
+            return False
+    _rbd("snap", "rm", spec)
+    _rbd("rm", f"{pool()}/{name}")
+    log.info("Removed base %s", name)
+    return True
+
+
+def created_at(name: str) -> datetime | None:
+    """When the image `name` was made (rbd's create_timestamp, local time), or None when rbd does not say."""
+    stamp = (_rbd_json("info", f"{pool()}/{name}") or {}).get("create_timestamp")
+    try:
+        return datetime.strptime(stamp, "%a %b %d %H:%M:%S %Y") if stamp else None
+    except ValueError:
+        return None
+
+
+def list_bases() -> list[str]:
+    """The bases in the pool (half-made ones, with -tmp- in the name, included)."""
+    return [n for n in list_images() if n.startswith(BASE_PREFIX)]
 
 
 def _info_exists(spec: str) -> bool:

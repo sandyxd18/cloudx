@@ -437,7 +437,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **Multi-store backend** (Ceph, Swift, HTTP) | File + MinIO only (deliberately limited) |
 | **Image encryption** | None |
 | **Dedicated image cache service** | Prefetch to compute nodes only |
-| **Image conversion** (automatic format conversion) | Partly: `convert_to=raw` at upload (`cloudx image upload --convert-to raw`), file backend only; not run on the lab yet. Boot volumes on Ceph and LVM were always converted to raw at creation. Not done: other formats, background conversion, an image that is already stored, the dashboard |
+| **Image conversion** (automatic format conversion) | Partly: `convert_to=raw` at upload (`cloudx image upload --convert-to raw`), file backend only; not run on the lab yet. Boot volumes on LVM are converted to raw at creation; on Ceph the image is converted once into a base that volumes clone. Not done: other formats, background conversion, an image that is already stored, the dashboard |
 
 **Estimated Image similarity: ~78%**
 
@@ -512,7 +512,8 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | LVM volumes shared over **iSCSI** between nodes (`ISCSI_EXPORT`) | ✅ |
 | NFS file driver (`qcow2` files on a shared mount) | ✅ |
 | Image-to-LVM: `qemu-img convert -O raw ... /dev/VG/LV` | ✅ |
-| Image-to-Ceph: `qemu-img convert ... rbd:pool/image` | ✅ |
+| Image-to-Ceph: a base RBD per image (converted once), every volume a copy-on-write clone of it | ✅ |
+| Node image cache (downloads kept per storage node, size limit) | ✅ |
 | LVM snapshot (COW, 20% size) | ✅ |
 | Ceph RBD snapshot | ✅ |
 | QoS on Ceph volumes (`rbd_qos_iops_limit`, `rbd_qos_bps_limit` from the volume type) | ✅ |

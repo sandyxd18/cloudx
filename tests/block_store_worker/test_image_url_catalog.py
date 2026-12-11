@@ -8,11 +8,11 @@ ARGS = {"volume_id": "v", "size_gb": 1, "backend": "lvm", "image_ref": "img"}
 def _create(monkeypatch, **extra):
     seen, errors = [], []
 
-    def download(ref, url):
+    def record(ref, url):   # the first thing asked of image-api
         seen.append(url)
         raise RuntimeError("stop")
 
-    monkeypatch.setattr(worker, "download_image", download)
+    monkeypatch.setattr(worker.images, "record", record)
     monkeypatch.setattr(worker, "conductor_mark_volume_error", lambda *a: errors.append(a))
     worker.handle_create_volume({**ARGS, **extra})
     return seen, errors
