@@ -348,26 +348,35 @@ def _nfs_snapshot(lv: str, snap_lv: str, cow_gb: int, server: dict | None) -> st
             log.warning("no answer about the copy of %s: %s", lv, exc)
 
 
-def handle_create_snapshot(args: dict) -> None:
-    snapshot_id = args["snapshot_id"]
+def _take_snapshot(args: dict, server: dict | None = None) -> str:
+    """Snapshot the volume of a `create_snapshot` message; the path of the snapshot. An NFS volume in use by `server` is
+    copied by its compute node."""
     volume_path = args.get("volume_path", "")
     backend     = args.get("backend", "lvm")
     cow_gb      = int(args.get("cow_gb", 1))
-    snap_lv     = _snap_lv_name(snapshot_id)
+    snap_lv     = _snap_lv_name(args["snapshot_id"])
     # volume_path contains the device path → derive the lv name
     lv = volume_path.split("/")[-1] if volume_path else args.get("name", snap_lv)
     if backend == "nfs":  # the path of an NFS volume is the file; the driver adds the .qcow2 itself
         lv = lv.removesuffix(".qcow2")
+    log.info("Creating snapshot %s from %s (%s)", args["snapshot_id"], lv, backend)
+    if backend == "lvm":
+        return lvm.snapshot(lv, snap_lv, cow_gb)
+    if backend == "ceph":
+        return ceph.snapshot(lv, snap_lv, cow_gb)
+    return _nfs_snapshot(lv, snap_lv, cow_gb, server)
 
-    log.info("Creating snapshot %s from %s (%s)", snapshot_id, lv, backend)
+
+def handle_take_snapshot(args: dict) -> dict:
+    """RPC call (a consistent group snapshot): snapshot an LVM volume of this node now; {"path": ...}."""
+    return {"path": _take_snapshot(args)}
+
+
+def handle_create_snapshot(args: dict) -> None:
+    snapshot_id = args["snapshot_id"]
+    backend     = args.get("backend", "lvm")
     try:
-        if backend == "lvm":
-            path = lvm.snapshot(lv, snap_lv, cow_gb)
-        elif backend == "ceph":
-            path = ceph.snapshot(lv, snap_lv, cow_gb)
-        else:
-            path = _nfs_snapshot(lv, snap_lv, cow_gb, args.get("server"))
-
+        path = _take_snapshot(args, args.get("server"))
         conductor_update_snapshot(snapshot_id, {
             "status": "available",
             "path": path,
@@ -433,78 +442,123 @@ def handle_delete_snapshot(args: dict) -> None:
     log.info("Snapshot %s deleted", snapshot_id)
 
 
-def handle_create_cgsnapshot(args: dict) -> None:
-    """
-    Create snapshots for all volumes in a consistency group.
+GROUP_FREEZE_MAX_SECONDS = 120   # a compute node resumes a guest the group snapshot did not resume by then
+GROUP_BEGIN_TIMEOUT = 60         # seconds an NFS disk copy may take to begin while the guests are paused
 
-    Strategy:
-    - LVM: loop over each volume and create an LVM snapshot sequentially.
-    - Ceph: loop similarly (rbd group snapshot would be ideal but requires
-      the group feature enabled; sequential is safe for lab use).
-    - NFS: one copy per volume, in the same loop.
 
-    On failure, the CGSnapshot record is marked as 'error' via conductor.
-    Individual volume snapshots that already completed are preserved.
-    """
-    cgsnapshot_id = args["cgsnapshot_id"]
-    volumes       = args.get("volumes", [])
+def _call_ok(queue: str, method: str, args: dict, timeout: int = 60) -> dict:
+    reply = _rpc.call(queue, method, args, timeout=timeout)
+    if reply.get("error"):
+        raise RuntimeError(reply["error"])
+    return reply
 
-    log.info("Creating CGSnapshot %s for %d volumes", cgsnapshot_id, len(volumes))
 
-    failed = []
-    created_snap_ids = []
-
-    for vol in volumes:
-        volume_id  = vol["volume_id"]
-        vol_name   = vol.get("name", volume_id)
-        backend    = vol.get("backend", "lvm")
-        size_gb    = int(vol.get("size_gb", 1))
-        path       = vol.get("path", "")
-
-        # Derive a unique snap name embedding both the CG snap ID and the volume ID
-        snap_suffix = f"{cgsnapshot_id[:8]}-{volume_id[:8]}"
-        snap_name   = f"cgsnap-{snap_suffix}"
-        snap_lv     = f"snap-{snap_suffix.replace('-', '')[:20]}"
-
-        # LV name from the volume path or standard naming
-        source_lv = path.split("/")[-1] if path else _lv_name(volume_id)
-
-        log.info("  snapshotting vol %s (%s) as %s", vol_name, backend, snap_name)
+def _wait_copy(queue: str, args: dict, reply: dict, *, until_begun: bool = False) -> dict:
+    """Ask the compute node about the disk copy of `args` until it is done (or has begun); raise when it failed."""
+    deadline = time.monotonic() + (GROUP_BEGIN_TIMEOUT if until_begun else NFS_BACKUP_TIMEOUT)
+    answered = time.monotonic()
+    while True:
+        state = reply.get("state")
+        if state == "done" or (until_begun and state == "running" and reply.get("begun")):
+            return reply
+        if state != "running":
+            raise RuntimeError(f"the compute node could not copy the disk: {reply.get('reason') or state}")
+        if time.monotonic() > deadline:
+            raise RuntimeError("the compute node did not " + ("begin" if until_begun else "finish") + " the copy of the disk in time")
+        time.sleep(NFS_BACKUP_POLL)
         try:
-            if backend == "lvm":
-                snap_path = lvm.snapshot(source_lv, snap_lv, max(1, size_gb // 10))
-            elif backend == "ceph":
-                snap_path = ceph.snapshot(source_lv, snap_lv, 1)
-            elif backend == "nfs":  # the path of an NFS volume is the file; the driver adds the .qcow2 itself
-                snap_path = _nfs_snapshot(source_lv.removesuffix(".qcow2"), snap_lv, 1, vol.get("server"))
-            else:
-                raise ValueError(f"Unknown backend: {backend}")
-
-            # Record this individual snapshot in DB via conductor
-            _rpc.cast("conductor", "create_snapshot_record", {
-                "snapshot_id": f"{cgsnapshot_id}-{volume_id}",
-                "name":        snap_name,
-                "volume_id":   volume_id,
-                "size_gb":     size_gb,
-                "status":      "available",
-                "path":        snap_path,
-                "backend":     backend,
-            })
-            created_snap_ids.append(snap_name)
+            reply = _rpc.call(queue, "disk_backup_status", args, timeout=60)
+            answered = time.monotonic()
         except Exception as exc:
-            log.error("  Failed to snapshot vol %s: %s", vol_name, exc)
-            failed.append(volume_id)
+            if time.monotonic() - answered > NFS_BACKUP_SILENCE:
+                raise
+            log.warning("no answer about the copy of %s: %s", args.get("path"), exc)
 
-    # Update CGSnapshot status
-    final_status = "error" if failed else "available"
-    _rpc.cast("conductor", "update_cgsnapshot", {
-        "cgsnapshot_id": cgsnapshot_id,
-        "status":        final_status,
-    })
-    if failed:
-        log.warning("CGSnapshot %s completed with errors for volumes: %s", cgsnapshot_id, failed)
-    else:
-        log.info("CGSnapshot %s completed successfully (%d snapshots)", cgsnapshot_id, len(created_snap_ids))
+
+def handle_create_group_snapshot(args: dict) -> None:
+    """A consistent group snapshot. The guests of the group's volumes are paused, every volume is snapshotted at that moment
+    (an LVM volume of another node by that node's worker, an NFS disk in use by a copy its compute node begins then; one
+    copy job per guest), and the guests are resumed, whatever happened. The first failure stops the snapshots not yet
+    taken; each snapshot ends available or in error, and the group snapshot follows from them."""
+    members, guests = args.get("members", []), args.get("guests", [])
+    log.info("Creating consistent group snapshot %s: %d volumes, %d guests", args.get("group_snapshot_id"), len(members), len(guests))
+    paths: dict[str, str] = {}
+    errors: dict[str, str] = {}
+    copies: list[tuple[str, dict, list[dict]]] = []   # (compute queue, status args, members) of each disk job begun
+    after: list[dict] = []                            # NFS files no running guest writes to: copied after the resume
+    paused, failure = [], None
+    try:
+        for guest in guests:
+            reply = _call_ok(host_queue("compute", guest.get("host")), "freeze_guest",
+                             {"libvirt_domain_name": guest["libvirt_domain_name"], "max_seconds": GROUP_FREEZE_MAX_SECONDS}, timeout=30)
+            if reply.get("paused"):
+                paused.append(guest)
+        jobs: dict[tuple, list[dict]] = {}
+        for m in members:
+            if m.get("backend") == "nfs":
+                server = m.get("server")
+                if server:
+                    jobs.setdefault((server.get("host"), server["libvirt_domain_name"]), []).append(m)
+                else:
+                    after.append(m)
+                continue
+            try:
+                if m.get("backend") == "lvm" and m.get("host") and m["host"] != BLOCK_STORE_HOST:
+                    paths[m["snapshot_id"]] = _call_ok(host_queue("block-store", m["host"]), "take_snapshot", m, timeout=120)["path"]
+                else:
+                    paths[m["snapshot_id"]] = _take_snapshot(m)
+            except Exception as exc:
+                errors[m["snapshot_id"]] = str(exc)
+                raise
+        for (host, domain), group in jobs.items():
+            queue = host_queue("compute", host)
+            disks = [{"target_dev": m["server"].get("target_dev"), "volume_id": m["volume_id"],
+                      "path": nfs.snapshot_path(_snap_lv_name(m["snapshot_id"]))} for m in group]
+            reply = _call_ok(queue, "start_disk_backup", {"libvirt_domain_name": domain, "disks": disks})
+            if reply.get("state") == "not-running":
+                after.extend(group)
+                continue
+            status = {"libvirt_domain_name": domain, "path": disks[0]["path"]}
+            try:
+                _wait_copy(queue, status, reply, until_begun=True)
+            except Exception as exc:
+                for m in group:
+                    errors[m["snapshot_id"]] = str(exc)
+                raise
+            copies.append((queue, status, group))
+    except Exception as exc:
+        failure = exc
+        log.error("group snapshot %s stopped: %s", args.get("group_snapshot_id"), exc)
+    finally:
+        for guest in paused:
+            try:
+                _call_ok(host_queue("compute", guest.get("host")), "thaw_guest", {"libvirt_domain_name": guest["libvirt_domain_name"]}, timeout=30)
+            except Exception as exc:  # best-effort: the compute node resumes it on its own after GROUP_FREEZE_MAX_SECONDS
+                log.error("could not resume %s after group snapshot %s: %s", guest["libvirt_domain_name"], args.get("group_snapshot_id"), exc)
+
+    for queue, status, group in copies:
+        try:
+            for m in group:
+                path = nfs.snapshot_path(_snap_lv_name(m["snapshot_id"]))
+                _wait_copy(queue, {**status, "path": path}, {"state": "running"})
+                paths[m["snapshot_id"]] = path
+        except Exception as exc:
+            for m in group:
+                if m["snapshot_id"] not in paths:
+                    errors[m["snapshot_id"]] = str(exc)
+    if failure is None:
+        for m in after:
+            try:
+                paths[m["snapshot_id"]] = _take_snapshot(m)
+            except Exception as exc:
+                errors[m["snapshot_id"]] = str(exc)
+
+    for m in members:
+        sid = m["snapshot_id"]
+        if sid in paths:
+            conductor_update_snapshot(sid, {"status": "available", "path": paths[sid]})
+        else:
+            conductor_mark_snapshot_error(sid, errors.get(sid) or f"not taken: the group snapshot stopped ({failure})")
 
 
 
@@ -1281,7 +1335,8 @@ HANDLERS = {
     "abort_online_migration":  handle_abort_online_migration,
     "create_snapshot":  handle_create_snapshot,
     "delete_snapshot":  handle_delete_snapshot,
-    "create_cgsnapshot": handle_create_cgsnapshot,
+    "take_snapshot":    handle_take_snapshot,
+    "create_group_snapshot": handle_create_group_snapshot,
     "backup_volume":    handle_backup_volume,
     "restore_backup":   handle_restore_backup,
     "delete_backup":    handle_delete_backup,
