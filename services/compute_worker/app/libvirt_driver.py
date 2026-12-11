@@ -145,7 +145,7 @@ def disk_luks_secrets(name: str) -> list[str]:
     try:
         try:
             root = ET.fromstring(conn.lookupByName(name).XMLDesc(0))
-        except Exception:  # no such domain (already gone): nothing to clean up after it
+        except Exception:  # best-effort: no such domain (already gone), so nothing to clean up after it
             return []
         return [s.get("uuid") for s in root.iterfind(".//disk//encryption/secret") if s.get("uuid")]
     finally:
@@ -161,7 +161,7 @@ def drop_unused_luks_secrets(uuids) -> None:
         try:
             try:
                 secret = conn.secretLookupByUUIDString(uuid)
-            except Exception:  # already gone
+            except Exception:  # best-effort: the secret is already gone
                 continue
             secret.undefine()
             log.info("dropped the libvirt secret %s: no guest here uses it any more", uuid)
