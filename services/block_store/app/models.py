@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -60,6 +60,12 @@ class Volume(Base):
     replication_target:    Mapped[str|None] = mapped_column(String, nullable=True)
     replication_mode:      Mapped[str|None] = mapped_column(String, nullable=True, default="async")
     last_replicated_at:    Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
+    replication_target_type: Mapped[str|None] = mapped_column(String, nullable=True)   # volume type of the replica (its backend)
+    replication_interval:  Mapped[int|None] = mapped_column(Integer, nullable=True)   # minutes between scheduled syncs
+    replication_next_at:   Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
+    replication_started_at: Mapped[datetime|None] = mapped_column(DateTime, nullable=True)   # of the running or last sync
+    last_replication_bytes: Mapped[int|None] = mapped_column(BigInteger, nullable=True)   # what the last good sync sent
+    replication_error:     Mapped[str|None] = mapped_column(String, nullable=True)
     encryption_key_id:     Mapped[str|None] = mapped_column(String, nullable=True)  # key-manager secret; NULL = not encrypted
     group_id:              Mapped[str|None] = mapped_column(String, nullable=True, index=True)  # the volume group it is in (at most one)
     created_at:            Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

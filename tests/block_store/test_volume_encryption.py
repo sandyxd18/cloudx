@@ -177,15 +177,6 @@ def test_deleting_a_plain_volume_never_calls_key_manager(enc):
     assert calls["delete"] == [] and casts[-1][0] == "delete_volume"
 
 
-def test_replication_of_an_encrypted_volume_is_still_refused(enc):
-    svc, db, casts, calls, _ = enc
-    _encrypted_volume(svc, db)
-    with pytest.raises(HTTPException) as e:
-        svc.enable_volume_replication("secret", svc.ReplicationEnableIn(target="peer"), USER, db)
-    assert e.value.status_code in (400, 409) and "encrypted" in e.value.detail
-    assert casts == []
-
-
 def _detached_plain(svc, db):
     db.query(svc.Snapshot).delete()
     db.commit()

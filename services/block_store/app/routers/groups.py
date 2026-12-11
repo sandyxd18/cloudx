@@ -11,6 +11,7 @@ from sqlalchemy import select
 from .. import clients
 from .. import groups as g
 from ..db import DB
+from ..replicas import refuse_while_replicating
 from ..lookups import can_access, name_taken, require_group, require_group_snapshot, require_group_type
 from ..models import GroupSnapshot, GroupType, Snapshot, Volume, VolumeGroup
 from ..schemas import GroupIn, GroupSnapshotIn, GroupTypeIn, GroupTypeUpdateIn, GroupUpdateIn, VolumeInternalIn
@@ -212,6 +213,7 @@ def delete_group_row(db, group: VolumeGroup, delete_volumes: bool) -> dict:
         if volume.status == "in-use" or volume.attached_to_server_id:
             raise HTTPException(status_code=409, detail=f"volume '{volume.name}' is attached; detach it first")
         refuse_while_moving(volume, "delete")
+        refuse_while_replicating(volume, "delete")
         refuse_if_snapshots(db, volume)
     for volume in vols:
         start_volume_delete(db, volume)

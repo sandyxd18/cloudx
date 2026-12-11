@@ -14,6 +14,7 @@ from .. import clients
 from ..clients import _response_detail, get_server, server_locked
 from ..config import compute_api_url
 from ..db import DB
+from ..replicas import refuse_while_replicating
 from ..lookups import next_target_device, require_group, require_volume, volume_qos
 from ..models import Volume
 from ..schemas import AttachIn, InternalAttachIn, VolumeIn, VolumeInternalIn
@@ -168,6 +169,7 @@ def delete_volume_internal(ref: str, db: DB):
     volume = require_volume(db, ref)
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="volume is in-use, detach first")
+    refuse_while_replicating(volume, "delete")
     refuse_if_snapshots(db, volume)  # the server goes, its root volume stays (available) until the snapshots are deleted
     start_volume_delete(db, volume)  # an encrypted root disk's key goes too, unless a clone or snapshot still needs it
     return {"status": "deleting", "id": volume.id}
@@ -189,6 +191,7 @@ def show_volume(ref: str, current: UserOrInternal, db: DB):
 def delete_volume(ref: str, current: Annotated[dict, Depends(policy.require("block-store:volume:delete", require_user_or_internal))], db: DB):
     volume = require_volume(db, ref, current)
     refuse_while_moving(volume, "delete")
+    refuse_while_replicating(volume, "delete")
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="detach volume before delete")
     refuse_if_snapshots(db, volume)

@@ -126,6 +126,8 @@ _PROJECT_USER_ACTIONS = (
     "block-store:group-snapshot:delete",
     "block-store:schedule:create",
     "block-store:schedule:delete",
+    "block-store:volume:replicate",
+    "block-store:volume:failover",
     # image
     "image:image:create",
     "image:image:delete",
