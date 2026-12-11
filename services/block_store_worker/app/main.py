@@ -444,6 +444,7 @@ def handle_delete_snapshot(args: dict) -> None:
 
 GROUP_FREEZE_MAX_SECONDS = 120   # a compute node resumes a guest the group snapshot did not resume by then
 GROUP_BEGIN_TIMEOUT = 60         # seconds an NFS disk copy may take to begin while the guests are paused
+GROUP_BEGIN_POLL = 0.5           # seconds between two questions about that: the guests stay paused meanwhile
 
 
 def _call_ok(queue: str, method: str, args: dict, timeout: int = 60) -> dict:
@@ -465,7 +466,7 @@ def _wait_copy(queue: str, args: dict, reply: dict, *, until_begun: bool = False
             raise RuntimeError(f"the compute node could not copy the disk: {reply.get('reason') or state}")
         if time.monotonic() > deadline:
             raise RuntimeError("the compute node did not " + ("begin" if until_begun else "finish") + " the copy of the disk in time")
-        time.sleep(NFS_BACKUP_POLL)
+        time.sleep(GROUP_BEGIN_POLL if until_begun else NFS_BACKUP_POLL)
         try:
             reply = _rpc.call(queue, "disk_backup_status", args, timeout=60)
             answered = time.monotonic()

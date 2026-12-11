@@ -44,7 +44,7 @@ def is_consistent(group_type: GroupType | None) -> bool:
 
 def group_type_dict(gt: GroupType) -> dict:
     return {"id": gt.id, "name": gt.name, "description": gt.description, "specs": specs_of(gt),
-            "created_at": _fmt_ts(gt.created_at)}
+            "consistent_snapshot": is_consistent(gt), "created_at": _fmt_ts(gt.created_at)}
 
 
 # ── groups ─────────────────────────────────────────────────────────────────────

@@ -160,3 +160,13 @@ def test_take_snapshot_answers_with_the_path_and_the_old_cg_handler_is_gone(env)
     assert w.HANDLERS["take_snapshot"] is w.handle_take_snapshot
     assert w.HANDLERS["create_group_snapshot"] is w.handle_create_group_snapshot
     assert "create_cgsnapshot" not in w.HANDLERS
+
+
+def test_the_guests_wait_for_a_disk_copy_to_begin_in_short_steps(env, monkeypatch):
+    slept = []
+    monkeypatch.setattr(w, "NFS_BACKUP_POLL", 5)
+    monkeypatch.setattr(w.time, "sleep", slept.append)
+    env.answers["disk_backup_status"] = [{"state": "running", "begun": False}, {"state": "running", "begun": True}, {"state": "done"}]
+    run([member("a", "nfs", server=DOM1)], [DOM1])
+    assert slept[:2] == [w.GROUP_BEGIN_POLL, w.GROUP_BEGIN_POLL] and w.GROUP_BEGIN_POLL <= 0.5   # paused: every second counts
+    assert env.done["a"][0] == "available"

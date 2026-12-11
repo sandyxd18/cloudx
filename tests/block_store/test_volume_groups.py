@@ -87,6 +87,7 @@ def test_an_admin_makes_a_group_type_and_a_member_may_only_read_them(env):
     r = env.client.post("/group-types", json={"name": "gold", "specs": {"consistent_snapshot": "true"}})
     assert r.status_code == 201, r.text
     assert r.json()["specs"] == {"consistent_snapshot": True}
+    assert r.json()["consistent_snapshot"] is True   # what the CLI list and the dashboard show
     assert env.client.post("/group-types", json={"name": "gold"}).status_code == 409
     assert env.client.post("/group-types", json={"name": "bad", "specs": {"consistent_snapshot": "maybe"}}).status_code == 400
     env.as_(OWNER)
