@@ -153,6 +153,22 @@ def test_deleting_the_last_user_of_a_key_deletes_it(enc):
     assert calls["delete"] == [KEY] and casts[-1][0] == "delete_volume"
 
 
+def test_deleting_an_encrypted_root_volume_when_its_server_goes_deletes_the_key(enc):
+    """Compute-worker deletes a server's root volume through the internal endpoint; the lab found the key left behind."""
+    svc, db, casts, calls, _ = enc
+    _encrypted_volume(svc, db)
+    svc.delete_volume_internal("e1", db)
+    assert calls["delete"] == [KEY] and casts[-1][0] == "delete_volume"
+
+
+def test_the_internal_delete_keeps_a_key_a_clone_still_uses(enc):
+    svc, db, casts, calls, _ = enc
+    _encrypted_volume(svc, db)
+    _encrypted_volume(svc, db, vid="e2", name="clone")
+    svc.delete_volume_internal("e1", db)
+    assert calls["delete"] == []
+
+
 def test_deleting_a_plain_volume_never_calls_key_manager(enc):
     svc, db, casts, calls, _ = enc
     db.add(svc.Volume(id="p1", name="plain", size_gb=1, status="available", path="/dev/vg/plain", backend="lvm", project_id="proj-1"))

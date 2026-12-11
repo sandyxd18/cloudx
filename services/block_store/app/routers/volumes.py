@@ -188,6 +188,7 @@ def delete_volume_internal(ref: str, db: DB):
         "path":      volume.path,
         "backend":   volume.backend,
     })
+    keys.release(db, volume.encryption_key_id, volume_id=volume.id)  # an encrypted root disk; a clone or snapshot may still need the key
     return {"status": "deleting", "id": volume.id}
 
 
