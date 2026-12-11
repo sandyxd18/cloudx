@@ -34,6 +34,8 @@ def api(monkeypatch, tmp_path):
         return {"id": "img2", "name": "img2"}
 
     monkeypatch.setattr(svc.clients, "api_get", api_get)
+    # rebuild asks block-store whether the root disk is encrypted
+    monkeypatch.setattr(svc.clients, "block_get", lambda path, caller=None: {"status": "in-use", "encrypted": False})
     db = svc.SessionLocal()
     db.add(svc.Flavor(name="small", vcpus=1, ram_mb=512, disk_gb=1))
     db.commit()

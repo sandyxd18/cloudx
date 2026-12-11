@@ -18,7 +18,7 @@ from ..config import (
     log,
 )
 from ..db import DB
-from ..lookups import get_flavor, refuse_while_root_moves, require_flavor, require_server, require_settled_server, require_unlocked_server
+from ..lookups import get_flavor, refuse_encrypted_root, refuse_while_root_moves, require_flavor, require_server, require_settled_server, require_unlocked_server
 from ..models import Server, ServerGroup
 from ..schemas import (
     ServerPasswordIn,
@@ -196,6 +196,7 @@ def ports_of(server) -> tuple[dict, list[dict]]:
 def rebuild_server(ref: str, payload: ServerRebuildIn, current: Annotated[dict, Depends(policy.require("compute:server:rebuild"))], db: DB):
     server = require_settled_server(db, ref, current)
     image = clients.api_get(f"{image_api_url()}/images/{path_ref(payload.image)}", caller=current)
+    refuse_encrypted_root(server, "rebuild", strict=True)
     refuse_while_root_moves(server)
     port, ports = ports_of(server)
     server.image_id = image["id"]
@@ -213,6 +214,7 @@ def rescue_server(ref: str, payload: ServerRescueIn, current: Annotated[dict, De
     if payload.image:
         rescue_img = clients.api_get(f"{image_api_url()}/images/{path_ref(payload.image)}", caller=current)
         rescue_image_id = rescue_img["id"]
+    refuse_encrypted_root(server, "rescue")
     refuse_while_root_moves(server)
     port, ports = ports_of(server)
     server.status = "RESCUE"
@@ -323,6 +325,7 @@ def create_server_snapshot(ref: str, payload: ServerSnapshotIn, current: Annotat
     listed = clients.api_get(f"{image_url}/images?{query}").get("items", [])
     if any(i.get("name") == payload.name for i in listed):
         raise HTTPException(status_code=409, detail=f"image '{payload.name}' already exists")
+    refuse_encrypted_root(server, "saving the server as an image")
     snap = clients.block_post(f"/volumes/{server.root_volume_id}/upload-image",
                               {"image_name": payload.name, "project_id": server.project_id})
     return {"server": server.name, "snapshot": snap, "image": {"name": payload.name, "status": "queued"}}

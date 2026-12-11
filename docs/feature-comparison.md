@@ -538,7 +538,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 ### ❌ Missing Features (vs. the real Block Storage service)
 | Feature | Notes |
 |---|---|
-| **Volume encryption** | Partly: blank data volumes (and clones, snapshots and restores of them) are LUKS-encrypted with a key in key-manager, see docs/storage-backends.md. Extend (detached) and backup (LVM and Ceph) work. Not for volumes from an image, boot disks, backup of NFS volumes, replication or retype |
+| **Volume encryption** | Partly: volumes (blank or from an image, and clones, snapshots, backups and restores of them) and root disks of servers are LUKS-encrypted with a key in key-manager on LVM, Ceph and NFS, see docs/storage-backends.md. Extend (detached), backup and retype to or from encrypted (detached volumes) work. Not for replication, upload as an image, or rebuild and rescue of a server with an encrypted root |
 | **Online volume migration** | Partly: a volume of a running server, root disk included, moves between LVM, Ceph and NFS with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; LVM <-> Ceph lab-tested on a running guest in both directions, local and over iSCSI. An attached LVM volume, root disks included, can also move to the LVM of another storage node (`--node`; lab-tested). A running online move can be cancelled before the switch (`cloudx volume migrate-cancel`). Snapshots stay restorable on the storage the volume leaves. Not done: volumes with replication, cancelling a cold move, cold moves from or to NFS |
 | **Volume replication** | Cross-host replica, promote/failover (full copy, not 1:1) |
 | **Generic volume groups** | Consistency groups only |

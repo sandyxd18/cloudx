@@ -40,7 +40,7 @@ from shared import iscsi_initiator  # noqa: E402
 from shared.rpc import RPCClient, RPCConsumer, host_queue  # noqa: E402
 
 from .drivers import lvm, ceph, nfs, nfs_fence, iscsi  # noqa: E402
-from . import images  # noqa: E402
+from . import images, retype  # noqa: E402
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
@@ -181,10 +181,9 @@ def handle_create_volume(args: dict) -> None:
     lv = _lv_name(volume_id)
 
     try:
-        if key_id and image_ref:
-            raise RuntimeError("an encrypted volume cannot be created from an image")
-        if image_ref:   # a clone of the image's base on Ceph, else a conversion of the cached image file
-            path = images.make_volume(lv, backend, size_gb, images.record(image_ref, image_api_url), image_api_url)
+        if image_ref:   # a clone of the image's base on Ceph, else a conversion of the cached image file (encrypted: always)
+            path = images.make_volume(lv, backend, size_gb, images.record(image_ref, image_api_url), image_api_url,
+                                      key_id=key_id, lvm_type=lvm_type)
 
         elif snapshot_id and snapshot_path:
             snap_lv = _snap_lv_name(snapshot_id)
@@ -939,7 +938,7 @@ def _import_file_to_volume(src_file: str, backend: str, volume_id: str, size_gb:
     """Import a local raw file into a freshly created volume; return its path. An encrypted backup is a LUKS container that the
     Ceph image already holds in full: it is not resized."""
     if backend == "nfs":
-        return nfs.restore(_lv_name(volume_id), src_file)
+        return nfs.restore(_lv_name(volume_id), src_file, encrypted=encrypted)
     if backend == "ceph":
         rbd_name = _lv_name(volume_id)
         ceph.create_from_source(rbd_name, src_file, size_gb, keep_size=encrypted, source_raw=True)
@@ -1274,6 +1273,7 @@ HANDLERS = {
     "create_volume":    handle_create_volume,
     "delete_volume":    handle_delete_volume,
     "extend_volume":    handle_extend_volume,
+    "retype_volume":    retype.handle_retype_volume,
     "revert_volume":    handle_revert_volume,
     "migrate_volume":   handle_migrate_volume,
     "migrate_volume_online":   handle_migrate_volume_online,

@@ -95,3 +95,36 @@ def test_a_failed_copy_leaves_no_file_and_no_available_backup(env, monkeypatch):
     monkeypatch.setattr(w._rpc, "call", call)
     backup(share, server={"host": "comp01", "libvirt_domain_name": "dom", "target_dev": "sdb"})
     assert seen[0][:2] == ("backup", "error") and "no space" in seen[0][2] and not list(share.iterdir())
+
+
+def _opts(path, secret):
+    return ["--object", f"secret,id=k,file={secret}", "--image-opts",
+            f"driver=qcow2,encrypt.key-secret=k,file.driver=file,file.filename={path}"]
+
+
+@needs_qemu
+def test_an_encrypted_volume_is_backed_up_and_restored_as_it_is_without_its_key(env, tmp_path, monkeypatch):
+    share, bucket, seen = env
+    monkeypatch.setattr(__import__("shared.key_client").key_client, "fetch_passphrase", lambda key_id: pytest.fail("a backup or restore read the key"))
+    secret = tmp_path / "pass"
+    secret.write_text("a-test-passphrase")
+    vol = str(share / "vol-abc.qcow2")
+    qemu("qemu-img", "create", "-q", "--object", f"secret,id=k,file={secret}", "-f", "qcow2",
+         "-o", "encrypt.format=luks,encrypt.key-secret=k", vol, "1G")
+    qemu("qemu-io", *_opts(vol, secret), "-c", "write -P 0x33 0 1M")
+    backup(share)
+    assert b"\x33" * 4096 not in (bucket / "bk-1.qcow2").read_bytes()   # what leaves the node is encrypted
+    w.handle_restore_backup({"backup_id": "bk-1", "object_key": "volumes/p/bk-1.qcow2", "volume_id": "v2", "backend": "nfs",
+                             "size_gb": 1, "encrypted": True})
+    assert [s[:2] for s in seen] == [("backup", "available"), ("volume", "available")], seen
+    assert "verification failed" not in qemu("qemu-io", "-r", *_opts(seen[1][2], secret), "-c", "read -P 0x33 0 1M")
+
+
+@needs_qemu
+def test_an_encrypted_backup_that_points_at_another_file_is_not_restored(env, tmp_path):
+    share, bucket, seen = env
+    (bucket / "base.raw").write_bytes(b"s" * 1048576)
+    qemu("qemu-img", "create", "-q", "-f", "qcow2", "-b", str(bucket / "base.raw"), "-F", "raw", str(bucket / "bk-1.qcow2"), "1M")
+    w.handle_restore_backup({"backup_id": "bk-1", "object_key": "volumes/p/bk-1.qcow2", "volume_id": "v2", "backend": "nfs",
+                             "size_gb": 1, "encrypted": True})
+    assert seen[0][:2] == ("volume", "error") and "another file" in seen[0][2] and not list(share.iterdir())

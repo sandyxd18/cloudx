@@ -24,8 +24,6 @@ def backup_volume(ref: str, payload: BackupIn, current: Annotated[dict, Depends(
     loss of the storage node — mirroring Swift/S3 backup driver.
     """
     volume = require_volume(db, ref, current)
-    if volume.encryption_key_id and volume.backend == "nfs":
-        raise HTTPException(status_code=409, detail="a backup of an encrypted NFS volume is not supported yet (LVM and Ceph volumes are)")
     refuse_while_moving(volume, "back up")  # the old volume goes when the move is done
     server = snapshot_server(volume)
     backup_id = new_id()

@@ -122,11 +122,6 @@ def test_a_plain_volume_never_reads_a_key(worker, monkeypatch):
     assert ("lvm.create", "vol-abc", 5) in worker and not [c for c in worker if c[0] == "qemu-img"]
 
 
-def test_an_encrypted_image_volume_is_refused(worker):
-    w.handle_create_volume(_args("lvm", image_ref="img"))
-    assert worker[-1][0] == "error" and "encrypted" in worker[-1][1]
-
-
 def test_nfs_clone_and_snapshot_of_an_encrypted_volume_copy_the_file(worker, monkeypatch):
     seen = []
     monkeypatch.setattr(w.nfs, "clone", lambda *a, **k: seen.append(("clone", k)) or "/mnt/vol-abc.qcow2")

@@ -28,8 +28,11 @@ def server(ctx):
 @click.option("--user-data", type=click.Path())
 @click.option("--volume-size", type=int, help="Root volume size GB (boot from volume)")
 @click.option("--ipv6", is_flag=True, help="Also give the server an IPv6 address (the network needs an IPv6 subnet)")
+@click.option("--volume-type", help="Volume type of the root volume (its backend: LVM, Ceph or NFS)")
+@click.option("--encrypted-root", is_flag=True, help="LUKS-encrypt the root volume (key in key-manager)")
 @click.pass_context
-def server_create(ctx, name, image, flavor, networks, key_name, security_groups, user_data, volume_size, ipv6):
+def server_create(ctx, name, image, flavor, networks, key_name, security_groups, user_data, volume_size, ipv6, volume_type,
+                  encrypted_root):
     repeated = sorted({n for n in networks if networks.count(n) > 1})
     if repeated:
         # the API drops a repeated network without a word: the server would get fewer NICs than asked for
@@ -40,6 +43,8 @@ def server_create(ctx, name, image, flavor, networks, key_name, security_groups,
     if security_groups:   payload["security_groups"] = list(security_groups)
     if volume_size:       payload["volume_size"] = volume_size
     if ipv6:              payload["ipv6"] = True
+    if volume_type:       payload["volume_type"] = volume_type
+    if encrypted_root:    payload["encrypted_root"] = True
     if user_data:
         with open(user_data) as f:
             payload["user_data"] = f.read()

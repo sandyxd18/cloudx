@@ -22,6 +22,7 @@ import requests
 from shared.internal import internal_headers
 from shared.proc import output
 
+from . import luks
 from .drivers import ceph, lvm, nfs
 from .image_cache import ImageCache
 
@@ -68,19 +69,37 @@ def gone(image_id: str, url: str) -> bool:
     return resp.status_code == 404
 
 
+def inspect(path: str) -> dict:
+    """`qemu-img info` of an image file. An image that takes data from another file is refused: converting it would copy
+    that file (any file of this node) into the volume."""
+    info = json.loads(output(["qemu-img", "info", "--output=json", path], timeout=120))
+    if info.get("backing-filename") or (info.get("format-specific", {}).get("data") or {}).get("data-file"):
+        raise RuntimeError("the image takes its data from another file; upload it as one file")
+    return info
+
+
 def virtual_size(path: str) -> int:
-    """The size of the disk an image file holds, in bytes (`qemu-img info`)."""
-    return int(json.loads(output(["qemu-img", "info", "--output=json", path], timeout=120))["virtual-size"])
+    """The size of the disk an image file holds, in bytes."""
+    return int(inspect(path)["virtual-size"])
 
 
-def _fits(path: str, size_gb: int) -> None:
-    have = virtual_size(path)
-    if have > size_gb * GB:
+def _fits(path: str, size_gb: int, room: int | None = None) -> dict:
+    """Check that the image fits; `room` is what the guest will see, when it is less than the volume. Returns its info."""
+    info = inspect(path)
+    have = int(info["virtual-size"])
+    if have > (size_gb * GB if room is None else room):
         raise RuntimeError(f"the volume ({size_gb} GB) is smaller than the image ({have / GB:.1f} GB)")
+    return info
 
 
-def make_volume(lv: str, backend: str, size_gb: int, image: dict, url: str) -> str:
-    """Make the volume `lv` from `image`; returns its path."""
+def make_volume(lv: str, backend: str, size_gb: int, image: dict, url: str, key_id: str | None = None,
+                lvm_type: str = "default") -> str:
+    """Make the volume `lv` from `image`; returns its path. With `key_id` the volume is encrypted: a full copy written
+    through the LUKS layer, never a clone (an encrypted volume holds other bytes than the base)."""
+    if key_id:
+        with CACHE.open(image, fetcher(image, url)) as src:
+            info = _fits(src, size_gb, luks.guest_bytes(backend, size_gb))
+            return luks.create_from_image(backend, lv, size_gb, src, info.get("format") or "raw", key_id, lvm_type=lvm_type)
     checksum = image.get("checksum") or ""
     if backend == "ceph" and CEPH_IMAGE_CLONE:
         base = ceph.base_name(image["id"])

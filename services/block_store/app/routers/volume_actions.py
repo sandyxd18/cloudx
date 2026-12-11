@@ -8,8 +8,9 @@ from .. import clients, keys
 from ..config import STORAGE_NFS_DRIVER, log
 from ..db import DB
 from ..lookups import _resolve_volume_type, require_snapshot, require_volume, volume_qos
-from ..models import Snapshot
+from ..models import Snapshot, Volume
 from ..service import lvm_hosts, pick_lvm_host, refuse_during_backup, refuse_if_snapshots, refuse_while_moving, running_backup
+from ..schemas import RetypedIn
 from ..serializers import obj_to_dict
 
 router = APIRouter()
@@ -171,6 +172,57 @@ def _move_detached(db, volume, current: dict, target: str, node: str):
     return {"migration_status": "migrating", "online": False, "volume_id": volume.id, "node": node}
 
 
+def _retype_encryption(db, volume, vt, encrypt: bool) -> dict:
+    """Encrypt or decrypt a volume while it changes type: the worker copies it into a new volume (through the LUKS layer on
+    one side) and puts that in its place. Only a detached volume without snapshots: a guest would keep writing to the old
+    one, and LVM snapshots belong to the old LV. A new key is made before anything else, so a key-manager failure leaves
+    the volume as it is."""
+    if volume.status != "available" or volume.attached_to_server_id:
+        raise HTTPException(status_code=409, detail=f"detach the volume to change its encryption (status={volume.status})")
+    refuse_if_snapshots(db, volume)
+    new_key = keys.create(volume.project_id, f"volume-{volume.name}") if encrypt else None
+    volume.status, volume.error_message = "retyping", None
+    db.commit()
+    message = {"volume_id": volume.id, "backend": volume.backend, "path": volume.path, "size_gb": volume.size_gb,
+               "host": volume.host, "new_type": vt.name, "lvm_type": vt.lvm_type or "default",
+               "max_iops": vt.max_iops, "max_throughput": vt.max_throughput,
+               "old_key_id": volume.encryption_key_id, "new_key_id": new_key}
+    try:
+        clients.cast_to_worker("retype_volume", message)
+    except Exception:
+        volume.status = "available"
+        db.commit()
+        if new_key:
+            keys.delete(new_key)
+        raise
+    log.info("Retype of volume %s to %s: %s", volume.id, vt.name, "encrypting" if encrypt else "decrypting")
+    return obj_to_dict(volume)
+
+
+@router.post("/internal/volumes/{ref}/retyped", dependencies=[InternalAuth])
+def volume_retyped(ref: str, payload: RetypedIn, db: DB):
+    """The worker's report on a retype that changed the encryption. Success: the volume takes the new key and type and the
+    old key goes unless a backup still needs it. Failure: the volume stays as it was and the new key goes."""
+    volume = db.get(Volume, ref)
+    if volume is None:
+        raise HTTPException(status_code=404, detail=f"volume '{ref}' not found")
+    if volume.status != "retyping":
+        raise HTTPException(status_code=409, detail=f"volume '{ref}' is not being retyped (status={volume.status})")
+    if payload.ok:
+        old_key = volume.encryption_key_id
+        volume.encryption_key_id, volume.volume_type = payload.new_key_id, payload.new_type
+        volume.path = payload.path or volume.path
+        volume.status, volume.error_message = "available", None
+        db.commit()
+        keys.release(db, old_key, volume_id=volume.id)
+    else:
+        volume.status = "available" if payload.intact else "error"
+        volume.error_message = f"retype failed: {payload.error or 'unknown error'}"
+        db.commit()
+        keys.release(db, payload.new_key_id, volume_id=volume.id)
+    return obj_to_dict(volume)
+
+
 @router.post("/internal/volumes/{ref}/move-to-node", dependencies=[InternalAuth])
 def move_to_node_internal(ref: str, payload: dict, db: DB):
     """A stopped server's volume goes with the server to `node` (cold migration with move_volumes): compute-api asks with
@@ -328,7 +380,6 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
 
     # ── os-retype ──────────────────────────────────────────────────────────
     elif "os-retype" in payload:
-        keys.refuse(volume, "retype")
         data = payload["os-retype"]
         if volume.status not in ("available", "in-use"):
             raise HTTPException(status_code=409, detail=f"cannot retype a volume in '{volume.status}'")
@@ -336,6 +387,9 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
         if vt.backend != volume.backend:
             # ponytail: no data copy; a backend change needs os-migrate_volume first.
             raise HTTPException(status_code=409, detail=f"type '{vt.name}' uses backend '{vt.backend}', volume is on '{volume.backend}'")
+        encrypted = data.get("encrypted")
+        if encrypted is not None and bool(encrypted) != bool(volume.encryption_key_id):
+            return _retype_encryption(db, volume, vt, bool(encrypted))
         volume.volume_type = vt.name
         db.commit()
         return obj_to_dict(volume)

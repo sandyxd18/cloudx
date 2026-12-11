@@ -38,7 +38,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(images, "fetcher", fetcher)
     monkeypatch.setattr(images, "record", lambda ref, url: dict(IMAGE))
     monkeypatch.setattr(images, "gone", lambda image_id, url: image_id not in state["existing"])
-    monkeypatch.setattr(images, "virtual_size", lambda path: state["virtual"])
+    monkeypatch.setattr(images, "inspect", lambda path: {"virtual-size": state["virtual"], "format": "qcow2"})
     monkeypatch.setattr(images, "CACHE", ImageCache(str(tmp_path / "cache"), 10 * GB))
     monkeypatch.setattr(images, "CEPH_IMAGE_CLONE", True)
     monkeypatch.setattr(worker, "_image_api_url", lambda args: URL)

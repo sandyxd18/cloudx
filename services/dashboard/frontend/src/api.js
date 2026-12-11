@@ -306,6 +306,7 @@ export const api = {
   createVolume: (b) => request('POST', '/block-store/volumes', b),
   deleteVolume: (id) => request('DELETE', `/block-store/volumes/${id}`),
   extendVolume: (id, b) => request('POST', `/block-store/volumes/${id}/extend`, b),
+  retypeVolume: (id, b) => request('POST', `/block-store/volumes/${id}/action`, { 'os-retype': b }),
   attachVolume: (id, b) => request('POST', `/block-store/volumes/${id}/attach`, b),
   detachVolume: (id) => request('POST', `/block-store/volumes/${id}/detach`, {}),
 

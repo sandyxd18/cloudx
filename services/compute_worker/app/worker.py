@@ -7,7 +7,7 @@ import requests
 from shared import catalog
 from shared.internal import internal_headers
 
-from . import cloudinit, libvirt_driver, network_manager
+from . import cloudinit, libvirt_driver, network_manager, volume_manager
 from .config import COMPUTE_HOST, INSTANCE_DIR, NFS_MOUNT_TIMEOUT, OVS_BRIDGE, STORAGE_NFS_DIR
 from shared.proc import run, succeeds
 
@@ -116,6 +116,8 @@ def spawn_server(server_id: str, payload: dict) -> dict:
             domain, int(flavor["ram_mb"]), int(flavor["vcpus"]), disk_path, seed_iso, tap, mac_address,
             extra_interfaces=[(extra_tap, extra["mac_address"]) for extra_tap, extra in zip(extra_taps, extra_ports)],
             root_max_iops=root_volume.get("max_iops"), root_max_throughput=root_volume.get("max_throughput"),
+            # an encrypted root volume: its key's libvirt secret is defined on this node first
+            root_encryption_secret=volume_manager.luks_secret_for(root_volume) if root_volume.get("encryption_key_id") else None,
         )
         (instance_dir / "domain.xml").write_text(xml, encoding="utf-8")
         if payload.get("_target_status") == "SHUTOFF":   # a stopped server moved here (cold migration, evacuation)
@@ -356,7 +358,16 @@ def delete_server(server_id: str, payload: dict) -> dict:
     tap = payload.get("tap_name") or network_manager.tap_name(server_id)
     extra_taps = [network_manager.port_tap_name(server_id, pid) for pid in (payload.get("extra_port_ids") or "").split(",") if pid.strip()]
     if domain:
+        try:   # read before the domain (and its XML) is gone; not knowing them must not keep the domain alive
+            secrets = libvirt_driver.disk_luks_secrets(domain)
+        except Exception as exc:
+            log.warning("could not read the disk secrets of %s: %s", domain, exc)
+            secrets = []
         libvirt_driver.delete(domain)
+        try:   # an encrypted disk's passphrase stays on the node only while a guest here uses it
+            libvirt_driver.drop_unused_luks_secrets(secrets)
+        except Exception as exc:
+            log.warning("could not drop the secrets of %s: %s", domain, exc)
     for name in [tap, *extra_taps]:
         network_manager.delete_tap(name)
     instance_dir = Path(payload.get("instance_dir") or INSTANCE_DIR / server_id)

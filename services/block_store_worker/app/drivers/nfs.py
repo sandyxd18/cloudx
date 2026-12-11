@@ -135,14 +135,24 @@ def clone(source_path: str, snap_name: str, new_volume: str, encrypted: bool = F
     return str(dst_path)
 
 
-def restore(volume_name: str, backup_file: str) -> str:
+def restore(volume_name: str, backup_file: str, encrypted: bool = False) -> str:
     """Make a volume from its backup, a qcow2 file. A file that takes data from another one is not a backup CloudX made, and
-    qemu-img would read that other file."""
+    qemu-img would read that other file. An encrypted backup is copied as it is: qemu-img convert would need its key (and
+    `qemu-img info` reads the header without it)."""
     info = json.loads(run(["qemu-img", "info", "-f", "qcow2", "--output=json", backup_file], timeout=QEMU_IMG_TIMEOUT).stdout)
     if info.get("backing-filename") or info.get("format-specific", {}).get("data", {}).get("data-file"):
         raise RuntimeError("the backup takes its data from another file")
     path = _vol_path(volume_name)
     path.unlink(missing_ok=True)
-    run(["qemu-img", "convert", "-f", "qcow2", "-O", "qcow2", backup_file, str(path)], timeout=None)
+    if encrypted:
+        if not info.get("encrypted"):
+            raise RuntimeError("the backup of an encrypted volume is not encrypted")
+        try:
+            shutil.copyfile(backup_file, path)
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+    else:
+        run(["qemu-img", "convert", "-f", "qcow2", "-O", "qcow2", backup_file, str(path)], timeout=None)
     log.info("NFS: restored volume %s at %s", volume_name, path)
     return str(path)

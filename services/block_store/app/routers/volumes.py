@@ -61,8 +61,6 @@ def create_volume(payload: VolumeIn, current: Annotated[dict, Depends(policy.req
                 detail=f"Volume GB quota exceeded: {used_gb + size}/{quota.gigabytes} GB would be used",
             )
     image_ref = payload.image or payload.image_id
-    if payload.encrypted and (image_ref or payload.bootable):  # before image-api is asked anything
-        raise HTTPException(status_code=400, detail="an encrypted volume cannot be created from an image or be bootable yet")
     if image_ref:  # the caller must be allowed to read the image; nothing is created before image-api has said so
         image_ref = resolve_readable_image(image_ref, current)
     internal = VolumeInternalIn(
@@ -190,6 +188,7 @@ def delete_volume_internal(ref: str, db: DB):
         "path":      volume.path,
         "backend":   volume.backend,
     })
+    keys.release(db, volume.encryption_key_id, volume_id=volume.id)  # an encrypted root disk; a clone or snapshot may still need the key
     return {"status": "deleting", "id": volume.id}
 
 
