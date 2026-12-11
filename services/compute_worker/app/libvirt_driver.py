@@ -124,7 +124,10 @@ def drop_luks_secret(key_id: str) -> None:
 
 def luks_secret_in_use(key_id: str) -> bool:
     """True when a domain of this node (running or defined) has a disk that names the secret of `key_id`."""
-    wanted = luks_secret_uuid(key_id)
+    return _secret_uuid_in_use(luks_secret_uuid(key_id))
+
+
+def _secret_uuid_in_use(wanted: str) -> bool:
     conn = connect()
     try:
         for domain in conn.listAllDomains(0):
@@ -134,6 +137,36 @@ def luks_secret_in_use(key_id: str) -> bool:
         return False
     finally:
         conn.close()
+
+
+def disk_luks_secrets(name: str) -> list[str]:
+    """UUIDs of the LUKS passphrase secrets the disks of domain `name` name (not the cephx one); [] without such a domain."""
+    conn = connect()
+    try:
+        try:
+            root = ET.fromstring(conn.lookupByName(name).XMLDesc(0))
+        except Exception:  # no such domain (already gone): nothing to clean up after it
+            return []
+        return [s.get("uuid") for s in root.iterfind(".//disk//encryption/secret") if s.get("uuid")]
+    finally:
+        conn.close()
+
+
+def drop_unused_luks_secrets(uuids) -> None:
+    """Undefine each of these secrets that no domain of this node names any more (a missing one is fine)."""
+    for uuid in dict.fromkeys(uuids):
+        if _secret_uuid_in_use(uuid):
+            continue
+        conn = connect()
+        try:
+            try:
+                secret = conn.secretLookupByUUIDString(uuid)
+            except Exception:  # already gone
+                continue
+            secret.undefine()
+            log.info("dropped the libvirt secret %s: no guest here uses it any more", uuid)
+        finally:
+            conn.close()
 
 
 def _add_encryption(source: ET.Element, secret_uuid: str | None) -> None:

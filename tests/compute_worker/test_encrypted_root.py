@@ -85,20 +85,77 @@ def test_the_build_handler_takes_the_key_id_from_the_polled_root_volume(monkeypa
     assert spawned[0]["encryption_key_id"] == KEY
 
 
-def test_deleting_the_server_drops_the_secret_of_its_encrypted_root(monkeypatch):
-    released = []
-    monkeypatch.setattr(worker_main.worker, "delete_server", lambda *a: None)
-    monkeypatch.setattr(worker_main, "_probe_block_store_url", lambda url: "http://bs")
-    monkeypatch.setattr(worker_main, "_wait_for_volume_copies", lambda *a: None)
-    monkeypatch.setattr(worker_main, "_http_post", lambda url, body: {})
-    monkeypatch.setattr(worker_main, "_http_delete", lambda url: None)
-    monkeypatch.setattr(worker_main, "_disconnect_volume", lambda *a: None)
-    monkeypatch.setattr(worker_main, "conductor_update_server", lambda *a: None)
-    monkeypatch.setattr(worker_main, "_notify_action_finish", lambda *a, **k: None)
-    monkeypatch.setattr(worker_main, "endpoint", lambda *a: "http://bs")
-    monkeypatch.setattr(worker_main, "_volume_info", lambda url, vid: {"id": vid, "host": None, "encryption_key_id": KEY})
-    monkeypatch.setattr(worker_main.volume_manager, "release_luks_secret", lambda vol: released.append(vol.get("encryption_key_id")))
+def test_dropping_a_domain_drops_the_secrets_of_its_disks_that_no_other_domain_names(monkeypatch, tmp_path):
+    """Delete and the source side of a cold migration both go through delete_server: the secrets its disks named go,
+    unless another guest of the node still names them (a volume attached to two servers)."""
+    steps = []
+    monkeypatch.setattr(worker.libvirt_driver, "disk_luks_secrets", lambda name: steps.append(("read", name)) or ["u-root", "u-data"])
+    monkeypatch.setattr(worker.libvirt_driver, "delete", lambda name: steps.append(("delete", name)))
+    monkeypatch.setattr(worker.libvirt_driver, "drop_unused_luks_secrets", lambda uuids: steps.append(("drop", list(uuids))))
+    monkeypatch.setattr(worker.network_manager, "delete_tap", lambda tap: None)
+    monkeypatch.setattr(worker, "INSTANCE_DIR", tmp_path)
+    worker.delete_server("srv-1", {"libvirt_domain_name": "vm-1"})
+    assert steps == [("read", "vm-1"), ("delete", "vm-1"), ("drop", ["u-root", "u-data"])]
 
-    worker_main.handle_delete_instance({"id": "srv-1", "_root_volume_id": "vol-1"})
 
-    assert released == [KEY]
+class _Secret:
+    def __init__(self, conn, uuid):
+        self.conn, self.uuid = conn, uuid
+
+    def undefine(self):
+        self.conn.secrets.discard(self.uuid)
+
+
+class _Domain:
+    def __init__(self, uuids):
+        self.xml = "<domain><devices>" + "".join(
+            f"<disk><source dev='/dev/x'><encryption format='luks'><secret type='passphrase' uuid='{u}'/></encryption></source></disk>"
+            for u in uuids) + "<disk><source protocol='rbd'/><auth><secret type='ceph' uuid='ceph-1'/></auth></disk></devices></domain>"
+
+    def XMLDesc(self, flags=0):
+        return self.xml
+
+
+class _Conn:
+    def __init__(self, domains, secrets):
+        self.domains, self.secrets = domains, set(secrets)
+
+    def lookupByName(self, name):
+        return self.domains[name]
+
+    def listAllDomains(self, flags=0):
+        return list(self.domains.values())
+
+    def secretLookupByUUIDString(self, uuid):
+        if uuid not in self.secrets:
+            raise RuntimeError("no secret")
+        return _Secret(self, uuid)
+
+    def close(self):
+        pass
+
+
+def test_the_secrets_of_a_domain_are_its_luks_ones_only(monkeypatch):
+    conn = _Conn({"vm-1": _Domain(["u-root", "u-data"])}, [])
+    monkeypatch.setattr(drv, "connect", lambda: conn)
+    assert drv.disk_luks_secrets("vm-1") == ["u-root", "u-data"] and drv.disk_luks_secrets("gone") == []
+
+
+def test_only_secrets_no_domain_names_any_more_are_dropped(monkeypatch):
+    conn = _Conn({"vm-2": _Domain(["u-shared"])}, ["u-root", "u-shared", "ceph-1"])
+    monkeypatch.setattr(drv, "connect", lambda: conn)
+    drv.drop_unused_luks_secrets(["u-root", "u-shared", "u-missing"])
+    assert conn.secrets == {"u-shared", "ceph-1"}
+
+
+def test_a_domain_whose_secrets_cannot_be_read_is_still_dropped(monkeypatch, tmp_path):
+    deleted = []
+    def boom(name):
+        raise RuntimeError("libvirt down")
+    monkeypatch.setattr(worker.libvirt_driver, "disk_luks_secrets", boom)
+    monkeypatch.setattr(worker.libvirt_driver, "delete", deleted.append)
+    monkeypatch.setattr(worker.libvirt_driver, "drop_unused_luks_secrets", lambda uuids: None)
+    monkeypatch.setattr(worker.network_manager, "delete_tap", lambda tap: None)
+    monkeypatch.setattr(worker, "INSTANCE_DIR", tmp_path)
+    worker.delete_server("srv-1", {"libvirt_domain_name": "vm-1"})
+    assert deleted == ["vm-1"]

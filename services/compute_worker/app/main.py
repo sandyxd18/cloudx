@@ -844,13 +844,8 @@ def handle_delete_instance(args: dict) -> None:
         released = _http_post(f"{bs_url}/servers/{server_id}/volumes/detach-all", {}) or {}
         for volume in released.get("detached", []):
             _disconnect_volume(volume["id"], volume.get("host"))
-        if root_volume_id:
-            root_info = _volume_info(bs_url, root_volume_id)
-            _disconnect_volume(root_volume_id, root_info.get("host"))
-            try:   # the domain is gone: the secret of an encrypted root goes unless another disk here names it
-                volume_manager.release_luks_secret(root_info)
-            except Exception as exc:
-                log.warning("could not drop the secret of root volume %s: %s", root_volume_id, exc)
+        if root_volume_id:   # (the secrets of encrypted disks went with the domain, see worker.delete_server)
+            _disconnect_volume(root_volume_id, _volume_host(bs_url, root_volume_id))
         if root_volume_id and not keep_root_volume:
             _http_delete(f"{bs_url}/internal/volumes/{root_volume_id}")
 
