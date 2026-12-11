@@ -90,3 +90,31 @@ def test_succeeds_is_three_valued_for_probes():
         succeeds(["cloudx-no-such-binary"])
     with pytest.raises(CommandError, match="timed out"):
         succeeds(py("import time; time.sleep(30)"), timeout=0.3)
+
+
+def test_stream_reads_the_output_of_a_command_as_it_comes():
+    from shared.proc import stream
+
+    p = stream(py("import sys; sys.stdout.buffer.write(b'x' * 100000)"), stdout=True)
+    assert p.stdout.read() == b"x" * 100000
+    assert p.wait() == 0
+    assert p.stderr is not None and p.stdin is None
+
+
+def test_stream_writes_to_the_input_of_a_command():
+    from shared.proc import stream
+
+    p = stream(py("import sys; sys.exit(0 if sys.stdin.buffer.read() == b'abc' else 3)"), stdin=True)
+    p.stdin.write(b"abc")
+    p.stdin.close()
+    assert p.wait() == 0
+    assert p.stdout is None
+
+
+def test_stream_takes_only_a_list_and_reports_a_missing_binary_like_run():
+    from shared.proc import stream
+
+    with pytest.raises(TypeError):
+        stream("echo hi", stdout=True)
+    with pytest.raises(CommandError, match="command not found"):
+        stream(["cloudx-no-such-binary"], stdout=True)

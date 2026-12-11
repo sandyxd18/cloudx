@@ -19,13 +19,12 @@ import hashlib
 import math
 import os
 import struct
-import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from shared.proc import run
+from shared.proc import run, stream
 
 from .drivers import ceph, lvm, nfs
 
@@ -116,7 +115,7 @@ class CommandSource(Source):
         self.cmd, self.size = cmd, size
 
     def chunks(self) -> Iterator[bytes]:
-        proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = stream(self.cmd, stdout=True)
         try:
             yield from read_exactly(proc.stdout, self.size)
         finally:
@@ -290,8 +289,7 @@ class RbdReplica(LocalReplica):
             return
         if not self._has_safe_point():
             ceph._rbd("snap", "create", f"{self.spec}@{RBD_SAFE_POINT}")
-        self._proc = subprocess.Popen(ceph.rbd_cmd("import-diff", "-", self.spec), stdin=subprocess.PIPE,
-                                      stderr=subprocess.PIPE)
+        self._proc = stream(ceph.rbd_cmd("import-diff", "-", self.spec), stdin=True)
         self._proc.stdin.write(b"rbd diff v1\n" + b"s" + struct.pack("<Q", ceph.size_bytes(self.name)))
 
     def write(self, offset: int, data: bytes) -> None:
