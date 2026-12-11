@@ -154,14 +154,14 @@ function ReplicationModal({ volume, onDismiss, onEnable }) {
       .then(d => {
         const all = (d.items || d || []).filter(t => ['lvm', 'ceph', 'nfs'].includes(t.backend))
         setTypes(all)
-        const own = all.find(t => t.name === volume.volume_type)
+        const own = all.find(t => t.name === (volume.type || volume.volume_type))
         if (own) setType({ value: own.name, label: own.name, backend: own.backend })
       })
       .catch(e => setError(e.message))
     api.getStoragePools()   // node names are listed for admins; others type the node
       .then(d => setNodes((d.pools || []).map(p => p.capabilities?.host).filter(h => h && h !== volume.host)))
       .catch(() => setNodes([]))
-  }, [volume.volume_type, volume.host])
+  }, [volume.type, volume.volume_type, volume.host])
 
   const lvm = type?.backend === 'lvm'
   const submit = async () => {
@@ -327,7 +327,7 @@ export default function VolumesPage() {
     ? volumes.filter(v =>
         v.name?.toLowerCase().includes(q) ||
         v.status?.toLowerCase().includes(q) ||
-        v.volume_type?.toLowerCase().includes(q))
+        (v.type || v.volume_type)?.toLowerCase().includes(q))
     : volumes
   const pageItems = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
 
@@ -408,7 +408,7 @@ export default function VolumesPage() {
           },
           { id: 'status', header: 'Volume state', cell: item => <ResourceStatus status={item.status} />, sortingField: 'status' },
           { id: 'size', header: 'Size', cell: item => `${item.size_gb || item.size || 0} GiB`, sortingField: 'size_gb' },
-          { id: 'type', header: 'Volume type', cell: item => item.volume_type || item.backend || '—' },
+          { id: 'type', header: 'Volume type', cell: item => item.type || item.volume_type || item.backend || '—' },
           { id: 'backend', header: 'Backend', cell: item => String(item.backend || '—').toUpperCase() },
           {
             id: 'attached',

@@ -120,7 +120,7 @@ export default function VolumeDetail() {
             items={[
               { label: 'Volume state', value: <ResourceStatus status={volume.status} /> },
               { label: 'Size', value: `${size} GiB` },
-              { label: 'Volume type', value: volume.volume_type || '—' },
+              { label: 'Volume type', value: volume.type || volume.volume_type || '—' },
               { label: 'Backend', value: String(volume.backend || '—').toUpperCase() },
             ]}
           />
