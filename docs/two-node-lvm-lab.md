@@ -115,7 +115,7 @@ cloudx volume detach v1                               # the session and the targ
 ## Limits
 
 - A volume is only as available as its node: if the storage node is down, VMs using its volumes (root volumes included)
-  lose their disk. There is no multipath or CHAP (only the initiator ACL). Cross-host replication exists (`cloudx volume enable-replication`, `sync-replication`, `failover`) but is a manual full copy, not continuous mirroring; limits are in docs/releases/v0.7.19.md.
+  lose their disk. There is no multipath or CHAP (only the initiator ACL). Cross-host replication exists (`cloudx volume enable-replication`, `sync-replication`, `failover`): a copy as of the last sync, not continuous mirroring; it needs `replication_peers` on both nodes ([storage-backends.md](storage-backends.md#volume-replication)).
 - A server's node is chosen when it is created (fewest servers; capacity is not compared per node). Live migration of a
   VM with a remote iSCSI volume attached works since the live migration release (see docs/live-migration.md; unit tests only, not run on this lab).
 - Snapshots and clones stay on one node; `migrate_volume` changes backend on the same node, not the node. A volume group

@@ -138,10 +138,12 @@ cloudx volume snapshot data-1 --name data-1-snap
 cloudx snapshot list
 cloudx volume backup data-1 --name data-1-backup   # full backup to object storage
 
-# Asynchronous replication to another storage node
-cloudx volume enable-replication data-1 --target storage-02
-cloudx volume sync-replication data-1
-cloudx volume failover data-1
+# A replica on the LVM of another node, on Ceph or on NFS (docs/storage-backends.md#volume-replication)
+cloudx volume enable-replication data-1 --target-type gp2 --target storage-02 --interval 15
+cloudx volume enable-replication data-2 --target-type ceph-rbd
+cloudx volume set-replication data-1 --no-interval
+cloudx volume sync-replication data-1              # only the chunks that changed; --full for all
+cloudx volume failover data-1                      # detached volumes; --force after a failed sync
 cloudx volume disable-replication data-1
 ```
 
