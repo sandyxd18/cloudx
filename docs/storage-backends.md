@@ -50,6 +50,14 @@ NFS volumes were run on the lab on 2026-11-29: create, boot from one, attach, sn
 
 The compute side needs no setting for the backend: it looks at the path of the volume and builds an LVM, RBD or file disk for libvirt.
 
+**A new LVM volume starts empty.** The worker writes zeroes over every new thick LV, and over the part an LV grows by, before a
+volume uses it (`blkdiscard --zeroout`). Without this, a new volume held what a deleted volume of any project had written on the
+same extents: LVs are removed without a wipe, and `lvcreate -Z y` zeroes only the first 4 KiB. Until 2026-12-15 (v2.0.0) it did,
+so a cloud that ran an older release may still have such data on its free extents; the new zeroing covers it, as every new
+volume is zeroed. A volume create or extend takes as long as the disk needs to write the zeroes. On the lab a 5 GB volume was ready in
+about 2 s, as the disk writes the zeroes itself; a disk that cannot may need many seconds per GB (the worker allows up to
+50 s per GB). Thin LVs and Ceph and NFS volumes start empty without it.
+
 ### Volumes from an image
 
 Every server boots from a volume, so `cloudx server create --image IMG` makes a volume from the image first.

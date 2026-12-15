@@ -323,3 +323,14 @@ def test_a_file_source_reads_only_the_changed_chunks_the_second_time(tmp_path):
     assert rs.sync(Counting(str(p)), rs.FileReplica(str(tmp_path / "rep.raw"))) == C
     assert Counting.read_bytes == 4 * C + C          # the hashes, then the one chunk that changed
     assert (tmp_path / "rep.raw").read_bytes() == bytes(data)
+
+
+def test_a_replica_that_grows_has_its_new_part_zeroed(lvm_env, tmp_path, monkeypatch):
+    """After the volume grew, the replica grows too; a failover back to the safe point would hand its new part to the volume."""
+    lvs, cmds = lvm_env
+    grown = []
+    monkeypatch.setattr(rs.lvm, "grow", lambda name, size: grown.append((name, size)))
+    rs.sync(source_file(tmp_path, image(1)), rs.LvmReplica("v1"), full=True)
+    rs.LvmReplica("v1").prepare(2 * C)
+    assert grown == [("rep-v1", 2 * C)]
+    assert not [c for c in cmds if c[0] == "lvextend"]
