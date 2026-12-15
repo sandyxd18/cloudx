@@ -33,7 +33,8 @@ LVM_CONTAINER_CFG = [
 
 
 LVM_TIMEOUT = 120      # lvm metadata commands
-LVM_ZEROING_TIMEOUT = 1800  # lvcreate -Z y writes zeroes over the whole new volume
+LVM_ZEROING_TIMEOUT = 1800  # lvcreate itself (its -Z y zeroes only the first 4 KiB: see zero())
+ZERO_BYTES_PER_SECOND = 20 * 1024 * 1024  # the slowest disk zero() allows for: a timeout, not an expected speed
 
 
 def _run(cmd: list[str], check: bool = True, timeout: float | None = LVM_TIMEOUT) -> str:
@@ -45,6 +46,33 @@ def vg_name() -> str:
     if not LVM_VG_NAME:
         raise RuntimeError("LVM_VG_NAME is not configured. Set it in .env")
     return LVM_VG_NAME
+
+
+def zero(dev: str, offset: int = 0) -> None:
+    """Write zeroes over a device from `offset` to its end: a new thick LV, or the part an LV grew by.
+
+    LVs are removed without a wipe and `lvcreate -Z y` zeroes only the first 4 KiB, so the extents of a new LV still hold
+    what a deleted LV (another project's volume, a snapshot) had written. `blkdiscard --zeroout` asks the disk to write
+    zeroes (WRITE ZEROES when it has it, else the kernel writes them). Thin LVs need none of this: the pool zeroes new blocks.
+    """
+    length = size_bytes(dev) - offset
+    if length <= 0:
+        return
+    _run(["blkdiscard", "--zeroout", "--offset", str(offset), "--length", str(length), dev],
+         timeout=60 + length / ZERO_BYTES_PER_SECOND)
+
+
+def _new_thick(volume_name: str, size_gb: int, vg: str) -> str:
+    """lvcreate a thick LV and zero it; an LV that could not be zeroed is removed, never handed out."""
+    dev = f"/dev/{vg}/{volume_name}"
+    _run(["lvcreate", "-y", "-W", "y", "-Z", "y", "-L", f"{size_gb}G", "-n", volume_name, vg] + LVM_CONTAINER_CFG,
+         timeout=LVM_ZEROING_TIMEOUT)
+    try:
+        zero(dev)
+    except Exception:
+        _run(["lvremove", "-f", f"{vg}/{volume_name}"] + LVM_CONTAINER_CFG, check=False)
+        raise
+    return dev
 
 
 def _vg_exists(vg: str) -> bool:
@@ -198,8 +226,7 @@ def create(volume_name: str, size_gb: int, lvm_type: str = "default") -> str:
         ] + LVM_CONTAINER_CFG)
     else:
         _cleanup_stale_lv(volume_name, vg)
-        _run(["lvcreate", "-y", "-W", "y", "-Z", "y", "-L", f"{size_gb}G", "-n", volume_name, vg] + LVM_CONTAINER_CFG,
-         timeout=LVM_ZEROING_TIMEOUT)
+        _new_thick(volume_name, size_gb, vg)
     return f"/dev/{vg}/{volume_name}"
 
 
@@ -219,9 +246,8 @@ def create_from_source(volume_name: str, source_path: str, size_gb: int) -> str:
     # Cleanup stale entries before creating
     _cleanup_stale_lv(volume_name, vg)
 
-    # Create the LV with udev sync disabled (required inside Docker containers)
-    _run(["lvcreate", "-y", "-W", "y", "-Z", "y", "-L", f"{size_gb}G", "-n", volume_name, vg] + LVM_CONTAINER_CFG,
-         timeout=LVM_ZEROING_TIMEOUT)
+    # Create the LV with udev sync disabled (required inside Docker containers), zeroed: the image may not fill it
+    _new_thick(volume_name, size_gb, vg)
 
     # Give the kernel a moment to register the new device node
     _udev_settle()
@@ -261,7 +287,10 @@ def extend(volume_name: str, new_size_gb: int, resize_fs: bool = True) -> None:
     """Resize an LV to new_size_gb (must be larger than current). `resize_fs=False` for a LUKS container: it has no filesystem
     to grow, and the LUKS payload runs to the end of the device, so the guest sees the new size once the LV has it."""
     vg = vg_name()
+    dev = f"/dev/{vg}/{volume_name}"
+    before = size_bytes(dev)
     _run(["lvextend", "-L", f"{new_size_gb}G", f"{vg}/{volume_name}"] + LVM_CONTAINER_CFG)
+    zero(dev, before)
     if resize_fs:  # Try to extend the filesystem in-place
         _try_resize_fs(f"/dev/{vg}/{volume_name}")
 
@@ -272,8 +301,13 @@ def size_bytes(dev: str) -> int:
 
 
 def grow(volume_name: str, size: int) -> None:
-    """Grow an LV to at least `size` bytes (LVM rounds up to its extents)."""
+    """Grow an LV to at least `size` bytes (LVM rounds up to its extents), the new part zeroed."""
+    dev = device_path(volume_name)
+    before = size_bytes(dev)
+    if before >= size:
+        return
     _run(["lvextend", "-L", f"{size}b", f"{vg_name()}/{volume_name}"] + LVM_CONTAINER_CFG)
+    zero(dev, before)
 
 
 def fit(volume_name: str, source: str) -> None:

@@ -245,7 +245,7 @@ class LvmReplica(FileReplica):
         if not lvm.exists(self.name):
             lvm._run(["lvcreate", "-y", "-W", "y", "-Z", "y", "-L", mib, "-n", self.name, self.vg] + lvm.LVM_CONTAINER_CFG)
         elif size_of(self.path) < size:
-            lvm._run(["lvextend", "-L", mib, f"{self.vg}/{self.name}"] + lvm.LVM_CONTAINER_CFG)
+            lvm.grow(self.name, size)   # zeroes the new part: a rollback to the safe point would hand it to the volume
 
     def begin(self, count: int, nbytes: int) -> None:
         if count:
