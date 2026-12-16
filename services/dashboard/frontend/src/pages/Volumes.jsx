@@ -339,7 +339,8 @@ export default function VolumesPage() {
     if (lastEvent?.type?.startsWith('volume.')) load()
   }, [lastEvent, load])
 
-  const one = selected.length === 1 ? selected[0] : null
+  // the selected row as last loaded: the table keeps the object picked, whose status may be old by now
+  const one = selected.length === 1 ? (volumes.find(v => v.id === selected[0].id) || selected[0]) : null
 
   const deleteSelected = async () => {
     if (!selected.length) return
