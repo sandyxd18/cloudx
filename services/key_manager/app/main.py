@@ -286,6 +286,25 @@ def read_internal_key(secret_id: str, db: DB, _: dict = Depends(require_admin_or
     return {"id": secret.id, "payload": _cipher.decrypt(secret.encrypted_payload.encode("utf-8")).decode("utf-8")}
 
 
+class InternalKeyCopyIn(BaseModel):
+    project_id: str
+    name: str = Field(..., max_length=128)
+
+
+@app.post("/internal/secrets/{secret_id}/copy", status_code=201)
+def copy_internal_key(secret_id: str, payload: InternalKeyCopyIn, db: DB, _: dict = Depends(require_admin_or_internal)):
+    """A new secret with the same value, owned by `project_id`: an image of an encrypted volume, or a volume of such an
+    image, keeps its own copy, so deleting one never makes another unreadable. The value never leaves key-manager."""
+    source = db.get(Secret, secret_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Secret not found")
+    secret = Secret(name=payload.name, secret_type=source.secret_type, algorithm=source.algorithm, bit_length=source.bit_length,
+                    mode=source.mode, encrypted_payload=source.encrypted_payload, project_id=payload.project_id)
+    db.add(secret)
+    db.commit()
+    return {"id": secret.id}
+
+
 @app.delete("/internal/secrets/{secret_id}", status_code=204)
 def delete_internal_key(secret_id: str, db: DB, _: dict = Depends(require_admin_or_internal)):
     secret = db.get(Secret, secret_id)

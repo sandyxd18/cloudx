@@ -73,3 +73,30 @@ def test_a_given_payload_is_stored_as_is(client):
 def test_a_given_payload_has_a_size_limit(client):
     res = client.post("/internal/secrets", json={"project_id": "p", "name": "x", "payload": "a" * 4097}, headers=INTERNAL)
     assert res.status_code == 422
+
+
+def test_copy_makes_a_new_key_with_the_same_passphrase_for_another_project(client):
+    """An image of an encrypted volume, and a volume of such an image, get their own copy of the key: deleting one
+    leaves the others readable."""
+    source = client.post("/internal/secrets", json={"project_id": "p1", "name": "volume-a"}, headers=INTERNAL).json()["id"]
+
+    res = client.post(f"/internal/secrets/{source}/copy", json={"project_id": "p2", "name": "image-a"}, headers=INTERNAL)
+
+    assert res.status_code == 201 and set(res.json()) == {"id"}
+    copy = res.json()["id"]
+    assert copy != source
+    read = lambda i: client.get(f"/internal/secrets/{i}", headers=INTERNAL).json()["payload"]  # noqa: E731
+    assert read(copy) == read(source)
+    client.delete(f"/internal/secrets/{source}", headers=INTERNAL)
+    assert client.get(f"/internal/secrets/{copy}", headers=INTERNAL).status_code == 200
+
+
+def test_copy_of_a_missing_key_is_a_404(client):
+    res = client.post("/internal/secrets/nope/copy", json={"project_id": "p", "name": "x"}, headers=INTERNAL)
+    assert res.status_code == 404
+
+
+def test_a_plain_user_cannot_copy_a_key(client):
+    source = client.post("/internal/secrets", json={"project_id": "proj-1", "name": "k"}, headers=INTERNAL).json()["id"]
+    res = client.post(f"/internal/secrets/{source}/copy", json={"project_id": "proj-1", "name": "x"}, headers=_bearer("member"))
+    assert res.status_code == 403
