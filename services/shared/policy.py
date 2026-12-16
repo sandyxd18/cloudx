@@ -134,6 +134,7 @@ _PROJECT_USER_ACTIONS = (
     "image:image:update",
     "image:image:deactivate",
     "image:image:reactivate",
+    "image:image:convert",
     "image:member:create",
     "image:member:delete",
     # networking

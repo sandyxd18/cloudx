@@ -139,6 +139,7 @@
 # image:image:update: "@"
 # image:image:deactivate: "@"
 # image:image:reactivate: "@"
+# image:image:convert: "@"
 # image:member:create: "@"
 # image:member:delete: "@"
 # networking:network:create: "@"

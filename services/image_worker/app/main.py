@@ -10,6 +10,7 @@ Handles asynchronous image import tasks dispatched by the image-api.
 
 Supported handlers:
   - import_image_task: Download image from URL → store locally / in MinIO → mark task/image ACTIVE
+  - convert_image: convert a stored image to another disk format (see convert.py)
 """
 
 import hashlib
@@ -26,6 +27,8 @@ import requests
 from shared import catalog  # noqa: E402
 from shared.internal import internal_headers  # noqa: E402
 from shared.rpc import RPCConsumer  # noqa: E402
+
+from .convert import handle_convert_image  # noqa: E402
 
 # ── Config ────────────────────────────────────────────────────────────────────
 RABBITMQ_URL          = os.getenv("RABBITMQ_URL", "amqp://cloudx:cloudx@127.0.0.1:5672/")
@@ -189,6 +192,7 @@ def handle_import_image_task(args: dict) -> None:
 
 HANDLERS = {
     "import_image_task": handle_import_image_task,
+    "convert_image": handle_convert_image,
 }
 
 # ── Entry point ───────────────────────────────────────────────────────────────

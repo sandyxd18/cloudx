@@ -25,7 +25,7 @@ from pydantic import BaseModel
 from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text, UniqueConstraint, create_engine, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from shared import policy
+from shared import key_client, policy
 from shared.auth_middleware import CurrentUser, InternalAuth, OptionalUserOrInternal, UserOrInternal, require_user_or_internal
 from shared.schema import require_schema
 
@@ -324,7 +324,7 @@ class ImageImportIn(BaseModel):
     disk_format: str = "qcow2"
     container_format: str = "bare"
     visibility: str = "private"
-    convert_to: str | None = None   # "raw": store the image converted, see _convert_to_raw
+    convert_to: str | None = None   # one of CONVERT_FORMATS: image-worker converts the stored copy in the background
 
 
 @app.on_event("startup")
@@ -360,8 +360,15 @@ class _Hashed:
         return chunk
 
 
-def _inspect(path: Path, disk_format: str) -> int | None:
-    """Verify the file really is `disk_format` (qemu-img info) and return its virtual size.
+CONVERT_FORMATS = ("raw", "qcow2", "vmdk", "vdi", "vhd")
+# the image's own copy of the key of the encrypted volume it was made from (as Cinder sets it on a Glance image); only
+# image-api sets these, at an internal upload: a key id named by a user could point at another project's key
+KEY_PROPERTIES = frozenset({"cinder_encryption_key_id", "cinder_encryption_key_deletion_policy"})
+
+
+def _inspect(path: Path, disk_format: str, encrypted: bool = False) -> int | None:
+    """Verify the file really is `disk_format` (qemu-img info) and return its virtual size. An encrypted image must be a
+    LUKS container (qemu-img reads its header without the key).
 
     ponytail: file backend only; skipped when qemu-img is missing. Minio objects are not inspected.
     """
@@ -371,51 +378,52 @@ def _inspect(path: Path, disk_format: str) -> int | None:
     if out.returncode != 0:
         raise HTTPException(status_code=400, detail=f"not a valid disk image: {out.stderr.strip()[:200]}")
     info = json.loads(out.stdout)
+    if encrypted:
+        if info.get("format") != "luks":
+            raise HTTPException(status_code=400, detail=f"an encrypted image must be a LUKS container; the file is '{info.get('format')}'")
+        return info.get("virtual-size")
     if disk_format in ("qcow2", "raw", "vdi", "vmdk", "vhd") and info.get("format") != {"vhd": "vpc"}.get(disk_format, disk_format):
         raise HTTPException(status_code=400, detail=f"disk_format is '{disk_format}' but the file is '{info.get('format')}'")
     return info.get("virtual-size")
 
 
-def _check_convert_to(convert_to: str | None, backend: "StorageBackend") -> bool:
-    """Whether the image is to be converted (only to raw, only on the file backend, where qemu-img can read the stored file)."""
-    if not convert_to:
-        return False
-    if convert_to != "raw":
-        raise HTTPException(status_code=400, detail="convert_to must be 'raw'")
-    if backend.name != "file":
-        raise HTTPException(status_code=400, detail="convert_to needs the file backend; the image is not inspectable in object storage")
-    return True
+def _check_format(fmt: str, field: str) -> None:
+    if fmt not in CONVERT_FORMATS:
+        raise HTTPException(status_code=400, detail=f"{field} must be one of {', '.join(CONVERT_FORMATS)}")
 
 
-def _convert_to_raw(path: Path, disk_format: str) -> tuple[int, str, str]:
-    """Replace the file at `path` by its raw conversion (qemu-img writes a temporary file that is renamed over it).
-
-    Returns the new size and the sha256 and sha512 of the new file. A failure raises 502 and leaves the original file.
-    """
-    tmp = path.with_name(path.name + ".convert.tmp")
-    out = proc.run(["qemu-img", "convert", "-f", disk_format, "-O", "raw", str(path), str(tmp)], check=False, timeout=None)
-    if out.returncode != 0:
-        tmp.unlink(missing_ok=True)
-        reason = "qemu-img is not installed" if out.returncode == proc.NOT_FOUND else (out.stderr or "").strip()[:200]
-        raise HTTPException(status_code=502, detail=f"image conversion failed: {reason}")
-    tmp.replace(path)
-    sha256, sha512, size = hashlib.sha256(), hashlib.sha512(), 0
-    with path.open("rb") as handle:
-        while chunk := handle.read(1024 * 1024):
-            size += len(chunk)
-            sha256.update(chunk)
-            sha512.update(chunk)
-    return size, sha256.hexdigest(), sha512.hexdigest()
+def _props(image) -> dict:
+    return json.loads(image.properties or "{}")
 
 
-def _apply_conversion(image, backend: "StorageBackend") -> None:
-    """Convert the stored file of `image` to raw (nothing to do when it already is) and update its row fields."""
-    if image.disk_format == "raw":
-        return
-    path = backend.path_for(image.object_name)
-    image.size, image.checksum, image.os_hash_value = _convert_to_raw(path, image.disk_format)
-    image.os_hash_algo, image.disk_format = "sha512", "raw"
-    image.virtual_size = image.size
+def encryption_key(image) -> str | None:
+    """The id of the image's copy of its key, when the image holds an encrypted volume (a LUKS container)."""
+    return _props(image).get("cinder_encryption_key_id")
+
+
+def _start_conversion(db: Session, image, disk_format: str) -> str | None:
+    """Mark the image `converting` and hand the work to image-worker. When the worker cannot be reached the image is put
+    back as it was and the reason returned. Committed before the cast: the worker skips an image that is not converting."""
+    props, previous = _props(image), image.status
+    props.pop("conversion_error", None)
+    image.status, image.properties = "converting", json.dumps({**props, "conversion_started_at": datetime.utcnow().isoformat()})
+    db.commit()
+    try:
+        rpc = _get_rpc()
+        if rpc is None:
+            raise RuntimeError("no RabbitMQ client")
+        rpc.cast("image", "convert_image", {"image_id": image.id, "disk_format": disk_format})
+        return None
+    except Exception as exc:
+        log.warning("conversion of image %s not started: %s", image.id, exc)
+        image.status, image.properties = previous, json.dumps(props)
+        db.commit()
+        return f"the image worker was not reached ({type(exc).__name__})"
+
+
+def _backend_of(image) -> "StorageBackend":
+    """The store that holds `image` (it may predate a change of IMAGE_STORAGE_BACKEND)."""
+    return MinioStorageBackend() if image.storage_backend == "minio" else FileStorageBackend(IMAGE_STORE_PATH)
 
 
 def _pick(candidates: list, rank, ref: str):
@@ -565,10 +573,17 @@ def upload_image(
     container_format: str = Form("bare"),
     visibility: str = Form("public"),
     project_id: str | None = Form(None),   # only a service may name the owner: it uploads on a user's behalf
-    convert_to: str | None = Form(None),   # "raw": store the image converted
+    convert_to: str | None = Form(None),   # one of CONVERT_FORMATS: image-worker converts the stored image in the background
+    encryption_key_id: str | None = Form(None),   # a service uploading an encrypted volume: the id of the image's copy of its key
 ):
-    convert = _check_convert_to(convert_to, storage_backend())
-    owner = project_id if project_id and current.get("sub") == "internal" else current["project_id"]
+    internal = current.get("sub") == "internal"
+    if encryption_key_id and not internal:
+        raise HTTPException(status_code=403, detail="only a service uploads an encrypted image")
+    if convert_to:
+        _check_format(convert_to, "convert_to")
+        if encryption_key_id:
+            raise HTTPException(status_code=400, detail="an encrypted image cannot be converted")
+    owner = project_id if project_id and internal else current["project_id"]
     if name_taken(db, name, owner):   # names are unique per project
         raise HTTPException(status_code=409, detail="image already exists")
     image_id = new_id()
@@ -587,6 +602,8 @@ def upload_image(
         status="saving",
         visibility=visibility,
         project_id=owner,
+        properties=json.dumps({"cinder_encryption_key_id": encryption_key_id,
+                               "cinder_encryption_key_deletion_policy": "on_image_deletion"}) if encryption_key_id else None,
     )
     db.add(image)
     db.commit()
@@ -595,9 +612,7 @@ def upload_image(
         image.size, image.checksum = backend.save_image(stream, object_name)
         image.os_hash_algo, image.os_hash_value = "sha512", stream.sha512.hexdigest()
         if backend.name == "file":
-            image.virtual_size = _inspect(IMAGE_STORE_PATH / object_name, disk_format)
-            if convert:
-                _apply_conversion(image, backend)
+            image.virtual_size = _inspect(IMAGE_STORE_PATH / object_name, disk_format, encrypted=bool(encryption_key_id))
         image.status = "ACTIVE"
         db.commit()
     except Exception as exc:
@@ -607,6 +622,10 @@ def upload_image(
         if isinstance(exc, HTTPException):
             raise
         raise HTTPException(status_code=502, detail=f"image upload failed: {exc}") from exc
+    if convert_to and convert_to != image.disk_format:
+        if reason := _start_conversion(db, image, convert_to):
+            image.properties = json.dumps({**_props(image), "conversion_error": f"conversion not started: {reason}"})
+            db.commit()
     db.refresh(image)
     try:
         if _rpc:
@@ -634,7 +653,8 @@ def import_image_from_path(payload: ImageImportIn, db: DB):
     image_id = new_id()
     object_name = f"{image_id}-{source.name}"
     backend = storage_backend()
-    convert = _check_convert_to(payload.convert_to, backend)
+    if payload.convert_to:
+        _check_format(payload.convert_to, "convert_to")
     try:
         with source.open("rb") as handle:
             size, checksum = backend.save_image(handle, object_name)
@@ -653,14 +673,12 @@ def import_image_from_path(payload: ImageImportIn, db: DB):
         status="ACTIVE",
         visibility=payload.visibility,
     )
-    if convert:
-        try:
-            _apply_conversion(image, backend)   # converts the copy in the store, never the file the operator named
-        except HTTPException:
-            backend.delete_image(object_name)
-            raise
     db.add(image)
     db.commit()
+    if payload.convert_to and payload.convert_to != image.disk_format:   # the copy in the store, never the operator's file
+        if reason := _start_conversion(db, image, payload.convert_to):
+            image.properties = json.dumps({**_props(image), "conversion_error": f"conversion not started: {reason}"})
+            db.commit()
     db.refresh(image)
     return obj_to_dict(image)
 
@@ -772,13 +790,15 @@ def delete_image(ref: str, current: Annotated[dict, Depends(policy.require("imag
     image = require_owned_image(db, ref, current)
     if image.protected:
         raise HTTPException(status_code=403, detail="image is protected; clear 'protected' first")
-    if image.storage_backend == "minio":
-        MinioStorageBackend().delete_image(image.object_name)
-    else:
-        FileStorageBackend(IMAGE_STORE_PATH).delete_image(image.object_name or Path(image.filename).name)
-    image_id = image.id
+    if image.status == "converting":   # the worker would leave its new file behind
+        raise HTTPException(status_code=409, detail="the image is being converted; delete it once that has ended")
+    _backend_of(image).delete_image(image.object_name or Path(image.filename).name)
+    image_id, key_id = image.id, encryption_key(image)
+    policy_ = _props(image).get("cinder_encryption_key_deletion_policy")
     db.delete(image)
     db.commit()
+    if key_id and policy_ == "on_image_deletion" and not key_client.delete_key(key_id):
+        log.warning("key %s of deleted image %s was not deleted; key-manager did not confirm", key_id, image_id)
     _cache_invalidate(image_id)  # evict from cache
     return {"status": "deleted", "id": image_id, "name": image.name}
 
@@ -898,6 +918,8 @@ def update_image(ref: str, payload: dict, current: Annotated[dict, Depends(polic
         system = sorted(SYSTEM_IMAGE_FIELDS & payload.keys())
         if system:
             raise HTTPException(status_code=403, detail=f"only an administrator may change: {', '.join(system)}")
+    if isinstance(payload.get("properties"), dict) and KEY_PROPERTIES & payload["properties"].keys():
+        raise HTTPException(status_code=403, detail="the key of an encrypted image is set by the image service only")
     if isinstance(payload.get("name"), str) and name_taken(db, payload["name"], image.project_id, but=image.id):
         raise HTTPException(status_code=409, detail=f"image '{payload['name']}' already exists")
     allowed = {"visibility", "name", "disk_format", "container_format", "min_ram_mb", "protected",
@@ -912,6 +934,82 @@ def update_image(ref: str, payload: dict, current: Annotated[dict, Depends(polic
         image.properties = json.dumps(props)
     db.commit()
     _cache_invalidate(image.id)  # evict stale cached entry
+    return obj_to_dict(image)
+
+
+class ConvertIn(BaseModel):
+    disk_format: str
+
+
+@app.post("/images/{ref}/convert", status_code=202)
+def convert_image(ref: str, payload: ConvertIn, current: Annotated[dict, Depends(policy.require("image:image:convert", require_user_or_internal))], db: DB):
+    """Convert a stored image to another disk format. image-worker does it in the background: the image is `converting`
+    until then, keeps serving its old file, and gets the new file, size and hashes at the end (or `conversion_error`)."""
+    image = require_owned_image(db, ref, current)
+    _check_format(payload.disk_format, "disk_format")
+    if encryption_key(image):
+        raise HTTPException(status_code=409, detail="an encrypted image cannot be converted: its file is a LUKS container")
+    if image.protected:
+        raise HTTPException(status_code=409, detail="image is protected; clear 'protected' first")
+    if image.status == "converting":
+        raise HTTPException(status_code=409, detail="the image is already converting")
+    if image.status != "ACTIVE":
+        raise HTTPException(status_code=409, detail=f"only an active image can be converted (status={image.status})")
+    if image.disk_format == payload.disk_format:
+        raise HTTPException(status_code=409, detail=f"the image is already {payload.disk_format}")
+    if reason := _start_conversion(db, image, payload.disk_format):
+        raise HTTPException(status_code=503, detail=f"conversion not started: {reason}; try again later")
+    _cache_invalidate(image.id)
+    return obj_to_dict(image)
+
+
+class ConversionReport(BaseModel):
+    error: str | None = None        # the conversion failed: the image stays as it was
+    object_name: str | None = None  # else: the new object the worker stored, and what it holds
+    disk_format: str | None = None
+    size: int | None = None
+    checksum: str | None = None
+    os_hash_value: str | None = None
+    virtual_size: int | None = None
+
+
+@app.post("/internal/images/{image_id}/conversion", dependencies=[InternalAuth])
+def report_conversion(image_id: str, payload: ConversionReport, db: DB):
+    """image-worker's answer to convert_image. A 404 or 409 tells the worker to drop the object it made."""
+    image = db.get(Image, image_id)
+    if image is None:
+        raise HTTPException(status_code=404, detail=f"image '{image_id}' not found")
+    if image.status != "converting":
+        raise HTTPException(status_code=409, detail=f"the image is not converting (status={image.status})")
+    props = _props(image)
+    props.pop("conversion_started_at", None)
+    if payload.error is not None:
+        image.status, image.properties = "ACTIVE", json.dumps({**props, "conversion_error": payload.error[:500]})
+        db.commit()
+        _cache_invalidate(image.id)
+        return obj_to_dict(image)
+    fields = (payload.object_name, payload.disk_format, payload.size, payload.checksum, payload.os_hash_value)
+    if any(f is None for f in fields) or payload.disk_format not in CONVERT_FORMATS \
+            or not payload.object_name.startswith(f"{image.id}-"):
+        raise HTTPException(status_code=400, detail="a conversion report names an object of the image and what it holds")
+    backend, old = _backend_of(image), image.object_name
+    if backend.name == "file":
+        image.filename = str(backend.path_for(payload.object_name))   # stays inside the store
+    else:
+        image.filename = f"s3://{MINIO_BUCKET}/{payload.object_name}"
+    image.object_name, image.disk_format, image.size = payload.object_name, payload.disk_format, payload.size
+    image.checksum, image.os_hash_algo, image.os_hash_value = payload.checksum, "sha512", payload.os_hash_value
+    image.virtual_size = payload.virtual_size
+    image.signature = image.signature_hash_method = None   # the signed bytes are gone
+    props.pop("conversion_error", None)
+    image.status, image.properties = "ACTIVE", json.dumps(props)
+    db.commit()
+    if old and old != payload.object_name:
+        try:
+            backend.delete_image(old)
+        except Exception as exc:   # the image is right; the old file is only garbage
+            log.warning("old file %s of converted image %s not removed: %s", old, image.id, exc)
+    _cache_invalidate(image.id)
     return obj_to_dict(image)
 
 
