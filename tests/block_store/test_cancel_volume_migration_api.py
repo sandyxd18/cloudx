@@ -32,7 +32,7 @@ def test_a_running_online_move_is_cancelled_by_the_compute_worker_of_the_servers
     r = cancel(block)
 
     assert r.status_code == 202, r.text
-    assert r.json() == {"cancel": "requested", "volume_id": "v1"}
+    assert r.json() == {"cancel": "requested", "volume_id": "v1", "online": True}
     assert block.compute_casts == [("comp01", "cancel_volume_migration", {"volume_id": "v1", "id": "srv-1"})]
     assert state(block) == ("migrating", "srv-1")   # the workers put it back when the copy has stopped
 
@@ -43,16 +43,6 @@ def test_a_volume_that_is_not_migrating_has_nothing_to_cancel(block, monkeypatch
     r = cancel(block)
 
     assert r.status_code == 409 and "not migrating" in r.json()["detail"]
-    assert block.compute_casts == []
-
-
-def test_a_cold_move_is_not_covered(block, monkeypatch):
-    capture(block, monkeypatch)
-    volume(block, status="migrating", attached_to_server_id=None)
-
-    r = cancel(block)
-
-    assert r.status_code == 409 and "cold" in r.json()["detail"]
     assert block.compute_casts == []
 
 

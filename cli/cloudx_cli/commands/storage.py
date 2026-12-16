@@ -94,7 +94,8 @@ def volume_retype(ctx, ref, new_type, encrypt, decrypt):
 @click.pass_context
 def volume_migrate(ctx, ref, backend, node):
     """Move a volume to another backend, or an LVM volume to another storage node (--node). A volume attached to a running
-    server, its root disk included, is copied while the guest runs; a detached one is copied cold (not from or to NFS)"""
+    server, its root disk included, is copied while the guest runs; a detached one is copied cold. Encrypted volumes keep
+    their key either way"""
     if node and backend != "lvm":
         raise click.UsageError("--node goes with --backend lvm")
     body = {"host": f"block_store@{backend}#{backend}", "backend": backend, **({"node": node} if node else {})}
@@ -108,11 +109,12 @@ def volume_migrate(ctx, ref, backend, node):
 @click.argument("ref")
 @click.pass_context
 def volume_migrate_cancel(ctx, ref):
-    """Stop the online migration of a volume before the guest is switched to the new volume: the volume stays where it
-    was and the half-made copy is deleted. A migration that has reached the switch finishes"""
-    _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/action", ctx.obj["profile"], json={"os-migrate_volume_cancel": {}})
-    click.echo(f"✓ Cancel of the migration of volume {ref} requested; `cloudx volume show {ref}` shows `in-use` and "
-               "\"online migration cancelled on request\" when it has stopped")
+    """Stop the migration of a volume before its copy is done: the volume stays where it was and the half-made copy is
+    deleted. An online migration that has reached the switch to the new volume, or a cold one whose copy is done, finishes"""
+    out = _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/action", ctx.obj["profile"], json={"os-migrate_volume_cancel": {}})
+    status, kind = ("in-use", "online") if out.get("online", True) else ("available", "cold")
+    click.echo(f"✓ Cancel of the migration of volume {ref} requested; `cloudx volume show {ref}` shows `{status}` and "
+               f"\"{kind} migration cancelled on request\" when it has stopped")
 
 
 @volume.command("attach")

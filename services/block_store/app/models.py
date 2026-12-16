@@ -68,6 +68,8 @@ class Volume(Base):
     replication_error:     Mapped[str|None] = mapped_column(String, nullable=True)
     encryption_key_id:     Mapped[str|None] = mapped_column(String, nullable=True)  # key-manager secret; NULL = not encrypted
     group_id:              Mapped[str|None] = mapped_column(String, nullable=True, index=True)  # the volume group it is in (at most one)
+    # a cold move (os-migrate_volume of a detached volume) was asked to stop; the copying worker reads it every few seconds
+    migration_cancel_requested_at: Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
     created_at:            Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 

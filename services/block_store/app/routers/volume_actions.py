@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from shared import policy
@@ -10,7 +12,7 @@ from ..db import DB
 from ..groups import refuse_type_outside
 from ..lookups import _resolve_volume_type, require_snapshot, require_volume, volume_qos
 from ..models import Snapshot, Volume, VolumeGroup
-from ..service import lvm_hosts, pick_lvm_host, refuse_during_backup, refuse_if_snapshots, refuse_while_moving, running_backup
+from ..service import lvm_hosts, pick_lvm_host, refuse_if_snapshots, refuse_while_moving, running_backup
 from ..schemas import RetypedIn
 from ..serializers import obj_to_dict
 
@@ -114,20 +116,24 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
     return {"migration_status": "migrating", "online": True, "volume_id": volume.id, "target_backend": target}
 
 
-def _cancel_online_move(volume):
-    """Ask the compute worker of the server's node to stop the copy of an online move before its pivot. The workers put the
-    record back (`in-use`, the new volume deleted) once the copy has stopped; a copy already at its pivot finishes."""
+def _cancel_move(db, volume):
+    """Stop a migration. Online (the volume is attached to a running server): the compute worker of the server's node stops the
+    copy before its pivot, and the workers put the record back (`in-use`, the new volume deleted). Cold (a detached volume, to
+    another backend or node): the request is noted on the record, and the worker that copies reads it every few seconds, stops,
+    removes its half-made copy and leaves the volume `available` where it was. A copy that has finished already is kept."""
     if volume.status != "migrating":
         raise HTTPException(status_code=409, detail=f"the volume is not migrating (it is {volume.status})")
     if not volume.attached_to_server_id:
-        raise HTTPException(status_code=409, detail="only an online move (a volume attached to a running server) can be "
-                                                    "cancelled; a cold move runs to its end")
+        volume.migration_cancel_requested_at = datetime.utcnow()
+        db.commit()
+        log.info("Cancel of the cold migration of %s noted for its worker", volume.id)
+        return JSONResponse(status_code=202, content={"cancel": "requested", "volume_id": volume.id, "online": False})
     server = clients.server_placement(volume.attached_to_server_id)
     if not server or not server.get("host"):
         raise HTTPException(status_code=409, detail="the server of the volume has no compute host recorded")
     clients.cast_to_compute(server["host"], "cancel_volume_migration", {"volume_id": volume.id, "id": server["id"]})
     log.info("Cancel of the online migration of %s sent to %s", volume.id, server["host"])
-    return JSONResponse(status_code=202, content={"cancel": "requested", "volume_id": volume.id})
+    return JSONResponse(status_code=202, content={"cancel": "requested", "volume_id": volume.id, "online": True})
 
 
 def _cold_move_refusal(db, volume, node: str, server_id: str | None = None) -> str | None:
@@ -155,7 +161,7 @@ def _cold_move_refusal(db, volume, node: str, server_id: str | None = None) -> s
 def _start_cold_move(db, volume, node: str) -> None:
     """The target node's worker pulls the volume from its node over iSCSI; the volume is `migrating` meanwhile, so nothing
     attaches or deletes it."""
-    volume.status = "migrating"
+    volume.status, volume.migration_cancel_requested_at = "migrating", None
     db.commit()
     clients.cast_to_worker("move_volume_to_node", {"host": node, "volume_id": volume.id, "size_gb": volume.size_gb,
                                                    "source_host": volume.host})
@@ -171,6 +177,41 @@ def _move_detached(db, volume, current: dict, target: str, node: str):
         raise HTTPException(status_code=409, detail=reason)
     _start_cold_move(db, volume, node)
     return {"migration_status": "migrating", "online": False, "volume_id": volume.id, "node": node}
+
+
+def _migrate_detached(db, volume, target_host: str, target: str):
+    """Copy a detached volume to another backend (LVM, Ceph, NFS) and delete the old one: the cold migration. The worker on the
+    old LV's node copies from LVM, the one on a node block-store picks copies to LVM, any worker copies between Ceph and NFS."""
+    if target not in ONLINE_BACKENDS or target == volume.backend:
+        reason = f"the target must be a different backend (lvm, ceph or nfs), not '{target or target_host}'; name a node to move an LVM volume to another node"
+    elif target == "nfs" and not STORAGE_NFS_DRIVER:
+        reason = "NFS driver is disabled (STORAGE_NFS_DRIVER=false)"
+    elif volume.multiattach:
+        reason = "a multi-attach volume cannot be migrated"
+    elif (volume.replication_status or "disabled") != "disabled":
+        reason = "a volume with replication cannot be migrated; disable replication first"
+    elif db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
+        reason = ("a volume with snapshots moves only while it is attached to a running server: the cold migration deletes the "
+                  "old volume they depend on")
+    else:
+        reason = running_backup(db, volume)
+    if reason:
+        raise HTTPException(status_code=409, detail=reason)
+    volume.status, volume.migration_cancel_requested_at = "migrating", None
+    db.commit()
+    # a new LV is made on the storage node block-store picks (a Ceph or NFS volume has no home node to fall back on); without
+    # `host` the message goes to the node of the old LV, or to any worker
+    route = {"host": pick_lvm_host(db)} if target == "lvm" else {}
+    clients.cast_to_worker("migrate_volume", {
+        **route,
+        "volume_id": volume.id, "name": volume.name, "path": volume.path, "backend": volume.backend, "size_gb": volume.size_gb,
+        "target_host": target_host, "target_backend": target,
+        **({"encryption_key_id": volume.encryption_key_id} if volume.encryption_key_id else {}),
+        **{k: v for k, v in volume_qos(db, volume).items() if v},
+    })
+    log.info("Cold volume migration dispatched: %s (%s) -> %s", volume.id, volume.backend, target)
+    return {"migration_status": "migrating", "online": False, "volume_id": volume.id, "target_host": target_host,
+            "target_backend": target}
 
 
 def _retype_encryption(db, volume, vt, encrypt: bool) -> dict:
@@ -251,8 +292,9 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
       Payload: {"os-migrate_volume": {"host": "...", "force_host_copy": false}}
       With "node" (admin): the LVM of that storage node takes the volume (attached LVM or Ceph, detached LVM).
 
-    - os-migrate_volume_cancel: Stop an online migration before its pivot (the volume stays where it was).
-      Payload: {"os-migrate_volume_cancel": {}}. Answers 202; the volume is `in-use` again once the copy has stopped.
+    - os-migrate_volume_cancel: Stop a migration before its copy is done (the volume stays where it was).
+      Payload: {"os-migrate_volume_cancel": {}}. Answers 202; the volume is `in-use` (online) or `available` (cold) again once
+      the copy has stopped.
 
     - os-force_delete: Admin force-delete a volume regardless of state (not one with snapshots).
       Payload: {"os-force_delete": {}}
@@ -283,34 +325,11 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
                 status_code=409,
                 detail=f"Volume must be in 'available' state to migrate (current: {volume.status})"
             )
-        if "nfs" in (volume.backend, backend):
-            raise HTTPException(status_code=409, detail="a volume moves from or to NFS only while it is attached to a running "
-                                                        "server; the cold migration supports LVM and Ceph")
-        if db.scalar(select(Snapshot.id).where(Snapshot.volume_id == volume.id).limit(1)):
-            raise HTTPException(status_code=409, detail="a volume with snapshots moves only while it is attached to a running server: "
-                                                        "the cold migration deletes the old volume they depend on")
-        refuse_during_backup(db, volume)
-        volume.status = "migrating"
-        db.commit()
-        # an LV is made on a storage node: the one block-store picks for a new volume (a Ceph volume has no home node to fall back on)
-        route = {"host": pick_lvm_host(db)} if backend == "lvm" and volume.backend != "lvm" else {}
-        clients.cast_to_worker("migrate_volume", {
-            **route,
-            "volume_id":        volume.id,
-            "name":             volume.name,
-            "path":             volume.path,
-            "backend":          volume.backend,
-            "size_gb":          volume.size_gb,
-            "target_host":      target_host,
-            "force_host_copy":  data.get("force_host_copy", False),
-            "lock_volume":      data.get("lock_volume", False),
-        })
-        log.info("Volume migration dispatched: %s → %s", volume.id, target_host)
-        return {"migration_status": "migrating", "volume_id": volume.id, "target_host": target_host}
+        return _migrate_detached(db, volume, target_host, backend)
 
     # ── os-migrate_volume_cancel ───────────────────────────────────────────
     if "os-migrate_volume_cancel" in payload:
-        return _cancel_online_move(volume)
+        return _cancel_move(db, volume)
 
     # ── os-force_delete ────────────────────────────────────────────────────
     elif "os-force_delete" in payload:

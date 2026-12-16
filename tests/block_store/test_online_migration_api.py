@@ -496,16 +496,6 @@ def test_a_move_to_nfs_is_refused_when_the_driver_is_off(block, monkeypatch):
     assert block.casts == [] and status(block)[0] == "in-use"
 
 
-@pytest.mark.parametrize("change,target", [(NFS, "lvm"), ({}, "nfs"), (NFS, "nfs")])
-def test_a_cold_move_from_or_to_nfs_is_refused_before_anything_changes(block, change, target):
-    volume(block, status="available", attached_to_server_id=None, **change)
-
-    r = to(block, target)
-
-    assert r.status_code == 409 and "nfs" in r.json()["detail"].lower()
-    assert block.casts == [] and status(block)[0] == "available"
-
-
 # ── encrypted ─────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("target", ["ceph", "nfs"])

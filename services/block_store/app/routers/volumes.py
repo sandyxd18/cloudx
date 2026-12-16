@@ -152,6 +152,7 @@ def get_volume_internal(ref: str, db: DB):
         "host":     volume.host,
         "target_device": volume.target_device,
         "error_message": volume.error_message,
+        "migration_cancel_requested_at": volume.migration_cancel_requested_at,   # read by the worker copying a cold move
         **volume_qos(db, volume),  # the limits of the volume's type: the compute node applies them to the disk
         **({"encryption_key_id": volume.encryption_key_id} if volume.encryption_key_id else {}),
     }
