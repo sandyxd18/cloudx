@@ -20,7 +20,6 @@ Handlers:
 
 import logging
 import os
-import shutil
 import socket
 import sys
 import tempfile
@@ -35,7 +34,7 @@ import requests
 # Append parent so shared/ is importable
 from shared import catalog  # noqa: E402
 from shared.internal import internal_headers  # noqa: E402
-from shared.proc import run  # noqa: E402
+from shared.proc import Cancelled, run, run_cancellable  # noqa: E402
 from shared import iscsi_initiator  # noqa: E402
 from shared.rpc import RPCClient, RPCConsumer, host_queue  # noqa: E402
 
@@ -66,7 +65,7 @@ INTERNAL_TOKEN = os.getenv("INTERNAL_TOKEN", "") or _worker_cfg.get("internal_to
 REPLICATION_PORT = int(os.getenv("REPLICATION_PORT", "") or _worker_cfg.get("replication_port", 9870))
 REPLICATION_PEERS = os.getenv("REPLICATION_PEERS", "") or _worker_cfg.get("replication_peers", "")
 
-from . import luks, replica_sync, replication
+from . import cold_copy, luks, replica_sync, replication
 
 MINIO_ENDPOINT   = os.getenv("MINIO_ENDPOINT", "http://127.0.0.1:9000").rstrip("/")
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
@@ -563,135 +562,68 @@ def handle_create_group_snapshot(args: dict) -> None:
 
 
 
+COLD_CANCELLED = "cold migration cancelled on request"
+COLD_BACKENDS = ("lvm", "ceph", "nfs")
+
+
+def _cancel_requested(volume_id: str) -> bool:
+    """Whether block-store's record of a migrating volume says somebody asked to stop its cold move (an unreadable record: no)."""
+    return bool((_volume_record(volume_id) or {}).get("migration_cancel_requested_at"))
+
+
 def handle_migrate_volume(args: dict) -> None:
-    """
-    Migrate a volume to a different backend/host.
+    """Cold migration of a detached volume to another backend (LVM, Ceph, NFS). This worker is on the node of the old LV, or of
+    the new one, or any worker when neither is an LV. The copy is made under the standard name (see cold_copy), the record
+    follows it, and only then is the old volume deleted. A copy that fails or is cancelled leaves the volume where it was,
+    `available`, with the reason."""
+    volume_id, source = args["volume_id"], args.get("backend", "lvm")
+    target = (args.get("target_backend") or _target_from_host(args.get("target_host", ""))).lower()
+    size_gb = int(args.get("size_gb", 1))
 
-    Strategy (cold migration only — volume must be 'available'):
-      1. Create a new volume on the target backend.
-      2. Copy data from source to destination using qemu-img (LVM→LVM),
-         rbd export/import (Ceph→Ceph), or qemu-img convert (cross-backend).
-      3. Update DB via conductor to point to new path/backend.
-      4. Delete the old volume from the source backend.
+    def stay(error: str) -> None:
+        conductor_update_volume(volume_id, {"status": "available", "error_message": error, "migration_cancel_requested_at": None})
 
-    On any failure, the volume is reset to 'available' with an error note,
-    so the original data remains intact.
-    """
-    volume_id   = args["volume_id"]
-    volume_name = args.get("name", volume_id)
-    backend     = args.get("backend", "lvm")
-    size_gb     = int(args.get("size_gb", 1))
-    target_host = args.get("target_host", "")
-
-    # Parse target backend from the host string (e.g. "block_store@ceph#ceph" → "ceph")
-    # Format is "service@driver#pool" (OpenStack convention)
-    target_backend = backend  # default: same backend
-    if "#" in target_host:
-        target_backend = target_host.split("#")[-1].lower()
-    elif "@" in target_host:
-        target_backend = target_host.split("@")[-1].lower()
-
-    log.info(
-        "Migrating volume %s (%s, %d GB): %s → host=%s (backend=%s)",
-        volume_id, volume_name, size_gb, backend, target_host, target_backend
-    )
-
-    source_lv = _lv_name(volume_id)
-    # Destination LV uses same naming (same volume_id, different VG/pool conceptually)
-
+    if target not in COLD_BACKENDS or target == source:
+        stay(f"cold migration failed: the target must be a different backend (lvm, ceph or nfs), not '{target}'")
+        return
+    cancelled = lambda: _cancel_requested(volume_id)   # noqa: E731
+    if cancelled():
+        stay(COLD_CANCELLED)
+        return
+    log.info("Cold migration of volume %s (%d GB): %s -> %s", volume_id, size_gb, source, target)
+    lv = _lv_name(volume_id)
     try:
-        new_path = ""
-        cross_backend = False
-
-        # ── LVM → LVM (same node, different VG): use qemu-img dd ──────────
-        if backend == "lvm" and target_backend == "lvm":
-            # Create new LV on the same VG (represents migration to a fresh thin pool)
-            dest_lv_name = f"vol-mig-{volume_id.replace('-', '')[:20]}"
-            lvm.create(dest_lv_name, size_gb)
-            new_path = f"/dev/{LVM_VG_NAME}/{dest_lv_name}"
-            # Copy using dd via subprocess
-            source_dev = f"/dev/{LVM_VG_NAME}/{source_lv}"
-            dest_dev   = new_path
-            log.info("Copying %s → %s via dd", source_dev, dest_dev)
-            run(["dd", f"if={source_dev}", f"of={dest_dev}", "bs=4M", "status=none"], timeout=3600)
-            # Delete old LV
-            try:
-                lvm.delete(source_lv)
-            except Exception as del_exc:
-                log.warning("Could not delete source LV %s: %s", source_lv, del_exc)
-
-        # ── Ceph → Ceph: use rbd export/import with new name ──────────────
-        elif backend == "ceph" and target_backend == "ceph":
-            dest_rbd_name = f"vol-mig-{volume_id.replace('-', '')[:20]}"
-            log.info("Ceph rbd copy: %s → %s", source_lv, dest_rbd_name)
-            run(["rbd", "copy", "--pool", CEPH_POOL, source_lv, dest_rbd_name], timeout=3600)
-            new_path = f"rbd:{CEPH_POOL}/{dest_rbd_name}"
-            # Delete old image (non-fatal)
-            try:
-                ceph.delete(source_lv)
-            except Exception as del_exc:
-                log.warning("Could not delete source Ceph image %s: %s", source_lv, del_exc)
-
-        # ── Cross-backend: export to temp file, import on destination ─────
-        else:
-            log.info("Cross-backend migration %s → %s via temp file", backend, target_backend)
-            cross_backend = True
-            # the standard name on the new backend, so delete, extend and export find the volume there afterwards
-            created = False
-            # a directory of its own, not a file made beforehand: `rbd export` refuses to write to a path that exists
-            tmp_dir = tempfile.mkdtemp(prefix="cloudx-migrate-")
-            tmp_path = os.path.join(tmp_dir, "volume.raw")
-            try:
-                # Export from source
-                if backend == "lvm":
-                    source_dev = f"/dev/{LVM_VG_NAME}/{source_lv}"
-                    run(["qemu-img", "convert", "-f", "raw", "-O", "raw", source_dev, tmp_path], timeout=3600)
-                elif backend == "ceph":
-                    run(["rbd", "export", "--pool", CEPH_POOL, source_lv, tmp_path], timeout=3600)
-
-                # Import to destination
-                if target_backend == "lvm":
-                    created = True
-                    lvm.create(source_lv, size_gb)
-                    dest_dev = f"/dev/{LVM_VG_NAME}/{source_lv}"
-                    run(["qemu-img", "convert", "-f", "raw", "-O", "raw", tmp_path, dest_dev], timeout=3600)
-                    new_path, new_host = dest_dev, BLOCK_STORE_HOST   # this node owns the LV now
-                elif target_backend == "ceph":
-                    created = True
-                    run(["rbd", "import", "--pool", CEPH_POOL, tmp_path, source_lv], timeout=3600)
-                    new_path, new_host = f"rbd:{CEPH_POOL}/{source_lv}", None   # an RBD image has no home node
-            except Exception:
-                if created:   # do not leave the half-made copy behind; the old volume is untouched
-                    try:
-                        _delete_backing(target_backend, volume_id)
-                    except Exception as clean_exc:
-                        log.warning("Could not remove the partial copy of %s on %s: %s", volume_id, target_backend, clean_exc)
-                raise
-            finally:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-
-        # Update DB: new path, new backend, status = available
-        conductor_update_volume(volume_id, {
-            "status":  "available",
-            "path":    new_path,
-            "backend": target_backend,
-            "error_message": None,
-            **({"host": new_host} if cross_backend else {}),
-        })
-        log.info("Volume %s migrated successfully to %s (path=%s)", volume_id, target_host, new_path)
-        if cross_backend:   # the record points at the copy now: the old volume is not needed
-            try:
-                _delete_backing(backend, volume_id)
-            except Exception as del_exc:
-                log.warning("Could not delete the old %s volume of %s: %s", backend, volume_id, del_exc)
-
+        new_path = cold_copy.copy(source, args.get("path", ""), target, lv, size_gb, args.get("encryption_key_id"),
+                                  cancelled, timeout=_copy_seconds(size_gb))
+    except Cancelled:
+        log.info("Cold migration of volume %s cancelled on request", volume_id)
+        stay(COLD_CANCELLED)
+        return
     except Exception as exc:
-        log.error("Migration failed for volume %s: %s", volume_id, exc, exc_info=True)
-        # Reset to available so user can retry — data is still on original backend
-        conductor_update_volume(volume_id, {
-            "status":        "available",
-            "error_message": f"Migration to {target_host} failed: {exc}",
-        })
+        log.error("Cold migration of volume %s failed: %s", volume_id, exc, exc_info=True)
+        stay(f"Migration to {target} failed: {exc}")
+        return
+    if target == "ceph" and (args.get("max_iops") or args.get("max_throughput")):
+        try:
+            ceph.set_qos(lv, max_iops=args.get("max_iops"), max_throughput_mbps=args.get("max_throughput"))
+        except Exception as qos_exc:
+            log.warning("Ceph QoS apply failed for volume %s: %s (the volume is still usable)", volume_id, qos_exc)
+    conductor_update_volume(volume_id, {
+        "status": "available", "path": new_path, "backend": target, "error_message": None, "migration_cancel_requested_at": None,
+        "host": BLOCK_STORE_HOST if target == "lvm" else None,   # an RBD image and a file on the NFS share have no home node
+    })
+    log.info("Volume %s migrated cold to %s (path=%s)", volume_id, target, new_path)
+    try:   # the record points at the copy now: the old volume is not needed
+        _delete_backing(source, volume_id)
+    except Exception as del_exc:
+        log.warning("Could not delete the old %s volume of %s: %s", source, volume_id, del_exc)
+
+
+def _target_from_host(target_host: str) -> str:
+    """The backend in a `service@driver#pool` host string, from a block-store API older than `target_backend`."""
+    if "#" in target_host:
+        return target_host.split("#")[-1]
+    return target_host.split("@")[-1] if "@" in target_host else ""
 
 
 # ── Online migration of an attached volume ────────────────────────────────────
@@ -797,10 +729,13 @@ def _copy_seconds(size_gb: int) -> int:
 
 def handle_move_volume_to_node(args: dict) -> None:
     """Make a detached LVM volume's LV here, a copy of the one on `source_host`: the source exports it to this node over
-    iSCSI, this node copies it, then the record names this node and the source is told to drop its LV. On any failure the
-    new LV goes and the volume stays where it was (`available`, with the reason)."""
+    iSCSI, this node copies it, then the record names this node and the source is told to drop its LV. On any failure, and
+    on a cancel asked for during the copy, the new LV goes and the volume stays where it was (`available`, with the reason)."""
     volume_id, source = args["volume_id"], args["source_host"]
     size_gb, lv = int(args["size_gb"]), _lv_name(volume_id)
+    if _cancel_requested(volume_id):
+        conductor_update_volume(volume_id, {"status": "available", "error_message": COLD_CANCELLED, "migration_cancel_requested_at": None})
+        return
     if lvm.exists(lv):   # lvm.create would remove it, and it may be the copy kept after an earlier failure
         conductor_update_volume(volume_id, {"status": "available", "error_message":
                                 f"move failed: {BLOCK_STORE_HOST} already has an LV {lv}; check that nothing uses it and remove it first"})
@@ -815,10 +750,12 @@ def handle_move_volume_to_node(args: dict) -> None:
         path = lvm.create(lv, size_gb)
         lvm.fit(lv, str(dev))
         log.info("Moving volume %s from %s: copying %s to %s", volume_id, source, dev, path)
-        run(["dd", f"if={dev}", f"of={path}", "bs=4M", "conv=fsync", "status=none"], timeout=_copy_seconds(size_gb))
+        run_cancellable(["dd", f"if={dev}", f"of={path}", "bs=4M", "conv=fsync", "status=none"],
+                        cancelled=lambda: _cancel_requested(volume_id), every=cold_copy.POLL_SECONDS,
+                        timeout=_copy_seconds(size_gb))
     except Exception as exc:
-        error = str(exc) or type(exc).__name__
-        log.error("Moving volume %s from %s failed: %s", volume_id, source, error, exc_info=True)
+        error = COLD_CANCELLED if isinstance(exc, Cancelled) else (str(exc) or type(exc).__name__)
+        log.error("Moving volume %s from %s failed: %s", volume_id, source, error, exc_info=not isinstance(exc, Cancelled))
         if path:
             try:
                 lvm.delete(lv)
@@ -833,9 +770,11 @@ def handle_move_volume_to_node(args: dict) -> None:
             except Exception as exc:
                 log.warning("Volume %s: %s kept its export to %s: %s", volume_id, source, me, exc)
     if error:
-        conductor_update_volume(volume_id, {"status": "available", "error_message": f"move to {BLOCK_STORE_HOST} failed: {error}"})
+        conductor_update_volume(volume_id, {"status": "available", "migration_cancel_requested_at": None, "error_message":
+                                error if error == COLD_CANCELLED else f"move to {BLOCK_STORE_HOST} failed: {error}"})
         return
-    conductor_update_volume(volume_id, {"status": "available", "host": BLOCK_STORE_HOST, "path": path, "error_message": None})
+    conductor_update_volume(volume_id, {"status": "available", "host": BLOCK_STORE_HOST, "path": path, "error_message": None,
+                                        "migration_cancel_requested_at": None})
     _rpc.cast(host_queue("block-store", source), "drop_moved_volume",
               {"volume_id": volume_id, "new_host": BLOCK_STORE_HOST, "new_path": path})
     log.info("Volume %s moved from %s to %s", volume_id, source, BLOCK_STORE_HOST)

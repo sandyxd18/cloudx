@@ -32,7 +32,8 @@ def node(monkeypatch):
     monkeypatch.setattr(w.iscsi_initiator, "initiator_iqn", lambda: "iqn.stor02")
     monkeypatch.setattr(w.iscsi_initiator, "login", lambda portal, iqn, lun=0: seen.append(("login", portal, iqn)) or "/dev/sdx")
     monkeypatch.setattr(w.iscsi_initiator, "logout", lambda portal, iqn: seen.append(("logout", portal, iqn)))
-    monkeypatch.setattr(w, "run", lambda cmd, **kw: seen.append(tuple(cmd[:3])))
+    monkeypatch.setattr(w, "run_cancellable", lambda cmd, **kw: seen.append(tuple(cmd[:3])))
+    monkeypatch.setattr(w, "_volume_record", lambda vid: {"id": vid})
     monkeypatch.setattr(w, "conductor_update_volume", lambda vid, fields: updates.append((vid, fields)))
     return rpc, seen, updates
 
@@ -50,7 +51,8 @@ def test_the_copy_runs_over_iscsi_and_the_record_moves_before_the_source_drops_i
     assert rpc.calls[0][2] == {"volume_id": "v1", "initiator_iqn": "iqn.stor02"}
     assert seen == [("login", "10.0.0.1:3260", "iqn.x:vol-1"), ("create", LV, 3), ("dd", "if=/dev/sdx", f"of=/dev/vg/{LV}"),
                     ("logout", "10.0.0.1:3260", "iqn.x:vol-1")]
-    assert updates == [("v1", {"status": "available", "host": "stor02", "path": f"/dev/vg/{LV}", "error_message": None})]
+    assert updates == [("v1", {"status": "available", "host": "stor02", "path": f"/dev/vg/{LV}", "error_message": None,
+                               "migration_cancel_requested_at": None})]
     assert rpc.casts == [("block-store.stor01", "drop_moved_volume", {"volume_id": "v1", "new_host": "stor02", "new_path": f"/dev/vg/{LV}"})]
 
 
@@ -61,7 +63,7 @@ def test_a_failed_copy_removes_the_new_lv_and_leaves_the_volume_where_it_was(nod
         seen.append(tuple(cmd[:3]))
         raise RuntimeError("I/O error")
 
-    monkeypatch.setattr(w, "run", dd_fails)
+    monkeypatch.setattr(w, "run_cancellable", dd_fails)
 
     w.handle_move_volume_to_node(dict(ARGS))
 
@@ -90,6 +92,39 @@ def test_an_lv_of_that_name_on_the_target_is_not_touched(node, monkeypatch):
 
     assert seen == [] and rpc.calls == [] and rpc.casts == []
     assert "already has an LV" in updates[0][1]["error_message"]
+
+
+def test_a_cancel_during_the_copy_stops_it_removes_the_new_lv_and_leaves_the_volume_where_it_was(node, monkeypatch):
+    rpc, seen, updates = node
+    reads = []
+    monkeypatch.setattr(w, "_volume_record", lambda vid: reads.append(vid) or
+                        ({"migration_cancel_requested_at": "2026-12-16T10:00:00"} if len(reads) > 1 else {}))
+
+    def dd(cmd, *, cancelled, every, timeout):
+        seen.append(tuple(cmd[:3]))
+        assert every == 5 and timeout == w._copy_seconds(3)
+        if cancelled():
+            raise w.Cancelled("dd was cancelled")
+
+    monkeypatch.setattr(w, "run_cancellable", dd)
+
+    w.handle_move_volume_to_node(dict(ARGS))
+
+    assert ("delete", LV) in seen and seen[-1] == ("logout", "10.0.0.1:3260", "iqn.x:vol-1")
+    assert [m for _, m, _ in rpc.calls] == ["export_volume", "unexport_volume"]
+    assert updates == [("v1", {"status": "available", "error_message": "cold migration cancelled on request",
+                               "migration_cancel_requested_at": None})]
+    assert rpc.casts == []
+
+
+def test_a_cancel_asked_before_the_move_began_changes_nothing(node, monkeypatch):
+    rpc, seen, updates = node
+    monkeypatch.setattr(w, "_volume_record", lambda vid: {"migration_cancel_requested_at": "2026-12-16T10:00:00"})
+
+    w.handle_move_volume_to_node(dict(ARGS))
+
+    assert seen == [] and rpc.calls == [] and rpc.casts == []
+    assert updates[0][1]["error_message"] == "cold migration cancelled on request"
 
 
 @pytest.fixture

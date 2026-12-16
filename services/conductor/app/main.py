@@ -286,6 +286,7 @@ ALLOWED_VOLUME_FIELDS = {
     "replication_status", "replication_target", "replication_mode", "last_replicated_at", "host",
     "volume_type", "replication_target_type", "replication_interval", "replication_next_at", "last_replication_bytes",
     "replication_error",   # a failover moves the volume to the backend and type of its replica
+    "migration_cancel_requested_at",   # a cold move that ends clears the cancel asked for it
 }
 
 ALLOWED_SNAPSHOT_FIELDS = {"status", "path", "error_message"}
