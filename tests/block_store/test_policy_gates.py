@@ -138,7 +138,7 @@ def test_a_member_can_still_use_extend_and_migrate_sub_actions(block, casts):
     with block.SessionLocal() as db:
         db.get(block.Volume, "v-own").status = "available"
         db.commit()
-    r = client.post("/volumes/own/action", json={"os-migrate_volume": {"host": "node2"}})
+    r = client.post("/volumes/own/action", json={"os-migrate_volume": {"host": "block_store@ceph#ceph"}})
     assert r.status_code == 200, r.text
     assert r.json()["migration_status"] == "migrating"
 

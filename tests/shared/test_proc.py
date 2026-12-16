@@ -118,3 +118,32 @@ def test_stream_takes_only_a_list_and_reports_a_missing_binary_like_run():
         stream("echo hi", stdout=True)
     with pytest.raises(CommandError, match="command not found"):
         stream(["cloudx-no-such-binary"], stdout=True)
+
+
+def test_run_cancellable_returns_like_run_when_the_command_ends():
+    from shared.proc import run_cancellable
+
+    res = run_cancellable(py("print('done')"), cancelled=lambda: False, every=0.1)
+    assert res.returncode == 0 and res.stdout.strip() == "done"
+
+
+def test_run_cancellable_kills_the_command_once_cancelled_says_so():
+    from shared.proc import Cancelled, run_cancellable
+
+    asked = []
+    started = time.monotonic()
+    with pytest.raises(Cancelled):
+        run_cancellable(py("import time; time.sleep(30)"), cancelled=lambda: asked.append(1) or len(asked) >= 2, every=0.1)
+    assert time.monotonic() - started < 5 and len(asked) == 2
+
+
+def test_run_cancellable_reports_a_failure_and_a_timeout_like_run():
+    from shared.proc import run_cancellable
+
+    with pytest.raises(CommandError, match=r"exit 4.*bad \*\*\*"):
+        run_cancellable(py("import sys; sys.stderr.write('bad hunter2'); sys.exit(4)"), cancelled=lambda: False, every=0.1,
+                        secrets=["hunter2"])
+    with pytest.raises(CommandError, match="timed out"):
+        run_cancellable(py("import time; time.sleep(30)"), cancelled=lambda: False, every=0.1, timeout=0.5)
+    with pytest.raises(CommandError, match="command not found"):
+        run_cancellable(["cloudx-no-such-binary"], cancelled=lambda: False)

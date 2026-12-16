@@ -258,6 +258,55 @@ function FailoverModal({ volume, onDismiss, onFailover }) {
   )
 }
 
+// ── Migrate to another backend ───────────────────────────────────────────────
+const BACKENDS = [
+  { value: 'lvm', label: 'LVM' },
+  { value: 'ceph', label: 'Ceph' },
+  { value: 'nfs', label: 'NFS' },
+]
+
+function MigrateModal({ volume, onDismiss, onMigrate }) {
+  const choices = BACKENDS.filter(b => b.value !== volume.backend)
+  const [backend, setBackend] = useState(choices[0].value)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const online = volume.status === 'in-use'
+  const submit = async () => {
+    setLoading(true); setError('')
+    try { await onMigrate(volume.id, backend); onDismiss() }
+    catch (e) { setError(e.message) } finally { setLoading(false) }
+  }
+  return (
+    <Modal
+      visible
+      onDismiss={onDismiss}
+      header={`Migrate volume — ${volume.name}`}
+      footer={
+        <Box float="right">
+          <SpaceBetween direction="horizontal" size="xs">
+            <Button onClick={onDismiss}>Cancel</Button>
+            <Button variant="primary" loading={loading} onClick={submit} data-testid="vol-migrate-submit">Migrate</Button>
+          </SpaceBetween>
+        </Box>
+      }
+    >
+      <SpaceBetween size="m">
+        {error && <Alert type="error" statusIconAriaLabel="Error">{error}</Alert>}
+        <FormField label="Target backend" description={`The volume is on ${String(volume.backend || 'lvm').toUpperCase()} now.`}>
+          <RadioGroup value={backend} onChange={({ detail }) => setBackend(detail.value)} items={choices} />
+        </FormField>
+        <Box>
+          {online
+            ? 'The volume is attached to a running server: it is copied while the guest keeps running, then the guest switches to the copy.'
+            : 'The volume is detached: it is copied to the new backend, then the old copy is deleted. It stays migrating until the copy is done.'}
+          {volume.encrypted ? ' It stays encrypted with the same key.' : ''}
+        </Box>
+        <Box variant="small">A migration can be cancelled until its copy is done; the volume then stays where it was.</Box>
+      </SpaceBetween>
+    </Modal>
+  )
+}
+
 // ── Page ─────────────────────────────────────────────────────────────────────
 export default function VolumesPage() {
   const navigate = useNavigate()
@@ -271,6 +320,7 @@ export default function VolumesPage() {
   const [retypeVol, setRetypeVol]   = useState(null)
   const [replicateVol, setReplicateVol] = useState(null)
   const [failoverVol, setFailoverVol] = useState(null)
+  const [migrateVol, setMigrateVol] = useState(null)
   const [deleteModal, setDeleteModal] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
@@ -289,7 +339,8 @@ export default function VolumesPage() {
     if (lastEvent?.type?.startsWith('volume.')) load()
   }, [lastEvent, load])
 
-  const one = selected.length === 1 ? selected[0] : null
+  // the selected row as last loaded: the table keeps the object picked, whose status may be old by now
+  const one = selected.length === 1 ? (volumes.find(v => v.id === selected[0].id) || selected[0]) : null
 
   const deleteSelected = async () => {
     if (!selected.length) return
@@ -339,7 +390,7 @@ export default function VolumesPage() {
         <Header
           variant="h1"
           counter={counterText(volumes.length, selected.length)}
-          description={`Persistent block storage — ${totalGB} GiB provisioned across LVM and Ceph backends`}
+          description={`Persistent block storage — ${totalGB} GiB provisioned across LVM, Ceph and NFS backends`}
           actions={
             <SpaceBetween direction="horizontal" size="xs">
               <Button iconName="refresh" onClick={load} ariaLabel="Refresh volumes" />
@@ -351,6 +402,8 @@ export default function VolumesPage() {
                   { id: 'snapshot', text: 'Create snapshot', disabled: !one },
                   { id: 'backup',   text: 'Back up to object storage', disabled: !one },
                   { id: 'detach',   text: 'Detach volume',   disabled: !one || one.status !== 'in-use' },
+                  { id: 'migrate',  text: 'Migrate to another backend', disabled: !one || !['available', 'in-use'].includes(one.status) },
+                  { id: 'cancel-migration', text: 'Cancel migration', disabled: !one || one.status !== 'migrating' },
                   { id: 'replicate', text: 'Enable replication', disabled: !one || !!replicated },
                   { id: 'sync',      text: 'Sync replica', disabled: !replicated || one.replication_status === 'replicating' },
                   { id: 'failover',  text: 'Fail over to replica', disabled: !replicated || one.status !== 'available' },
@@ -365,6 +418,9 @@ export default function VolumesPage() {
                   else if (detail.id === 'snapshot') navigate(`/snapshots/create?volume=${one.id}`)
                   else if (detail.id === 'backup') backup(one)
                   else if (detail.id === 'detach') detach(one)
+                  else if (detail.id === 'migrate') setMigrateVol(one)
+                  else if (detail.id === 'cancel-migration') replicaAction(() => api.cancelVolumeMigration(one.id),
+                    'Cancel requested; the volume stays where it was once the copy has stopped')
                   else if (detail.id === 'replicate') setReplicateVol(one)
                   else if (detail.id === 'sync') replicaAction(() => api.syncReplication(one.id), 'Replica sync started')
                   else if (detail.id === 'failover') setFailoverVol(one)
@@ -480,6 +536,13 @@ export default function VolumesPage() {
           volume={failoverVol}
           onDismiss={() => setFailoverVol(null)}
           onFailover={async (id, force) => { await api.failoverVolume(id, force); toast('Failover started', 'success'); load() }}
+        />
+      )}
+      {migrateVol && (
+        <MigrateModal
+          volume={migrateVol}
+          onDismiss={() => setMigrateVol(null)}
+          onMigrate={async (id, backend) => { await api.migrateVolume(id, backend); toast('Volume migration started', 'success'); load() }}
         />
       )}
       {deleteModal && (

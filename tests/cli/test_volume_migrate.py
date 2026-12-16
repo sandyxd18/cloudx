@@ -77,3 +77,26 @@ def test_migrate_cancel_posts_the_cancel_action(monkeypatch):
     assert res.exit_code == 0, res.output
     assert calls == [("post", "http://volume.test:8004/volumes/data1/action", {"os-migrate_volume_cancel": {}})]
     assert "cancel" in res.output.lower() and "volume show data1" in res.output
+
+
+def test_migrate_cancel_of_a_cold_move_says_the_volume_comes_back_available(monkeypatch):
+    _capture(monkeypatch, {"cancel": "requested", "volume_id": "v1", "online": False})
+
+    res = CliRunner().invoke(cli, ["volume", "migrate-cancel", "data1"])
+
+    assert res.exit_code == 0, res.output
+    assert "`available`" in res.output and "cold migration cancelled on request" in res.output
+
+
+def test_migrate_cancel_of_an_online_move_says_the_volume_comes_back_in_use(monkeypatch):
+    _capture(monkeypatch, {"cancel": "requested", "volume_id": "v1", "online": True})
+
+    res = CliRunner().invoke(cli, ["volume", "migrate-cancel", "data1"])
+
+    assert "`in-use`" in res.output and "online migration cancelled on request" in res.output
+
+
+def test_the_help_no_longer_says_a_cold_move_skips_nfs():
+    res = CliRunner().invoke(cli, ["volume", "migrate", "--help"])
+
+    assert "not from or to NFS" not in res.output

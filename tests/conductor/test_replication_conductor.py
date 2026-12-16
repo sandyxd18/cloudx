@@ -146,3 +146,25 @@ def test_a_failover_moves_the_volume_to_the_replicas_backend_and_type(monkeypatc
         row = db.execute(conductor_main.text(
             "SELECT backend, host, volume_type, replication_status, replication_error FROM block_store_volumes")).fetchone()
     assert tuple(row) == ("ceph", None, "ceph-rbd", "failed-over", "the earlier copy stays")
+
+
+def test_a_cold_move_that_ends_clears_its_cancel_request(monkeypatch, tmp_path):
+    db_path = tmp_path / "conductor.sqlite"
+    conductor_main.engine.dispose()
+    conductor_main.engine = conductor_main.create_engine(f"sqlite:///{db_path}", pool_pre_ping=True)
+    conductor_main.SessionLocal = conductor_main.sessionmaker(bind=conductor_main.engine)
+    with conductor_main.SessionLocal() as db:
+        db.execute(conductor_main.text(
+            "CREATE TABLE block_store_volumes (id VARCHAR PRIMARY KEY, project_id VARCHAR, status VARCHAR, error_message VARCHAR, "
+            "migration_cancel_requested_at TIMESTAMP, attached_to_server_id VARCHAR)"))
+        db.execute(conductor_main.text("INSERT INTO block_store_volumes (id, status, migration_cancel_requested_at) "
+                                       "VALUES ('v1', 'migrating', '2026-12-16 10:00:00')"))
+        db.commit()
+    monkeypatch.setattr(conductor_main, "_publish_volume_event", lambda *a, **k: None)
+    monkeypatch.setattr(conductor_main, "_row", lambda *a, **k: {"project_id": "p1", "status": "migrating"})
+    fields = {"status": "available", "error_message": "cold migration cancelled on request", "migration_cancel_requested_at": None}
+    res = conductor_main.handle_update_volume({"volume_id": "v1", "fields": fields})
+    assert set(res["updated"]) == set(fields)
+    with conductor_main.SessionLocal() as db:
+        row = db.execute(conductor_main.text("SELECT status, migration_cancel_requested_at FROM block_store_volumes")).fetchone()
+    assert tuple(row) == ("available", None)

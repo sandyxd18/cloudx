@@ -7,6 +7,7 @@
     out = output(["lvs", "--noheadings", vg])                   # stripped stdout
     run(["qemu-img", "convert", src, dst], timeout=None)        # long copy: unlimited, and says so
     p = stream(["rbd", "export", spec, "-"], stdout=True)       # a stream of bytes, read as it comes
+    run_cancellable(["qemu-img", "convert", ...], cancelled=asked, timeout=None)   # killed once asked() says so
 
 Why a wrapper instead of `subprocess.run` at every call site:
   * arguments are always a list (a string raises TypeError), so nothing is ever interpreted by a shell;
@@ -18,7 +19,7 @@ Why a wrapper instead of `subprocess.run` at every call site:
 import logging
 import subprocess
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -118,3 +119,47 @@ def stream(cmd: Sequence[Any], *, stdin: bool = False, stdout: bool = False) -> 
                                 stderr=subprocess.PIPE)
     except FileNotFoundError:
         raise CommandError(argv, NOT_FOUND, "", f"{argv[0]}: command not found") from None
+
+
+class Cancelled(RuntimeError):
+    """run_cancellable stopped the command because `cancelled()` said so."""
+
+
+def run_cancellable(
+    cmd: Sequence[Any],
+    *,
+    cancelled: Callable[[], bool],
+    every: float = 5,
+    timeout: float | None = DEFAULT_TIMEOUT,
+    secrets: Sequence[str] = (),
+) -> subprocess.CompletedProcess:
+    """Run `cmd` like run() (output captured, text, check=True), asking `cancelled()` every `every` seconds while it runs.
+    When it answers True the command is killed and Cancelled is raised. For copies that take long and can be called off."""
+    if isinstance(cmd, (str, bytes)) or not cmd:
+        raise TypeError("cmd must be a non-empty list of arguments, not a string")
+    argv = [str(a) for a in cmd]
+    shown = [_mask(a, secrets) for a in argv]
+    started = time.monotonic()
+    try:
+        p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except FileNotFoundError:
+        raise CommandError(shown, NOT_FOUND, "", f"{argv[0]}: command not found") from None
+    while True:
+        try:
+            stdout, stderr = p.communicate(timeout=every)   # retrying after a timeout loses no output
+            break
+        except subprocess.TimeoutExpired:
+            if cancelled():
+                p.kill()
+                p.communicate()
+                log.info("cancelled %s after %.0fs", " ".join(shown)[:300], time.monotonic() - started)
+                raise Cancelled(f"{Path(argv[0]).name} was cancelled") from None
+            if timeout is not None and time.monotonic() - started > timeout:
+                p.kill()
+                p.communicate()
+                raise CommandError(shown, TIMED_OUT, timeout=timeout) from None
+    stdout, stderr = _mask(stdout or "", secrets), _mask(stderr or "", secrets)
+    log.debug("exec %s -> %s (%.2fs)", " ".join(shown)[:300], p.returncode, time.monotonic() - started)
+    if p.returncode != 0:
+        raise CommandError(shown, p.returncode, stdout, stderr, timeout)
+    return subprocess.CompletedProcess(shown, p.returncode, stdout, stderr)
