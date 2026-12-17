@@ -5,12 +5,16 @@ import Button from '@cloudscape-design/components/button'
 import ButtonDropdown from '@cloudscape-design/components/button-dropdown'
 import ContentLayout from '@cloudscape-design/components/content-layout'
 import Header from '@cloudscape-design/components/header'
+import FormField from '@cloudscape-design/components/form-field'
 import Link from '@cloudscape-design/components/link'
+import Modal from '@cloudscape-design/components/modal'
 import Pagination from '@cloudscape-design/components/pagination'
 import Select from '@cloudscape-design/components/select'
 import SpaceBetween from '@cloudscape-design/components/space-between'
+import StatusIndicator from '@cloudscape-design/components/status-indicator'
 import Table from '@cloudscape-design/components/table'
 import TextFilter from '@cloudscape-design/components/text-filter'
+import { CONVERT_FORMATS, convertBlocker, isEncrypted } from '../utils/images.js'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { ResourceStatus, BoolStatus, TableEmpty, TableNoMatch, fmtBytes, shortId, counterText } from '../components/common.jsx'
@@ -18,17 +22,57 @@ import DeleteModal from '../components/DeleteModal.jsx'
 
 const PAGE_SIZE = 15
 
-const DISK_FORMATS = [
-  { value: 'qcow2', label: 'QCOW2' },
-  { value: 'raw',   label: 'RAW' },
-  { value: 'vmdk',  label: 'VMDK' },
-  { value: 'iso',   label: 'ISO' },
-]
-
 const VISIBILITIES = [
   { value: 'public',  label: 'Public' },
   { value: 'private', label: 'Private' },
 ]
+
+// ── Convert modal ────────────────────────────────────────────────────────────
+function ConvertModal({ image, onDismiss, onDone }) {
+  const toast = useToast()
+  const choices = CONVERT_FORMATS.filter(f => f.value !== image.disk_format)
+  const [format, setFormat] = useState(choices[0])
+  const [busy, setBusy] = useState(false)
+
+  const submit = async () => {
+    setBusy(true)
+    try {
+      await api.convertImage(image.id, format.value)
+      toast(`Converting ${image.name} to ${format.label}; it stays usable in its old format until then`, 'success')
+      onDone()
+    } catch (e) {
+      toast(e.message, 'error')
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      visible
+      onDismiss={onDismiss}
+      header={`Convert ${image.name}`}
+      footer={
+        <Box float="right">
+          <SpaceBetween direction="horizontal" size="xs">
+            <Button variant="link" onClick={onDismiss}>Cancel</Button>
+            <Button variant="primary" loading={busy} onClick={submit} data-testid="image-convert-submit">Convert</Button>
+          </SpaceBetween>
+        </Box>
+      }
+    >
+      <SpaceBetween size="m">
+        <Box>
+          The image is now <b>{(image.disk_format || '').toUpperCase()}</b>. The conversion runs in the background; the
+          image shows <i>converting</i> until it ends, and keeps its format with the reason if it fails.
+        </Box>
+        <FormField label="Convert to">
+          <Select selectedOption={format} onChange={({ detail }) => setFormat(detail.selectedOption)} options={choices}
+                  ariaLabel="Target disk format" />
+        </FormField>
+      </SpaceBetween>
+    </Modal>
+  )
+}
 
 // ── Page ─────────────────────────────────────────────────────────────────────
 export default function ImagesPage() {
@@ -42,6 +86,7 @@ export default function ImagesPage() {
   const [selected, setSelected] = useState([])
   const [deleteModal, setDeleteModal] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [converting, setConverting] = useState(null)
 
   const load = useCallback(() => {
     setLoading(true)
@@ -53,7 +98,19 @@ export default function ImagesPage() {
 
   useEffect(() => { load() }, [load])
 
-  const one = selected.length === 1 ? selected[0] : null
+  // a conversion ends in the background: look again while one runs
+  const anyConverting = images.some(i => String(i.status).toLowerCase() === 'converting')
+  useEffect(() => {
+    if (!anyConverting) return undefined
+    const timer = setInterval(() => {
+      api.getImages().then(r => setImages(r?.items || [])).catch(() => {})
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [anyConverting])
+
+  // the selected row as last loaded: its status changes while a conversion runs
+  const one = selected.length === 1 ? (images.find(i => i.id === selected[0].id) || selected[0]) : null
+  const blocker = convertBlocker(one)
 
   const deleteSelected = async () => {
     if (!selected.length) return
@@ -112,12 +169,14 @@ export default function ImagesPage() {
                   { id: 'launch',     text: 'Launch instance from image', disabled: !one },
                   { id: 'visibility', text: one?.visibility === 'public' ? 'Make private' : 'Make public', disabled: !one },
                   { id: 'active',     text: String(one?.status).toUpperCase() === 'ACTIVE' ? 'Deactivate' : 'Reactivate', disabled: !one },
+                  { id: 'convert',    text: 'Convert disk format', disabled: Boolean(blocker), disabledReason: blocker || undefined },
                   { id: 'delete',     text: 'Delete' },
                 ]}
                 onItemClick={({ detail }) => {
                   if (detail.id === 'delete') setDeleteModal(true)
                   else if (detail.id === 'visibility' && one) toggleVisibility(one)
                   else if (detail.id === 'active' && one) toggleActive(one)
+                  else if (detail.id === 'convert' && one) setConverting(one)
                   else if (detail.id === 'launch') navigate('/servers')
                 }}
               >
@@ -158,9 +217,22 @@ export default function ImagesPage() {
             isRowHeader: true,
             sortingField: 'name',
           },
-          { id: 'status', header: 'Status', cell: item => <ResourceStatus status={item.status} />, sortingField: 'status' },
+          {
+            id: 'status',
+            header: 'Status',
+            cell: item => (
+              <SpaceBetween size="xxxs">
+                <ResourceStatus status={item.status} />
+                {item.properties?.conversion_error && (
+                  <Box variant="small" color="text-status-error">Conversion failed: {item.properties.conversion_error}</Box>
+                )}
+              </SpaceBetween>
+            ),
+            sortingField: 'status',
+          },
           { id: 'visibility', header: 'Visibility', cell: item => <BoolStatus value={item.visibility === 'public'} trueText="Public" falseText="Private" /> },
           { id: 'disk_format', header: 'Disk format', cell: item => item.disk_format || '—' },
+          { id: 'encrypted', header: 'Encryption', cell: item => (isEncrypted(item) ? <StatusIndicator type="success">Encrypted</StatusIndicator> : '—') },
           { id: 'container', header: 'Container format', cell: item => item.container_format || '—' },
           { id: 'size', header: 'Size', cell: item => fmtBytes(item.size) },
           { id: 'owner', header: 'Owner', cell: item => item.owner || item.project_id || '—' },
@@ -199,6 +271,13 @@ export default function ImagesPage() {
               />
         }
       />
+      {converting && (
+        <ConvertModal
+          image={converting}
+          onDismiss={() => setConverting(null)}
+          onDone={() => { setConverting(null); load() }}
+        />
+      )}
       {deleteModal && (
         <DeleteModal
           visible

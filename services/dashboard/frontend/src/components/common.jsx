@@ -47,6 +47,7 @@ const RESOURCE_STATUS = {
   restoring: 'in-progress',
   queued: 'pending',
   saving: 'in-progress',
+  converting: 'in-progress',
   deactivated: 'stopped',
   down: 'stopped',
 }

@@ -10,6 +10,7 @@ import Select from '@cloudscape-design/components/select'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Table from '@cloudscape-design/components/table'
 import TextFilter from '@cloudscape-design/components/text-filter'
+import { imageOptions } from '../utils/images.js'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { ResourceStatus, TableEmpty, TableNoMatch, counterText } from '../components/common.jsx'
@@ -297,7 +298,7 @@ export default function ScalingGroupsPage() {
               <Select
                 selectedOption={form.image}
                 onChange={({ detail }) => setForm(f => ({ ...f, image: detail.selectedOption }))}
-                options={images.map(im => ({ value: im.id, label: im.name }))}
+                options={imageOptions(images)}
                 placeholder="Select VM image"
               />
             </FormField>

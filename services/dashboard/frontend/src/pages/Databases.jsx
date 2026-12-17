@@ -11,6 +11,7 @@ import Select from '@cloudscape-design/components/select'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import StatusIndicator from '@cloudscape-design/components/status-indicator'
 import Table from '@cloudscape-design/components/table'
+import { imageOptions } from '../utils/images.js'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { PageLoading, TableEmpty, counterText } from '../components/common.jsx'
@@ -168,7 +169,7 @@ export default function DatabasesPage() {
             </FormField>
             <FormField label="Image">
               <Select selectedOption={image} onChange={({ detail }) => setImage(detail.selectedOption)}
-                options={images.map(n => ({ value: n.id, label: n.name }))} placeholder="Choose an image" />
+                options={imageOptions(images)} placeholder="Choose an image" />
             </FormField>
             <FormField label="Flavor">
               <Select selectedOption={flavor} onChange={({ detail }) => setFlavor(detail.selectedOption)}
@@ -197,7 +198,7 @@ export default function DatabasesPage() {
               <>
                 <FormField label="Image" description="An Ubuntu cloud image.">
                   <Select selectedOption={image} onChange={({ detail }) => setImage(detail.selectedOption)}
-                    options={images.map(n => ({ value: n.id, label: n.name }))} placeholder="Choose an image" />
+                    options={imageOptions(images)} placeholder="Choose an image" />
                 </FormField>
                 <FormField label="Flavor">
                   <Select selectedOption={flavor} onChange={({ detail }) => setFlavor(detail.selectedOption)}

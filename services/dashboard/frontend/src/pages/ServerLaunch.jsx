@@ -12,6 +12,7 @@ import Multiselect from '@cloudscape-design/components/multiselect'
 import Select from '@cloudscape-design/components/select'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Textarea from '@cloudscape-design/components/textarea'
+import { imageOptions } from '../utils/images.js'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import FormPage from '../components/FormPage.jsx'
@@ -184,7 +185,7 @@ export default function ServerLaunchPage() {
           <Select
             selectedOption={form.image}
             onChange={({ detail }) => setForm(f => ({ ...f, image: detail.selectedOption }))}
-            options={images.map(im => ({ value: im.id, label: im.name, description: im.disk_format }))}
+            options={imageOptions(images)}
             placeholder="Search and choose an image"
             empty="No active images"
             filteringType="auto"
@@ -313,7 +314,7 @@ export default function ServerLaunchPage() {
           )}
           <FormField
             label="Root disk encryption"
-            description="The root volume is LUKS-encrypted with a key kept in key-manager. Rebuild, rescue and saving the instance as an image are not available for it yet."
+            description="The root volume is LUKS-encrypted with a key kept in key-manager. Rebuild and rescue are not available for it yet. An encrypted image gives an encrypted root without this option."
           >
             <Checkbox
               checked={encryptedRoot}

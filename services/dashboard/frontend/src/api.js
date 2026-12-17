@@ -294,6 +294,7 @@ export const api = {
   deactivateImage: (id) => request('POST', `/image/images/${id}/deactivate`, {}),
   reactivateImage: (id) => request('POST', `/image/images/${id}/reactivate`, {}),
   updateImage: (id, b) => request('PATCH', `/image/images/${id}`, b),
+  convertImage: (id, diskFormat) => request('POST', `/image/images/${id}/convert`, { disk_format: diskFormat }),
 
   // Image Tasks (async image import)
   createImageTask: (b) => request('POST', '/image/v2/tasks', b),
