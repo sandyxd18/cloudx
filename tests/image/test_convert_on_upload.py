@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 def img(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'i.sqlite'}")
     monkeypatch.setenv("IMAGE_STORE_PATH", str(tmp_path / "store"))
+    monkeypatch.setenv("IMAGE_CONVERT_DIR", str(tmp_path / "work"))
     import services.image.app.main as m
 
     m = importlib.reload(m)
@@ -64,6 +65,30 @@ def test_a_qcow2_upload_with_convert_to_raw_is_stored_as_raw_with_new_size_and_h
     convert = [c for c in img.qemu_calls if c[1] == "convert"][0]
     assert convert[:6] == ["qemu-img", "convert", "-f", "qcow2", "-O", "raw"]
     assert list(img.IMAGE_STORE_PATH.glob("*.tmp")) == []   # no half-written file is left
+
+
+def test_qemu_img_writes_on_local_disk_and_the_store_gets_a_plain_copy(img):
+    """qemu-img leaves holes in a raw file, and a CephFS store read the data next to them back as zeros once the page
+    cache was dropped (lab, 2026-12-17): the store only ever gets a file written byte by byte."""
+    body = upload(img, convert_to="raw").json()
+
+    convert = [c for c in img.qemu_calls if c[1] == "convert"][0]
+    assert convert[-1].startswith(str(img.CONVERT_DIR) + "/")
+    assert next(img.IMAGE_STORE_PATH.iterdir()).read_bytes() == b"R" * 1048576
+    assert body["size"] == 1048576
+    assert list(img.CONVERT_DIR.iterdir()) == []
+
+
+def test_a_failed_copy_into_the_store_is_a_502_and_leaves_nothing(img, monkeypatch):
+    def full(*a, **kw):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(img.shutil, "copyfileobj", full)
+
+    r = upload(img, convert_to="raw")
+
+    assert r.status_code == 502 and "No space left" in r.json()["detail"]
+    assert img.client.get("/images/i1").status_code == 404
+    assert list(img.IMAGE_STORE_PATH.iterdir()) == [] and list(img.CONVERT_DIR.iterdir()) == []
 
 
 def test_without_convert_to_the_file_stays_as_uploaded(img):
