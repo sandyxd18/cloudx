@@ -423,8 +423,10 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **Sign and verify** | `POST /images/{ref}/sign`, `GET /images/{ref}/verify` | ✅ |
 | **Tasks** (async import) | `/v2/tasks` | ✅ |
 | **Prefetch** to the compute nodes' cache | `POST /images/{ref}/prefetch` | ✅ |
+| **Image conversion** to raw, qcow2, vmdk, vdi or vhd, in the background by image-worker (file and MinIO) | `convert_to` on upload, `POST /images/{ref}/convert` | ✅ |
+| **Encrypted images** of encrypted volumes and servers (LUKS container, own copy of the key; volumes of them are encrypted) | `POST /volumes/{ref}/upload-image`, `POST /servers/{ref}/snapshots` | ✅ |
 | **Visibility: public / private** | Integrated + project scoping | ✅ |
-| Format: `qcow2`, `raw`, `iso` | Integrated | ✅ |
+| Format: `qcow2`, `raw`, `vmdk`, `vdi`, `vhd`, `iso` | Integrated | ✅ |
 | Backend: **local file** | Default | ✅ |
 | Backend: **MinIO** (S3-compatible) | `IMAGE_STORAGE_BACKEND=minio` | ✅ |
 | Image metadata (name, disk_format, size, checksum) | Integrated | ✅ |
@@ -435,9 +437,8 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Notes |
 |---|---|
 | **Multi-store backend** (Ceph, Swift, HTTP) | File + MinIO only (deliberately limited) |
-| **Image encryption** | None |
 | **Dedicated image cache service** | Prefetch to compute nodes only |
-| **Image conversion** (automatic format conversion) | Partly: `convert_to=raw` at upload (`cloudx image upload --convert-to raw`), file backend only; not run on the lab yet. Boot volumes on LVM are converted to raw at creation; on Ceph the image is converted once into a base that volumes clone. Not done: other formats, background conversion, an image that is already stored, the dashboard |
+| **User-encrypted images** (`os_encrypt_*`) | Not done. Images of encrypted volumes and servers are encrypted (the LUKS container with a copy of the key, as Cinder does), see docs/image-storage.md |
 
 **Estimated Image similarity: ~78%**
 
@@ -544,7 +545,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 ### ❌ Missing Features (vs. the real Block Storage service)
 | Feature | Notes |
 |---|---|
-| **Volume encryption** | Partly: volumes (blank or from an image, and clones, snapshots, backups and restores of them) and root disks of servers are LUKS-encrypted with a key in key-manager on LVM, Ceph and NFS, see docs/storage-backends.md. Extend (detached), backup and retype to or from encrypted (detached volumes) work. Not for replication, upload as an image, or rebuild and rescue of a server with an encrypted root |
+| **Volume encryption** | Partly: volumes (blank or from an image, and clones, snapshots, backups and restores of them) and root disks of servers are LUKS-encrypted with a key in key-manager on LVM, Ceph and NFS, see docs/storage-backends.md. Extend (detached), backup and retype to or from encrypted (detached volumes) work. An encrypted volume or server becomes an encrypted image, and volumes of it are encrypted. Not for replication to NFS, or rebuild and rescue of a server with an encrypted root |
 | **Online volume migration** | Partly: a volume of a running server, root disk included, moves between LVM, Ceph and NFS with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; LVM <-> Ceph lab-tested on a running guest in both directions, local and over iSCSI. An attached LVM volume, root disks included, can also move to the LVM of another storage node (`--node`; lab-tested). A running online move can be cancelled before the switch (`cloudx volume migrate-cancel`), and a cold move of a detached volume (between LVM, Ceph and NFS, encrypted ones included, or to another node) before its copy is done. Snapshots stay restorable on the storage the volume leaves. Not done: volumes with replication |
 | **Volume replication** | Partly: a replica on the LVM of another node, on Ceph or on NFS, synced by changed chunks, by hand or on a schedule; failover of a detached volume, back to the last good sync after a failed one. Not done: replication of NFS volumes, group replication, failover of an attached volume, replicating to another cloud |
 | **Generic volume groups** | Partly: group types, groups, group snapshots, groups from a group snapshot or another group. Not done: group replication, a consistent snapshot of a multi-attach volume in use, and quiescing guest file systems (the guests are paused, as after a power cut) |
