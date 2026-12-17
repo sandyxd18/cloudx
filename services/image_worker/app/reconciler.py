@@ -9,6 +9,8 @@ Drift scenarios this fixes:
   • Image file was deleted outside of our handlers (host reboot,
     manual cleanup, disk failure) → mark image in DB as error.
   • Image stuck in "deleting" but backend already gone → hard-delete DB record.
+  • Image "converting" for longer than CONVERT_MAX_AGE (its worker stopped, or the message was lost) → back to
+    active with the reason in `conversion_error`.
 
 Scheduling: background thread (daemon) started in image-worker main.py,
 sleeping RECONCILE_INTERVAL_SECONDS between passes. Default = 3600 (1 hour).
@@ -19,6 +21,7 @@ import logging
 import os
 import threading
 import time
+from datetime import datetime, timedelta
 
 import requests
 
@@ -36,6 +39,7 @@ MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://127.0.0.1:9000")
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
 MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
 MINIO_BUCKET = os.getenv("MINIO_BUCKET", "cloudx-images")
+CONVERT_MAX_AGE = timedelta(hours=float(os.getenv("IMAGE_CONVERT_MAX_HOURS", "6")))
 
 
 def _image_api() -> str:
@@ -103,6 +107,23 @@ def _delete_image_record(image_id: str) -> None:
         log.warning("Failed to delete image %s: %s", image_id, exc)
 
 
+def _end_stale_conversion(img: dict) -> None:
+    """Report a conversion that has run longer than CONVERT_MAX_AGE as failed: image-api puts the image back as it was."""
+    started = (img.get("properties") or {}).get("conversion_started_at")
+    try:
+        if not started or datetime.utcnow() - datetime.fromisoformat(started) <= CONVERT_MAX_AGE:
+            return
+    except ValueError:
+        return
+    hours = CONVERT_MAX_AGE.total_seconds() / 3600
+    log.warning("[reconcile] image %s (%s): converting since %s; ending it", img.get("name"), img["id"], started)
+    try:
+        requests.post(f"{_image_api()}/internal/images/{img['id']}/conversion", headers=internal_headers(), timeout=10,
+                      json={"error": f"the conversion did not finish within {hours:g} hours (the image worker stopped?); start it again"})
+    except Exception as exc:
+        log.warning("[reconcile] conversion of image %s not ended: %s", img["id"], exc)
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Reconciliation pass
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -130,6 +151,10 @@ def reconcile_images() -> None:
         db_status = img.get("status", "").upper()
         object_name = img.get("object_name") or img.get("filename")
         if not object_name:
+            continue
+
+        if db_status == "CONVERTING":
+            _end_stale_conversion(img)
             continue
 
         # Only reconcile steady-state images

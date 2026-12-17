@@ -67,8 +67,9 @@ def check_volume_quota(db: Session, project_id: str | None, count: int, size_gb:
         raise HTTPException(status_code=413, detail=f"Volume GB quota exceeded: {used_gb + size_gb}/{quota.gigabytes} GB would be used")
 
 
-def resolve_readable_image(ref: str, current: dict) -> str:
-    """Id of the image `ref`, looked up as the caller: image-api answers 404 for an image `current` may not read.
+def resolve_readable_image(ref: str, current: dict) -> dict:
+    """The record of the image `ref` (its `id` checked), looked up as the caller: image-api answers 404 for an image
+    `current` may not read.
 
     The internal token states who is asking (X-Caller-Claims), so the same 404 covers a missing image and one that
     belongs to somebody else. A catalog or connection failure, or image-api refusing this service, is a 502.
@@ -92,7 +93,7 @@ def resolve_readable_image(ref: str, current: dict) -> str:
         image_id = None
     if not isinstance(image_id, str) or not image_id:
         raise HTTPException(status_code=502, detail=f"image-api answered an image without an id for '{ref}'")
-    return image_id
+    return response.json()
 
 
 def lvm_hosts() -> list[str]:
@@ -149,6 +150,7 @@ def _create_volume_record(
     snapshot_path = source_path = None  # device paths the worker copies from
     image_url = None  # resolved before the record exists, so a catalog failure leaves nothing behind
     key_id = None  # key-manager secret of an encrypted volume; a clone or restore reuses the key of its source
+    image_key = payload.image_encryption_key_id if image_ref else None  # an encrypted image's key: the volume gets a copy
 
     # Validate sources exist before creating record
     if image_ref:
@@ -195,7 +197,10 @@ def _create_volume_record(
         host = pick_lvm_host(db)
 
     new_key = False
-    if payload.encrypted and not key_id:  # asked before anything exists, so a key-manager failure leaves nothing behind
+    if image_key:  # the image's LUKS container is copied as it is: the volume needs the same passphrase, in its own key
+        key_id = keys.copy(image_key, project_id, f"volume-{payload.name}")
+        new_key = True
+    elif payload.encrypted and not key_id:  # asked before anything exists, so a key-manager failure leaves nothing behind
         key_id = keys.create(project_id, f"volume-{payload.name}")
         new_key = True
 
@@ -242,6 +247,8 @@ def _create_volume_record(
     }
     if key_id:
         message["encryption_key_id"] = key_id  # the id only: the worker reads the passphrase from key-manager itself
+    if image_key:
+        message["image_encrypted"] = True   # copy the container, never write the image through a new LUKS layer
     try:
         clients.cast_to_worker("create_volume", message)
     except Exception:

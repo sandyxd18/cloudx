@@ -49,9 +49,10 @@ def create_volume(payload: VolumeIn, current: Annotated[dict, Depends(policy.req
             raise HTTPException(status_code=409, detail=f"group '{payload.group}' belongs to another project")
         if group.status != "available":
             raise HTTPException(status_code=409, detail=f"group '{payload.group}' is {group.status}")
-    image_ref = payload.image or payload.image_id
+    image_ref, image_key = payload.image or payload.image_id, None
     if image_ref:  # the caller must be allowed to read the image; nothing is created before image-api has said so
-        image_ref = resolve_readable_image(image_ref, current)
+        image = resolve_readable_image(image_ref, current)
+        image_ref, image_key = image["id"], (image.get("properties") or {}).get("cinder_encryption_key_id")
     internal = VolumeInternalIn(
         name=payload.name,
         size_gb=size,
@@ -61,6 +62,7 @@ def create_volume(payload: VolumeIn, current: Annotated[dict, Depends(policy.req
         bootable=payload.bootable,
         volume_type=payload.volume_type,
         encrypted=payload.encrypted,
+        image_encryption_key_id=image_key,
     )
     return _create_volume_record(db, internal, project_id=project_id, multiattach=payload.multiattach, current=current,
                                  group=group)

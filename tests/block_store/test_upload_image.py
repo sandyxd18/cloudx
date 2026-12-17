@@ -42,3 +42,17 @@ def test_a_second_upload_with_the_same_name_while_the_first_runs_is_409(block):
         svc.upload_volume_image("src", svc.ImageUploadIn(image_name="web-backup"), USER, db)
 
     assert e.value.status_code == 409
+
+
+def test_an_encrypted_volume_is_uploaded_with_the_id_of_its_key(block):
+    """The worker asks key-manager for the image's own copy of the key; block-store only names the volume's key."""
+    svc, db, casts = block
+    volume = db.get(svc.Volume, "v1")
+    volume.encryption_key_id = "key-vol-1"
+    db.commit()
+
+    svc.upload_volume_image("src", svc.ImageUploadIn(image_name="enc-backup"), USER, db)
+
+    image = casts[-1][1]["_upload_image"]
+    assert image["encryption_key_id"] == "key-vol-1" and image["disk_format"] == "raw"
+    assert casts[-1][1]["encrypted"] is True

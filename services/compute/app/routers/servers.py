@@ -120,6 +120,8 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
                     "volume_type": payload.volume_type,
                     "project_id": project_id,
                     **({"encrypted": True} if payload.encrypted_root else {}),
+                    # an encrypted image (a LUKS container): the root gets a copy of its key
+                    **({"image_encryption_key_id": key} if (key := (image.get("properties") or {}).get("cinder_encryption_key_id")) else {}),
                 },
             )
             boot_source = "image"

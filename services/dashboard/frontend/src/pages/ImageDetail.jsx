@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import Alert from '@cloudscape-design/components/alert'
 import Badge from '@cloudscape-design/components/badge'
+import Box from '@cloudscape-design/components/box'
 import Button from '@cloudscape-design/components/button'
 import Container from '@cloudscape-design/components/container'
 import ContentLayout from '@cloudscape-design/components/content-layout'
@@ -9,6 +10,7 @@ import Header from '@cloudscape-design/components/header'
 import KeyValuePairs from '@cloudscape-design/components/key-value-pairs'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Tabs from '@cloudscape-design/components/tabs'
+import { isEncrypted } from '../utils/images.js'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { PageLoading, ResourceStatus, fmtBytes, fmtDate } from '../components/common.jsx'
@@ -82,6 +84,8 @@ export default function ImageDetailPage() {
               { label: 'Status', value: <ResourceStatus status={image.status || 'ACTIVE'} /> },
               { label: 'Visibility', value: <Badge color={image.visibility === 'public' ? 'severity-low' : 'severity-neutral'}>{image.visibility || 'public'}</Badge> },
               { label: 'Disk Format', value: (image.disk_format || 'qcow2').toUpperCase() },
+              { label: 'Encryption', value: isEncrypted(image) ? 'Encrypted (LUKS, with its own key)' : 'None' },
+              ...(image.properties?.conversion_error ? [{ label: 'Last conversion', value: <Box color="text-status-error">Failed: {image.properties.conversion_error}</Box> }] : []),
             ]}
           />
         </Container>

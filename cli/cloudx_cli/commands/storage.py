@@ -145,6 +145,19 @@ def volume_snapshot(ctx, ref, name):
     _output(data, ctx.obj["fmt"])
 
 
+@volume.command("upload-image")
+@click.argument("ref")
+@click.option("--name", required=True, help="Name of the new image")
+@click.option("--visibility", default="private", type=click.Choice(["private", "public"]))
+@click.pass_context
+def volume_upload_image(ctx, ref, name, visibility):
+    """Save the volume as an image. The worker snapshots the volume and uploads the snapshot; an encrypted volume
+    becomes an encrypted image with its own copy of the key."""
+    _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/upload-image", ctx.obj["profile"],
+         json={"image_name": name, "visibility": visibility})
+    click.echo(f"✓ Uploading volume {ref} as image {name}; `cloudx image show {name}` once the upload ends")
+
+
 @volume.command("backup")
 @click.argument("ref")
 @click.option("--name", required=True)

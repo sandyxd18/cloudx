@@ -137,8 +137,11 @@ from its image. It works on LVM, Ceph and NFS.
   one under the same name. The volume is `retyping` meanwhile; when the copy fails it is `available` again as it was, with the reason
   in `error_message`. Encrypting makes a new key; decrypting deletes the old key unless a backup or a clone still uses it. A retype
   that only changes the type works on encrypted volumes too. The dashboard has it as "Change type or encryption" on Volumes.
-- **Not supported yet** (the API answers 409): rebuild, rescue and saving as an image of a server whose root disk is encrypted, upload of
-  an encrypted volume as an image, replication of an encrypted volume to NFS (to LVM and Ceph it works), and a retype that changes the encryption of an attached volume (a root disk included).
+- **Images.** Uploading an encrypted volume as an image, or saving a server with an encrypted root as one, makes an encrypted image:
+  the LUKS container with the image's own copy of the key. A volume or a server of that image is encrypted with a copy of the key. See
+  [Encrypted images](image-storage.md#encrypted-images).
+- **Not supported yet** (the API answers 409): rebuild and rescue of a server whose root disk is encrypted, replication of an encrypted
+  volume to NFS (to LVM and Ceph it works), and a retype that changes the encryption of an attached volume (a root disk included).
 - **Check.** On the storage side the bytes are not readable: `strings` on the LV or the NFS file, or `rbd export`, shows no file system
   content.
 

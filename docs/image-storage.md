@@ -41,14 +41,37 @@ image show ubuntu
 
 `image show` includes `storage_backend` and `object_name` so callers can see where bytes are stored.
 
-## Convert to raw at upload
+## Converting images
 
-A server booted from a Ceph or LVM volume has the image converted to raw every time (`qemu-img convert -O raw`). To do that once, at upload:
+A server booted from a Ceph or LVM volume has the image converted to raw every time (`qemu-img convert -O raw`). Converting the image once, in the store, spares every boot that work. An image converts to `raw`, `qcow2`, `vmdk`, `vdi` or `vhd`, at upload or later:
 
 ```bash
-cloudx image upload ubuntu --file ./ubuntu.qcow2 --convert-to raw
+cloudx image upload ubuntu --file ./ubuntu.qcow2 --convert-to raw   # convert after the upload
+cloudx image convert ubuntu --disk-format qcow2                     # convert an image that is stored
+cloudx image show ubuntu                                            # status: converting, then active
 ```
 
-The API form field is `convert_to=raw` on `POST /images` and on `POST /images/import-path`. After the file is saved and checked, `qemu-img convert -f <disk_format> -O raw` writes a raw file, which replaces the stored one. The image then has `disk_format=raw`, and its `size`, `checksum`, `os_hash_value` and `virtual_size` are those of the raw file (the raw file is sparse where the guest has holes, but it is as large as the virtual size when it is copied, so plan the space). An image that is already raw is kept as it is. With `import-path` the file the operator named is never changed: the copy in the store is converted.
+The API is the form field `convert_to` on `POST /images` and the field of the same name on `POST /images/import-path`, and `POST /images/{ref}/convert {"disk_format": "raw"}` for a stored image (its owner, an admin of the owner's domain, or an admin; policy action `image:image:convert`). In the dashboard it is "Convert after upload" on the upload form and "Convert disk format" in the actions of Images.
 
-Limits: only `raw` is a valid target (400 otherwise); the file backend only (400 with MinIO, where the image is not inspected); a failed conversion is a 502 and the upload is removed, as for any failed upload. The CLI waits up to an hour for the answer when `--convert-to` is given, because the server converts before it answers. Not done: converting in the background, other target formats, a conversion option in the dashboard, and converting an image that is already stored.
+The conversion runs in the background, on the file backend and on MinIO:
+
+1. image-api keeps the upload as it is, sets the image to `converting` and casts `convert_image` to image-worker. The upload answers `201` (the convert route `202`) at once.
+2. image-worker reads the format qemu-img finds in the file (not the one the record names) and writes the new format to a new object of the image, `<image id>-<random>.<format>`. qemu-img always writes into `IMAGE_CONVERT_DIR` on the worker's own disk (default `/var/lib/cloudx/image-convert`; plan room for the converted image, and for the image itself with MinIO, which is downloaded there first). The result is then copied into the file store with plain writes, or uploaded to MinIO. qemu-img leaves holes in what it writes (the zeros of a raw file, parts of a vhd), and on a CephFS store the data next to those holes read back as zeros once the page cache was dropped; a plain copy has no holes.
+3. image-api takes the new object: the image gets the new `disk_format`, `size`, `checksum`, `os_hash_value` and `virtual_size`, its signature is cleared (the signed bytes are gone), the old object is removed, and the status is `active` again.
+
+Until the end the image keeps serving its old file, so a server or volume made from it meanwhile gets the old format whole. A raw file is as large as the virtual size when it is copied (sparse where the guest has holes), so plan the space.
+
+When the conversion fails the image is `active` in its old format and the reason is in the property `conversion_error`. When image-worker cannot be reached at upload the image is `active` with that reason; the convert route answers `503`. A conversion that has not ended after `IMAGE_CONVERT_MAX_HOURS` (default 6, the reconciler of image-worker checks every minute) is ended the same way, so an image does not stay `converting` when its worker stopped.
+
+Refused: a format outside the five (`400`); an image that is `converting` already, not `active`, `protected`, already in that format, or encrypted (`409`); deleting an image while it converts (`409`, delete it once that has ended). An image that takes its data from another file (a qcow2 backing file or data file) is not converted. With `import-path` the file the operator named is never changed: the copy in the store is converted.
+
+## Encrypted images
+
+An encrypted volume, or a server whose root disk is encrypted, can be saved as an image (`cloudx volume upload-image VOL --name IMG`, `cloudx server snapshot SERVER --name IMG`, or `POST /volumes/{ref}/upload-image` and `POST /servers/{ref}/snapshots`). The image holds the LUKS container of the disk, raw, and has its own copy of the key: key-manager copies the passphrase into a new key of the image's project, and the image records its id in the property `cinder_encryption_key_id` (with `cinder_encryption_key_deletion_policy: on_image_deletion`, as Cinder sets on a Glance image). On LVM and Ceph the container is uploaded as it is on the disk; an NFS volume is a qcow2 with a LUKS layer, and qemu-img writes what the guest sees into a new LUKS container under the same key. No passphrase leaves key-manager except into the 0600 tmpfs file qemu-img reads.
+
+A volume or a server made from an encrypted image is encrypted with a copy of the image's key, whatever the volume type or `encrypted_root` says. On LVM and Ceph the container is copied byte for byte, never decrypted; on NFS qemu-img writes it into an encrypted qcow2 under the same key. The image must fit the volume: what the guest sees of the container may not be bigger than the volume's size. A bigger volume leaves the rest of the device to the container, as an extended volume does.
+
+Deleting the volume the image came from leaves the image usable, since it has its own key. Deleting the image deletes its key. Its download is the LUKS container, unreadable without the key, and it cannot be converted (`409`). Only image-api sets the key properties: an upload that names a key is for services only (`403` for users), and `PATCH` refuses them (`403`) for everybody.
+
+Sharing an encrypted image (public, or with a member project) lets the other project make volumes of it, and so read its data: the key travels with the image, as in Cinder.
+

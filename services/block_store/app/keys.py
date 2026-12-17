@@ -31,6 +31,16 @@ def create(project_id: str | None, name: str) -> str:
     return response.json()["id"]
 
 
+def copy(key_id: str, project_id: str | None, name: str) -> str:
+    """Id of a new key with the passphrase of `key_id` (key-manager copies it; the value never comes here). 502 on failure."""
+    from shared import key_client
+
+    try:
+        return key_client.copy_key(key_id, project_id or "default", name)
+    except (CatalogError, RuntimeError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 def delete(key_id: str) -> None:
     """Best effort: a key that stays behind is garbage, not a failure of the request that dropped its last user."""
     try:
@@ -63,9 +73,3 @@ def release(db: Session, key_id: str | None, volume_id: str | None = None, snaps
         return False
     delete(key_id)
     return True
-
-
-def refuse(volume: Volume, what: str) -> None:
-    """409 for what an encrypted volume cannot do yet."""
-    if volume.encryption_key_id:
-        raise HTTPException(status_code=409, detail=f"{what} is not supported for encrypted volumes yet")

@@ -12,6 +12,7 @@ import Table from '@cloudscape-design/components/table'
 import Tabs from '@cloudscape-design/components/tabs'
 import TextFilter from '@cloudscape-design/components/text-filter'
 import Textarea from '@cloudscape-design/components/textarea'
+import { imageOptions } from '../utils/images.js'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { ResourceStatus, TableEmpty, TableNoMatch, counterText } from '../components/common.jsx'
@@ -506,7 +507,7 @@ export default function K8sEnginePage() {
               <Select
                 selectedOption={tplForm.image}
                 onChange={({ detail }) => setTplForm(f => ({ ...f, image: detail.selectedOption }))}
-                options={images.map(im => ({ value: im.id, label: im.name }))}
+                options={imageOptions(images)}
                 placeholder="Select VM base image"
                 empty="No images"
               />

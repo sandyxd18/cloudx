@@ -35,11 +35,11 @@ import requests
 from shared import catalog  # noqa: E402
 from shared.internal import internal_headers  # noqa: E402
 from shared.proc import Cancelled, run, run_cancellable  # noqa: E402
-from shared import iscsi_initiator  # noqa: E402
+from shared import iscsi_initiator, key_client  # noqa: E402
 from shared.rpc import RPCClient, RPCConsumer, host_queue  # noqa: E402
 
 from .drivers import lvm, ceph, nfs, nfs_fence, iscsi  # noqa: E402
-from . import images, retype  # noqa: E402
+from . import encrypted_images, images, retype  # noqa: E402
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
@@ -182,7 +182,7 @@ def handle_create_volume(args: dict) -> None:
     try:
         if image_ref:   # a clone of the image's base on Ceph, else a conversion of the cached image file (encrypted: always)
             path = images.make_volume(lv, backend, size_gb, images.record(image_ref, image_api_url), image_api_url,
-                                      key_id=key_id, lvm_type=lvm_type)
+                                      key_id=key_id, lvm_type=lvm_type, encrypted_image=bool(args.get("image_encrypted")))
 
         elif snapshot_id and snapshot_path:
             snap_lv = _snap_lv_name(snapshot_id)
@@ -390,27 +390,40 @@ def handle_create_snapshot(args: dict) -> None:
 
 
 def _upload_snapshot_as_image(snapshot_path: str, backend: str, image: dict, args: dict) -> None:
-    """Export a snapshot, convert it to qcow2 and upload it to image-api as an image of `image["project_id"]`."""
-    raw = qcow = None
+    """Export a snapshot, convert it to qcow2 and upload it to image-api as an image of `image["project_id"]`. The snapshot
+    of an encrypted volume (`image["encryption_key_id"]`) is uploaded as its LUKS container (raw), with the image's own copy
+    of the key; the copy is deleted again when the upload fails."""
+    raw = qcow = image_key = None
+    uploaded = False
     try:
         with tempfile.NamedTemporaryFile(suffix=".raw", delete=False) as f:
             raw = f.name
         with tempfile.NamedTemporaryFile(suffix=".qcow2", delete=False) as f:
             qcow = f.name
-        if backend == "nfs":   # a qcow2 file already
-            run(["qemu-img", "convert", "-f", "qcow2", "-O", "qcow2", snapshot_path, qcow], timeout=7200)
-        else:
-            _export_volume_to_file(snapshot_path, backend, raw)
-            run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", raw, qcow], timeout=7200)
         form = {"name": image["name"], "disk_format": "qcow2", "container_format": "bare",
                 "visibility": image.get("visibility", "private"), "project_id": image["project_id"]}
-        with open(qcow, "rb") as fh:
+        if image.get("encryption_key_id"):
+            encrypted_images.export_container(snapshot_path, backend, image["encryption_key_id"], raw, _export_volume_to_file)
+            image_key = key_client.copy_key(image["encryption_key_id"], image["project_id"], f"image-{image['name']}")
+            form.update(disk_format="raw", encryption_key_id=image_key)
+            upload, filename = raw, f"{image['name']}.raw"
+        else:
+            if backend == "nfs":   # a qcow2 file already
+                run(["qemu-img", "convert", "-f", "qcow2", "-O", "qcow2", snapshot_path, qcow], timeout=7200)
+            else:
+                _export_volume_to_file(snapshot_path, backend, raw)
+                run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", raw, qcow], timeout=7200)
+            upload, filename = qcow, f"{image['name']}.qcow2"
+        with open(upload, "rb") as fh:
             resp = requests.post(f"{_image_api_url(args)}/images", headers=internal_headers(), data=form,
-                                 files={"file": (f"{image['name']}.qcow2", fh)}, timeout=7200)
+                                 files={"file": (filename, fh)}, timeout=7200)
         if resp.status_code >= 400:
             raise RuntimeError(f"image upload failed: image-api answered {resp.status_code}: {resp.text[:200]}")
+        uploaded = True
         log.info("Uploaded snapshot %s as image %s", snapshot_path, image["name"])
     finally:
+        if image_key and not uploaded and not key_client.delete_key(image_key):
+            log.warning("key copy %s of the image that was not uploaded is left in key-manager", image_key)
         for tmp in (raw, qcow):
             if tmp:
                 Path(tmp).unlink(missing_ok=True)
