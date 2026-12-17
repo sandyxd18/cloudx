@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from .config import ONLY_BACKEND
@@ -123,9 +123,12 @@ class ServerGroup(Base):
 
 class Keypair(Base):
     __tablename__ = "compute_keypairs"
+    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_compute_keypairs_user_name"),)   # names are per user
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
-    name: Mapped[str] = mapped_column(String, unique=True, index=True)
+    name: Mapped[str] = mapped_column(String, index=True)
+    user_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)      # the owner; NULL = from before owners (admins only)
+    project_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)   # where it was made: lets a domain admin reach it
     public_key: Mapped[str] = mapped_column(String)
     fingerprint: Mapped[str] = mapped_column(String)
     key_type: Mapped[str] = mapped_column(String, default="rsa")

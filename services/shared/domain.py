@@ -40,6 +40,11 @@ def visible_projects(user: dict, domain_id: str | None = None) -> list[str] | No
     return [user["project_id"]] if user.get("project_id") and not domain_id else []
 
 
+def sees_all(user: dict) -> bool:
+    """Whether the caller sees every project (an admin)."""
+    return visible_projects(user) is None
+
+
 def can_see(user: dict, project_id: str | None) -> bool:
     ids = visible_projects(user)
     return ids is None or not project_id or project_id in ids
