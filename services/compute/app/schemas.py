@@ -75,11 +75,15 @@ class MoveIn(BaseModel):
 class KeypairIn(BaseModel):
     name: str
     key_type: str = "rsa"  # rsa | ed25519
+    user_id: str | None = None      # an admin (or a domain admin, inside its domain) makes it for this user
+    project_id: str | None = None   # with user_id: the project it is made in (a domain admin must give one of its domain)
 
 
 class KeypairImportIn(BaseModel):
     name: str
     public_key: str
+    user_id: str | None = None
+    project_id: str | None = None
 
 
 class VolumeAttachIn(BaseModel):

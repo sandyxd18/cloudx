@@ -419,12 +419,26 @@ def keypair(ctx):
     """Manage SSH keypairs"""
 
 
+_USER_HELP = "another user's keypairs (admin, or domain admin inside its domain)"
+
+
+def _owner(user):
+    return {"user_id": user} if user else None
+
+
+def _for_user(body, user, project):
+    """`body` plus, when an admin makes the keypair for someone else, that user and the project it is made in."""
+    return {**body, **({"user_id": user} if user else {}), **({"project_id": project} if project else {})}
+
+
 @keypair.command("create")
 @click.argument("name")
+@click.option("--user", default=None, help="make it for this user (admin)")
+@click.option("--project", default=None, help="with --user: the project it is made in")
 @click.pass_context
-def keypair_create(ctx, name):
+def keypair_create(ctx, name, user, project):
     data = _api("post", f"{DEFAULT_URLS['compute']}/keypairs", ctx.obj["profile"],
-                json={"name": name})
+                json=_for_user({"name": name}, user, project))
     if "private_key" in data:
         fname = f"{name}.pem"
         with open(fname, "w") as f:
@@ -438,35 +452,40 @@ def keypair_create(ctx, name):
 @keypair.command("import")
 @click.argument("name")
 @click.option("--public-key-file", type=click.Path(exists=True), required=True)
+@click.option("--user", default=None, help="import it for this user (admin)")
+@click.option("--project", default=None, help="with --user: the project it is made in")
 @click.pass_context
-def keypair_import(ctx, name, public_key_file):
+def keypair_import(ctx, name, public_key_file, user, project):
     with open(public_key_file) as f:
         pub_key = f.read().strip()
     data = _api("post", f"{DEFAULT_URLS['compute']}/keypairs/import", ctx.obj["profile"],
-                json={"name": name, "public_key": pub_key})
+                json=_for_user({"name": name, "public_key": pub_key}, user, project))
     _output(data, ctx.obj["fmt"])
 
 
 @keypair.command("list")
+@click.option("--user", default=None, help=_USER_HELP)
 @click.pass_context
-def keypair_list(ctx):
-    data = _api("get", f"{DEFAULT_URLS['compute']}/keypairs", ctx.obj["profile"])
-    _output(data.get("items", data), ctx.obj["fmt"], ["name", "fingerprint", "created_at"])
+def keypair_list(ctx, user):
+    data = _api("get", f"{DEFAULT_URLS['compute']}/keypairs", ctx.obj["profile"], params=_owner(user))
+    _output(data.get("items", data), ctx.obj["fmt"], ["name", "fingerprint", "user_id", "created_at"])
 
 
 @keypair.command("show")
 @click.argument("name")
+@click.option("--user", default=None, help=_USER_HELP)
 @click.pass_context
-def keypair_show(ctx, name):
-    data = _api("get", f"{DEFAULT_URLS['compute']}/keypairs/{name}", ctx.obj["profile"])
+def keypair_show(ctx, name, user):
+    data = _api("get", f"{DEFAULT_URLS['compute']}/keypairs/{name}", ctx.obj["profile"], params=_owner(user))
     _output(data, ctx.obj["fmt"])
 
 
 @keypair.command("delete")
 @click.argument("name")
+@click.option("--user", default=None, help=_USER_HELP)
 @click.pass_context
-def keypair_delete(ctx, name):
-    _api("delete", f"{DEFAULT_URLS['compute']}/keypairs/{name}", ctx.obj["profile"])
+def keypair_delete(ctx, name, user):
+    _api("delete", f"{DEFAULT_URLS['compute']}/keypairs/{name}", ctx.obj["profile"], params=_owner(user))
     click.echo(f"✓ Keypair {name} deleted")
 
 
