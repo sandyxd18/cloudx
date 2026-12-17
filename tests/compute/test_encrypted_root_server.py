@@ -1,6 +1,6 @@
 """Servers with an encrypted root disk: `encrypted_root` asks block-store for an encrypted root volume made from the image;
-rebuild, rescue and saving the server as an image are refused for such a server (rebuild would put a plain disk in place
-of the encrypted one)."""
+rebuild and rescue are refused for such a server (rebuild would put a plain disk in place of the encrypted one). Saving
+the server as an image is allowed: block-store uploads the LUKS container with a copy of its key."""
 import importlib
 from pathlib import Path
 
@@ -57,6 +57,26 @@ def test_a_plain_root_does_not_ask_for_encryption(compute):
     assert not roots[0].get("encrypted")
 
 
+def test_the_root_of_an_encrypted_image_carries_the_image_key_to_block_store(compute, monkeypatch):
+    svc, db, roots = compute
+    plain_get = svc.clients.api_get
+
+    def get(url, **kw):
+        if "/images/" in url:
+            return {"id": "image-id", "name": "enc", "properties": {"cinder_encryption_key_id": "key-img"}}
+        return plain_get(url, **kw)
+
+    monkeypatch.setattr(svc.clients, "api_get", get)
+    svc.create_server(svc.ServerIn(name="vm1", image="enc", flavor="tiny", network="net"), USER, db)
+    assert roots[0]["image_encryption_key_id"] == "key-img"
+
+
+def test_a_plain_image_sends_no_image_key(compute):
+    svc, db, roots = compute
+    svc.create_server(svc.ServerIn(name="vm1", image="cirros", flavor="tiny", network="net"), USER, db)
+    assert "image_encryption_key_id" not in roots[0]
+
+
 def test_encrypted_root_with_a_boot_volume_is_refused(compute):
     svc, db, roots = compute
     with pytest.raises(HTTPException) as e:
@@ -64,8 +84,7 @@ def test_encrypted_root_with_a_boot_volume_is_refused(compute):
     assert e.value.status_code == 400 and "boot volume" in e.value.detail and roots == []
 
 
-REFUSED = [("/servers/srv1/rebuild", {"image": "img1"}), ("/servers/srv1/rescue", {}),
-           ("/servers/srv1/snapshots", {"name": "snap-1"})]
+REFUSED = [("/servers/srv1/rebuild", {"image": "img1"}), ("/servers/srv1/rescue", {})]
 
 
 @pytest.fixture
@@ -105,3 +124,14 @@ def test_rebuild_is_refused_when_block_store_cannot_say_whether_the_root_is_encr
     monkeypatch.setattr(svc.clients, "block_get", down)
     r = client.post("/servers/srv1/rebuild", json={"image": "img1"})
     assert r.status_code == 503 and casts == []
+
+
+def test_a_server_with_an_encrypted_root_is_saved_as_an_image(encrypted, monkeypatch):
+    svc, client, casts, root = encrypted
+    posted = []
+    monkeypatch.setattr(svc.clients, "block_post", lambda path, payload: posted.append((path, payload)) or {"id": "snap-1"})
+
+    r = client.post("/servers/srv1/snapshots", json={"name": "snap-1"})
+
+    assert r.status_code == 202, r.text
+    assert posted == [("/volumes/vol1/upload-image", {"image_name": "snap-1", "project_id": posted[0][1]["project_id"]})]

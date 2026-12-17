@@ -22,7 +22,7 @@ import requests
 from shared.internal import internal_headers
 from shared.proc import output
 
-from . import luks
+from . import encrypted_images, luks
 from .drivers import ceph, lvm, nfs
 from .image_cache import ImageCache
 
@@ -86,6 +86,9 @@ def virtual_size(path: str) -> int:
 def _fits(path: str, size_gb: int, room: int | None = None) -> dict:
     """Check that the image fits; `room` is what the guest will see, when it is less than the volume. Returns its info."""
     info = inspect(path)
+    if info.get("format") == "luks":   # copied as plain data, the guest would get a container it cannot open
+        raise RuntimeError("the image is encrypted (a LUKS container) but the volume was not made as its copy; "
+                           "check that block-store knows the image's key")
     have = int(info["virtual-size"])
     if have > (size_gb * GB if room is None else room):
         raise RuntimeError(f"the volume ({size_gb} GB) is smaller than the image ({have / GB:.1f} GB)")
@@ -93,9 +96,16 @@ def _fits(path: str, size_gb: int, room: int | None = None) -> dict:
 
 
 def make_volume(lv: str, backend: str, size_gb: int, image: dict, url: str, key_id: str | None = None,
-                lvm_type: str = "default") -> str:
+                lvm_type: str = "default", encrypted_image: bool = False) -> str:
     """Make the volume `lv` from `image`; returns its path. With `key_id` the volume is encrypted: a full copy written
-    through the LUKS layer, never a clone (an encrypted volume holds other bytes than the base)."""
+    through the LUKS layer, never a clone (an encrypted volume holds other bytes than the base). An encrypted image
+    (`encrypted_image`, `key_id` the volume's copy of its key) is copied as the container it is (encrypted_images)."""
+    if encrypted_image:
+        if not key_id:
+            raise RuntimeError("the image is encrypted but the volume has no key")
+        with CACHE.open(image, fetcher(image, url)) as src:
+            inspect(src)   # refuses a file that takes data from another one
+            return encrypted_images.make_volume(lv, backend, size_gb, src, key_id, lvm_type=lvm_type)
     if key_id:
         with CACHE.open(image, fetcher(image, url)) as src:
             info = _fits(src, size_gb, luks.guest_bytes(backend, size_gb))

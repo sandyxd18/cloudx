@@ -4,7 +4,6 @@ from shared import policy
 from shared.auth_middleware import CurrentUser, require_user_or_internal
 from sqlalchemy import select
 
-from .. import keys
 from ..db import DB
 from ..lookups import can_access, require_snapshot, require_volume
 from ..models import GroupSnapshot, Snapshot, Volume
@@ -26,12 +25,13 @@ def create_volume_snapshot(ref: str, payload: SnapshotIn, current: Annotated[dic
 def upload_volume_image(ref: str, payload: ImageUploadIn, current: Annotated[dict, Depends(policy.require("block-store:volume:upload-image", require_user_or_internal))], db: DB):
     """Snapshot the volume and upload the snapshot as an image (Cinder's os-volume_upload_image). The work is done by
     the block-store-worker that owns the volume; the image appears when it ends, and a failure leaves the snapshot in
-    `error` with the reason. Returns the snapshot."""
+    `error` with the reason. An encrypted volume becomes an encrypted image (its LUKS container, raw). Returns the snapshot."""
     volume = require_volume(db, ref, current)
-    keys.refuse(volume, "uploading as an image")
     owner = payload.project_id if current.get("role") == "admin" else None  # only an admin or a service names the owner
     image = {"name": payload.image_name, "project_id": owner or volume.project_id,
              "visibility": payload.visibility, "disk_format": "qcow2"}
+    if volume.encryption_key_id:   # the LUKS container as it is; the worker gives the image its own copy of the key
+        image.update(disk_format="raw", encryption_key_id=volume.encryption_key_id)
     return _do_create_snapshot(db, volume.id, f"{payload.image_name}-root", upload_image=image)
 
 

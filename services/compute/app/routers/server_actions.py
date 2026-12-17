@@ -325,7 +325,6 @@ def create_server_snapshot(ref: str, payload: ServerSnapshotIn, current: Annotat
     listed = clients.api_get(f"{image_url}/images?{query}").get("items", [])
     if any(i.get("name") == payload.name for i in listed):
         raise HTTPException(status_code=409, detail=f"image '{payload.name}' already exists")
-    refuse_encrypted_root(server, "saving the server as an image")
     snap = clients.block_post(f"/volumes/{server.root_volume_id}/upload-image",
                               {"image_name": payload.name, "project_id": server.project_id})
     return {"server": server.name, "snapshot": snap, "image": {"name": payload.name, "status": "queued"}}

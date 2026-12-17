@@ -9,6 +9,8 @@ from tests.block_store import test_clone
 block = test_clone.block
 USER = {"project_id": "proj-1", "role": "admin"}
 KEY = "sec-abc123"
+IMAGES = {"cirros": {"id": "img-1", "properties": {}},
+          "enc-img": {"id": "img-enc", "properties": {"cinder_encryption_key_id": "key-img"}}}
 
 
 @pytest.fixture
@@ -55,8 +57,9 @@ def test_the_os_dict_says_encrypted(enc):
 @pytest.fixture
 def image_ok(enc, monkeypatch):
     vols = importlib.import_module("services.block_store.app.routers.volumes")
-    monkeypatch.setattr(vols, "resolve_readable_image", lambda ref, current: "img-1")
-    monkeypatch.setattr(importlib.import_module("services.block_store.app.service"), "image_api_url", lambda: "http://image:8002")
+    service = importlib.import_module("services.block_store.app.service")
+    monkeypatch.setattr(vols, "resolve_readable_image", lambda ref, current: dict(IMAGES[ref]))
+    monkeypatch.setattr(service, "image_api_url", lambda: "http://image:8002")
     return enc
 
 
@@ -76,9 +79,8 @@ def test_an_encrypted_blank_volume_may_be_bootable(enc):
     assert db.get(svc.Volume, out["id"]).bootable is True and casts[-1][1]["encryption_key_id"] == KEY
 
 
-def test_the_internal_create_makes_an_encrypted_root_volume(enc, monkeypatch):
-    svc, db, casts, calls, _ = enc
-    monkeypatch.setattr(importlib.import_module("services.block_store.app.service"), "image_api_url", lambda: "http://image:8002")
+def test_the_internal_create_makes_an_encrypted_root_volume(image_ok):
+    svc, db, casts, calls, _ = image_ok
     out = svc.create_volume_internal(svc.VolumeInternalIn(name="vm-root-1", size_gb=5, image_ref="img-1", bootable=True,
                                                           encrypted=True, project_id="proj-1"), db)
     vol = db.get(svc.Volume, out["id"])
@@ -403,3 +405,71 @@ def test_restoring_a_backup_of_an_encrypted_volume_makes_an_encrypted_volume_wit
     assert restored["encrypted"] is True and "encryption_key_id" not in restored
     method, payload = casts[-1]
     assert method == "restore_backup" and payload["encrypted"] is True and "encryption_key_id" not in payload
+
+
+# ── volumes of an encrypted image ─────────────────────────────────────────────
+
+@pytest.fixture
+def enc_image(image_ok, monkeypatch):
+    svc, db, casts, calls, keys = image_ok
+    calls["copy"] = []
+    monkeypatch.setattr(keys, "copy", lambda key_id, project_id, name: calls["copy"].append((key_id, project_id, name)) or "key-copy")
+    return image_ok
+
+
+def test_a_volume_of_an_encrypted_image_is_encrypted_with_its_own_copy_of_the_key(enc_image):
+    svc, db, casts, calls, _ = enc_image
+
+    out = svc.create_volume(svc.VolumeIn(name="from-enc", size_gb=5, image="enc-img"), USER, db)
+
+    assert calls["copy"] == [("key-img", "proj-1", "volume-from-enc")] and calls["create"] == []
+    assert db.get(svc.Volume, out["id"]).encryption_key_id == "key-copy" and out["encrypted"] is True
+    payload = casts[-1][1]
+    assert payload["encryption_key_id"] == "key-copy" and payload["image_encrypted"] is True
+
+
+def test_asking_for_encryption_with_an_encrypted_image_still_uses_the_image_key(enc_image):
+    svc, db, casts, calls, _ = enc_image
+
+    svc.create_volume(svc.VolumeIn(name="from-enc", size_gb=5, image="enc-img", encrypted=True), USER, db)
+
+    assert calls["create"] == [] and casts[-1][1]["encryption_key_id"] == "key-copy"
+
+
+def test_a_root_volume_of_an_encrypted_image_is_encrypted(enc_image):
+    svc, db, casts, calls, _ = enc_image
+
+    out = svc.create_volume_internal(svc.VolumeInternalIn(name="vm-root-1", size_gb=5, image_ref="img-enc", bootable=True,
+                                                          project_id="proj-1", image_encryption_key_id="key-img"), db)
+
+    assert calls["copy"] == [("key-img", "proj-1", "volume-vm-root-1")]
+    assert db.get(svc.Volume, out["id"]).encryption_key_id == "key-copy" and casts[-1][1]["image_encrypted"] is True
+
+
+def test_a_plain_image_gives_a_plain_volume(image_ok):
+    svc, db, casts, calls, _ = image_ok
+
+    out = svc.create_volume(svc.VolumeIn(name="plain-img", size_gb=5, image="cirros"), USER, db)
+
+    assert db.get(svc.Volume, out["id"]).encryption_key_id is None and "image_encrypted" not in casts[-1][1]
+
+
+def test_a_key_copy_that_fails_leaves_no_volume(enc_image, monkeypatch):
+    svc, db, casts, calls, keys = enc_image
+
+    def down(key_id, project_id, name):
+        raise HTTPException(status_code=502, detail="key-manager unreachable")
+
+    monkeypatch.setattr(keys, "copy", down)
+    with pytest.raises(HTTPException) as e:
+        svc.create_volume(svc.VolumeIn(name="from-enc", size_gb=5, image="enc-img"), USER, db)
+    assert e.value.status_code == 502 and svc.get_volume(db, "from-enc") is None and casts == []
+
+
+def test_a_failed_cast_gives_the_key_copy_back(enc_image, monkeypatch):
+    svc, db, casts, calls, _ = enc_image
+    monkeypatch.setattr(svc.clients, "cast_to_worker", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("rabbit down")))
+
+    with pytest.raises(RuntimeError):
+        svc.create_volume(svc.VolumeIn(name="from-enc", size_gb=5, image="enc-img"), USER, db)
+    assert calls["delete"] == ["key-copy"]

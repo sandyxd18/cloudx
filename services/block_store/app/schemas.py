@@ -29,6 +29,7 @@ class VolumeInternalIn(BaseModel):
     volume_type:      str | None = None
     project_id:       str | None = None
     encrypted:        bool = False
+    image_encryption_key_id: str | None = None   # the image is a LUKS container (`cinder_encryption_key_id` of the image)
 
 
 class AttachIn(BaseModel):

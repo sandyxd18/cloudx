@@ -130,3 +130,67 @@ def test_a_ceph_export_goes_to_a_path_that_does_not_exist_yet(monkeypatch, tmp_p
 
     assert seen["cmd"][:2] == ["rbd", "export"] and seen["cmd"][-2:] == ["vol-abc@snap-1", str(dest)]
     assert seen["existed"] is False
+
+
+# ── encrypted volumes ─────────────────────────────────────────────────────────
+
+ENC_IMAGE = {"name": "enc-backup", "project_id": "p7", "visibility": "private", "disk_format": "raw",
+             "encryption_key_id": "key-vol"}
+
+
+@pytest.fixture
+def keys(monkeypatch):
+    from services.block_store_worker.app import encrypted_images
+    from shared import key_client
+
+    seen = {"copied": [], "deleted": [], "qemu": []}
+    monkeypatch.setattr(key_client, "copy_key", lambda key_id, project, name: seen["copied"].append((key_id, project, name)) or "key-img")
+    monkeypatch.setattr(key_client, "delete_key", lambda key_id: seen["deleted"].append(key_id) or True)
+    monkeypatch.setattr(key_client, "fetch_passphrase", lambda key_id: "pass")
+
+    def qemu(cmd, **kw):
+        seen["qemu"].append(cmd)
+        open(cmd[-1], "wb").write(b"LUKS-from-nfs")
+
+    monkeypatch.setattr(encrypted_images, "run", qemu)
+    return seen
+
+
+def test_an_encrypted_lvm_volume_is_uploaded_as_its_luks_container_with_a_copy_of_the_key(node, keys):
+    w.handle_create_snapshot({**ARGS, "encrypted": True, "_upload_image": dict(ENC_IMAGE)})
+
+    assert _names(node) == ["lvm-snap", "update", "export", "upload", "lvm-del", "record-deleted"]   # no qcow2 conversion
+    assert keys["copied"] == [("key-vol", "p7", "image-enc-backup")]
+    post = node["post"]
+    assert post["data"] == {"name": "enc-backup", "disk_format": "raw", "container_format": "bare", "visibility": "private",
+                            "project_id": "p7", "encryption_key_id": "key-img"}
+    assert post["body"] == b"raw" and keys["deleted"] == []
+
+
+def test_an_encrypted_nfs_volume_is_written_into_a_luks_container_with_the_same_key(node, keys, monkeypatch):
+    monkeypatch.setattr(w, "_nfs_snapshot", lambda lv, snap, gb, server: f"/mnt/nfs/{snap}.qcow2")
+    monkeypatch.setattr(w.nfs, "delete", lambda name: node["calls"].append(("nfs-del", name)))
+
+    w.handle_create_snapshot({**ARGS, "backend": "nfs", "volume_path": "/mnt/nfs/vol-abc.qcow2", "encrypted": True,
+                              "_upload_image": dict(ENC_IMAGE)})
+
+    [cmd] = keys["qemu"]
+    assert cmd[:2] == ["qemu-img", "convert"] and "--image-opts" in cmd
+    source = cmd[cmd.index("--image-opts") + 1]
+    assert source.startswith("driver=qcow2,encrypt.key-secret=k,file.driver=file,file.filename=/mnt/nfs/snap-")
+    assert cmd[cmd.index("-O") + 1] == "luks" and cmd[cmd.index("-o") + 1] == "key-secret=k"
+    assert cmd[cmd.index("--object") + 1].startswith("secret,id=k,file=")   # the passphrase by file, never by value
+    assert "pass" not in " ".join(cmd)
+    assert node["post"]["body"] == b"LUKS-from-nfs"
+
+
+def test_the_key_copy_is_deleted_when_the_upload_fails(node, keys):
+    class Conflict:
+        status_code, text = 409, "image already exists"
+
+    node["resp"] = Conflict()
+
+    w.handle_create_snapshot({**ARGS, "encrypted": True, "_upload_image": dict(ENC_IMAGE)})
+
+    assert keys["deleted"] == ["key-img"]
+    assert any(x[0] == "error" for x in node["calls"])
