@@ -44,7 +44,10 @@ def log_action(request: Request, current: UserOrInternal, db: DB) -> None:
     i = seg.index("servers") if "servers" in seg else -1
     if i < 0 or len(seg) < i + 2 or (len(seg) == i + 2 and request.method != "DELETE"):
         return
-    server = get_server(db, seg[i + 1])
+    try:
+        server = get_server(db, seg[i + 1], current)
+    except HTTPException:   # an ambiguous name: the route itself answers 409, nothing to log
+        return
     if not server or (current.get("role") != "admin" and server.project_id != current.get("project_id")):
         return
     action = seg[i + 2] if len(seg) > i + 2 else "delete"

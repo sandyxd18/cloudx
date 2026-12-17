@@ -21,9 +21,10 @@ def now() -> datetime:
 
 class Server(Base):
     __tablename__ = "compute_servers"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_compute_servers_project_name"),)   # names are per project
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
-    name: Mapped[str] = mapped_column(String, unique=True, index=True)
+    name: Mapped[str] = mapped_column(String, index=True)
     project_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     image_id: Mapped[str] = mapped_column(String)
     root_volume_id: Mapped[str | None] = mapped_column(String, nullable=True)

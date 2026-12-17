@@ -86,6 +86,15 @@ A server that nobody confirms or reverts is confirmed by `cloudx-reaper` (it run
 
 `cloudx server live-migrate` and `cloudx host drain` need the ssh setup between the compute nodes and are explained in [live-migration.md](live-migration.md). `drain` disables the node, moves its servers one at a time (live for running ones, cold for stopped ones), skips what cannot move (also a server with a local LVM volume on that node), exits non-zero when anything was skipped, and leaves the node disabled until `cloudx host enable`.
 
+Server names are unique within a project; another project may use the same name. A command that takes a server name
+looks in your own project first, then in the other projects you may see, and answers 409 `several servers are named
+'X'; use the id` when that leaves more than one.
+
+A keypair belongs to the user who made it, as in OpenStack: other users, in your project or another, do not see it
+and cannot use or delete it, and each user may have their own `my-key`. An admin works on another user's keypairs
+with `--user USER_ID` (`keypair list|show|delete`, and `keypair create|import --user USER_ID --project PROJECT_ID`);
+a domain admin may do the same for keypairs made in its domain's projects. See [keypair.md](keypair.md).
+
 Every server boots from a root volume; `--volume-size` sets its size in GB. `--ipv6` also gives the server an IPv6 address (see [IPAM](ipam.md#ipv6)). `cloudx hypervisor list` shows the compute nodes and `cloudx placement provider-list` their capacity.
 
 ### Networking (`network`, `subnet`, `router`, `floating-ip`, `security-group`)

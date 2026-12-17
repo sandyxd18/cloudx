@@ -8,19 +8,36 @@ from .config import log
 from .models import Flavor, Keypair, Server, ServerGroup
 
 
-def get_server(db: Session, ref: str):
-    return db.get(Server, ref) or db.scalar(select(Server).where(Server.name == ref))
+def get_server(db: Session, ref: str, current: dict | None = None):
+    """By id, else by name among the servers `current` may see (None: an internal caller, who sees them all). Names are
+    unique per project: the caller's own project first, then the others it may see; a server not yet deleted beats a
+    deleted one. Two candidates left is a 409 (the id is needed)."""
+    server = db.get(Server, ref)
+    if server:
+        return server
+    rows = [s for s in db.scalars(select(Server).where(Server.name == ref)).all() if current is None or can_see(current, s.project_id)]
+    rows = [s for s in rows if s.status != "DELETED"] or rows
+    own = current.get("project_id") if current else None
+    pick = [s for s in rows if own and s.project_id == own] or rows
+    if len(pick) > 1:
+        raise HTTPException(status_code=409, detail=f"several servers are named '{ref}'; use the id")
+    return pick[0] if pick else None
 
 
-def get_active_server_by_name(db: Session, name: str):
-    return db.scalar(select(Server).where(Server.name == name, Server.status != "DELETED"))
+def get_active_server_by_name(db: Session, name: str, project_id: str | None):
+    """The server of `project_id` (the scope of a name) that is named `name` and not deleted."""
+    return db.scalar(select(Server).where(Server.name == name, Server.status != "DELETED", _same_project(project_id)))
 
 
-def free_deleted_server_name(db: Session, name: str) -> None:
-    deleted = db.scalar(select(Server).where(Server.name == name, Server.status == "DELETED"))
+def free_deleted_server_name(db: Session, name: str, project_id: str | None) -> None:
+    deleted = db.scalar(select(Server).where(Server.name == name, Server.status == "DELETED", _same_project(project_id)))
     if deleted:
         deleted.name = f"{deleted.name}-deleted-{deleted.id[:8]}"
         db.commit()
+
+
+def _same_project(project_id: str | None):
+    return Server.project_id.is_(None) if project_id is None else Server.project_id == project_id
 
 
 def server_port_name(server_name: str, server_id: str) -> str:
@@ -29,7 +46,7 @@ def server_port_name(server_name: str, server_id: str) -> str:
 
 def require_server(db: Session, ref: str, current: dict | None = None):
     """current=None skips the project check (internal callers). Other projects' servers look like 404."""
-    server = get_server(db, ref)
+    server = get_server(db, ref, current)
     if server and current and not can_see(current, server.project_id):
         server = None
     if not server:

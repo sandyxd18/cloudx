@@ -1,5 +1,6 @@
 import requests
 from fastapi import HTTPException
+from shared.domain import can_see
 from shared.rpc import RPCClient, host_queue
 from sqlalchemy import text
 
@@ -18,22 +19,32 @@ def _response_detail(response: requests.Response) -> str:
         return response.text
 
 
-def get_server(ref: str) -> dict:
+def get_server(ref: str, current: dict | None = None) -> dict:
     """Resolve a server (id or name) for attach/detach flows.
 
     Queries the shared PostgreSQL compute_servers table directly instead of
     calling compute-api over HTTP — that endpoint requires an auth token this
     service-to-service call never had (the same silent-401 class of bug as the
     port-cleanup one). All CloudX services share one database.
+
+    Server names are unique per project, so a name is looked up as compute-api does: the caller's own project first,
+    then the projects it may see (`current` None: every project); two left is a 409. The caller still checks access.
     """
     with SessionLocal() as db:
-        row = db.execute(
-            text("SELECT id, name, status, project_id FROM compute_servers WHERE (id = :ref OR name = :ref) AND status != 'DELETED' LIMIT 1"),
+        by_id = db.execute(text("SELECT id, name, status, project_id FROM compute_servers WHERE id = :ref AND status != 'DELETED'"),
+                           {"ref": ref}).mappings().first()
+        rows = [by_id] if by_id else db.execute(
+            text("SELECT id, name, status, project_id FROM compute_servers WHERE name = :ref AND status != 'DELETED'"),
             {"ref": ref},
-        ).mappings().first()
-    if not row:
+        ).mappings().all()
+    rows = [dict(r) for r in rows if current is None or can_see(current, r["project_id"])]
+    own = current.get("project_id") if current else None
+    pick = [r for r in rows if own and r["project_id"] == own] or rows
+    if len(pick) > 1:
+        raise HTTPException(status_code=409, detail=f"several servers are named '{ref}'; use the id")
+    if not pick:
         raise HTTPException(status_code=404, detail=f"server '{ref}' not found")
-    return dict(row)
+    return pick[0]
 
 
 def server_placement(server_id: str) -> dict | None:
