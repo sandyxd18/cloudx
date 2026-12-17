@@ -56,7 +56,7 @@ def create_server(payload: ServerIn, current: UserOrInternal, db: DB):
     free_deleted_server_name(db, payload.name)
     backend = selected_backend(payload.backend)
     keypair_ref = payload.key_name or payload.keypair
-    keypair = require_keypair(db, keypair_ref) if keypair_ref else None
+    keypair = require_keypair(db, keypair_ref, current) if keypair_ref else None
     flavor = require_flavor(db, payload.flavor, current)
     _check_project_quota(db, current["project_id"], flavor.vcpus, flavor.ram_mb)
     sg = None
