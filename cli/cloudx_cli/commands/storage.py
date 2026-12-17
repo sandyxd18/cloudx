@@ -145,6 +145,17 @@ def volume_snapshot(ctx, ref, name):
     _output(data, ctx.obj["fmt"])
 
 
+@volume.command("set-bootable")
+@click.argument("ref")
+@click.option("--off", is_flag=True, help="Mark the volume not bootable")
+@click.pass_context
+def volume_set_bootable(ctx, ref, off):
+    """Mark a volume bootable (or not, with --off), e.g. one restored from a backup made before backups kept the flag."""
+    data = _api("post", f"{DEFAULT_URLS['volume']}/volumes/{ref}/action", ctx.obj["profile"],
+                json={"os-set_bootable": {"bootable": not off}})
+    click.echo(f"✓ Volume {data.get('name', ref)} is {'bootable' if data.get('bootable') else 'not bootable'}")
+
+
 @volume.command("upload-image")
 @click.argument("ref")
 @click.option("--name", required=True, help="Name of the new image")

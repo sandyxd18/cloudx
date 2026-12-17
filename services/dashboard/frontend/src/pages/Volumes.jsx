@@ -401,6 +401,7 @@ export default function VolumesPage() {
                   { id: 'retype',   text: 'Change type or encryption', disabled: !one },
                   { id: 'snapshot', text: 'Create snapshot', disabled: !one },
                   { id: 'backup',   text: 'Back up to object storage', disabled: !one },
+                  { id: 'bootable', text: one?.bootable ? 'Mark not bootable' : 'Mark bootable', disabled: !one || !['available', 'in-use'].includes(one.status) },
                   { id: 'detach',   text: 'Detach volume',   disabled: !one || one.status !== 'in-use' },
                   { id: 'migrate',  text: 'Migrate to another backend', disabled: !one || !['available', 'in-use'].includes(one.status) },
                   { id: 'cancel-migration', text: 'Cancel migration', disabled: !one || one.status !== 'migrating' },
@@ -417,6 +418,8 @@ export default function VolumesPage() {
                   else if (detail.id === 'retype') setRetypeVol(one)
                   else if (detail.id === 'snapshot') navigate(`/snapshots/create?volume=${one.id}`)
                   else if (detail.id === 'backup') backup(one)
+                  else if (detail.id === 'bootable') replicaAction(() => api.setVolumeBootable(one.id, !one.bootable),
+                    one.bootable ? `${one.name} is no longer bootable` : `${one.name} is bootable`)
                   else if (detail.id === 'detach') detach(one)
                   else if (detail.id === 'migrate') setMigrateVol(one)
                   else if (detail.id === 'cancel-migration') replicaAction(() => api.cancelVolumeMigration(one.id),

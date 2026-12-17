@@ -283,6 +283,15 @@ def move_to_node_internal(ref: str, payload: dict, db: DB):
     return {"volume_id": volume.id, "node": node, "dry_run": dry_run}
 
 
+def _bootable_flag(value) -> bool:
+    """true/false, or the strings Cinder takes for them; anything else is 400."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    raise HTTPException(status_code=400, detail="os-set_bootable needs 'bootable': true or false")
+
+
 @router.post("/volumes/{ref}/action")
 def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
     """
@@ -304,6 +313,9 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
 
     - os-extend_volume: Extend volume size.
       Payload: {"os-extend_volume": {"new_size": 20}}
+
+    - os-set_bootable: Mark the volume bootable or not (the owner).
+      Payload: {"os-set_bootable": {"bootable": true}}
     """
     volume = require_volume(db, ref, current)
 
@@ -397,6 +409,15 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
             "volume_id": volume.id, "volume_path": volume.path, "snapshot_path": snap.path,
         })
         return {"status": "reverting", "id": volume.id, "snapshot_id": snap.id}
+
+    # ── os-set_bootable ────────────────────────────────────────────────────
+    elif "os-set_bootable" in payload:
+        flag = _bootable_flag((payload["os-set_bootable"] or {}).get("bootable"))
+        if volume.status not in ("available", "in-use"):
+            raise HTTPException(status_code=409, detail=f"cannot change bootable of a volume in '{volume.status}'")
+        volume.bootable = flag
+        db.commit()
+        return obj_to_dict(volume)
 
     # ── os-retype ──────────────────────────────────────────────────────────
     elif "os-retype" in payload:

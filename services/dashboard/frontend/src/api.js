@@ -311,6 +311,7 @@ export const api = {
   migrateVolume: (id, backend) => request('POST', `/block-store/volumes/${id}/action`,
     { 'os-migrate_volume': { host: `block_store@${backend}#${backend}`, backend } }),
   cancelVolumeMigration: (id) => request('POST', `/block-store/volumes/${id}/action`, { 'os-migrate_volume_cancel': {} }),
+  setVolumeBootable: (id, bootable) => request('POST', `/block-store/volumes/${id}/action`, { 'os-set_bootable': { bootable } }),
   attachVolume: (id, b) => request('POST', `/block-store/volumes/${id}/attach`, b),
   detachVolume: (id) => request('POST', `/block-store/volumes/${id}/detach`, {}),
   enableReplication: (id, b) => request('POST', `/block-store/volumes/${id}/enable-replication`, b),

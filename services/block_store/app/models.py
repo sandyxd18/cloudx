@@ -153,6 +153,9 @@ class VolumeBackup(Base):
     project_id:    Mapped[str|None] = mapped_column(String, nullable=True, index=True)
     error_message: Mapped[str|None] = mapped_column(String, nullable=True)
     encryption_key_id: Mapped[str|None] = mapped_column(String, nullable=True)  # the key of the volume it was taken from; the object holds the LUKS container as it is
+    # of the volume, given to a restore; NULL for backups made before block_store_0011 (restored not bootable)
+    bootable:      Mapped[bool|None] = mapped_column(Boolean, nullable=True)
+    image_id:      Mapped[str|None] = mapped_column(String, nullable=True)
     created_at:    Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
