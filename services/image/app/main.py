@@ -6,6 +6,7 @@ load_service_config("image-api")
 
 import hashlib
 import json
+import shutil
 import logging
 from shared import proc
 import time
@@ -35,6 +36,7 @@ from shared.rpc import RPCClient
 
 DATABASE_URL = get_db_url("cloudx")
 IMAGE_STORE_PATH = Path(os.getenv("IMAGE_STORE_PATH", "/var/lib/cloudx/images"))
+CONVERT_DIR = Path(os.getenv("IMAGE_CONVERT_DIR", "/var/lib/cloudx/image-convert"))   # where qemu-img writes (local disk)
 IMAGE_STORAGE_BACKEND = os.getenv("IMAGE_STORAGE_BACKEND", "file").lower()
 MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://127.0.0.1:9000")
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
@@ -386,23 +388,41 @@ def _check_convert_to(convert_to: str | None, backend: "StorageBackend") -> bool
 
 
 def _convert_to_raw(path: Path, disk_format: str) -> tuple[int, str, str]:
-    """Replace the file at `path` by its raw conversion (qemu-img writes a temporary file that is renamed over it).
+    """Replace the file at `path` by its raw conversion.
+
+    qemu-img writes the raw file in CONVERT_DIR, on local disk: a raw file has holes where the image holds zeros, and on a
+    CephFS store the data next to those holes read back as zeros once the page cache was dropped. The store gets a copy
+    written byte by byte into a temporary file that is renamed over `path`.
 
     Returns the new size and the sha256 and sha512 of the new file. A failure raises 502 and leaves the original file.
     """
     tmp = path.with_name(path.name + ".convert.tmp")
-    out = proc.run(["qemu-img", "convert", "-f", disk_format, "-O", "raw", str(path), str(tmp)], check=False, timeout=None)
-    if out.returncode != 0:
+    CONVERT_DIR.mkdir(parents=True, exist_ok=True)
+    local = CONVERT_DIR / f"{path.name}-{uuid.uuid4().hex[:8]}.raw"
+    try:
+        out = proc.run(["qemu-img", "convert", "-f", disk_format, "-O", "raw", str(path), str(local)], check=False, timeout=None)
+        if out.returncode != 0:
+            reason = "qemu-img is not installed" if out.returncode == proc.NOT_FOUND else (out.stderr or "").strip()[:200]
+            raise HTTPException(status_code=502, detail=f"image conversion failed: {reason}")
+        sha256, sha512, size = hashlib.sha256(), hashlib.sha512(), 0
+        with local.open("rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                size += len(chunk)
+                sha256.update(chunk)
+                sha512.update(chunk)
+        with local.open("rb") as src, tmp.open("wb") as dest:
+            shutil.copyfileobj(src, dest, 4 * 1024 * 1024)
+            dest.flush()
+            os.fsync(dest.fileno())
+        tmp.replace(path)
+    except OSError as exc:
         tmp.unlink(missing_ok=True)
-        reason = "qemu-img is not installed" if out.returncode == proc.NOT_FOUND else (out.stderr or "").strip()[:200]
-        raise HTTPException(status_code=502, detail=f"image conversion failed: {reason}")
-    tmp.replace(path)
-    sha256, sha512, size = hashlib.sha256(), hashlib.sha512(), 0
-    with path.open("rb") as handle:
-        while chunk := handle.read(1024 * 1024):
-            size += len(chunk)
-            sha256.update(chunk)
-            sha512.update(chunk)
+        raise HTTPException(status_code=502, detail=f"image conversion failed: {exc}") from exc
+    except HTTPException:
+        tmp.unlink(missing_ok=True)
+        raise
+    finally:
+        local.unlink(missing_ok=True)
     return size, sha256.hexdigest(), sha512.hexdigest()
 
 
