@@ -153,6 +153,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Feature | Endpoint | Status |
 |---|---|:---:|
 | Create server (boot VM) | `POST /servers` | ✅ |
+| Server names unique per project; a name finds your own project's server first, 409 when still ambiguous | `/servers/{ref}` | ✅ |
 | List servers | `GET /servers` | ✅ |
 | Show server detail | `GET /servers/{ref}` | ✅ |
 | Start server | `POST /servers/{ref}/start` | ✅ |
@@ -217,6 +218,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Generate keypair (RSA 2048) | `POST /keypairs` | ✅ |
 | Import keypair (public key) | `POST /keypairs/import` | ✅ |
 | List / Show / Delete keypair | `GET\|DELETE /keypairs` | ✅ |
+| Keypair belongs to its user; an admin works on another user's with `user_id` (domain admin: inside its domain) | `?user_id=` | ✅ |
 
 #### Server Groups
 | Feature | Endpoint | Status |

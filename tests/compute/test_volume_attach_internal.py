@@ -211,7 +211,7 @@ def both(compute, monkeypatch, tmp_path):
 
     monkeypatch.setattr(volumes.requests, "post", forward)
     monkeypatch.setattr(volumes, "compute_api_url", lambda: "http://compute.test")
-    monkeypatch.setattr(volumes, "get_server", lambda ref: {"id": "srv1", "name": "vm1", "status": "ACTIVE"})
+    monkeypatch.setattr(volumes, "get_server", lambda ref, current=None: {"id": "srv1", "name": "vm1", "status": "ACTIVE"})
     monkeypatch.setattr(volumes, "server_locked", lambda server_id: False)
     yield volumes, bsvc, db, casts, seen
     db.close()

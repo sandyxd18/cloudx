@@ -24,7 +24,7 @@ def routes(block, monkeypatch):
     monkeypatch.setattr(volumes.requests, "post", lambda url, **kw: posts.append(kw["json"]) or Ok())
     monkeypatch.setattr(volumes, "compute_api_url", lambda: "http://compute.test")
     monkeypatch.setattr(volumes, "server_locked", lambda server_id: False)
-    monkeypatch.setattr(volumes, "get_server", lambda ref: {"id": "srv-1", "project_id": "proj-1", "status": "ACTIVE"})
+    monkeypatch.setattr(volumes, "get_server", lambda ref, current=None: {"id": "srv-1", "project_id": "proj-1", "status": "ACTIVE"})
     return volumes, svc, db, posts
 
 

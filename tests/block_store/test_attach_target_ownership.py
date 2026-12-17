@@ -84,3 +84,29 @@ def test_a_server_of_another_project_is_refused_before_anything_changes(routes, 
     assert posts == [], "compute is not called"
     volume = db.get(svc.Volume, "v1")
     assert volume.status == "available" and volume.attached_to_server_id is None
+
+
+@pytest.fixture
+def twins(routes):
+    """Two projects each have a server named `twin` (names are unique per project since compute_0006)."""
+    db = routes[2]
+    db.execute(text("INSERT INTO compute_servers VALUES ('srv-t1', 'twin', 'ACTIVE', 'proj-1', 0), "
+                    "('srv-t2', 'twin', 'ACTIVE', 'p2', 0)"))
+    db.commit()
+    return routes
+
+
+def test_a_server_named_by_name_is_the_callers_own(twins):
+    out = attach(twins, "twin", OWNER)
+
+    assert out["attached_to_server_id"] == "srv-t1"
+    assert twins[3] == ["http://compute.test/servers/srv-t1/volumes/attach"]
+
+
+@pytest.mark.parametrize("who", [ADMIN, INTERNAL], ids=["admin", "internal"])
+def test_a_name_two_projects_use_is_a_409_for_who_sees_both(twins, who):
+    with pytest.raises(HTTPException) as e:
+        attach(twins, "twin", who)
+
+    assert e.value.status_code == 409 and e.value.detail == "several servers are named 'twin'; use the id"
+    assert twins[3] == []

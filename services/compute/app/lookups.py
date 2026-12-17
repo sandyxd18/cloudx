@@ -2,25 +2,42 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from shared.domain import can_see
+from shared.domain import can_see, owns, sees_all
 from . import clients
 from .config import log
 from .models import Flavor, Keypair, Server, ServerGroup
 
 
-def get_server(db: Session, ref: str):
-    return db.get(Server, ref) or db.scalar(select(Server).where(Server.name == ref))
+def get_server(db: Session, ref: str, current: dict | None = None):
+    """By id, else by name among the servers `current` may see (None: an internal caller, who sees them all). Names are
+    unique per project: the caller's own project first, then the others it may see; a server not yet deleted beats a
+    deleted one. Two candidates left is a 409 (the id is needed)."""
+    server = db.get(Server, ref)
+    if server:
+        return server
+    rows = [s for s in db.scalars(select(Server).where(Server.name == ref)).all() if current is None or can_see(current, s.project_id)]
+    rows = [s for s in rows if s.status != "DELETED"] or rows
+    own = current.get("project_id") if current else None
+    pick = [s for s in rows if own and s.project_id == own] or rows
+    if len(pick) > 1:
+        raise HTTPException(status_code=409, detail=f"several servers are named '{ref}'; use the id")
+    return pick[0] if pick else None
 
 
-def get_active_server_by_name(db: Session, name: str):
-    return db.scalar(select(Server).where(Server.name == name, Server.status != "DELETED"))
+def get_active_server_by_name(db: Session, name: str, project_id: str | None):
+    """The server of `project_id` (the scope of a name) that is named `name` and not deleted."""
+    return db.scalar(select(Server).where(Server.name == name, Server.status != "DELETED", _same_project(project_id)))
 
 
-def free_deleted_server_name(db: Session, name: str) -> None:
-    deleted = db.scalar(select(Server).where(Server.name == name, Server.status == "DELETED"))
+def free_deleted_server_name(db: Session, name: str, project_id: str | None) -> None:
+    deleted = db.scalar(select(Server).where(Server.name == name, Server.status == "DELETED", _same_project(project_id)))
     if deleted:
         deleted.name = f"{deleted.name}-deleted-{deleted.id[:8]}"
         db.commit()
+
+
+def _same_project(project_id: str | None):
+    return Server.project_id.is_(None) if project_id is None else Server.project_id == project_id
 
 
 def server_port_name(server_name: str, server_id: str) -> str:
@@ -29,7 +46,7 @@ def server_port_name(server_name: str, server_id: str) -> str:
 
 def require_server(db: Session, ref: str, current: dict | None = None):
     """current=None skips the project check (internal callers). Other projects' servers look like 404."""
-    server = get_server(db, ref)
+    server = get_server(db, ref, current)
     if server and current and not can_see(current, server.project_id):
         server = None
     if not server:
@@ -100,12 +117,51 @@ def require_flavor(db: Session, ref: str, current: dict | None = None):
     return flavor
 
 
-def get_keypair(db: Session, ref: str):
-    return db.get(Keypair, ref) or db.scalar(select(Keypair).where(Keypair.name == ref))
+def keypair_owner(current: dict, user_id: str | None = None) -> str | None:
+    """Whose keypairs a call is about: the caller's own, or `user_id`, which only an admin or a domain admin may name."""
+    if user_id is None or user_id == current.get("sub"):
+        return current.get("sub")
+    if current.get("role") != "admin" and not current.get("domain_admin"):
+        raise HTTPException(status_code=403, detail="only an admin may name another user's keypairs")
+    return user_id
 
 
-def require_keypair(db: Session, ref: str):
-    keypair = get_keypair(db, ref)
+def keypair_visible(current: dict, keypair: Keypair, owner: str | None) -> bool:
+    """A keypair is its user's. An admin or domain admin naming a user reaches that user's keypairs (a domain admin only
+    those made in a project of its domain); a keypair without an owner (from before owners existed) is for admins."""
+    if keypair.user_id is None:
+        return sees_all(current)
+    if keypair.user_id != owner:
+        return False
+    return owner == current.get("sub") or owns(current, keypair.project_id)
+
+
+def get_keypair(db: Session, ref: str, current: dict, user_id: str | None = None):
+    """By id or by name among the keypairs of `user_id` (default: the caller). The synthetic internal caller (a service
+    without a stated user) looks across every user, and two keypairs of one name are then a 409."""
+    owner = keypair_owner(current, user_id)
+    by_id = db.get(Keypair, ref)
+    if current.get("sub") == "internal" and user_id is None:
+        rows = [by_id] if by_id else db.scalars(select(Keypair).where(Keypair.name == ref)).all()
+        if len(rows) > 1:
+            raise HTTPException(status_code=409, detail=f"several keypairs are named '{ref}'; use the id")
+        return rows[0] if rows else None
+    if by_id and keypair_visible(current, by_id, owner):
+        return by_id
+    rows = db.scalars(select(Keypair).where(Keypair.name == ref, _keypair_of(owner))).all()
+    for keypair in sorted(rows, key=lambda k: k.user_id is None):   # the user's own before an unowned one
+        if keypair_visible(current, keypair, owner):
+            return keypair
+    return None
+
+
+def _keypair_of(owner: str | None):
+    """The rows a name lookup for `owner` considers: theirs, plus the unowned ones (kept only for an admin)."""
+    return (Keypair.user_id == owner) | Keypair.user_id.is_(None)
+
+
+def require_keypair(db: Session, ref: str, current: dict, user_id: str | None = None):
+    keypair = get_keypair(db, ref, current, user_id)
     if not keypair:
         raise HTTPException(status_code=404, detail=f"keypair '{ref}' not found")
     return keypair

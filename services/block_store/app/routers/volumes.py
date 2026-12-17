@@ -292,7 +292,7 @@ def attach_volume(ref: str, payload: AttachIn, current: Annotated[dict, Depends(
     refuse_while_moving(volume, "attach")
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="volume is already attached")
-    server = get_server(payload.server)
+    server = get_server(payload.server, current)
     if server.get("project_id") and not can_see(current, server["project_id"]):  # the server's project, not only the volume's
         raise HTTPException(status_code=404, detail=f"server '{payload.server}' not found")
     _refuse_if_locked(server["id"], current)

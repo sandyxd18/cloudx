@@ -22,7 +22,7 @@ def routes(block, monkeypatch):
         text = ""
 
     monkeypatch.setattr(volumes.requests, "post", lambda url, **kw: posts.append(url) or Ok())
-    monkeypatch.setattr(volumes, "get_server", lambda ref: {"id": "srv1", "name": "vm", "status": "ACTIVE"})
+    monkeypatch.setattr(volumes, "get_server", lambda ref, current=None: {"id": "srv1", "name": "vm", "status": "ACTIVE"})
     monkeypatch.setattr(volumes, "compute_api_url", lambda: "http://compute.test")
     return volumes, svc, db, posts
 

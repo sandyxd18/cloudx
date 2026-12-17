@@ -51,17 +51,17 @@ def ipv6_fixed_ips_of(networking_url: str, net: dict) -> list[dict]:
 
 @router.post("/servers", status_code=201)
 def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.require("compute:server:create", require_user_or_internal))], db: DB):
-    if get_active_server_by_name(db, payload.name):
-        raise HTTPException(status_code=409, detail="server already exists")
+    if get_active_server_by_name(db, payload.name, current["project_id"]):
+        raise HTTPException(status_code=409, detail=f"server '{payload.name}' already exists")
     if bool(payload.image) == bool(payload.boot_volume):
         raise HTTPException(status_code=400, detail="create server requires exactly one boot source: --image or --boot-volume")
     if payload.encrypted_root and payload.boot_volume:
         raise HTTPException(status_code=400, detail="encrypted_root is for a root volume made from an image; a boot volume "
                                                     "keeps the encryption it has")
-    free_deleted_server_name(db, payload.name)
+    free_deleted_server_name(db, payload.name, current["project_id"])
     backend = selected_backend(payload.backend)
     keypair_ref = payload.key_name or payload.keypair
-    keypair = require_keypair(db, keypair_ref) if keypair_ref else None
+    keypair = require_keypair(db, keypair_ref, current) if keypair_ref else None
     flavor = require_flavor(db, payload.flavor, current)
     _check_project_quota(db, current["project_id"], flavor.vcpus, flavor.ram_mb)
     sg = None
