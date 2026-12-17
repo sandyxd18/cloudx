@@ -4,6 +4,15 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.27 (2026-12-17)
+
+A data-loss fix for clouds that keep images on CephFS (or another shared file system) and upload with `convert_to=raw`. No schema change; see `docs/releases/v1.0.27.md`.
+
+### Fixed
+- `convert_to=raw` (`cloudx image upload --convert-to raw`, `POST /images`, `POST /images/import-path`): qemu-img wrote the raw file into the
+  image store, and on CephFS the data next to its holes read back as zeros once the page cache was dropped. The raw file is now written in
+  `IMAGE_CONVERT_DIR` (default `/var/lib/cloudx/image-convert`) on the image-api node and copied into the store byte by byte.
+
 ## 1.0.26 (2026-12-08)
 
 A security release for clouds that run the object store or event webhooks. Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate object_store`) for `object_store` (0002) before the new service handles requests; see `docs/releases/v1.0.26.md`.
