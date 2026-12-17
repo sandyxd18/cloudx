@@ -4,6 +4,16 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.28 (2026-12-17)
+
+A security release: keypairs had no owner. Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate compute`) for `compute` (0006) before the new compute-api handles requests; see `docs/releases/v1.0.28.md`.
+
+### Security
+- Every user saw every keypair and any member could delete any of them, so a member could replace another user's `deploy` keypair with
+  their own public key and log in to the victim's next server. A keypair now belongs to the user who made it; other users get 404. Admins
+  name a user with `user_id` (`--user` in the CLI); a domain admin may do so inside its domain. Existing keypairs go to the one user who
+  created servers with them; the others are left to admins.
+
 ## 1.0.27 (2026-12-17)
 
 A data-loss fix for clouds that keep images on CephFS (or another shared file system) and upload with `convert_to=raw`. No schema change; see `docs/releases/v1.0.27.md`.
