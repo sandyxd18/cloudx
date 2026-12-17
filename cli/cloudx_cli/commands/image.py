@@ -11,6 +11,8 @@ from cloudx_cli.common import DEFAULT_URLS, _api, _get_token, _output
 # ═══════════════════════════════════════════════════════════════════════════════
 # IMAGE
 # ═══════════════════════════════════════════════════════════════════════════════
+FORMATS = ["qcow2", "raw", "vmdk", "vdi", "vhd"]   # the disk formats image-api stores and converts between
+
 @cli.group()
 @click.pass_context
 def image(ctx):
@@ -49,9 +51,9 @@ def image_show(ctx, ref):
 @image.command("upload")
 @click.argument("name")
 @click.option("--file", "filepath", type=click.Path(exists=True), required=True)
-@click.option("--disk-format", default="qcow2", type=click.Choice(["qcow2", "raw", "vmdk"]))
+@click.option("--disk-format", default="qcow2", type=click.Choice(FORMATS))
 @click.option("--visibility", default="public", type=click.Choice(["public", "private", "shared"]))
-@click.option("--convert-to", type=click.Choice(["raw"]), help="Store the image converted to raw (file backend only), so a boot from Ceph or LVM does not convert it again")
+@click.option("--convert-to", type=click.Choice(FORMATS), help="Convert the image after the upload, in the background (status 'converting' until it ends); raw spares a boot from Ceph or LVM the conversion")
 @click.pass_context
 def image_upload(ctx, name, filepath, disk_format, visibility, convert_to):
     token = _get_token(ctx.obj["profile"])
@@ -63,11 +65,23 @@ def image_upload(ctx, name, filepath, disk_format, visibility, convert_to):
             headers={"X-Auth-Token": token},
             data={"name": name, "disk_format": disk_format, "visibility": visibility, **({"convert_to": convert_to} if convert_to else {})},
             files={"file": f},
-            timeout=3600 if convert_to else 300,   # the server converts before it answers
+            timeout=300,
         )
     if not r.ok:
         click.echo(f"❌ Upload failed: {r.text}", err=True); sys.exit(1)
     _output(r.json(), ctx.obj["fmt"])
+
+
+@image.command("convert")
+@click.argument("ref")
+@click.option("--disk-format", required=True, type=click.Choice(FORMATS), help="The format to convert the image to")
+@click.pass_context
+def image_convert(ctx, ref, disk_format):
+    """Convert a stored image to another disk format. It runs in the background: `image show` gives the status
+    ('converting', then active) and `conversion_error` in the properties when it failed."""
+    data = _api("post", f"{DEFAULT_URLS['image']}/images/{quote(ref, safe='')}/convert", ctx.obj["profile"],
+                json={"disk_format": disk_format})
+    click.echo(f"✓ Image {data.get('name', ref)} is {data.get('status', 'converting')} from {data.get('disk_format')} to {disk_format}")
 
 
 @image.command("delete")
