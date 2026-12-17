@@ -30,6 +30,18 @@ Boot-volume validation:
 - `bootable=true`
 - `status=available`
 
+A volume restored from a backup is bootable when the backed-up volume was, and keeps the image it came from (backups keep both
+since `block_store_0011`, 2026-12-17; run `cloudx-manage db sync`). Backups made before that restore as not bootable. Mark such
+a volume by hand, as its project or an admin:
+
+```bash
+cloudx volume set-bootable restored-root          # os-set_bootable {"bootable": true}
+cloudx volume set-bootable restored-root --off    # not bootable
+```
+
+The dashboard has the same switch in the Volumes actions (Mark bootable / Mark not bootable). The volume must be `available` or
+`in-use`.
+
 Delete policy:
 
 ```bash

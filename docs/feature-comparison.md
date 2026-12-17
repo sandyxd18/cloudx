@@ -471,7 +471,8 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|---|:---:|
 | Backup a volume to object storage | `POST /volumes/{ref}/backup` | ✅ |
 | List / show / delete backups | `GET\|DELETE /backups` | ✅ |
-| Restore a backup into a new volume | `POST /backups/{id}/restore` | ✅ |
+| Restore a backup into a new volume (bootable and image kept from the backed-up volume) | `POST /backups/{id}/restore` | ✅ |
+| Mark a volume bootable or not | `POST /volumes/{ref}/action` `os-set_bootable` | ✅ |
 | Scheduled backups | `POST\|GET /volumes/{ref}/schedules`, `DELETE /schedules/{id}` | ✅ |
 
 #### Replication
