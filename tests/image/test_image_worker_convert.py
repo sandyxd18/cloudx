@@ -83,13 +83,36 @@ def test_a_conversion_writes_a_new_object_and_reports_what_it_holds(w):
     [made] = new_files(w)
     assert made.startswith("img-1-") and made.endswith(".raw")
     qemu = [c for c in w["commands"] if c[:2] == ["qemu-img", "convert"]][0]
-    assert qemu == ["qemu-img", "convert", "-f", "qcow2", "-O", "raw", str(w["store"] / IMAGE["object_name"]), str(w["store"] / made)]
+    assert qemu[:-1] == ["qemu-img", "convert", "-f", "qcow2", "-O", "raw", str(w["store"] / IMAGE["object_name"])]
     [(url, body)] = w["reports"]
     assert url == "http://image-api/internal/images/img-1/conversion"
     assert body == {"object_name": made, "disk_format": "raw", "size": 9,
                     "checksum": hashlib.sha256(b"CONVERTED").hexdigest(),
                     "os_hash_value": hashlib.sha512(b"CONVERTED").hexdigest(), "virtual_size": 4096}
     assert (w["store"] / IMAGE["object_name"]).read_bytes() == b"QFI-source"   # image-api removes the old one
+
+
+def test_qemu_img_writes_in_the_work_dir_and_the_store_gets_a_plain_copy(w):
+    """qemu-img leaves holes in what it writes (zeros of raw, parts of vhd), and a CephFS store lost the data next to
+    them once the page cache was dropped: the store only ever gets a file written byte by byte."""
+    convert.handle_convert_image({"image_id": "img-1", "disk_format": "raw"})
+
+    [made] = new_files(w)
+    qemu = [c for c in w["commands"] if c[:2] == ["qemu-img", "convert"]][0]
+    assert qemu[-1] == str(convert.WORK_DIR / made)
+    assert (w["store"] / made).read_bytes() == b"CONVERTED"
+    assert list(convert.WORK_DIR.iterdir()) == []
+
+
+def test_a_failed_copy_into_the_store_is_reported_and_leaves_nothing(w, monkeypatch):
+    def full(*a, **kw):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(convert.shutil, "copyfileobj", full)
+
+    convert.handle_convert_image({"image_id": "img-1", "disk_format": "raw"})
+
+    assert new_files(w) == [] and list(convert.WORK_DIR.iterdir()) == []
+    assert "No space left" in w["reports"][0][1]["error"]
 
 
 def test_vhd_is_qemu_imgs_vpc(w):

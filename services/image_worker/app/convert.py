@@ -1,8 +1,10 @@
 """Convert a stored image to another disk format (`convert_image`, cast by image-api).
 
 qemu-img writes the new format into a new object of the image (`<image id>-<random>.<format>`), never over the file
-image-api serves, so a boot that reads the image meanwhile gets the old bytes whole. On the file backend the new object is
-written straight into the store; with MinIO the image is downloaded to WORK_DIR, converted there and uploaded. image-api
+image-api serves, so a boot that reads the image meanwhile gets the old bytes whole. qemu-img always writes in WORK_DIR, a
+local disk: what it writes has holes (the zeros of a raw file, parts of a vhd), and a CephFS store lost the data next to
+holes once the page cache was dropped. The file backend then gets a copy written byte by byte; MinIO gets an upload of it
+(a MinIO image is downloaded to WORK_DIR first). image-api
 then takes the new object (and removes the old one) or answers 404/409, and the worker removes what it made. A failure is
 reported with its reason; the image stays as it was.
 """
@@ -12,6 +14,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import uuid
 from pathlib import Path
 
@@ -24,7 +27,7 @@ from shared.proc import output, run
 log = logging.getLogger("image-worker.convert")
 
 IMAGE_STORE_PATH = Path(os.getenv("IMAGE_STORE_PATH", "/var/lib/cloudx/images"))
-WORK_DIR = Path(os.getenv("IMAGE_CONVERT_DIR", "/var/lib/cloudx/image-convert"))   # MinIO images only
+WORK_DIR = Path(os.getenv("IMAGE_CONVERT_DIR", "/var/lib/cloudx/image-convert"))   # where qemu-img writes
 MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "http://127.0.0.1:9000")
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
 MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
@@ -102,6 +105,14 @@ def _drop(backend: str, object_name: str | None) -> None:
         log.warning("converted object %s not removed: %s", object_name, exc)
 
 
+def _copy_into_store(source: Path, dest: Path) -> None:
+    """Write `source` to `dest` with plain writes (zeros included, no holes) and flush it to the store."""
+    with source.open("rb") as src, dest.open("wb") as out:
+        shutil.copyfileobj(src, out, 4 * 1024 * 1024)
+        out.flush()
+        os.fsync(out.fileno())
+
+
 def handle_convert_image(args: dict) -> None:
     image_id, disk_format = args["image_id"], args["disk_format"]
     record = _record(image_id)
@@ -113,25 +124,26 @@ def handle_convert_image(args: dict) -> None:
     made = None          # the new object, once something may exist under its name
     local: list[Path] = []
     try:
+        WORK_DIR.mkdir(parents=True, exist_ok=True)
+        target = WORK_DIR / new_name
+        local.append(target)
         if backend == "minio":
-            WORK_DIR.mkdir(parents=True, exist_ok=True)
             source = WORK_DIR / f"{image_id}-{uuid.uuid4().hex[:8]}.download"
-            target = WORK_DIR / new_name
-            local += [source, target]
+            local.append(source)
             s3_client().download_file(MINIO_BUCKET, record["object_name"], str(source))
         else:
-            source, target = IMAGE_STORE_PATH / record["object_name"], IMAGE_STORE_PATH / new_name
+            source = IMAGE_STORE_PATH / record["object_name"]
         fmt = _source_format(source)
         log.info("Converting image %s from %s to %s", image_id, fmt, disk_format)
-        if backend != "minio":
-            made = new_name
         run(["qemu-img", "convert", "-f", fmt, "-O", QEMU_FORMAT.get(disk_format, disk_format), str(source), str(target)],
             timeout=None)
         size, sha256, sha512 = _hashes(target)
         virtual_size = int(_info(target)["virtual-size"])
+        made = new_name
         if backend == "minio":
-            made = new_name
             s3_client().upload_file(str(target), MINIO_BUCKET, new_name)
+        else:
+            _copy_into_store(target, IMAGE_STORE_PATH / new_name)
         result = {"object_name": new_name, "disk_format": disk_format, "size": size, "checksum": sha256,
                   "os_hash_value": sha512, "virtual_size": virtual_size}
     except Exception as exc:
