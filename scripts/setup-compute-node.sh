@@ -58,7 +58,7 @@ apt-get update -qq
 apt-get install -y -qq \
     qemu-kvm libvirt-daemon-system libvirt-clients \
     openvswitch-switch ovn-host qemu-utils qemu-guest-agent \
-    genisoimage cloud-image-utils haproxy strongswan-swanctl charon-systemd \
+    genisoimage cloud-image-utils dosfstools mtools haproxy strongswan-swanctl charon-systemd \
     libvirt-dev pkg-config build-essential python3-dev \
     python3-venv python3-pip curl jq bridge-utils bird2 >/dev/null
 

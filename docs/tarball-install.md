@@ -358,7 +358,7 @@ Run on the Compute node:
 sudo apt update && sudo apt install -y \
   qemu-kvm libvirt-daemon-system libvirt-clients \
   openvswitch-switch ovn-host nfs-common qemu-utils qemu-guest-agent \
-  genisoimage cloud-image-utils libvirt-dev pkg-config build-essential \
+  genisoimage cloud-image-utils dosfstools mtools libvirt-dev pkg-config build-essential \
   python3-venv python3-pip python3-dev
 # After the venv exists (section 4.4): the worker drives libvirt through this binding. Without it the worker
 # starts fine but cannot create VMs ("libvirt = None" fallback).

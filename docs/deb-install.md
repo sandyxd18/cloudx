@@ -257,7 +257,7 @@ The provider network and floating IPs are created after that (`../SETUP.md` sect
 
    | Step | What it does |
    |---|---|
-   | 1 | `apt-get install` the host packages: QEMU/KVM, libvirt, Open vSwitch, `ovn-host`, strongSwan, BIRD, HAProxy, cloud-image-utils, and the build tools for `libvirt-python`; disables the distro's `strongswan`, `strongswan-starter` and `bird`; turns off the `charon` and `swanctl` AppArmor profiles |
+   | 1 | `apt-get install` the host packages: QEMU/KVM, libvirt, Open vSwitch, `ovn-host`, strongSwan, BIRD, HAProxy, cloud-image-utils, dosfstools and mtools (for a vfat config drive), and the build tools for `libvirt-python`; disables the distro's `strongswan`, `strongswan-starter` and `bird`; turns off the `charon` and `swanctl` AppArmor profiles |
    | 2 | `systemctl enable --now libvirtd openvswitch-switch` |
    | 3 | configures OVN: `ovn-remote=tcp:<controller>:6642`, `ovn-encap-type=geneve`, `ovn-encap-ip`, `system-id=<node name>` (also written to `/etc/openvswitch/system-id.conf` so the name does not change when Open vSwitch restarts); restarts `ovn-controller`; then deletes the old chassis from the Southbound DB (`ovn-sbctl chassis-del`) if the node was already registered under another name, for example the random UUID from the `ovn-controller` that `ovn-central` brings along (without that, OVN rejects the new chassis because of the duplicate encap IP) |
    | 4 | creates the `br-ex` bridge and plugs the provider interface into it |

@@ -61,6 +61,8 @@ apt-get -o Acquire::Check-Valid-Until=false install -y \
   qemu-utils \
   cloud-image-utils \
   genisoimage \
+  dosfstools \
+  mtools \
   openvswitch-switch \
   ovn-host
 

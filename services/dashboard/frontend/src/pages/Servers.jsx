@@ -163,6 +163,7 @@ export default function ServersPage() {
     if (action === 'logs')         { setShowLogs(server); return }
     if (action === 'open-console') { setShowConsole(server); return }
     if (action === 'detail')       { navigate(`/servers/${server.id}`); return }
+    if (action === 'trigger-crash-dump' && !confirm(`Trigger a crash dump of "${server.name}"? The guest kernel gets an NMI: it panics, and writes a dump only if kdump is set up in it.`)) return
     if (action === 'shelve') {
       try { await api.shelveServer(server.id); toast('Shelving instance', 'success'); setTimeout(load, 2000) }
       catch (e) { toast(e.message, 'error') }
@@ -260,6 +261,7 @@ export default function ServersPage() {
                   { id: 'suspend',  text: 'Suspend',  disabled: off('suspend') },
                   { id: 'unsuspend', text: 'Unsuspend', disabled: off('unsuspend') },
                   { id: 'rescue',   text: 'Rescue',   disabled: off('rescue') },
+                  { id: 'trigger-crash-dump', text: 'Trigger crash dump…', disabled: off('trigger-crash-dump') },
                   { id: 'sep2', text: '—', disabled: true },
                   { id: 'shelve',   text: 'Shelve',   disabled: off('shelve') },
                   { id: 'unshelve', text: 'Unshelve', disabled: off('unshelve') },
