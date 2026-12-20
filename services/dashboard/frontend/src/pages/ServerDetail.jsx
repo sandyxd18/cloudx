@@ -141,7 +141,7 @@ export default function ServerDetail() {
         navigate('/servers')
         return
       }
-      if (action === 'trigger-crash-dump' && !confirm(`Trigger a crash dump of "${server.name}"? The guest kernel gets an NMI: it panics, and writes a dump only if kdump is set up in it.`)) return
+      if (action === 'trigger-crash-dump' && !confirm(`Trigger a crash dump of "${server.name}"? The guest kernel gets an NMI. A Linux guest with kernel.unknown_nmi_panic=1 crashes, and writes a dump if kdump is set up; other guests may ignore it.`)) return
       if (action === 'liveMigrate') { setShowMigrate(true); return }
       if (action === 'shelve')        { await api.shelveServer(id) }
       else if (action === 'unshelve') { await api.unshelveServer(id) }

@@ -67,7 +67,7 @@ cloudx server create web-2 --image ubuntu --flavor small --network app-net --net
 cloudx server create web-3 --image ubuntu --flavor small --network app-net --volume-type ceph --encrypted-root   # LUKS root disk (storage-backends.md)
 cloudx server create web --image ubuntu --flavor small --network app-net --count 3   # web-1, web-2, web-3: all three or none
 cloudx server create job --image ubuntu --flavor small --network app-net --min-count 2 --max-count 10   # as many as the quota and the nodes allow, at least 2
-cloudx server dump-create web-1   # NMI to the guest: its kernel panics, and writes a dump if kdump is set up in it
+cloudx server dump-create web-1   # NMI to the guest, which must be set up to write a dump (libvirt.md#crash-dumps)
 cloudx server list
 cloudx server show web-1
 cloudx server console web-1                     # serial console, Ctrl+] to leave

@@ -52,3 +52,23 @@ def test_count_does_not_go_with_min_or_max(run):
     result, calls = run(*ARGS, "--count", "2", "--max-count", "3")
 
     assert result.exit_code == 2 and "--count" in result.output and calls == []
+
+
+def test_the_cli_waits_longer_for_several_servers(run):
+    """They are made one after another, about 2 s each: 20 of them take longer than the usual 30 s."""
+    one, several = run(*ARGS, reply=MADE)[1][0][2], run(*ARGS, "--max-count", "20", reply=MADE)[1][-1][2]
+
+    assert one.get("timeout", 30) == 30 and several["timeout"] == 300
+
+
+def test_the_timeout_reaches_the_request(monkeypatch):
+    from cloudx_cli import common
+
+    seen = []
+    monkeypatch.setattr(common, "_headers", lambda profile: {})
+    reply = type("R", (), {"status_code": 200, "ok": True, "json": lambda self: {}})()
+    monkeypatch.setattr(common.requests, "post", lambda url, **kw: seen.append(kw["timeout"]) or reply)
+    common._api("post", "http://x/servers", json={})
+    common._api("post", "http://x/servers", json={}, timeout=300)
+
+    assert seen == [30, 300]

@@ -174,6 +174,12 @@ def test_only_streaming_units_lift_body_limits(image, auth):
         assert line not in render_nginx(auth)
 
 
+def test_compute_api_may_take_longer_than_nginx_waits_by_default(by_name, auth):
+    """Several servers in one request are made one after another; nginx gives up after 60 s on its own."""
+    assert "        proxy_read_timeout 300;\n" in render_nginx(by_name["compute-api"])
+    assert "proxy_read_timeout" not in render_nginx(auth)
+
+
 def test_nginx_upstream_names_are_valid_identifiers(by_name):
     for u in (u for u in by_name.values() if u.kind == "api"):
         text = render_nginx(dataclasses.replace(u, frontend="nginx"))

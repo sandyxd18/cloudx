@@ -89,6 +89,7 @@ app.add_middleware(
 )
 
 _http_client: httpx.AsyncClient | None = None
+GATEWAY_TIMEOUT = httpx.Timeout(60.0, read=300.0)   # compute-api makes several servers one after another before it answers
 _memcached: MemcacheClient | None = None
 
 # ── WebSocket live events ─────────────────────────────────────────────────────
@@ -974,6 +975,7 @@ async def proxy(path: str, request: Request):
         url=target,
         headers=fwd_headers,
         content=body if body else None,
+        timeout=GATEWAY_TIMEOUT,
     )
 
     return Response(

@@ -28,3 +28,14 @@ ovs-vsctl br-exists br-int
 /var/lib/cloudx/compute/cache
 /var/lib/cloudx/volumes
 ```
+
+## Crash dumps
+
+`cloudx server dump-create <server>` (`POST /servers/{ref}/trigger-crash-dump`, or "Trigger crash dump" in the dashboard) sends the guest a non-maskable interrupt, for a guest that hangs and no longer answers. The server must be `ACTIVE`, `PAUSED` or `RESCUE`; its status does not change, and the request is in the action log as `trigger-crash-dump`.
+
+What happens next is up to the guest. Linux by default only logs the interrupt ("Uhhuh. NMI received for unknown reason") and runs on. To get a dump, set up the guest beforehand:
+
+1. install and enable kdump (`linux-crashdump` on Ubuntu, `kexec-tools` on RHEL and its relatives), which reserves memory for the second kernel;
+2. set `kernel.unknown_nmi_panic = 1` in `/etc/sysctl.d/`, so that the interrupt makes the kernel panic.
+
+The dump is written inside the guest, usually under `/var/crash`.

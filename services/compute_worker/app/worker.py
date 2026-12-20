@@ -187,7 +187,7 @@ def pause_server(payload: dict) -> dict:
 
 
 def trigger_crash_dump(payload: dict) -> None:
-    """NMI to the guest: its kernel panics, and writes a dump if kdump is set up in it."""
+    """NMI to the guest. Linux logs it and runs on, unless kernel.unknown_nmi_panic=1: then it panics (and kdump dumps)."""
     libvirt_driver.inject_nmi(payload["libvirt_domain_name"])
 
 

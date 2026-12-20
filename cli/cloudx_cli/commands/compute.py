@@ -57,7 +57,9 @@ def server_create(ctx, name, image, flavor, networks, key_name, security_groups,
     if user_data:
         with open(user_data) as f:
             payload["user_data"] = f.read()
-    data = _api("post", f"{DEFAULT_URLS['compute']}/servers", ctx.obj["profile"], json=payload)
+    # several servers are made one after another before the API answers
+    patience = {"timeout": 300} if max(min_count or 1, max_count or 1) > 1 else {}
+    data = _api("post", f"{DEFAULT_URLS['compute']}/servers", ctx.obj["profile"], json=payload, **patience)
     if "servers" in data and ctx.obj["fmt"] != "json":
         click.echo(f"Reservation {data['reservation_id']}: {len(data['servers'])} server(s)")
         data = data["servers"]
@@ -128,7 +130,10 @@ def server_pause(ctx, ref):
 @click.argument("ref")
 @click.pass_context
 def server_dump_create(ctx, ref):
-    """Send the guest an NMI: its kernel panics, and writes a crash dump if kdump is set up in it"""
+    """Send the guest an NMI, so that its kernel writes a crash dump
+
+    The guest must be set up for it: kdump, and on Linux the sysctl kernel.unknown_nmi_panic=1. Without that Linux logs
+    the NMI and runs on."""
     _api("post", f"{DEFAULT_URLS['compute']}/servers/{ref}/trigger-crash-dump", ctx.obj["profile"])
     click.echo(f"✓ Crash dump of server {ref} triggered")
 
