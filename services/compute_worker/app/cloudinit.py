@@ -2,14 +2,18 @@ import json
 from pathlib import Path
 import ipaddress
 
+from .config import CONFIG_DRIVE_FORMAT
 from .utils import run, tool_available
 
 
-def render_meta_data(server_id: str, server_name: str, public_key: str | None = None, key_name: str | None = None) -> str:
+def render_meta_data(server_id: str, server_name: str, public_key: str | None = None, key_name: str | None = None,
+                     launch_index: int | None = None) -> str:
     data = {
         "instance-id": server_id,
         "local-hostname": server_name,
     }
+    if launch_index is not None:
+        data["launch-index"] = launch_index
     if public_key:
         kn = key_name or "0"
         pk = public_key.strip()
@@ -82,15 +86,40 @@ def render_network_config(port: dict | None = None, extra_ports: list[dict] | No
     return "\n".join(lines) + "\n"
 
 
-def create_config_drive(instance_dir: Path, server_id: str, server_name: str, public_key: str | None, port: dict | None = None, user_data_content: str | None = None, key_name: str | None = None, extra_ports: list[dict] | None = None) -> Path:
+def drive_format(existing: str | None) -> str:
+    """The format of the drive a server has (its config_drive_path), or this node's setting for a new server. A guest that
+    is live-migrated here runs from a definition that names the drive of its source node."""
+    if existing:
+        return "vfat" if str(existing).endswith(".vfat") else "iso9660"
+    return CONFIG_DRIVE_FORMAT
+
+
+def _make_vfat(image: Path, files: dict[str, Path]) -> None:
+    for tool, package in (("mkfs.vfat", "dosfstools"), ("mcopy", "mtools")):
+        if not tool_available(tool):
+            raise RuntimeError(f"vfat config drive needs {package} ({tool})")
+    image.unlink(missing_ok=True)   # mkfs.vfat -C makes the file itself
+    size_kb = max(1024, 2 * sum(f.stat().st_size for f in files.values()) // 1024 + 512)
+    run(["mkfs.vfat", "-n", "cidata", "-C", str(image), str(size_kb)])
+    for name, path in files.items():
+        run(["mcopy", "-i", str(image), str(path), f"::{name}"])
+
+
+def create_config_drive(instance_dir: Path, server_id: str, server_name: str, public_key: str | None, port: dict | None = None, user_data_content: str | None = None, key_name: str | None = None, extra_ports: list[dict] | None = None,
+                        existing: str | None = None, launch_index: int | None = None) -> Path:
+    """`existing` is the config_drive_path of a server that has a drive already: the new one gets the same format."""
     seed_dir = instance_dir / "cloud-init"
     seed_dir.mkdir(parents=True, exist_ok=True)
     meta_data = seed_dir / "meta-data"
     user_data = seed_dir / "user-data"
     network_config = seed_dir / "network-config"
-    meta_data.write_text(render_meta_data(server_id, server_name, public_key, key_name), encoding="utf-8")
+    meta_data.write_text(render_meta_data(server_id, server_name, public_key, key_name, launch_index), encoding="utf-8")
     user_data.write_text(user_data_content or render_user_data(public_key), encoding="utf-8")
     network_config.write_text(render_network_config(port, extra_ports), encoding="utf-8")
+    if drive_format(existing) == "vfat":
+        image = instance_dir / "seed.vfat"
+        _make_vfat(image, {"meta-data": meta_data, "user-data": user_data, "network-config": network_config})
+        return image
     seed_iso = instance_dir / "seed.iso"
     if tool_available("cloud-localds"):
         run(["cloud-localds", "-N", str(network_config), str(seed_iso), str(user_data), str(meta_data)])

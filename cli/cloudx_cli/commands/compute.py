@@ -124,6 +124,15 @@ def server_pause(ctx, ref):
     click.echo(f"✓ Server {ref} paused")
 
 
+@server.command("dump-create")
+@click.argument("ref")
+@click.pass_context
+def server_dump_create(ctx, ref):
+    """Send the guest an NMI: its kernel panics, and writes a crash dump if kdump is set up in it"""
+    _api("post", f"{DEFAULT_URLS['compute']}/servers/{ref}/trigger-crash-dump", ctx.obj["profile"])
+    click.echo(f"✓ Crash dump of server {ref} triggered")
+
+
 @server.command("resume")
 @click.argument("ref")
 @click.pass_context

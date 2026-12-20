@@ -290,11 +290,13 @@ def domain_xml(
     # Root disk — auto-detect LVM block / Ceph RBD / legacy file
     _build_boot_disk_element(devices, disk_path, root_max_iops, root_max_throughput, root_encryption_secret)
 
-    cdrom = ET.SubElement(devices, "disk", type="file", device="cdrom")
-    ET.SubElement(cdrom, "driver", name="qemu", type="raw")
-    ET.SubElement(cdrom, "source", file=str(seed_iso))
-    ET.SubElement(cdrom, "target", dev="hda", bus="ide")
-    ET.SubElement(cdrom, "readonly")
+    # Config drive: an ISO on a CD-ROM, or a vfat image on a disk (virtio: QEMU has no read-only IDE disk)
+    vfat = str(seed_iso).endswith(".vfat")
+    seed = ET.SubElement(devices, "disk", type="file", device="disk" if vfat else "cdrom")
+    ET.SubElement(seed, "driver", name="qemu", type="raw")
+    ET.SubElement(seed, "source", file=str(seed_iso))
+    ET.SubElement(seed, "target", dev="vda" if vfat else "hda", bus="virtio" if vfat else "ide")
+    ET.SubElement(seed, "readonly")
 
     for tap, mac in [(tap_name, mac_address), *(extra_interfaces or [])]:  # (tap, MAC) of each port, primary first
         iface = ET.SubElement(devices, "interface", type="ethernet")
@@ -1239,6 +1241,14 @@ def pause(name: str) -> None:
     try:
         if domain.isActive():
             domain.suspend()
+    finally:
+        conn.close()
+
+
+def inject_nmi(name: str) -> None:
+    conn, domain = lookup(name)
+    try:
+        domain.injectNMI(0)
     finally:
         conn.close()
 

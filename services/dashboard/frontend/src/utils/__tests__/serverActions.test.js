@@ -29,3 +29,10 @@ test('the actions keep the states they had', () => {
 test('an action with no status rule is always offered', () => {
   assert.equal(canRun('lock', 'ERROR'), true)
 })
+
+test('a crash dump is offered only while the guest runs', () => {
+  for (const status of ['ACTIVE', 'PAUSED', 'RESCUE']) assert.equal(canRun('trigger-crash-dump', status), true, status)
+  for (const status of ['SHUTOFF', 'SUSPENDED', 'BUILD', 'ERROR', 'MIGRATING']) {
+    assert.equal(canRun('trigger-crash-dump', status), false, status)
+  }
+})

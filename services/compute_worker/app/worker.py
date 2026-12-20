@@ -102,6 +102,7 @@ def spawn_server(server_id: str, payload: dict) -> dict:
             payload.get("user_data"),
             payload.get("keypair_name"),
             extra_ports=extra_ports,
+            existing=payload.get("config_drive_path"), launch_index=payload.get("launch_index"),
         )
         console_log = instance_dir / "console.log"
         console_log.touch(exist_ok=True)
@@ -185,6 +186,11 @@ def pause_server(payload: dict) -> dict:
     return {"status": "PAUSED"}
 
 
+def trigger_crash_dump(payload: dict) -> None:
+    """NMI to the guest: its kernel panics, and writes a dump if kdump is set up in it."""
+    libvirt_driver.inject_nmi(payload["libvirt_domain_name"])
+
+
 def resume_server(payload: dict) -> dict:
     """Resume from PAUSED state."""
     libvirt_driver.resume(payload["libvirt_domain_name"])
@@ -251,6 +257,7 @@ def rebuild_server(server_id: str, payload: dict) -> dict:
     seed_iso = cloudinit.create_config_drive(
         instance_dir, server_id, payload.get("name", ""),
         payload.get("public_key_snapshot"), port, payload.get("user_data"), extra_ports=extra_ports,
+        existing=payload.get("config_drive_path"), launch_index=payload.get("launch_index"),
     )
     expose_to_host_libvirt(seed_iso)
     libvirt_driver.rebuild(domain, str(new_disk_path), str(seed_iso), tap, mac_address, ram_mb, vcpus, extra_interfaces=extra_interfaces)
@@ -284,6 +291,7 @@ def rescue_server(server_id: str, payload: dict) -> dict:
     seed_iso = cloudinit.create_config_drive(
         instance_dir, server_id, payload.get("name", ""),
         payload.get("public_key_snapshot"), port, payload.get("user_data"), extra_ports=extra_ports,
+        existing=payload.get("config_drive_path"), launch_index=payload.get("launch_index"),
     )
     expose_to_host_libvirt(seed_iso)
     libvirt_driver.rebuild(domain, str(rescue_disk), str(seed_iso), tap, mac_address, ram_mb, vcpus, extra_interfaces=extra_interfaces)
@@ -308,6 +316,7 @@ def unrescue_server(server_id: str, payload: dict) -> dict:
     seed_iso = cloudinit.create_config_drive(
         instance_dir, server_id, payload.get("name", ""),
         payload.get("public_key_snapshot"), port, payload.get("user_data"), extra_ports=extra_ports,
+        existing=payload.get("config_drive_path"), launch_index=payload.get("launch_index"),
     )
     expose_to_host_libvirt(seed_iso)
     libvirt_driver.rebuild(domain, disk_path, str(seed_iso), tap, mac_address, ram_mb, vcpus, extra_interfaces=extra_interfaces)
