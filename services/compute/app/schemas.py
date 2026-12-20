@@ -1,4 +1,7 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+
+MAX_SERVERS_PER_REQUEST = 20   # they are made one after another within the request: ports, root volumes, host claims
 
 
 class ServerIn(BaseModel):
@@ -19,6 +22,17 @@ class ServerIn(BaseModel):
     volume_type: str | None = None    # root volume type override (gp2, gp3, io1, sc1)
     encrypted_root: bool = False      # LUKS-encrypt the root volume made from the image (key in key-manager)
     ipv6: bool = False                # also allocate an IPv6 address on every network (refused if one has no IPv6 subnet)
+    # Several servers, named name-1 .. name-N: max_count if they fit, at least min_count or none. max_count is min_count if left out.
+    min_count: int = Field(default=1, ge=1, le=MAX_SERVERS_PER_REQUEST)
+    max_count: int | None = Field(default=None, ge=1, le=MAX_SERVERS_PER_REQUEST)
+
+    @model_validator(mode="after")
+    def _counts(self):
+        if self.max_count is None:
+            self.max_count = self.min_count
+        if self.max_count < self.min_count:
+            raise ValueError("max_count must be at least min_count")
+        return self
 
 
 class ServerResizeIn(BaseModel):

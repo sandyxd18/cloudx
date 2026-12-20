@@ -106,7 +106,7 @@ def openstack_latest_index() -> str:
 
 
 def meta_data_index() -> str:
-    return "instance-id\nlocal-hostname\nhostname\ninstance-type\npublic-keys/\n"
+    return "ami-launch-index\ninstance-id\nlocal-hostname\nhostname\ninstance-type\npublic-keys/\nreservation-id\n"
 
 
 # ── Public key helpers ─────────────────────────────────────────────────────────
@@ -143,7 +143,7 @@ def meta_data_json(metadata: dict) -> dict:
         "uuid": metadata["uuid"],
         "name": metadata["name"],
         "hostname": metadata.get("hostname") or metadata["name"],
-        "launch_index": 0,
+        "launch_index": metadata.get("launch_index") or 0,
         "availability_zone": "default",
         "project_id": metadata.get("project_id", ""),
         "public_keys": metadata.get("public_keys") or {},

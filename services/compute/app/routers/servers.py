@@ -1,3 +1,4 @@
+from dataclasses import dataclass, field
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from shared.domain import can_see, visible_projects
@@ -49,26 +50,74 @@ def ipv6_fixed_ips_of(networking_url: str, net: dict) -> list[dict]:
     raise HTTPException(status_code=400, detail=f"network {net.get('name') or net['id']} has no IPv6 subnet")
 
 
+@dataclass
+class _Launch:
+    """What the servers of one create request have in common."""
+    payload: ServerIn
+    current: dict
+    reservation_id: str
+    backend: str
+    flavor: object
+    keypair: object | None
+    group: object | None
+    networks: list[dict]                   # the first one is the primary network
+    ipv6_fixed_ips: dict[str, list[dict]]  # by network id
+    reach: set[str] | None
+
+
+@dataclass
+class _Made:
+    """What exists for one server so far, so that all of it can be removed again."""
+    server_id: str
+    claimed: bool = False
+    ports: list[dict] = field(default_factory=list)
+    root_volume: dict | None = None
+    own_root: bool = False                 # the root volume was made for this server
+    server: Server | None = None
+
+
+def _remove_resources(made: _Made) -> None:
+    if made.claimed:
+        release_allocation(made.server_id)
+    for port in made.ports:
+        clients.api_delete(f"{networking_api_url()}/ports/{port['id']}")
+    if made.own_root and made.root_volume:
+        clients.block_delete(f"/volumes/{made.root_volume['id']}")
+
+
+def _out_of_room(exc: Exception) -> bool:
+    """A quota or the nodes allow no further server, as opposed to something being wrong."""
+    return isinstance(exc, HTTPException) and (
+        exc.status_code == 413 or (exc.status_code == 409 and "No valid host" in str(exc.detail)))
+
+
 @router.post("/servers", status_code=201)
 def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.require("compute:server:create", require_user_or_internal))], db: DB):
-    if get_active_server_by_name(db, payload.name, current["project_id"]):
-        raise HTTPException(status_code=409, detail=f"server '{payload.name}' already exists")
+    """One server is answered as the server itself; with max_count > 1 the answer is {reservation_id, servers}."""
+    project_id = current["project_id"]
+    several = payload.max_count > 1
+    names = [f"{payload.name}-{n}" for n in range(1, payload.max_count + 1)] if several else [payload.name]
+    for name in names:
+        if get_active_server_by_name(db, name, project_id):
+            raise HTTPException(status_code=409, detail=f"server '{name}' already exists")
     if bool(payload.image) == bool(payload.boot_volume):
         raise HTTPException(status_code=400, detail="create server requires exactly one boot source: --image or --boot-volume")
+    if several and payload.boot_volume:
+        raise HTTPException(status_code=400, detail="several servers cannot share one boot volume; create them from an image")
     if payload.encrypted_root and payload.boot_volume:
         raise HTTPException(status_code=400, detail="encrypted_root is for a root volume made from an image; a boot volume "
                                                     "keeps the encryption it has")
-    free_deleted_server_name(db, payload.name, current["project_id"])
     backend = selected_backend(payload.backend)
     keypair_ref = payload.key_name or payload.keypair
     keypair = require_keypair(db, keypair_ref, current) if keypair_ref else None
     flavor = require_flavor(db, payload.flavor, current)
-    _check_project_quota(db, current["project_id"], flavor.vcpus, flavor.ram_mb)
-    sg = None
-    if payload.server_group:
-        sg = require_server_group(db, payload.server_group, current)
-    networking_url, block_store_url = networking_api_url(), block_store_api_url()
-    image_url = image_api_url() if payload.image else None
+    _check_project_quota(db, project_id, flavor.vcpus, flavor.ram_mb, count=payload.min_count)
+    db.commit()  # lets go of the domain quota lock: block-store and networking take the same one for the volume and the ports
+    group = require_server_group(db, payload.server_group, current) if payload.server_group else None
+    networking_url = networking_api_url()
+    block_store_api_url()
+    if payload.image:
+        image_api_url()
     for ref in (payload.network, *payload.networks, payload.image, payload.boot_volume):
         if ref:
             path_ref(ref)  # refused here, before a host is claimed or anything is created
@@ -86,21 +135,49 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
         if network_ref and network_ref not in networks:
             networks[network_ref] = clients.api_get(f"{networking_url}/networks/{path_ref(network_ref)}", caller=current)
     reach = segment_hosts(network_ids=list(dict.fromkeys(n["id"] for n in networks.values())))
-    server_id = new_id()
-    root_volume = None
-    auto_root_volume = False
-    image_id = ""
-    boot_source = "volume"
-    created_ports: list[dict] = []
+    launch = _Launch(payload=payload, current=current, reservation_id=f"r-{new_id()[:8]}", backend=backend, flavor=flavor,
+                     keypair=keypair, group=group, networks=list(networks.values()), ipv6_fixed_ips=ipv6_fixed_ips, reach=reach)
+
+    # First make everything the servers need, and tell the compute workers only when there are enough of them: until then
+    # all of it can be taken back.
+    ready: list[_Made] = []
+    for index, name in enumerate(names):
+        try:
+            if index:
+                _check_project_quota(db, project_id, flavor.vcpus, flavor.ram_mb)
+                db.commit()
+            ready.append(_prepare_server(db, launch, name, index))
+        except Exception as exc:
+            db.rollback()
+            if len(ready) >= payload.min_count and _out_of_room(exc):
+                log.info("reservation %s: %d of %d servers fit: %s", launch.reservation_id, len(ready), len(names), exc)
+                break
+            for made in ready:
+                db.delete(made.server)
+                db.commit()
+                _remove_resources(made)
+            raise
+    sent = [(made.server, _send_to_worker(db, made, current)) for made in ready]
+    servers = [server_to_dict(server) if ok else obj_to_dict(server) for server, ok in sent]
+    return {"reservation_id": launch.reservation_id, "servers": servers} if several else servers[0]
+
+
+def _prepare_server(db, launch: _Launch, name: str, index: int) -> _Made:
+    """Claim a node and make the root volume, the ports and the BUILD row of one server. A failure leaves none of them."""
+    payload, current, flavor = launch.payload, launch.current, launch.flavor
     project_id = current["project_id"]
-    claimed = False
+    networking_url = networking_api_url()
+    free_deleted_server_name(db, name, project_id)
+    server_id = new_id()
+    made = _Made(server_id)
+    image_id = ""
     try:
-        host = claim_host(db, server_id, project_id, flavor, group=sg, az=payload.availability_zone, reach=reach)
-        claimed = host is not None
+        host = claim_host(db, server_id, project_id, flavor, group=launch.group, az=payload.availability_zone, reach=launch.reach)
+        made.claimed = host is not None
         if host is None:
-            host = fallback_host(db, flavor, group=sg, az=payload.availability_zone, reach=reach)
+            host = fallback_host(db, flavor, group=launch.group, az=payload.availability_zone, reach=launch.reach)
         if payload.image:
-            image = clients.api_get(f"{image_url}/images/{path_ref(payload.image)}", caller=current)
+            image = clients.api_get(f"{image_api_url()}/images/{path_ref(payload.image)}", caller=current)
             image_id = image["id"]
             # EC2-style block device mapping: the root volume size is chosen
             # entirely by the user (default 8 GiB) — flavors are instance-type
@@ -111,7 +188,7 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
             root_volume = clients.block_post(
                 "/internal/volumes",
                 {
-                    "name": f"{payload.name}-root-{server_id[:8]}",
+                    "name": f"{name}-root-{server_id[:8]}",
                     "size_gb": root_size_gb,
                     "image_id": image["id"],
                     "image_ref": image["id"],
@@ -125,7 +202,7 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
                 },
             )
             boot_source = "image"
-            auto_root_volume = True
+            made.own_root = True
         else:
             # as the caller: volume names are unique per project, so block-store picks the caller's own "data"
             root_volume = clients.block_get(f"/volumes/{path_ref(payload.boot_volume)}", caller=current)
@@ -138,31 +215,29 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
                 raise HTTPException(status_code=409, detail=f"boot volume must be available; current status is {root_volume.get('status')}")
             image_id = root_volume.get("image_id") or ""
             boot_source = "volume"
+        made.root_volume = root_volume
 
-        ports = []
-        for index, net in enumerate(networks.values()):
-            port = clients.api_post(
+        for nic, net in enumerate(launch.networks):
+            made.ports.append(clients.api_post(
                 f"{networking_url}/ports",
                 {
-                    "name": server_port_name(payload.name, server_id) if index == 0 else f"{payload.name}-{server_id[:8]}-port{index}",
+                    "name": server_port_name(name, server_id) if nic == 0 else f"{name}-{server_id[:8]}-port{nic}",
                     "network": net["id"],
                     "device_id": server_id,
                     "device_owner": "compute:instance",
                     "security_group_ids": payload.security_groups,
                     **({"host": host} if host else {}),   # a routed network picks the subnet by it
-                    **({"fixed_ips": ipv6_fixed_ips[net["id"]]} if payload.ipv6 else {}),
+                    **({"fixed_ips": launch.ipv6_fixed_ips[net["id"]]} if payload.ipv6 else {}),
                 },
                 caller=current,
-            )
-            ports.append(port)
-            created_ports.append(port)
-        port = ports[0]
+            ))
+        port = made.ports[0]
         snapshot = flavor_snapshot(flavor)
         server = Server(
             id=server_id,
             host=host,
-            server_group_id=sg.id if sg else None,
-            name=payload.name,
+            server_group_id=launch.group.id if launch.group else None,
+            name=name,
             image_id=image_id,
             root_volume_id=root_volume["id"],
             boot_source=boot_source,
@@ -172,67 +247,63 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
             vcpus=snapshot["vcpus"],
             ram_mb=snapshot["ram_mb"],
             disk_gb=root_volume.get("size_gb") or snapshot["disk_gb"],
-            network_id=network["id"],
+            network_id=launch.networks[0]["id"],
             port_id=port["id"],
-            extra_port_ids=format_comma_list([p["id"] for p in ports[1:]]),
-            hostname=payload.name,
+            extra_port_ids=format_comma_list([p["id"] for p in made.ports[1:]]),
+            hostname=name,
             user_data=payload.user_data,
             vendor_data="{}",
-            keypair_name=keypair.name if keypair else None,
-            public_key_snapshot=keypair.public_key if keypair else None,
+            keypair_name=launch.keypair.name if launch.keypair else None,
+            public_key_snapshot=launch.keypair.public_key if launch.keypair else None,
             project_id=project_id,
-            backend=backend,
+            backend=launch.backend,
             mac_address=port.get("mac_address"),
             ip_address=port.get("fixed_ip") or port.get("ip_address") or port.get("ipv6_address"),
+            reservation_id=launch.reservation_id,
+            launch_index=index,
             status="BUILD",
         )
         _check_project_quota(db, project_id, flavor.vcpus, flavor.ram_mb)  # again, under the domain lock the commit below releases
         db.add(server)
         db.commit()
-        db.refresh(server)
-        record_action(db, server.id, "create", current)
-        # ── Async via RabbitMQ ──────────────────────────────────────────────
-        # Cast build_instance to compute-worker queue. Worker will:
-        #   1. Spawn VM (libvirt)
-        #   2. Call conductor to update server fields (host, mac, etc.)
-        #   3. Call block-store to attach root volume
-        #   4. Call conductor to set status ACTIVE
-        worker_payload = server_worker_payload(server, port, ports, root_volume)
-        worker_payload["_root_volume_id"] = root_volume["id"]
-        worker_payload["_block_store_url"] = block_store_url
-        clients.cast_to_worker("build_instance", worker_payload)
-        # Emit OpenStack-style event so subscribers (dashboard, monitoring) know a build started
-        try:
-            clients._rpc.publish_event("compute.instance.create.start", {
-                "server_id": server.id,
-                "name":      server.name,
-                "project_id": server.project_id,
-                "user_id":   current.get("sub"),
-                "flavor":    server.flavor,
-                "status":    "BUILD",
-            })
-        except Exception as exc:
-            log.warning("compute.instance.create.start event not published: %s", exc)
-        # API returns immediately with status=BUILD
-
-    except Exception as exc:
-        if claimed:
-            release_allocation(server_id)
-        for created in created_ports:
-            clients.api_delete(f"{networking_url}/ports/{created['id']}")
-        if auto_root_volume and root_volume:
-            clients.block_delete(f"/volumes/{root_volume['id']}")
-        existing = db.get(Server, server_id)
-        if existing:
-            existing.status = "ERROR"
-            existing.error_message = str(exc)
-            db.commit()
-            db.refresh(existing)
-            return obj_to_dict(existing)
+        made.server = server
+        return made
+    except Exception:
+        db.rollback()
+        _remove_resources(made)
         raise
-    db.commit()
-    db.refresh(server)
-    return server_to_dict(server)
+
+
+def _send_to_worker(db, made: _Made, current: dict) -> bool:
+    """Hand a prepared server to its compute worker, which spawns the VM, has block-store attach the root volume and lets
+    the conductor set ACTIVE; the API answers with status BUILD. If that fails the server is in ERROR, without resources."""
+    server = made.server
+    try:
+        record_action(db, server.id, "create", current)
+        worker_payload = server_worker_payload(server, made.ports[0], made.ports, made.root_volume)
+        worker_payload["_root_volume_id"] = made.root_volume["id"]
+        worker_payload["_block_store_url"] = block_store_api_url()
+        clients.cast_to_worker("build_instance", worker_payload)
+    except Exception as exc:
+        db.rollback()
+        _remove_resources(made)
+        server.status = "ERROR"
+        server.error_message = str(exc)
+        db.commit()
+        return False
+    # Emit OpenStack-style event so subscribers (dashboard, monitoring) know a build started
+    try:
+        clients._rpc.publish_event("compute.instance.create.start", {
+            "server_id": server.id,
+            "name":      server.name,
+            "project_id": server.project_id,
+            "user_id":   current.get("sub"),
+            "flavor":    server.flavor,
+            "status":    "BUILD",
+        })
+    except Exception as exc:
+        log.warning("compute.instance.create.start event not published: %s", exc)
+    return True
 
 
 @router.get("/servers")
@@ -242,6 +313,7 @@ def list_servers(
     marker: str | None = None,
     tags: str | None = None,
     server_group_id: str | None = None,
+    reservation_id: str | None = None,
 ):
     q = select(Server).where(Server.status != "DELETED")
     ids = visible_projects(current)
@@ -249,6 +321,8 @@ def list_servers(
         q = q.where(Server.project_id.in_(ids))
     if server_group_id:
         q = q.where(Server.server_group_id == server_group_id)
+    if reservation_id:
+        q = q.where(Server.reservation_id == reservation_id)
     if tags:
         tag_list = [t.strip() for t in tags.split(",") if t.strip()]
         for tag in tag_list:

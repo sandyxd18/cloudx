@@ -155,3 +155,37 @@ def test_without_a_port_the_address_is_still_tried(monkeypatch):
 
     assert metadata_service.lookup_metadata(_trusted({"x-forwarded-for": "10.0.0.5"}))["uuid"] == "s1"
     assert seen == [{"fixed_ip": "10.0.0.5"}]
+
+
+@pytest.fixture
+def ec2(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from services.metadata.app import main, metadata_service
+
+    server = {"uuid": "server-id", "name": "web-3", "launch_index": 2, "reservation_id": "r-0a1b2c3d"}
+    monkeypatch.setattr(metadata_service, "compute_get", lambda path, params=None: server)
+    return TestClient(main.app), server
+
+
+@pytest.mark.parametrize("version", ["latest", "2009-04-04"])
+def test_the_launch_index_and_the_reservation_are_those_of_the_server(ec2, version):
+    client, _ = ec2
+    ask = {"params": {"instance_id": "server-id"}}
+
+    assert client.get(f"/{version}/meta-data/ami-launch-index", **ask).text == "2\n"
+    assert client.get(f"/{version}/meta-data/reservation-id", **ask).text == "r-0a1b2c3d\n"
+    assert client.get("/openstack/latest/meta_data.json", **ask).json()["launch_index"] == 2
+    index = client.get(f"/{version}/meta-data/").text.split("\n")
+    assert "ami-launch-index" in index and "reservation-id" in index
+
+
+def test_a_compute_api_that_does_not_send_them_yet_still_gives_an_answer(ec2):
+    """During an upgrade metadata-api may be newer than compute-api."""
+    client, server = ec2
+    del server["launch_index"], server["reservation_id"]
+    ask = {"params": {"instance_id": "server-id"}}
+
+    assert client.get("/latest/meta-data/ami-launch-index", **ask).text == "0\n"
+    assert client.get("/latest/meta-data/reservation-id", **ask).status_code == 404
+    assert client.get("/openstack/latest/meta_data.json", **ask).json()["launch_index"] == 0

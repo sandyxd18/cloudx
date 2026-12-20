@@ -30,9 +30,16 @@ def server(ctx):
 @click.option("--ipv6", is_flag=True, help="Also give the server an IPv6 address (the network needs an IPv6 subnet)")
 @click.option("--volume-type", help="Volume type of the root volume (its backend: LVM, Ceph or NFS)")
 @click.option("--encrypted-root", is_flag=True, help="LUKS-encrypt the root volume (key in key-manager)")
+@click.option("--count", type=int, help="Create this many servers, named NAME-1 .. NAME-N, or none")
+@click.option("--min-count", type=int, help="Create at least this many servers, or none")
+@click.option("--max-count", type=int, help="Create up to this many servers, as many as the quota and the nodes allow (at most 20)")
 @click.pass_context
 def server_create(ctx, name, image, flavor, networks, key_name, security_groups, user_data, volume_size, ipv6, volume_type,
-                  encrypted_root):
+                  encrypted_root, count, min_count, max_count):
+    if count is not None:
+        if min_count is not None or max_count is not None:
+            raise click.UsageError("--count sets both limits; use it without --min-count and --max-count")
+        min_count = max_count = count
     repeated = sorted({n for n in networks if networks.count(n) > 1})
     if repeated:
         # the API drops a repeated network without a word: the server would get fewer NICs than asked for
@@ -45,11 +52,18 @@ def server_create(ctx, name, image, flavor, networks, key_name, security_groups,
     if ipv6:              payload["ipv6"] = True
     if volume_type:       payload["volume_type"] = volume_type
     if encrypted_root:    payload["encrypted_root"] = True
+    if min_count is not None: payload["min_count"] = min_count
+    if max_count is not None: payload["max_count"] = max_count
     if user_data:
         with open(user_data) as f:
             payload["user_data"] = f.read()
     data = _api("post", f"{DEFAULT_URLS['compute']}/servers", ctx.obj["profile"], json=payload)
-    _output(data, ctx.obj["fmt"])
+    if "servers" in data and ctx.obj["fmt"] != "json":
+        click.echo(f"Reservation {data['reservation_id']}: {len(data['servers'])} server(s)")
+        data = data["servers"]
+        _output(data, ctx.obj["fmt"], ["id", "name", "status", "launch_index", "ip_address"])
+    else:
+        _output(data, ctx.obj["fmt"])
 
 
 @server.command("list")
