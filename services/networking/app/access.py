@@ -18,6 +18,7 @@ RBAC_OBJECT_TYPES = {
     "networking_qos_policies": "qos_policy",
     "networking_subnet_pools": "subnetpool",
     "networking_address_scopes": "address_scope",
+    "networking_security_groups": "security_group",
 }
 
 
@@ -94,7 +95,8 @@ def scope(q, model, current: dict):
     if rbac_type(model):
         from .models import RbacPolicy
 
-        cond.append(model.shared.is_(True))
+        if hasattr(model, "shared"):   # a security group has no such flag
+            cond.append(model.shared.is_(True))
         cond.append(model.id.in_(select(RbacPolicy.object_id).where(
             RbacPolicy.object_type == rbac_type(model), RbacPolicy.action == "access_as_shared",
             RbacPolicy.target_project.in_([current.get("project_id"), "*"]))))

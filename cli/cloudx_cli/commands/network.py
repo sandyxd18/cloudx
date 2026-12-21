@@ -569,7 +569,7 @@ def network_segment_delete(ctx, segment_id):
 @cli.group("rbac")
 @click.pass_context
 def rbac(ctx):
-    """Share a network, a QoS policy, a subnet pool or an address scope with other projects (access_as_shared), or narrow who may use an external network (access_as_external)"""
+    """Share a network, a QoS policy, a subnet pool, an address scope or a security group with other projects (access_as_shared), or narrow who may use an external network (access_as_external)"""
 
 
 @rbac.command("create")
@@ -577,16 +577,17 @@ def rbac(ctx):
 @click.option("--qos-policy", help="QoS policy (id or name)")
 @click.option("--subnet-pool", help="Subnet pool (id or name)")
 @click.option("--address-scope", help="Address scope (id or name)")
+@click.option("--security-group", help="Security group (id or name); the target project uses it by id")
 @click.option("--action", type=click.Choice(["access_as_shared", "access_as_external"]), default="access_as_shared", show_default=True,
               help="access_as_external is for an external network only")
 @click.option("--target-project", required=True, help="A project id, or * for every project")
 @click.pass_context
-def rbac_create(ctx, network, qos_policy, subnet_pool, address_scope, action, target_project):
-    """Name exactly one object: --network, --qos-policy, --subnet-pool or --address-scope."""
+def rbac_create(ctx, network, qos_policy, subnet_pool, address_scope, security_group, action, target_project):
+    """Name exactly one object: --network, --qos-policy, --subnet-pool, --address-scope or --security-group."""
     named = [(kind, ref) for kind, ref in (("network", network), ("qos_policy", qos_policy), ("subnetpool", subnet_pool),
-                                           ("address_scope", address_scope)) if ref]
+                                           ("address_scope", address_scope), ("security_group", security_group)) if ref]
     if len(named) != 1:
-        raise click.UsageError("name exactly one of --network, --qos-policy, --subnet-pool, --address-scope")
+        raise click.UsageError("name exactly one of --network, --qos-policy, --subnet-pool, --address-scope, --security-group")
     kind, ref = named[0]
     if action == "access_as_external" and kind != "network":
         raise click.UsageError("access_as_external is for a network")

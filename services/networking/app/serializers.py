@@ -55,9 +55,9 @@ def _network_address_scopes(db: Session, network: Network) -> dict:
             found[version] = next(iter(scopes))
     return found
 
-def _shared_with_everyone(db: Session, network: Network) -> bool:
+def _shared_with_everyone(db: Session, obj: Network | SecurityGroup) -> bool:
     return bool(db.scalar(select(RbacPolicy.id).where(
-        RbacPolicy.object_type == "network", RbacPolicy.object_id == network.id,
+        RbacPolicy.object_type == ("network" if isinstance(obj, Network) else "security_group"), RbacPolicy.object_id == obj.id,
         RbacPolicy.action == "access_as_shared", RbacPolicy.target_project == "*").limit(1)))
 
 def _network_segments(db: Session, network: Network, current: dict | None) -> list | None:
@@ -358,7 +358,7 @@ def sg_to_os_dict(db: Session, group: SecurityGroup, current: dict | None = None
         "project_id": group.project_id or (current.get("project_id") if current else None),
         "revision_number": 1,
         "security_group_rules": rules,
-        "shared": False,
+        "shared": _shared_with_everyone(db, group),
         "stateful": True,
         "tags": [],
         "updated_at": _fmt_ts(group.updated_at or group.created_at),

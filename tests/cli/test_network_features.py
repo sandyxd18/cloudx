@@ -94,6 +94,8 @@ def test_scope_and_pool_commands(calls, args, expected):
      ("post", f"{NET}/rbac-policies", {"object_type": "subnetpool", "object_id": "pool1", "action": "access_as_shared", "target_project": "*"})),
     (["rbac", "create", "--address-scope", "scope1", "--target-project", "p1"],
      ("post", f"{NET}/rbac-policies", {"object_type": "address_scope", "object_id": "scope1", "action": "access_as_shared", "target_project": "p1"})),
+    (["rbac", "create", "--security-group", "web", "--target-project", "p1"],
+     ("post", f"{NET}/rbac-policies", {"object_type": "security_group", "object_id": "web", "action": "access_as_shared", "target_project": "p1"})),
     (["rbac", "list"], ("get", f"{NET}/rbac-policies", None)),
     (["rbac", "delete", "rb1"], ("delete", f"{NET}/rbac-policies/rb1", None)),
 ])
