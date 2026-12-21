@@ -17,6 +17,7 @@ from ..quota import check_quota
 from ..models import Network, Port, RouterInterface, Subnet, SubnetPool
 from ..pools import allocate, pool_ip_version
 from ..ovn_cli import _ensure_dhcpv6_options, dhcp_options_args
+from ..router_nat import sync_snat_of_gateways_on
 from ..schemas import SubnetIn
 from ..serializers import get_by_ref, network_mtu, obj_to_dict, subnet_to_os_dict
 
@@ -125,6 +126,7 @@ def create_subnet(payload: SubnetIn, current: Annotated[dict, Depends(policy.req
         if allocation_end:
             network.allocation_end = str(allocation_end)
     db.commit()
+    sync_snat_of_gateways_on(db, network)
     db.refresh(subnet)
     if metadata_mode() == "localport" and any(s.id == subnet.id for s in metadata_subnets(db, network)):
         try:
@@ -149,9 +151,12 @@ def delete_subnet(ref: str, current: Annotated[dict, Depends(policy.require("net
         raise HTTPException(status_code=409, detail="subnet still has ports; delete them first")
     if db.scalar(select(RouterInterface.id).where(RouterInterface.subnet_id == subnet.id).limit(1)):
         raise HTTPException(status_code=409, detail="subnet is attached to a router; detach it first")
+    subnet_id, subnet_name = subnet.id, subnet.name
     remove_metadata_port(db, subnet)
     if subnet.ovn_dhcp_options_uuid or subnet.dhcp_options_id:
         ovn_cli.ovn("--if-exists", "destroy", "DHCP_Options", subnet.ovn_dhcp_options_uuid or subnet.dhcp_options_id, check=False)
+    network = db.get(Network, subnet.network_id)
     db.delete(subnet)
     db.commit()
-    return {"status": "deleted", "id": subnet.id, "name": subnet.name}
+    sync_snat_of_gateways_on(db, network)
+    return {"status": "deleted", "id": subnet_id, "name": subnet_name}

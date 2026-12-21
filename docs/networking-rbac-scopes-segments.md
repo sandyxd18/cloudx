@@ -25,8 +25,20 @@ A pool joins a scope with `address_scope_id` on create or `PUT /subnetpools/{id}
 and overlap no other pool of the scope (409). A scope with pools cannot be deleted. A network shows `ipv4_address_scope` and
 `ipv6_address_scope`: the scope its subnets' pools share, `null` when a subnet has no pool, no scope or another one.
 
-What it does not do: OVN routing is unchanged, so subnets of one scope are not treated differently from others (no scope-based
-NAT exemption). The scope is a record and a guard against overlapping pools.
+### Scopes and NAT
+
+A router gives an IPv4 subnet no SNAT when the subnet is in the same address scope as the router's external network: its servers
+go out with their own addresses. Other subnets of the router keep their SNAT, and floating IPs and port forwarding work as before.
+
+- The external network has a scope when all its subnets come from pools of one scope. Making or deleting a subnet there can change
+  it, and the routers follow at once.
+- The subnet's pool has to belong to the project that owns the scope. A project that only may use a shared scope can put a pool of
+  its own in it, but the subnets of that pool keep their SNAT; otherwise it could send any source address to the outside.
+- The outside needs a route back to these subnets, through the router's gateway address: a static route on the upstream router, or
+  BGP ([bgp.md](bgp.md)). Without it replies do not arrive.
+
+Releases before 2.0 gave every subnet SNAT. On upgrade networking-api removes the rows of subnets that are in the external
+network's scope when it starts (`removed snat row ...` in its journal), so add the return routes first, or take the scope off.
 
 ## Network segments
 

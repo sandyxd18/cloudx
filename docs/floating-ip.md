@@ -63,7 +63,7 @@ floating IP asked for by address (`floating_ip` in `POST /floating-ips`) must be
 (400 otherwise) that nothing holds (409 otherwise).
 
 Releases before 2026-12 left a subnet's SNAT row on the router when an interface was removed or the gateway cleared.
-networking-api removes such rows when it starts (`removed orphan snat row ...` in its journal); only routers make SNAT
+networking-api removes such rows when it starts (`removed snat row ...` in its journal); only routers make SNAT
 rows, so a row no interface of the router accounts for is one of those.
 
 Routers whose gateway was set before database migration `networking_0013` share one address, just below the pool
