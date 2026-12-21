@@ -11,7 +11,6 @@ from .. import ovn_cli
 from ..access import own
 from ..db import DB
 from ..models import (
-    FloatingIP,
     IKEPolicy,
     IPsecPolicy,
     Network,
@@ -20,7 +19,6 @@ from ..models import (
     Subnet,
     VPNGateway,
     VPNSiteConnection,
-    BGPSpeaker,
     stable_mac,
 )
 from ..schemas import (
@@ -32,7 +30,6 @@ from ..schemas import (
     VPNSiteConnectionOut,
 )
 from .. import ipam
-from ..ipam import router_external_ip
 from ..serializers import require_by_ref
 
 router = APIRouter()
@@ -84,21 +81,7 @@ def _allocate_outer_ip(db: Session, network: Network) -> str:
     net = ipaddress.ip_network(network.provider_cidr, strict=False)
     
     ipam.lock_external_network(db, network)   # released when the caller commits the gateway or speaker row
-    used_ips = set()
-    # Exclude network gateway, router gateway IPs, floating IPs, and existing vpn gateway outer ips
-    for r in db.scalars(select(Router).where(Router.external_network_id == network.id)).all():
-        ip = router_external_ip(db, r)   # a router's gateway address
-        if ip:
-            used_ips.add(ip)
-    for fip in db.scalars(select(FloatingIP).where(FloatingIP.external_network_id == network.id)).all():
-        if fip.floating_ip or fip.floating_ip_address:
-            used_ips.add(fip.floating_ip or fip.floating_ip_address)
-    for gw in db.scalars(select(VPNGateway).where(VPNGateway.outer_network_id == network.id)).all():
-        if gw.outer_ip:
-            used_ips.add(gw.outer_ip)
-    for bgpsp in db.scalars(select(BGPSpeaker).where(BGPSpeaker.outer_network_id == network.id)).all():
-        if bgpsp.outer_ip:
-            used_ips.add(bgpsp.outer_ip)
+    used_ips = ipam.external_addresses_in_use(db, network)
 
     start_ip = ipaddress.ip_address(network.allocation_start)
     # also avoid .100–.102 reserved FIP range if desired, or just iterate from allocation_start

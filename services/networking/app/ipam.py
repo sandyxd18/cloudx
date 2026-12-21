@@ -121,20 +121,22 @@ def router_external_ip(db: Session, router: Router) -> str | None:
 
 
 def external_addresses_in_use(db: Session, network: Network) -> set[str]:
-    """Addresses held on an external network: floating IPs, router gateways, VPN gateways and BGP speakers."""
+    """Addresses held on an external network: ports, floating IPs, router gateways, VPN gateways and BGP speakers."""
     used = {ip for ip in db.scalars(select(FloatingIP.floating_ip)).all() if ip}
     used.update(ip for ip in db.scalars(select(FloatingIP.floating_ip_address)).all() if ip)
     for r in db.scalars(select(Router).where(Router.external_network_id == network.id)).all():
         ip = router_external_ip(db, r)
         if ip:
             used.add(ip)
+    for row in db.execute(select(Port.fixed_ip, Port.ip_address).where(Port.network_id == network.id)).all():
+        used.update(ip for ip in row if ip)
     for model in (VPNGateway, BGPSpeaker):
         used.update(ip for ip in db.scalars(select(model.outer_ip).where(model.outer_network_id == network.id)).all() if ip)
     return used
 
 
 def lock_external_network(db: Session, network: Network) -> None:
-    """Serialize address allocation on one external network across gunicorn workers and controllers (floating IPs, router
+    """Serialize address allocation on one external network across gunicorn workers and controllers (ports, floating IPs, router
     gateways, VPN gateways, BGP speakers): without it two requests at once read the same free address. Released at the
     caller's commit or rollback, so the row holding the address must be added before that."""
     if db.get_bind().dialect.name == "postgresql":
@@ -269,6 +271,11 @@ def allocate_fixed_ip(db: Session, subnet: Subnet, requested: str | None = None)
     gateway_str = subnet.gateway_ip or subnet.gateway
     gateway_ip = ipaddress.ip_address(gateway_str) if gateway_str else None
     used = _used_addresses(db, subnet, network)
+    owner = db.get(Network, subnet.network_id)
+    if owner and owner.external and network.version == 4:
+        # every project sees this network: without this a port could take the floating IP of another one
+        lock_external_network(db, owner)
+        used |= {ipaddress.ip_address(ip) for ip in external_addresses_in_use(db, owner)}
     if requested:
         try:
             candidate = ipaddress.ip_address(requested)
