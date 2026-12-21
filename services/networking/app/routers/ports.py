@@ -15,7 +15,7 @@ from ..events import _actor, _publish_net_event
 from ..metadata_port import META_OWNER
 from ..ipam import allocate_eui64_address, allocate_fixed_ip, format_id_list, parse_id_list, uses_eui64
 from ..models import FloatingIP, Network, Port, QosPolicy, Router, SecurityGroup, Subnet, mac, new_id
-from .. import qos_ovn, routed
+from .. import port_security, qos_ovn, routed
 from ..ovn_cli import _ovn_register_dns, apply_security_groups, port_group_name
 from ..schemas import PortIn, PortSecurityGroupsIn, PortUpdate
 from ..serializers import get_by_ref, port_to_dict, require_by_ref
@@ -27,13 +27,7 @@ def _pairs_json(pairs) -> str | None:
     return json.dumps([p.model_dump(exclude_none=True) for p in pairs]) if pairs else None
 
 
-def _lsp_addresses(port: Port) -> list[str]:
-    """OVN addresses of a port: "mac ip..." plus its allowed address pairs (same-MAC pairs join the main entry,
-    pairs with their own MAC get one entry each), so a VIP is answered by ARP/ND."""
-    pairs = json.loads(port.allowed_address_pairs or "[]")
-    main = [port.mac_address, *filter(None, [port.fixed_ip, port.ipv6_address])]
-    main += [p["ip_address"] for p in pairs if p.get("mac_address") in (None, port.mac_address)]
-    return [" ".join(main)] + [f'{p["mac_address"]} {p["ip_address"]}' for p in pairs if p.get("mac_address") not in (None, port.mac_address)]
+_lsp_addresses = port_security.lsp_addresses   # one definition: the addresses and the port_security entries are the same
 
 
 def _allocate_ipv6(db: Session, subnet: Subnet, requested: str | None, port_mac: str) -> tuple[str, str]:
@@ -161,6 +155,7 @@ def create_port(payload: PortIn, current: UserOrInternal, request: Request, db: 
 
     # Build OVN address string — include both IPv4 and IPv6 if dual-stack
     ovn_cli.ovn("lsp-set-addresses", port.ovn_name, *_lsp_addresses(port))
+    port_security.sync_port_security(port)
 
     if subnet and subnet.dhcp_options_id:
         ovn_cli.ovn("lsp-set-dhcpv4-options", port.ovn_name, subnet.ovn_dhcp_options_uuid or subnet.dhcp_options_id)
@@ -231,6 +226,7 @@ def enable_port_security(ref: str, current: CurrentUser, db: DB):
     db.commit()
     db.refresh(port)
     apply_security_groups(db, port)
+    port_security.sync_port_security(port)
     return port_to_dict(db, port)
 
 @router.post("/ports/{ref}/security/disable")
@@ -241,6 +237,7 @@ def disable_port_security(ref: str, current: CurrentUser, db: DB):
     db.commit()
     db.refresh(port)
     apply_security_groups(db, port)
+    port_security.sync_port_security(port)
     return port_to_dict(db, port)
 
 @router.patch("/ports/{ref}")
@@ -262,6 +259,7 @@ def update_port(ref: str, payload: PortUpdate, current: CurrentUser, db: DB):
     if payload.allowed_address_pairs is not None:
         port.allowed_address_pairs = _pairs_json(payload.allowed_address_pairs)
         ovn_cli.ovn("lsp-set-addresses", port.ovn_name, *_lsp_addresses(port))
+        port_security.sync_port_security(port)
     if qos_changed:
         qos_ovn.apply_port_qos(db, port)  # before the commit: when OVN refuses, the new limit is not stored either
     db.commit()
@@ -338,6 +336,7 @@ def _delete_port_record(db: Session, port: Port) -> dict:
     apply_security_groups(db, port)
     if qos_ovn.has_qos(db, port):
         qos_ovn.clear_port_qos(port)
+    port_security.forget(port)
     ovn_cli.ovn("--if-exists", "lsp-del", port.ovn_name)
     db.delete(port)
     db.commit()

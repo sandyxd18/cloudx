@@ -319,6 +319,18 @@ def reconcile_routers() -> None:
 # Daemon loop
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def reconcile_ports() -> None:
+    """One pass: port_security and the audit groups of every port as `anti_spoofing` says (port_security.py)."""
+    from . import port_security
+    from .db import SessionLocal
+
+    try:
+        with SessionLocal() as db:
+            port_security.reconcile(db)
+    except Exception as exc:
+        log.warning("[reconcile] ports: %s", exc)
+
+
 def reconcile_loop() -> None:
     """Background thread — runs reconciliation every RECONCILE_INTERVAL seconds."""
     log.info(
@@ -330,6 +342,7 @@ def reconcile_loop() -> None:
         reconcile_networks()
         reconcile_subnets()
         reconcile_routers()
+        reconcile_ports()
 
 
 def start_reconcile_thread() -> threading.Thread:
