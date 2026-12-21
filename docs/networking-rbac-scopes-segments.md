@@ -132,6 +132,9 @@ network the caller cannot see). Removing or moving an `access_as_shared` entry i
 on the network and no other entry or the `shared` flag still covers that project. The owner, the target and an admin list and show
 the entries. Deleting a network removes its entries.
 
+Seeing a network, through an entry or because it is external, is not owning it: changing it, deleting it and making subnets on it
+is for its project and an admin (403). Releases before 2026-12 let every project that saw a network do all three.
+
 ### QoS policies, subnet pools and address scopes
 
 Only `access_as_shared` applies to these (`access_as_external` is for networks: 400). It is the targeted form of the `shared` flag:

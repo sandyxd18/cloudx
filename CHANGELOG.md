@@ -6,7 +6,8 @@ schema between releases, so read the upgrade steps before moving a running cloud
 
 ## 1.0.28 (2026-12-21)
 
-A security release: keypairs had no owner, and a floating IP could be put on another project's server. Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate compute`) for `compute` (0006) before the new compute-api handles requests; see `docs/releases/v1.0.28.md`.
+A security release: keypairs had no owner, a floating IP could be put on another project's server, and any
+project could change or delete the external network. Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate compute`) for `compute` (0006) before the new compute-api handles requests; see `docs/releases/v1.0.28.md`.
 
 ### Security
 - Every user saw every keypair and any member could delete any of them, so a member could replace another user's `deploy` keypair with
@@ -15,6 +16,9 @@ A security release: keypairs had no owner, and a floating IP could be put on ano
   created servers with them; the others are left to admins.
 - A member could associate a floating IP with another project's server or port, by id or by name, and give it a public address the member
   controls. The port must now be one the caller can see, and a server name is matched exactly in the caller's project.
+- Every project that saw a network could delete it or make subnets on it: the external network, which everyone sees, and networks shared by an
+  RBAC entry. A subnet on the external network also overwrote its CIDR, gateway and floating IP pool. Now 403 for anyone but the network's
+  project and admins.
 - `POST /floating-ips` took any `floating_ip` when no network was named, also an address in use. `external_network` is required now.
 
 ### Fixed
