@@ -63,9 +63,12 @@ def init_ca(dir: Path, days: int = 3650, force: bool = False) -> None:
 
 
 def issue(dir: Path, name: str, ips: list[str], dns: list[str], days: int = 365,
-          haproxy_pem: bool = False, force: bool = False, libvirt: bool = False) -> list[Path]:
+          haproxy_pem: bool = False, force: bool = False, libvirt: bool = False, signing: bool = False) -> list[Path]:
     """A node certificate. With `libvirt`: NAME.libvirt.crt/.key for live migration over TLS, both a server and a
-    client certificate (libvirtd and QEMU use it on both ends), with OU=libvirt: the unit libvirtd lets in."""
+    client certificate (libvirtd and QEMU use it on both ends), with OU=libvirt: the unit libvirtd lets in.
+    With `signing`: NAME.signing.crt/.key, a certificate that only signs (metadata-api signs the instance identity with it)."""
+    if libvirt and signing:
+        raise ValueError("a certificate is either for libvirt or for signing")
     dir = Path(dir)
     if not (dir / "ca.crt").exists() or not (dir / "ca.key").exists():
         raise FileNotFoundError(f"no CA in {dir} (run `cloudx-manage tls init-ca --dir {dir}` first)")
@@ -74,7 +77,7 @@ def issue(dir: Path, name: str, ips: list[str], dns: list[str], days: int = 365,
     sans += [x509.IPAddress(a) for a in dict.fromkeys(addresses)]
     ca_cert = x509.load_pem_x509_certificate((dir / "ca.crt").read_bytes())
     ca_key = serialization.load_pem_private_key((dir / "ca.key").read_bytes(), None)
-    stem = f"{name}.libvirt" if libvirt else name
+    stem = f"{name}.libvirt" if libvirt else f"{name}.signing" if signing else name
     targets = [dir / f"{stem}.crt", dir / f"{stem}.key"] + ([dir / f"{stem}.pem"] if haproxy_pem else [])
     if not force:
         for t in targets:
@@ -83,7 +86,9 @@ def issue(dir: Path, name: str, ips: list[str], dns: list[str], days: int = 365,
     key = ec.generate_private_key(ec.SECP256R1())
     now = _now()
     usages = [x509.oid.ExtendedKeyUsageOID.SERVER_AUTH] + ([x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH] if libvirt else [])
-    cert = (x509.CertificateBuilder().subject_name(_name(name, "libvirt" if libvirt else None)).issuer_name(ca_cert.subject)
+    if signing:
+        usages = [x509.oid.ExtendedKeyUsageOID.EMAIL_PROTECTION]   # what `openssl smime -verify` wants, and nothing a TLS peer accepts
+    builder = (x509.CertificateBuilder().subject_name(_name(name, "libvirt" if libvirt else None)).issuer_name(ca_cert.subject)
             .public_key(key.public_key()).serial_number(x509.random_serial_number())
             .not_valid_before(now).not_valid_after(now + dt.timedelta(days=days))
             .add_extension(x509.SubjectAlternativeName(sans), critical=False)
@@ -91,8 +96,12 @@ def issue(dir: Path, name: str, ips: list[str], dns: list[str], days: int = 365,
             # Python 3.13+ verifies strictly and refuses a chain without these identifiers
             .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key()), critical=False)
-            .add_extension(x509.ExtendedKeyUsage(usages), critical=False)
-            .sign(ca_key, hashes.SHA256()))
+            .add_extension(x509.ExtendedKeyUsage(usages), critical=False))
+    if signing:
+        builder = builder.add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False,
+                                                      data_encipherment=False, key_agreement=False, key_cert_sign=False, crl_sign=False,
+                                                      encipher_only=False, decipher_only=False), critical=True)
+    cert = builder.sign(ca_key, hashes.SHA256())
     cert_pem = cert.public_bytes(serialization.Encoding.PEM)
     _write(targets[0], cert_pem, 0o644, force)
     _write(targets[1], _key_pem(key), 0o600, force)

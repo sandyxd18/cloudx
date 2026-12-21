@@ -255,6 +255,7 @@ def server_metadata_payload(server: Server) -> dict:
         port = {}
     return {
         "uuid": server.id,
+        "project_id": server.project_id,
         "hostname": server.hostname or server.name,
         "name": server.name,
         "public_keys": public_keys,

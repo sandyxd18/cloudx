@@ -173,6 +173,12 @@ node) presents this node's libvirt client certificate, because libvirtd asks for
 (server and client use, `OU=libvirt`), and `sudo cloudx-manage tls libvirt enable|disable` installs it or takes it away. The steps, what the
 command changes and the worker setting (`live_migration_tls`) are in [live-migration.md](live-migration.md#live-migration-over-tls).
 
+### 6.5 Signing the instance identity
+
+`cloudx-manage tls issue ... --signing` makes a certificate that only signs (`NAME.signing.crt` and `.key`, key usage digital signature,
+extended key usage e-mail protection, no server or client use). `metadata-api` signs the instance identity document with it; see
+[metadata-service.md](metadata-service.md#identity-signed-with-a-certificate).
+
 Not covered: the traffic between the RabbitMQ nodes (Erlang distribution), etcd and the Patroni API stay plain on the cluster network.
 
 ## 7. Renewing

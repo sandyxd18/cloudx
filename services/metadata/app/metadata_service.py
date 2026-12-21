@@ -20,6 +20,7 @@ from fastapi import HTTPException, Request
 
 from shared.internal import token_matches
 
+from . import vendor_data
 from .clients import compute_get
 from .config import METADATA_HMAC_KEY
 
@@ -281,10 +282,12 @@ def vendor_data2_json(metadata: dict) -> dict:
     the real OpenStack vendor_data2 format.
     """
     base = vendor_data_json(metadata)
+    identity = _instance_identity_doc(metadata)
     return {
         "static": base,
         "dynamic": {
-            "instance-identity": _instance_identity_doc(metadata),
+            **vendor_data.dynamic_parts(identity, metadata),   # the configured targets; a name cannot be `instance-identity`
+            "instance-identity": identity,
         },
     }
 
@@ -310,14 +313,19 @@ def instance_identity_document(metadata: dict) -> dict:
     return _instance_identity_doc(metadata)
 
 
-def instance_identity_signature(metadata: dict) -> str:
-    """HMAC-SHA256 signature of the identity document.
+def canonical_identity(document: dict) -> bytes:
+    """The bytes that are signed (HMAC and PKCS7): the document as JSON with sorted keys."""
+    return json.dumps(document, sort_keys=True).encode()
+
+
+def instance_identity_signature(metadata: dict, document: dict | None = None) -> str:
+    """HMAC-SHA256 signature of the identity document (`document`, or a new one when it is not given).
 
     Only meaningful when METADATA_HMAC_KEY is set in the environment.
     Returns empty string when key is not configured (unsigned).
     """
     if not METADATA_HMAC_KEY:
         return ""
-    doc = json.dumps(_instance_identity_doc(metadata), sort_keys=True).encode()
+    doc = canonical_identity(document if document is not None else _instance_identity_doc(metadata))
     sig = hmac.new(METADATA_HMAC_KEY, doc, hashlib.sha256).hexdigest()
     return sig

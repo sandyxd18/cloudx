@@ -16,8 +16,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from shared.cors import cors_origins
 
+from . import identity_cert
 from .metadata_service import (
     _ipv4,
+    canonical_identity,
     default_user_data,
     first_public_key,
     instance_identity_document,
@@ -170,11 +172,21 @@ def openstack_password(request: Request, instance_id: str | None = None, port_id
 
 @app.get("/openstack/latest/identity")
 def openstack_identity(request: Request, instance_id: str | None = None, port_id: str | None = None, fixed_ip: str | None = None):
-    """Instance identity document + optional HMAC-SHA256 signature."""
+    """Instance identity document, its HMAC-SHA256 signature (when a key is set) and a detached PKCS7 signature over the
+    canonical document (when a signing certificate is set): verify with `openssl smime -verify -binary -CAfile ca.crt`."""
     metadata = lookup_metadata(request, instance_id, port_id, fixed_ip)
-    doc = instance_identity_document(metadata)
-    sig = instance_identity_signature(metadata)
-    return JSONResponse({"document": doc, "signature": sig, "pkcs7": ""})
+    doc = instance_identity_document(metadata)   # one document for both signatures
+    return JSONResponse({"document": doc, "signature": instance_identity_signature(metadata, doc),
+                         "pkcs7": identity_cert.sign(canonical_identity(doc))})
+
+
+@app.get("/openstack/latest/identity/certificate", response_class=PlainTextResponse)
+def openstack_identity_certificate():
+    """The certificate that signs the identity (PEM), for anyone who wants to check it against the CloudX CA."""
+    pem = identity_cert.certificate()
+    if not pem:
+        raise HTTPException(status_code=404, detail="the identity is not signed with a certificate")
+    return pem
 
 
 @app.get("/openstack/latest/identity/document")
