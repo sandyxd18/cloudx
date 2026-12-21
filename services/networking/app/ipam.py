@@ -1,12 +1,13 @@
 import ipaddress
+import re
 
 from fastapi import HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from .models import BGPSpeaker, FloatingIP, Network, Port, Router, Subnet, VPNGateway
+from .access import require_owned, scope
+from .models import BGPSpeaker, FloatingIP, Network, Port, Router, RouterInterface, Subnet, VPNGateway
 from .schemas import FloatingIPAssociateIn
-from .serializers import require_by_ref
 
 
 def subnet_ip_with_prefix(subnet: Subnet) -> str:
@@ -120,20 +121,22 @@ def router_external_ip(db: Session, router: Router) -> str | None:
 
 
 def external_addresses_in_use(db: Session, network: Network) -> set[str]:
-    """Addresses held on an external network: floating IPs, router gateways, VPN gateways and BGP speakers."""
+    """Addresses held on an external network: ports, floating IPs, router gateways, VPN gateways and BGP speakers."""
     used = {ip for ip in db.scalars(select(FloatingIP.floating_ip)).all() if ip}
     used.update(ip for ip in db.scalars(select(FloatingIP.floating_ip_address)).all() if ip)
     for r in db.scalars(select(Router).where(Router.external_network_id == network.id)).all():
         ip = router_external_ip(db, r)
         if ip:
             used.add(ip)
+    for row in db.execute(select(Port.fixed_ip, Port.ip_address).where(Port.network_id == network.id)).all():
+        used.update(ip for ip in row if ip)
     for model in (VPNGateway, BGPSpeaker):
         used.update(ip for ip in db.scalars(select(model.outer_ip).where(model.outer_network_id == network.id)).all() if ip)
     return used
 
 
 def lock_external_network(db: Session, network: Network) -> None:
-    """Serialize address allocation on one external network across gunicorn workers and controllers (floating IPs, router
+    """Serialize address allocation on one external network across gunicorn workers and controllers (ports, floating IPs, router
     gateways, VPN gateways, BGP speakers): without it two requests at once read the same free address. Released at the
     caller's commit or rollback, so the row holding the address must be added before that."""
     if db.get_bind().dialect.name == "postgresql":
@@ -172,33 +175,62 @@ def allocate_external_ip(db: Session, network: Network, what: str = "floating IP
 def allocate_floating_ip(db: Session, network: Network) -> str:
     return allocate_external_ip(db, network)
 
-def find_router_for_fip(db: Session, router_ref: str | None) -> Router:
-    if router_ref:
-        return require_by_ref(db, Router, router_ref, "router")
-    router = db.scalar(select(Router).where(Router.external_network_id.is_not(None)).order_by(Router.created_at))
-    if not router:
-        raise HTTPException(status_code=409, detail="no router with external gateway; run router set-gateway first")
-    return router
+def _port_subnet_ids(db: Session, port: Port) -> list[str]:
+    """The subnet of the port's fixed IP; an old port without a subnet_id is placed by its address."""
+    if port.subnet_id:
+        return [port.subnet_id]
+    address = ipaddress.ip_address(port.fixed_ip or port.ip_address)
+    subnets = db.scalars(select(Subnet).where(Subnet.network_id == port.network_id)).all()
+    return [s.id for s in subnets if address in ipaddress.ip_network(s.cidr, strict=False)]
 
-def resolve_association_port(db: Session, payload: FloatingIPAssociateIn) -> Port:
+
+def routers_for_port(db: Session, port: Port, external_network_id: str | None) -> list[Router]:
+    """The routers a floating IP of that external network can reach the port through: an interface on the port's subnet
+    and the gateway on the external network (any gateway for an old floating IP that names no network), oldest first."""
+    q = select(Router).join(RouterInterface, RouterInterface.router_id == Router.id).where(
+        RouterInterface.subnet_id.in_(_port_subnet_ids(db, port)), Router.external_network_id.is_not(None))
+    if external_network_id:
+        q = q.where(Router.external_network_id == external_network_id)
+    return list(db.scalars(q.order_by(Router.created_at)).unique())
+
+
+def find_router_for_fip(db: Session, current: dict, port: Port, external_network_id: str | None, router_ref: str | None = None) -> Router:
+    """The router for the floating IP's NAT row. It may belong to another project only when it already serves the port's
+    subnet (a shared network); a router that does not join the two would get a row that does nothing."""
+    fitting = routers_for_port(db, port, external_network_id)
+    mine = [r for r in fitting if r.project_id == current.get("project_id")]
+    if router_ref:
+        for router in (*mine, *fitting):
+            if router_ref in (router.id, router.name):
+                return router
+        named = require_owned(current, db, Router, router_ref, "router")
+        raise HTTPException(status_code=409, detail=f"router '{named.name}' does not connect the port's subnet to the floating IP's external network")
+    if not fitting:
+        raise HTTPException(status_code=409, detail="no router connects the port's subnet to the floating IP's external network; "
+                                                    "add a router interface on the subnet and set the router's gateway first")
+    return (mine or fitting)[0]
+
+
+def resolve_association_port(db: Session, current: dict, payload: FloatingIPAssociateIn) -> Port:
+    """The port named by the caller, among those the caller can see: another project's looks as if it did not exist."""
     if payload.port:
-        return require_by_ref(db, Port, payload.port, "port")
-    if payload.server:
-        # payload.server may be a server UUID (Port.device_id) or a server
-        # NAME (e.g. "test1") — compute ports follow the
-        # "{server_name}-{server_id[:8]}-port" naming convention.
-        port = db.scalar(select(Port).where(Port.device_id == payload.server).order_by(Port.created_at))
-        if not port:
-            port = db.scalar(
-                select(Port).where(
-                    Port.device_owner.like("compute:%"),
-                    Port.name.like(f"{payload.server}-%-port"),
-                ).order_by(Port.created_at)
-            )
-        if port:
-            return port
+        return require_owned(current, db, Port, payload.port, "port")
+    if not payload.server:
+        raise HTTPException(status_code=400, detail="floating IP association requires --server or --port")
+    seen = scope(select(Port), Port, current).order_by(Port.created_at)
+    port = db.scalar(seen.where(Port.device_id == payload.server))
+    if port:
+        return port
+    # A server's name: compute-api names its first port "{server name}-{server id[:8]}-port"
+    pattern = re.compile(re.escape(payload.server) + r"-[0-9a-f]{8}-port")
+    named = [p for p in db.scalars(seen.where(Port.device_owner.like("compute:%"), Port.name.startswith(f"{payload.server}-", autoescape=True)))
+             if pattern.fullmatch(p.name)]
+    named = [p for p in named if p.project_id == current.get("project_id")] or named   # server names are unique in a project only
+    if not named:
         raise HTTPException(status_code=404, detail=f"port for server '{payload.server}' not found")
-    raise HTTPException(status_code=400, detail="floating IP association requires --server or --port")
+    if len({p.device_id for p in named}) > 1:
+        raise HTTPException(status_code=409, detail=f"more than one server is named '{payload.server}'; use the server's id")
+    return named[0]
 
 def _used_addresses(db: Session, subnet: Subnet, network) -> set:
     if network.version == 6:
@@ -239,6 +271,11 @@ def allocate_fixed_ip(db: Session, subnet: Subnet, requested: str | None = None)
     gateway_str = subnet.gateway_ip or subnet.gateway
     gateway_ip = ipaddress.ip_address(gateway_str) if gateway_str else None
     used = _used_addresses(db, subnet, network)
+    owner = db.get(Network, subnet.network_id)
+    if owner and owner.external and network.version == 4:
+        # every project sees this network: without this a port could take the floating IP of another one
+        lock_external_network(db, owner)
+        used |= {ipaddress.ip_address(ip) for ip in external_addresses_in_use(db, owner)}
     if requested:
         try:
             candidate = ipaddress.ip_address(requested)

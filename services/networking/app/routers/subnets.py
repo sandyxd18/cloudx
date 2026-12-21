@@ -8,7 +8,7 @@ from shared.auth_middleware import CurrentUser, UserOrInternal
 from sqlalchemy import select
 
 from .. import ovn_cli, routed
-from ..access import require_owned, scope
+from ..access import require_changeable, require_owned, scope
 from ..db import DB
 from ..config import log, metadata_mode
 from ..ipam import AUTO_ADDRESS_MODES
@@ -40,7 +40,7 @@ def create_subnet(payload: SubnetIn, current: Annotated[dict, Depends(policy.req
     if get_by_ref(db, Subnet, payload.name, current=current):
         raise HTTPException(status_code=409, detail="subnet already exists")
     check_quota(db, current.get("project_id"), Subnet, "subnets")
-    network = require_owned(current, db, Network, payload.network, "network")
+    network = require_changeable(current, db, Network, payload.network, "network")
     ip_version = payload.ip_version
     pool = None
     if payload.subnetpool_id:

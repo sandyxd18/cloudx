@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 from shared import policy
 from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal, is_service_call, require_user_or_internal
+from shared.domain import owns
 from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
@@ -46,6 +47,12 @@ def _allocate_ipv6(db: Session, subnet: Subnet, requested: str | None, port_mac:
     return port_mac, allocate_fixed_ip(db, subnet, requested)
 
 
+def _require_network_owner(current: dict, network: Network | None, what: str) -> None:
+    """As in Neutron: on a shared or external network these reach the addresses of other projects."""
+    if network is None or not owns(current, network.project_id):
+        raise HTTPException(status_code=403, detail=f"only the network's project and administrators may {what}")
+
+
 def _default_security_group(db: Session, current: dict) -> SecurityGroup:
     """The group a port gets when none is named: the caller's own "default" group, else the shared default of the
     installation (it belongs to no real project, so no project check applies to it)."""
@@ -71,6 +78,10 @@ def create_port(payload: PortIn, current: Annotated[dict, Depends(policy.require
         raise HTTPException(status_code=409, detail="port already exists")
     check_quota(db, current.get("project_id"), Port, "ports")
     network = require_owned(current, db, Network, payload.network, "network")
+    if payload.allowed_address_pairs:
+        _require_network_owner(current, network, "set allowed address pairs")
+    if not payload.port_security_enabled:
+        _require_network_owner(current, network, "turn port security off")
     for entry in payload.fixed_ips or []:  # a subnet named for the port must belong to the port's network
         named = db.get(Subnet, entry.get("subnet_id")) if entry.get("subnet_id") else None
         if named and named.network_id != network.id:
@@ -228,6 +239,7 @@ def enable_port_security(ref: str, current: CurrentUser, db: DB):
 @router.post("/ports/{ref}/security/disable")
 def disable_port_security(ref: str, current: CurrentUser, db: DB):
     port = require_owned(current, db, Port, ref, "port")
+    _require_network_owner(current, db.get(Network, port.network_id), "turn port security off")
     port.port_security_enabled = False
     db.commit()
     db.refresh(port)
@@ -238,6 +250,8 @@ def disable_port_security(ref: str, current: CurrentUser, db: DB):
 @router.put("/ports/{ref}")
 def update_port(ref: str, payload: PortUpdate, current: Annotated[dict, Depends(policy.require("networking:port:update"))], db: DB):
     port = require_owned(current, db, Port, ref, "port")
+    if payload.allowed_address_pairs:   # an empty list, which clears them, is for the port's project too
+        _require_network_owner(current, db.get(Network, port.network_id), "set allowed address pairs")
     if payload.name is not None:
         port.name = payload.name
     qos_changed = False

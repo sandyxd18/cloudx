@@ -53,6 +53,8 @@ def api(networking, monkeypatch):
             m.Network(id="ext-1", name="ext-net", external=True, gateway_ip="203.0.113.1", provider_cidr="203.0.113.0/24"),
             m.Router(id="r-1", name="r1", project_id="proj-1", external_network_id="ext-1"),
             m.Router(id="r-2", name="no-gw", project_id="proj-1"),
+            m.RouterInterface(router_id="r-1", subnet_id="sub-1", router_port_name="lrp-1", switch_port_name="lsp-1",
+                              mac_address="02:00:00:00:00:01", ip_address="10.0.0.1/24"),
             m.FloatingIP(id="fip-1", name="fip-1", floating_ip="203.0.113.10", router_id="r-1", fixed_port_id=None,
                          fixed_ip_address="10.0.0.5", project_id="proj-1"),
             m.FloatingIP(id="fip-free", name="fip-free", floating_ip="203.0.113.11", project_id="proj-1"),
