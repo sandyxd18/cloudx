@@ -271,7 +271,6 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|---|
 | **Separate ephemeral disk** | Volume-first, no ephemeral disk (flavors carry `ephemeral_gb` but it is not used) |
 | **One console proxy address** | Done and run on the lab (page, files and WebSocket through the dashboard, and the console in a browser; also with an https node proxy and with a node proxy that is down): with `console_base_url` set in compute-api, the link goes through the dashboard, which forwards the page and the WebSocket to the node's own proxy (`cloudx-novnc-proxy`, port 6080), so browsers reach only the dashboard (`docs/console.md`). Each node still runs its proxy, and the dashboard host must reach port 6080 on every node. Without the setting the link is the node's own, as before, and then browsers must reach every node |
-| **Trusted image certificates** | None |
 | **Live migration beyond the basics** | No libvirt block migration (local LVM volumes are copied as a separate step: online for a running server, with a cold migration for a stopped one), no TLS on the libvirt connection (ssh is used), no zero-loss network handover (OVN multi-chassis is not used), no automatic evacuation by `ha-api` |
 
 **Estimated Compute similarity: ~85%**
@@ -422,7 +421,8 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **Reactivate image** | `POST /images/{ref}/reactivate` | ✅ |
 | **Image members** (share with another project) | `/images/{ref}/members` | ✅ |
 | **Image tags** | `PUT\|DELETE /images/{ref}/tags/{tag}` | ✅ |
-| **Sign and verify** | `POST /images/{ref}/sign`, `GET /images/{ref}/verify` | ✅ |
+| **Signed images** in the format of Glance (`img_signature*` properties, certificate in key-manager; RSA-PSS, DSA, ECC; SHA-224 to SHA-512), checked at upload and again by the node that uses the image; trusted certificates per server, as in Nova (`docs/image-signing.md`) | `properties` on upload, `PATCH /images/{ref}`, `trusted_image_certificates` on `POST /servers` and rebuild | ✅ |
+| **Checksum check** (the older `sign`/`verify`: records and recomputes the SHA-256, no key) | `POST /images/{ref}/sign`, `GET /images/{ref}/verify` | ✅ |
 | **Tasks** (async import) | `/v2/tasks` | ✅ |
 | **Prefetch** to the compute nodes' cache | `POST /images/{ref}/prefetch` | ✅ |
 | **Image conversion** to raw, qcow2, vmdk, vdi or vhd, in the background by image-worker (file and MinIO) | `convert_to` on upload, `POST /images/{ref}/convert` | ✅ |

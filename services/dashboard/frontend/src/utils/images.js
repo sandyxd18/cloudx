@@ -13,10 +13,18 @@ export function isEncrypted(image) {
   return Boolean(image?.properties?.cinder_encryption_key_id)
 }
 
+/** An image signed with the img_signature* properties (checked by image-api, and again where it is used). */
+export function signatureLabel(image) {
+  const p = image?.properties || {}
+  if (!p.img_signature) return 'Not signed'
+  return `Signed (${p.img_signature_key_type}, ${p.img_signature_hash_method}, certificate ${String(p.img_signature_certificate_uuid || '').slice(0, 8)})`
+}
+
 /** Why `image` cannot be converted now (image-api would refuse it), or null. */
 export function convertBlocker(image) {
   if (!image) return 'Select one image'
   if (isEncrypted(image)) return 'An encrypted image cannot be converted'
+  if (image.properties?.img_signature) return 'A signed image cannot be converted: the signature is over its bytes'
   if (image.protected) return 'The image is protected'
   const status = String(image.status || '').toLowerCase()
   if (status === 'converting') return 'The image is already converting'
