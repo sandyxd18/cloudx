@@ -54,7 +54,7 @@ def _apply_pf_ovn_rule(fip: FloatingIP, pf: PortForwarding, delete: bool = False
 @router.post("/floatingips/{fip_ref}/port_forwardings", status_code=201)
 def create_port_forwarding(fip_ref: str, payload: PortForwardingIn, current: CurrentUser, db: DB):
     """Create a DNAT port forwarding rule on a floating IP."""
-    fip = own(current, require_floating_ip(db, fip_ref), "floating-ip")
+    fip = own(current, require_floating_ip(db, fip_ref, current), "floating-ip")
     if payload.protocol not in {"tcp", "udp"}:
         raise HTTPException(status_code=400, detail="protocol must be tcp or udp")
     if not (1 <= payload.external_port <= 65535) or not (1 <= payload.internal_port <= 65535):
@@ -87,7 +87,7 @@ def create_port_forwarding(fip_ref: str, payload: PortForwardingIn, current: Cur
 @router.get("/floatingips/{fip_ref}/port_forwardings")
 def list_port_forwardings(fip_ref: str, current: CurrentUser, db: DB):
     """List all port forwarding rules for a floating IP."""
-    fip = own(current, require_floating_ip(db, fip_ref), "floating-ip")
+    fip = own(current, require_floating_ip(db, fip_ref, current), "floating-ip")
     pfs = db.scalars(
         select(PortForwarding).where(PortForwarding.floatingip_id == fip.id).order_by(PortForwarding.created_at)
     ).all()
@@ -96,7 +96,7 @@ def list_port_forwardings(fip_ref: str, current: CurrentUser, db: DB):
 @router.get("/floatingips/{fip_ref}/port_forwardings/{pf_id}")
 def show_port_forwarding(fip_ref: str, pf_id: str, current: CurrentUser, db: DB):
     """Get a specific port forwarding rule."""
-    fip = own(current, require_floating_ip(db, fip_ref), "floating-ip")
+    fip = own(current, require_floating_ip(db, fip_ref, current), "floating-ip")
     pf = db.get(PortForwarding, pf_id)
     if not pf or pf.floatingip_id != fip.id:
         raise HTTPException(status_code=404, detail="port forwarding not found")
@@ -105,7 +105,7 @@ def show_port_forwarding(fip_ref: str, pf_id: str, current: CurrentUser, db: DB)
 @router.delete("/floatingips/{fip_ref}/port_forwardings/{pf_id}", status_code=204)
 def delete_port_forwarding(fip_ref: str, pf_id: str, current: CurrentUser, db: DB):
     """Delete a port forwarding rule and remove OVN DNAT entry."""
-    fip = own(current, require_floating_ip(db, fip_ref), "floating-ip")
+    fip = own(current, require_floating_ip(db, fip_ref, current), "floating-ip")
     pf = db.get(PortForwarding, pf_id)
     if not pf or pf.floatingip_id != fip.id:
         raise HTTPException(status_code=404, detail="port forwarding not found")

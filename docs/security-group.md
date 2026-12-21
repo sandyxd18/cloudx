@@ -34,3 +34,5 @@ networking port ovn-show <port-id>
 ```
 
 `port security-disable` is only for lab/admin/debug use. When it is disabled, the port is removed from the security group's OVN port group.
+Turning it off, and setting `allowed_address_pairs` on a port, is for the network's own project and administrators (403 for a project
+that only uses a shared or external network). Any project may turn it on again and clear the pairs of its own ports.

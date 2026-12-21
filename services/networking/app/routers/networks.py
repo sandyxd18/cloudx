@@ -3,7 +3,7 @@ from shared.auth_middleware import CurrentUser, UserOrInternal
 from sqlalchemy import select
 
 from .. import ovn_cli, qos_ovn
-from ..access import require_owned, scope
+from ..access import require_changeable, require_owned, scope
 from ..db import DB
 from ..quota import check_quota
 from ..events import _actor, _publish_net_event
@@ -74,7 +74,7 @@ def show_network(ref: str, current: UserOrInternal, db: DB):
 @router.patch("/networks/{ref}")
 @router.put("/networks/{ref}")
 def update_network(ref: str, payload: NetworkUpdate, current: CurrentUser, db: DB):
-    network = require_owned(current, db, Network, ref, "network")
+    network = require_changeable(current, db, Network, ref, "network")
     if "qos_policy_id" in payload.model_fields_set:  # null detaches, a missing field leaves it as it is
         policy = require_owned(current, db, QosPolicy, payload.qos_policy_id, "qos-policy") if payload.qos_policy_id else None
         network.qos_policy_id = policy.id if policy else None
@@ -86,7 +86,7 @@ def update_network(ref: str, payload: NetworkUpdate, current: CurrentUser, db: D
 
 @router.delete("/networks/{ref}")
 def delete_network(ref: str, current: CurrentUser, db: DB):
-    network = require_owned(current, db, Network, ref, "network")
+    network = require_changeable(current, db, Network, ref, "network")
     # check before touching OVN: removing the logical switch and then failing on the database leaves them out of sync
     if db.scalar(select(Subnet.id).where(Subnet.network_id == network.id).limit(1)):
         raise HTTPException(status_code=409, detail="network still has subnets; delete them first")
