@@ -12,6 +12,10 @@ IMAGE_CACHE_DIR = Path(os.getenv("COMPUTE_IMAGE_CACHE_DIR", "/var/lib/cloudx/com
 OVS_BRIDGE = os.getenv("OVS_BRIDGE", "br-int")
 STORAGE_NFS_DIR = Path(os.getenv("STORAGE_NFS_DIR", "/var/lib/cloudx/volumes"))  # where this node mounts the NFS share of block-store
 NFS_MOUNT_TIMEOUT = int(os.getenv("COMPUTE_NFS_MOUNT_TIMEOUT", "30"))  # seconds the retry of that mount may take
+# Config drive of a new server: an ISO on a CD-ROM or a vfat image on a disk. A server keeps the format it was made with.
+CONFIG_DRIVE_FORMAT = (os.getenv("CONFIG_DRIVE_FORMAT") or "").strip().lower() or "iso9660"
+if CONFIG_DRIVE_FORMAT not in ("iso9660", "vfat"):
+    raise ValueError(f"CONFIG_DRIVE_FORMAT must be iso9660 or vfat, not {CONFIG_DRIVE_FORMAT!r}")
 VM_NAME_PREFIX = os.getenv("VM_NAME_PREFIX", "mini-os")
 DEFAULT_VM_USER = os.getenv("DEFAULT_VM_USER", "ubuntu")
 RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://cloudx:cloudx@127.0.0.1:5672/")

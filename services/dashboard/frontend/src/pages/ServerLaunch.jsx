@@ -13,6 +13,7 @@ import Select from '@cloudscape-design/components/select'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Textarea from '@cloudscape-design/components/textarea'
 import { imageOptions } from '../utils/images.js'
+import { launchCount, MAX_INSTANCES } from '../utils/launch.js'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import FormPage from '../components/FormPage.jsx'
@@ -104,9 +105,9 @@ export default function ServerLaunchPage() {
       setError('Name, flavor, image, and network are required.')
       return
     }
-    const numInstances = parseInt(count, 10) || 1
-    if (numInstances < 1) {
-      setError('Instance count must be at least 1.')
+    const wanted = launchCount(count)
+    if (wanted.error) {
+      setError(wanted.error)
       return
     }
     if (rootSizeGb !== '' && Number(rootSizeGb) < 1) {
@@ -115,7 +116,9 @@ export default function ServerLaunchPage() {
     }
     setLoading(true); setError('')
     try {
-      const payloadBase = {
+      await api.createServer({
+        name: form.name.trim(),
+        ...wanted.fields,
         flavor: form.flavor.value,
         image: form.image.value,
         network: form.network.value,
@@ -126,17 +129,9 @@ export default function ServerLaunchPage() {
         security_groups: selectedSecGroups.map(s => s.value),
         server_group: selectedServerGroup?.value || undefined,
         user_data: userData.trim() || undefined,
-      }
+      })
 
-      if (numInstances === 1) {
-        await api.createServer({ ...payloadBase, name: form.name.trim() })
-      } else {
-        for (let i = 1; i <= numInstances; i++) {
-          await api.createServer({ ...payloadBase, name: `${form.name.trim()}-${i}` })
-        }
-      }
-
-      toast(`${numInstances} instance(s) launch started`, 'success')
+      toast(`${wanted.count} instance(s) launch started`, 'success')
       back()
     } catch (e) {
       setError(e.message)
@@ -167,7 +162,7 @@ export default function ServerLaunchPage() {
               autoFocus
             />
           </FormField>
-          <FormField label="Instance count" description="Number of instances to create (default 1).">
+          <FormField label="Instance count" description={`Number of instances to create, at most ${MAX_INSTANCES}. More than one are named name-1, name-2, …; if they do not all fit, none is created.`}>
             <Input
               value={count}
               onChange={({ detail }) => setCount(detail.value)}

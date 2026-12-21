@@ -923,6 +923,17 @@ def handle_reboot(args: dict) -> None:
 def handle_pause(args: dict) -> None:
     _simple_action("pause_server", "PAUSED", args)
 
+def handle_trigger_crash_dump(args: dict) -> None:
+    """The status stays: a guest that refuses the NMI is no broken server."""
+    server_id = args.get("id")
+    try:
+        worker.trigger_crash_dump(args)
+        log.info("NMI sent to %s", server_id)
+        _notify_action_finish(server_id, "success", action="trigger-crash-dump")
+    except Exception as exc:
+        log.error("trigger_crash_dump %s failed: %s", server_id, exc, exc_info=True)
+        _notify_action_finish(server_id, "error", str(exc), action="trigger-crash-dump")
+
 def handle_resume(args: dict) -> None:
     _simple_action("resume_server", "ACTIVE", args)
 
@@ -1315,6 +1326,7 @@ HANDLERS = {
     "reboot":           handle_reboot,
     "pause":            handle_pause,
     "resume":           handle_resume,
+    "trigger_crash_dump": handle_trigger_crash_dump,
     "suspend":          handle_suspend,
     "unsuspend":        handle_unsuspend,
     "resize":           handle_resize,

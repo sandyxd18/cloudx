@@ -91,12 +91,13 @@ def test_bind_units_are_bundled_with_dns_worker(units):
     assert by["dns-worker"].depends == ("bind9",)
 
 
-def test_auth_api_only_recommends_xmlsec1(units):
+def test_tools_of_optional_features_are_recommendations(units):
     # SAML sign-in needs the xmlsec1 tool; a hard dependency would turn auth-api into a mere recommendation of
     # cloudx-controller, so it is a recommendation of the auth-api package instead
     by = _by_name(units)
     assert by["auth-api"].recommends == ("xmlsec1",) and by["auth-api"].depends == ()
-    assert all(u.recommends == () for u in units if u.name != "auth-api")
+    assert by["compute-worker"].recommends == ("dosfstools", "mtools")   # a vfat config drive
+    assert all(u.recommends == () for u in units if u.name not in ("auth-api", "compute-worker"))
 
 
 def test_package_and_unit_file_names(units):

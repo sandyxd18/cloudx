@@ -257,7 +257,9 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Provisioning via **libvirt/QEMU/KVM** | ✅ |
 | Boot from an **LVM block device** (`/dev/VG/LV`), local or over iSCSI | ✅ |
 | Boot from **Ceph RBD** (network disk) | ✅ |
-| NoCloud ISO config drive for cloud-init | ✅ |
+| NoCloud config drive for cloud-init: ISO9660 on a CD-ROM, or vfat on a disk (`config_drive_format`) | ✅ |
+| Several servers in one request (`min_count`, `max_count`, at most 20), with a reservation id and launch index | ✅ |
+| Trigger a crash dump (NMI): `POST /servers/{ref}/trigger-crash-dump` | ✅ |
 | Inject an SSH public key via cloud-init | ✅ |
 | Tap interface + OVS binding | ✅ |
 | OVN port binding per VM | ✅ |
@@ -269,9 +271,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|---|
 | **Separate ephemeral disk** | Volume-first, no ephemeral disk (flavors carry `ephemeral_gb` but it is not used) |
 | **One console proxy address** | Done and run on the lab (page, files and WebSocket through the dashboard, and the console in a browser; also with an https node proxy and with a node proxy that is down): with `console_base_url` set in compute-api, the link goes through the dashboard, which forwards the page and the WebSocket to the node's own proxy (`cloudx-novnc-proxy`, port 6080), so browsers reach only the dashboard (`docs/console.md`). Each node still runs its proxy, and the dashboard host must reach port 6080 on every node. Without the setting the link is the node's own, as before, and then browsers must reach every node |
-| **vfat config drive format** | ISO9660 only |
 | **Trusted image certificates** | None |
-| **Trigger crash dump** | None |
 | **Live migration beyond the basics** | No libvirt block migration (local LVM volumes are copied as a separate step: online for a running server, with a cold migration for a stopped one), no TLS on the libvirt connection (ssh is used), no zero-loss network handover (OVN multi-chassis is not used), no automatic evacuation by `ha-api` |
 
 **Estimated Compute similarity: ~85%**
@@ -575,6 +575,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | `/{version}/meta-data/public-ipv4` | ✅ |
 | `/{version}/meta-data/public-hostname` | ✅ |
 | `/{version}/meta-data/ami-launch-index` | ✅ |
+| `/{version}/meta-data/reservation-id` | ✅ |
 | `/{version}/meta-data/block-device-mapping/` | ✅ |
 | `/{version}/meta-data/public-keys/` | ✅ |
 | `/{version}/meta-data/public-keys/0/openssh-key` | ✅ |
@@ -625,7 +626,6 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|---|
 | **Dynamic vendor_data2** via webhook | The `dynamic` section is empty |
 | **X.509 instance identity cert** | HMAC only, no PKI |
-| **`launch-index`** for multi-instance | Always 0 |
 
 **Estimated Metadata API similarity: ~92%**
 
@@ -704,7 +704,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|:---:|
 | Instances — Cloudscape Table with multi-select, filter, pagination | ✅ |
 | Bulk instance state actions (start/stop/reboot/delete) | ✅ |
-| Actions dropdown: pause/resume/suspend/unsuspend/rescue/shelve/lock/resize confirm-revert | ✅ |
+| Actions dropdown: pause/resume/suspend/unsuspend/rescue/crash dump/shelve/lock/resize confirm-revert | ✅ |
 | Launch instance modal (flavor/image/network/keypair select) | ✅ |
 | Instance detail tabs: Details / Networking / Storage / Console | ✅ |
 | **noVNC console** embedded (modal + detail tab + full page); loaded from port 6080 of the server's compute node, or through the dashboard when `console_base_url` is set | ✅ |

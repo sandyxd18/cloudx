@@ -59,6 +59,7 @@ dir = "compute"
 port = 8003
 workers = 4
 frontend = "nginx"
+read_timeout = 300   # several servers in one request are made one after another, about 2 s each
 user = "cloudx"
 catalog = "compute"
 roles = ["controller"]
@@ -68,6 +69,7 @@ name = "compute-worker"
 kind = "daemon"
 dir = "compute_worker"
 roles = ["compute"]
+recommends = ["dosfstools", "mtools"]   # config_drive_format = vfat
 
 [[unit]]
 name = "conductor"

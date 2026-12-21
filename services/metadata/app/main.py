@@ -249,8 +249,16 @@ def ec2_public_hostname(version: str):
 
 
 @app.get("/{version}/meta-data/ami-launch-index", response_class=PlainTextResponse)
-def ec2_ami_launch_index(version: str):
-    return "0\n"
+def ec2_ami_launch_index(version: str, request: Request, instance_id: str | None = None, port_id: str | None = None, fixed_ip: str | None = None):
+    return f"{lookup_metadata(request, instance_id, port_id, fixed_ip).get('launch_index') or 0}\n"
+
+
+@app.get("/{version}/meta-data/reservation-id", response_class=PlainTextResponse)
+def ec2_reservation_id(version: str, request: Request, instance_id: str | None = None, port_id: str | None = None, fixed_ip: str | None = None):
+    reservation_id = lookup_metadata(request, instance_id, port_id, fixed_ip).get("reservation_id")
+    if not reservation_id:
+        raise HTTPException(status_code=404, detail="no reservation id for this instance")
+    return f"{reservation_id}\n"
 
 
 @app.get("/{version}/meta-data/block-device-mapping", response_class=PlainTextResponse)

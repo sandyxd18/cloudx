@@ -77,6 +77,16 @@ def pause_server(ref: str, current: CurrentUser, db: DB):
     return obj_to_dict(server)
 
 
+@router.post("/servers/{ref}/trigger-crash-dump", status_code=202)
+def trigger_crash_dump(ref: str, current: Annotated[dict, Depends(policy.require("compute:server:trigger-crash-dump"))], db: DB):
+    """NMI to the guest. What it does with it is its own matter (a dump needs kdump), so the status stays."""
+    server = require_unlocked_server(db, ref, current)
+    if server.status not in ("ACTIVE", "PAUSED", "RESCUE"):
+        raise HTTPException(status_code=409, detail=f"server must be ACTIVE, PAUSED or RESCUE for a crash dump; current status is {server.status}")
+    clients.cast_to_worker("trigger_crash_dump", server_worker_payload(server))
+    return obj_to_dict(server)
+
+
 @router.post("/servers/{ref}/resume")
 def resume_server(ref: str, current: CurrentUser, db: DB):
     server = require_settled_server(db, ref, current)

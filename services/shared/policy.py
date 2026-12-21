@@ -97,6 +97,7 @@ _PROJECT_USER_ACTIONS = (
     "compute:server:resize",
     "compute:server:rebuild",
     "compute:server:rescue",
+    "compute:server:trigger-crash-dump",
     "compute:server:shelve",
     "compute:server:snapshot",
     "compute:server:lock",

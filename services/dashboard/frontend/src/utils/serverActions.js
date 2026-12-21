@@ -9,6 +9,7 @@ const WHEN = {
   suspend: ['ACTIVE'],
   unsuspend: ['SUSPENDED'],
   rescue: ['ACTIVE'],
+  'trigger-crash-dump': ['ACTIVE', 'PAUSED', 'RESCUE'],
   shelve: ['ACTIVE', 'SHUTOFF'],
   unshelve: ['SHELVED_OFFLOADED'],
   confirmResize: ['VERIFY_RESIZE'],

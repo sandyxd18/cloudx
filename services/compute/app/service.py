@@ -261,6 +261,8 @@ def server_metadata_payload(server: Server) -> dict:
         "instance_id": server.id,
         "local_hostname": server.hostname or server.name,
         "instance_type": server.flavor_name or server.flavor,
+        "reservation_id": server.reservation_id,
+        "launch_index": server.launch_index,
         "port_id": server.port_id,
         "fixed_ip": server.ip_address,
         "network_id": server.network_id,
@@ -275,14 +277,16 @@ def server_metadata_payload(server: Server) -> dict:
 LIVE_STATES = {"BUILD", "ACTIVE", "SHUTOFF", "REBOOT", "PAUSED", "SUSPENDED", "RESCUE", "RESIZE", "VERIFY_RESIZE"}
 
 
-def _check_project_quota(db: Session, project_id: str, requested_vcpus: int, requested_ram_mb: int):
-    """Enforce per-project limits from auth-api against what this project's live servers already use.
+def _check_project_quota(db: Session, project_id: str, requested_vcpus: int, requested_ram_mb: int, count: int = 1):
+    """Enforce per-project limits from auth-api against what this project's live servers already use, for `count` more
+    servers of `requested_vcpus` and `requested_ram_mb` each.
 
     Usage comes from compute's own servers table (placement allocations are not written by compute).
     ponytail: if auth-api is unreachable the check is skipped (logged), not failed.
     It runs twice per create: early (fail fast) and again just before the insert, so the domain advisory lock
     is held until that insert commits. The early check alone would let parallel creates both pass.
     """
+    requested_vcpus, requested_ram_mb = requested_vcpus * count, requested_ram_mb * count
     try:
         resp = requests.get(f"{AUTH_API_URL}/internal/projects/{project_id}/quota", headers=internal_headers(), timeout=5)
         resp.raise_for_status()
@@ -293,7 +297,7 @@ def _check_project_quota(db: Session, project_id: str, requested_vcpus: int, req
     live = db.scalars(select(Server).where(
         Server.project_id == project_id, Server.status.in_(LIVE_STATES))).all()
     checks = (
-        ("max_instances", len(live) + 1, quota.get("max_instances", 10)),
+        ("max_instances", len(live) + count, quota.get("max_instances", 10)),
         ("max_vcpus", sum(s.vcpus or 0 for s in live) + requested_vcpus, quota.get("max_vcpus", 20)),
         ("max_ram_mb", sum(s.ram_mb or 0 for s in live) + requested_ram_mb, quota.get("max_ram_mb", 32768)),
     )
@@ -303,7 +307,7 @@ def _check_project_quota(db: Session, project_id: str, requested_vcpus: int, req
     live_in = lambda ids: Server.project_id.in_(ids) & Server.status.in_(LIVE_STATES)  # noqa: E731
     total = lambda col: lambda ids: db.scalar(select(func.coalesce(func.sum(col), 0)).where(live_in(ids)))  # noqa: E731
     check_domain_caps(db, quota.get("domain"), {
-        "max_instances": (lambda ids: db.scalar(select(func.count()).select_from(Server).where(live_in(ids))), 1),
+        "max_instances": (lambda ids: db.scalar(select(func.count()).select_from(Server).where(live_in(ids))), count),
         "max_vcpus": (total(Server.vcpus), requested_vcpus),
         "max_ram_mb": (total(Server.ram_mb), requested_ram_mb),
     })

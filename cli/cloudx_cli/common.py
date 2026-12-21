@@ -305,11 +305,11 @@ def _output(data, fmt: str, headers: list | None = None):
             click.echo(str(data))
 
 
-def _api(method: str, url: str, profile: str = "default", **kwargs):
+def _api(method: str, url: str, profile: str = "default", timeout: int = 30, **kwargs):
     h = _headers(profile)
     h.update(kwargs.pop("headers", {}))
     try:
-        r = getattr(requests, method)(url, headers=h, timeout=30, **kwargs)
+        r = getattr(requests, method)(url, headers=h, timeout=timeout, **kwargs)
         if r.status_code == 204:
             return None
         if not r.ok:

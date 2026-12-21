@@ -105,6 +105,7 @@ def prepare(args: dict, rpc) -> dict:
         seed_iso = cloudinit.create_config_drive(
             instance_dir, server_id, args.get("name", ""), args.get("public_key_snapshot"), port,
             args.get("user_data"), args.get("keypair_name"), extra_ports=extra_ports,
+            existing=args.get("config_drive_path"), launch_index=args.get("launch_index"),
         )
         console_log = instance_dir / "console.log"
         console_log.touch(exist_ok=True)

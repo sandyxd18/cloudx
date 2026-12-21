@@ -14,7 +14,7 @@ class FakeHttp:
     def __init__(self):
         self.urls = []
 
-    async def request(self, method, url, headers=None, content=None):
+    async def request(self, method, url, headers=None, content=None, timeout=None):
         self.urls.append(url)
 
         class Resp:
