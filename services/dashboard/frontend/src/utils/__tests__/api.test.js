@@ -39,3 +39,14 @@ for (const [fn, method, url] of cases) {
     assert.deepEqual(calls[0].slice(0, 2), [method, url])
   })
 }
+
+test('a refused field is named in the error, not shown as [object Object]', async () => {
+  const before = globalThis.fetch
+  const answer = (detail) => { globalThis.fetch = async () => ({ ok: false, status: 422, json: async () => ({ detail }) }) }
+  try {
+    answer([{ loc: ['body', 'dns_domain'], msg: 'Value error, a zone needs at least one dot' }, { loc: ['body'], msg: 'Field required' }])
+    await assert.rejects(api.updateNetwork('n', {}), { message: 'dns_domain: a zone needs at least one dot; Field required' })
+    answer('port already exists')
+    await assert.rejects(api.updateNetwork('n', {}), { message: 'port already exists' })
+  } finally { globalThis.fetch = before }
+})

@@ -2,6 +2,15 @@
 
 const BASE = '/api'
 
+// FastAPI answers a refused field with a list of {loc, msg}, everything else with a text
+function errorText(detail) {
+  if (!Array.isArray(detail)) return typeof detail === 'object' ? JSON.stringify(detail) : detail
+  return detail.map(d => {
+    const field = (d.loc || []).slice(1).join('.')
+    return (field ? `${field}: ` : '') + (d.msg || JSON.stringify(d)).replace(/^Value error, /, '')
+  }).join('; ')
+}
+
 async function request(method, path, body = null, opts = {}, skipJson = false) {
   const headers = skipJson ? {} : { 'Content-Type': 'application/json' }
 
@@ -40,7 +49,7 @@ async function request(method, path, body = null, opts = {}, skipJson = false) {
     let data = null
     try {
       data = await resp.json()
-      detail = data.detail || JSON.stringify(data)
+      detail = data.detail ? errorText(data.detail) : JSON.stringify(data)
     } catch { /* noop */ }
     throw Object.assign(new Error(detail), { data, status: resp.status })
   }
@@ -476,7 +485,7 @@ export const api = {
           try { resolve(JSON.parse(xhr.responseText)) } catch { resolve({}) }
         } else {
           let detail = `HTTP ${xhr.status}`
-          try { detail = JSON.parse(xhr.responseText).detail || detail } catch { /* noop */ }
+          try { detail = errorText(JSON.parse(xhr.responseText).detail) || detail } catch { /* noop */ }
           reject(new Error(detail))
         }
       }
