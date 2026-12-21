@@ -4,15 +4,22 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
-## 1.0.28 (2026-12-17)
+## 1.0.28 (2026-12-21)
 
-A security release: keypairs had no owner. Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate compute`) for `compute` (0006) before the new compute-api handles requests; see `docs/releases/v1.0.28.md`.
+A security release: keypairs had no owner, and a floating IP could be put on another project's server. Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate compute`) for `compute` (0006) before the new compute-api handles requests; see `docs/releases/v1.0.28.md`.
 
 ### Security
 - Every user saw every keypair and any member could delete any of them, so a member could replace another user's `deploy` keypair with
   their own public key and log in to the victim's next server. A keypair now belongs to the user who made it; other users get 404. Admins
   name a user with `user_id` (`--user` in the CLI); a domain admin may do so inside its domain. Existing keypairs go to the one user who
   created servers with them; the others are left to admins.
+- A member could associate a floating IP with another project's server or port, by id or by name, and give it a public address the member
+  controls. The port must now be one the caller can see, and a server name is matched exactly in the caller's project.
+- `POST /floating-ips` took any `floating_ip` when no network was named, also an address in use. `external_network` is required now.
+
+### Fixed
+- Without `router`, a floating IP went through the oldest router of the cloud instead of the one on the server's subnet; `router` may be left
+  out now, and one that does not serve the port is refused (409). Moving a floating IP left its NAT rule on the old router.
 
 ## 1.0.27 (2026-12-17)
 

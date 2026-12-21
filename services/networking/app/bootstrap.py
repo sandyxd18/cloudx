@@ -3,7 +3,8 @@ from sqlalchemy import select
 from . import metadata_port
 from .config import DEFAULT_SECURITY_GROUP_ALLOW_ICMP, DEFAULT_SECURITY_GROUP_ALLOW_SSH, log, metadata_mode
 from .db import SessionLocal
-from .models import Network, Port, Router, RouterInterface, SecurityGroup, SecurityGroupRule, Subnet, now
+from .ipam import routers_for_port
+from .models import FloatingIP, Network, Port, Router, RouterInterface, SecurityGroup, SecurityGroupRule, Subnet, now
 from . import ovn_cli
 from .ovn_cli import apply_security_group_acls, ensure_router_port_ra, ensure_security_group_port_group, exempt_metadata_from_nat
 from .serializers import get_by_ref, network_mtu
@@ -103,6 +104,25 @@ def bootstrap_orphan_snat() -> None:
                 if logical_ip not in wanted:
                     ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "snat", logical_ip, check=False)
                     print(f"removed orphan snat row {logical_ip} of router {router.name}", flush=True)
+    finally:
+        db.close()
+
+
+def report_misplaced_floating_ips() -> None:
+    """Name the floating IPs on another project's port, or on a router that does not serve their port: before 2026-12 an
+    association checked neither. Nothing is changed, because an administrator may have made the first kind on purpose."""
+    db = SessionLocal()
+    try:
+        for fip in db.scalars(select(FloatingIP).where(FloatingIP.port_id.is_not(None), FloatingIP.router_id.is_not(None))).all():
+            port = db.get(Port, fip.port_id)
+            if not port or not (port.fixed_ip or port.ip_address):
+                continue
+            if port.project_id and fip.project_id and port.project_id != fip.project_id:
+                log.warning("floating IP %s (%s) of project %s is on port %s of another project (%s); disassociate it if that was not intended",
+                            fip.floating_ip, fip.id, fip.project_id, port.id, port.project_id)
+            elif fip.router_id not in {r.id for r in routers_for_port(db, port, fip.external_network_id)}:
+                log.warning("floating IP %s (%s) goes through router %s, which does not serve its port %s; associate it again",
+                            fip.floating_ip, fip.id, fip.router_id, port.id)
     finally:
         db.close()
 

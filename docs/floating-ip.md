@@ -28,6 +28,22 @@ Association creates an OVN logical router NAT rule:
 type=dnat_and_snat external_ip=<floating-ip> logical_ip=<vm-private-ip>
 ```
 
+## Which port and which router
+
+- **Port:** one the caller can see. `server` is a server's id or its exact name in the caller's own project; another project's server
+  or port answers 404. An admin who names a server that exists in several projects gets 409 and uses the id.
+- **Router:** the one with an interface on the port's subnet and its gateway on the floating IP's external network. `router` may be
+  left out; a router named by hand has to be such a router (409 otherwise), because the NAT row does nothing on another one. On a
+  shared network the router of the network's owner serves the port. No such router: 409.
+- Associating a floating IP that is in use moves it: the NAT row on the old router goes first.
+- `POST /floating-ips` needs `external_network`, also with an address of your choice in `floating_ip`. With `fixed_port` it is
+  associated at once, by the same rules.
+- A public load balancer follows the same rules: on a network that no router connects to its floating network it shows `ERROR`.
+
+Releases before 2026-12 checked none of this. networking-api names what they left in its journal when it starts and changes nothing:
+`floating IP ... is on port ... of another project` (disassociate it unless an admin placed it there on purpose) and `floating IP ...
+goes through router ..., which does not serve its port` (associate it again).
+
 In a single-node lab, the floating IP is usually reachable only from the host or the host-only/provider network. Example:
 
 ```text
