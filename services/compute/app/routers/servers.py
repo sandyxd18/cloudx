@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from shared.domain import can_see, visible_projects
-from shared import policy
+from shared import dns_names, policy
 from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal, require_user_or_internal
 from shared.refs import path_ref
 from sqlalchemy import false, or_, select
@@ -236,6 +236,8 @@ def _prepare_server(db, launch: _Launch, name: str, index: int) -> _Made:
                     "security_group_ids": payload.security_groups,
                     **({"host": host} if host else {}),   # a routed network picks the subnet by it
                     **({"fixed_ips": launch.ipv6_fixed_ips[net["id"]]} if payload.ipv6 else {}),
+                    # as Nova: on a network with a DNS domain the server is known by its name
+                    **({"dns_name": label} if net.get("dns_domain") and (label := dns_names.host_label(name)) else {}),
                 },
                 caller=current,
             ))

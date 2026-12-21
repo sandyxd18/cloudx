@@ -1,15 +1,31 @@
 import ipaddress
 import re
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import AliasChoices, BaseModel, Field, field_validator
+from pydantic import AfterValidator, AliasChoices, BaseModel, Field, field_validator
+from shared.dns_validate import LABEL, normalize_zone_name
+
+
+def _dns_label(v: str | None) -> str | None:
+    """A host name without dots, lower case; "" clears like null."""
+    if not v:
+        return None
+    v = v.lower()
+    if not LABEL.match(v):
+        raise ValueError("dns_name must be one DNS label: letters, digits and hyphens, at most 63")
+    return v
+
+
+DnsLabel = Annotated[str | None, AfterValidator(_dns_label)]
+DnsDomain = Annotated[str | None, AfterValidator(lambda v: normalize_zone_name(v) if v else None)]
 
 
 class NetworkIn(BaseModel):
     name: str
     external: bool = False
     mtu: int | None = Field(default=None, ge=68, le=9216)
+    dns_domain: DnsDomain = None   # ports with a dns_name are registered under it in a DNS zone of their project
 
 class SubnetIn(BaseModel):
     name: str
@@ -51,6 +67,7 @@ class RouterUpdate(BaseModel):
 
 class NetworkUpdate(BaseModel):
     qos_policy_id: str | None = None  # null detaches the policy; leaving the field out changes nothing
+    dns_domain: DnsDomain = None      # null clears it; leaving the field out changes nothing
 
 class FloatingIPUpdate(BaseModel):
     qos_policy_id: str | None = None  # null detaches the policy; leaving the field out changes nothing
@@ -77,7 +94,7 @@ class PortIn(BaseModel):
     device_owner: str | None = None
     security_group_ids: list[str] = Field(default_factory=list)
     port_security_enabled: bool = True
-    dns_name: str | None = None    # optional DNS hostname registered in OVN
+    dns_name: DnsLabel = None      # known to the machines on the network, and in DNS when the network has a dns_domain
     qos_max_kbps: int | None = None
     qos_burst_kbps: int | None = None
     qos_policy_id: str | None = None  # id or name of a QoS policy the caller can see
@@ -86,6 +103,7 @@ class PortIn(BaseModel):
 
 class PortUpdate(BaseModel):
     name: str | None = None
+    dns_name: DnsLabel = None         # null clears it; leaving the field out changes nothing
     allowed_address_pairs: list[AddressPair] | None = None
     qos_max_kbps: int | None = None
     qos_burst_kbps: int | None = None
@@ -378,7 +396,7 @@ class SegmentUpdate(BaseModel):
 
 
 class RbacPolicyIn(BaseModel):
-    object_type: Literal["network", "qos_policy", "subnetpool", "address_scope"] = "network"
+    object_type: Literal["network", "qos_policy", "subnetpool", "address_scope", "security_group"] = "network"
     object_id: str                                  # id or name of the object
     action: Literal["access_as_shared", "access_as_external"]
     target_project: str = Field(min_length=1)       # a project id, or "*" for every project

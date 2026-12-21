@@ -29,6 +29,7 @@ const KINDS = [
   { value: 'qos_policy', label: 'QoS policy' },
   { value: 'subnetpool', label: 'Subnet pool' },
   { value: 'address_scope', label: 'Address scope' },
+  { value: 'security_group', label: 'Security group' },
 ]
 const kindLabel = (type) => KINDS.find(k => k.value === type)?.label || type
 
@@ -125,14 +126,15 @@ export default function RbacPoliciesPage() {
 
   const load = useCallback(() => {
     setLoading(true)
-    Promise.allSettled([api.getRbacPolicies(), api.getNetworks(), api.getQosPolicies(), api.getSubnetPools(), api.getAddressScopes()])
-      .then(([rbac, nets, qos, pools, scopes]) => {
+    Promise.allSettled([api.getRbacPolicies(), api.getNetworks(), api.getQosPolicies(), api.getSubnetPools(), api.getAddressScopes(), api.getSecurityGroups()])
+      .then(([rbac, nets, qos, pools, scopes, groups]) => {
         if (rbac.status === 'fulfilled') setEntries(rbac.value?.rbac_policies || [])
         else toast(`Could not load RBAC policies: ${rbac.reason?.message}`, 'error')
         const list = (r, key) => (r.status === 'fulfilled' ? (r.value?.[key] || []) : [])
         setObjects({
           network: list(nets, 'items'), qos_policy: list(qos, 'policies'),
           subnetpool: list(pools, 'subnet_pools'), address_scope: list(scopes, 'address_scopes'),
+          security_group: list(groups, 'items'),
         })
         setLoading(false)
       })
@@ -165,7 +167,7 @@ export default function RbacPoliciesPage() {
         <Header
           variant="h1"
           counter={counterText(entries.length, selected.length)}
-          description="Who may see and use a network, QoS policy, subnet pool or address scope besides its owner"
+          description="Who may see and use a network, QoS policy, subnet pool, address scope or security group besides its owner"
           actions={
             <SpaceBetween direction="horizontal" size="xs">
               <Button iconName="refresh" onClick={load} ariaLabel="Refresh RBAC policies" />
@@ -210,7 +212,7 @@ export default function RbacPoliciesPage() {
             ? <TableNoMatch onClear={() => setFilter('')} />
             : <TableEmpty
                 title="No RBAC policies"
-                description="Create a policy to share a network, QoS policy, subnet pool or address scope with another project."
+                description="Create a policy to share a network, QoS policy, subnet pool, address scope or security group with another project."
                 action={<Button variant="primary" onClick={() => setCreateOpen(true)}>Create RBAC policy</Button>}
               />
         }

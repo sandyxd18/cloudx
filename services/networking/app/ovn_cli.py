@@ -26,49 +26,42 @@ def ovn(*args: str, check: bool = True) -> str:
         raise HTTPException(status_code=502, detail={"message": "ovn-nbctl failed", "stderr": proc.stderr.strip()})
     return proc.stdout.strip()
 
-def _ovn_register_dns(logical_switch_name: str, hostname: str, ip_address: str) -> None:
-    """
-    Register a DNS record in the OVN Northbound DB for a port.
+def _ovn_dns_row(switch: str) -> str | None:
+    """The uuid of the switch's row in the DNS table: one per logical switch, found by external_ids:ls."""
+    found = ovn("--bare", "--columns=_uuid", "find", "DNS", f"external_ids:ls={switch}", check=False).split()
+    return found[0] if found else None
 
-    This creates (or updates) a DNS entry in the OVN NB `DNS` table and
-    associates it with the logical switch, enabling internal VM hostname
-    resolution. VMs on the same network can resolve each other by hostname.
 
-    Foundation for future Designate integration: when a Designate-like service
-    is built, it can call GET /ports?has_dns=true and sync records to an external
-    DNS backend (Bind9/PowerDNS) without touching this OVN internal DNS layer.
-    """
+def _ovn_register_dns(switch: str, hostname: str, addresses: str) -> None:
+    """Let OVN answer `hostname` (lower case) on the switch with the addresses, separated by spaces. Never raises: a name must
+    not fail a port."""
     try:
-        # Check if a DNS entry already exists for this switch
-        existing = ovn("find", "DNS", f"external_ids:ls={logical_switch_name}", check=False)
-        if existing:
-            # Update existing DNS entry — add this hostname to the records
-            dns_uuid = existing.split()[0]
-            ovn("set", "DNS", dns_uuid,
-                f'records:{hostname}="{ip_address}"',
-                check=False)
-        else:
-            # Create a new DNS entry for this logical switch
-            dns_uuid = ovn("create", "DNS",
-                           f'records:"{hostname}"="{ip_address}"',
-                           f"external_ids:ls={logical_switch_name}",
-                           check=False)
-            if dns_uuid:
-                # Associate the DNS entry with the logical switch
-                ovn("add", "Logical_Switch", logical_switch_name, "dns_records", dns_uuid, check=False)
+        # the name in quotes too: without them ovn-nbctl takes no text that starts with a digit
+        row, record = _ovn_dns_row(switch), f'records:"{hostname}"="{addresses}"'
+        if row:
+            ovn("set", "DNS", row, record, check=False)
+        elif row := ovn("create", "DNS", record, f"external_ids:ls={switch}", check=False).strip():
+            ovn("add", "Logical_Switch", switch, "dns_records", row, check=False)
     except Exception as exc:
-        # DNS registration failure is non-fatal; log and continue
-        print(f"[networking] WARNING: OVN DNS registration failed for {hostname}: {exc}", flush=True)
+        log.warning("OVN DNS name %s on %s not set: %s", hostname, switch, exc)
 
-def _ovn_unregister_dns(logical_switch_name: str, hostname: str) -> None:
-    """Remove a DNS hostname record from the OVN NB DNS table."""
+
+def _ovn_unregister_dns(switch: str, hostname: str) -> None:
     try:
-        existing = ovn("find", "DNS", f"external_ids:ls={logical_switch_name}", check=False)
-        if existing:
-            dns_uuid = existing.split()[0]
-            ovn("remove", "DNS", dns_uuid, "records", hostname, check=False)
+        if row := _ovn_dns_row(switch):
+            ovn("remove", "DNS", row, "records", f'"{hostname}"', check=False)
     except Exception as exc:
-        print(f"[networking] WARNING: OVN DNS removal failed for {hostname}: {exc}", flush=True)
+        log.warning("OVN DNS name %s on %s not removed: %s", hostname, switch, exc)
+
+
+def _ovn_delete_dns(switch: str) -> None:
+    """The switch's row, when the switch goes."""
+    try:
+        if row := _ovn_dns_row(switch):
+            ovn("--if-exists", "destroy", "DNS", row, check=False)
+    except Exception as exc:
+        log.warning("OVN DNS row of %s not removed: %s", switch, exc)
+
 
 def _find_ovs_vsctl() -> str | None:
     """Find ovs-vsctl binary in common installation paths."""

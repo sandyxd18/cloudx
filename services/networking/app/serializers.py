@@ -55,9 +55,9 @@ def _network_address_scopes(db: Session, network: Network) -> dict:
             found[version] = next(iter(scopes))
     return found
 
-def _shared_with_everyone(db: Session, network: Network) -> bool:
+def _shared_with_everyone(db: Session, obj: Network | SecurityGroup) -> bool:
     return bool(db.scalar(select(RbacPolicy.id).where(
-        RbacPolicy.object_type == "network", RbacPolicy.object_id == network.id,
+        RbacPolicy.object_type == ("network" if isinstance(obj, Network) else "security_group"), RbacPolicy.object_id == obj.id,
         RbacPolicy.action == "access_as_shared", RbacPolicy.target_project == "*").limit(1)))
 
 def _network_segments(db: Session, network: Network, current: dict | None) -> list | None:
@@ -84,7 +84,7 @@ def network_to_os_dict(db: Session, network: Network, current: dict | None = Non
         "availability_zones": [],
         "created_at": _fmt_ts(network.created_at),
         "description": "",
-        "dns_domain": None,
+        "dns_domain": network.dns_domain,
         "id": network.id,
         "ipv4_address_scope": scopes[4],
         "ipv6_address_scope": scopes[6],
@@ -238,7 +238,8 @@ def port_to_os_dict(db: Session, port: Port, current: dict | None = None) -> dic
     # Build dns_assignment if dns_name is set
     dns_assignment = []
     if port.dns_name:
-        dns_assignment = [{"hostname": port.dns_name, "ip_address": ip_addr, "fqdn": f"{port.dns_name}."}]
+        fqdn = f"{port.dns_name}.{network.dns_domain}." if network and network.dns_domain else f"{port.dns_name}."
+        dns_assignment = [{"hostname": port.dns_name, "ip_address": ip, "fqdn": fqdn} for ip in (ip_addr, port.ipv6_address) if ip]
 
     return {
         "admin_state_up": "UP",
@@ -255,7 +256,7 @@ def port_to_os_dict(db: Session, port: Port, current: dict | None = None) -> dic
         "device_owner": port.device_owner or "",
         "device_profile": None,
         "dns_assignment": dns_assignment,
-        "dns_domain": None,
+        "dns_domain": network.dns_domain if network else None,
         "dns_name": port.dns_name,
         "extra_dhcp_opts": [],
         "fixed_ips": fixed_ips,
@@ -358,7 +359,7 @@ def sg_to_os_dict(db: Session, group: SecurityGroup, current: dict | None = None
         "project_id": group.project_id or (current.get("project_id") if current else None),
         "revision_number": 1,
         "security_group_rules": rules,
-        "shared": False,
+        "shared": _shared_with_everyone(db, group),
         "stateful": True,
         "tags": [],
         "updated_at": _fmt_ts(group.updated_at or group.created_at),

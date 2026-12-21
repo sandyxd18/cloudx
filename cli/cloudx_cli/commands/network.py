@@ -19,10 +19,11 @@ def network(ctx):
 @click.argument("name")
 @click.option("--external", is_flag=True)
 @click.option("--shared", is_flag=True)
+@click.option("--dns-domain", help="Register new servers and ports with a DNS name under this domain, in a DNS zone of their project")
 @click.pass_context
-def network_create(ctx, name, external, shared):
+def network_create(ctx, name, external, shared, dns_domain):
     data = _api("post", f"{DEFAULT_URLS['network']}/networks", ctx.obj["profile"],
-                json={"name": name, "external": external, "shared": shared})
+                json={"name": name, "external": external, "shared": shared, **({"dns_domain": dns_domain} if dns_domain else {})})
     _output(data, ctx.obj["fmt"])
 
 
@@ -58,6 +59,25 @@ def network_clear_qos_policy(ctx, ref):
     """Detach the QoS policy of a network."""
     _api("patch", f"{DEFAULT_URLS['network']}/networks/{ref}", ctx.obj["profile"], json={"qos_policy_id": None})
     click.echo(f"✓ QoS policy removed from a network {ref}")
+
+
+@network.command("set-dns-domain")
+@click.argument("ref")
+@click.argument("domain")
+@click.pass_context
+def network_set_dns_domain(ctx, ref, domain):
+    """Register the names of a network's ports under a domain, in a DNS zone of each port's project."""
+    _api("patch", f"{DEFAULT_URLS['network']}/networks/{ref}", ctx.obj["profile"], json={"dns_domain": domain})
+    click.echo(f"✓ DNS domain {domain} set on network {ref}")
+
+
+@network.command("clear-dns-domain")
+@click.argument("ref")
+@click.pass_context
+def network_clear_dns_domain(ctx, ref):
+    """Remove the DNS domain of a network and the records of its ports."""
+    _api("patch", f"{DEFAULT_URLS['network']}/networks/{ref}", ctx.obj["profile"], json={"dns_domain": None})
+    click.echo(f"✓ DNS domain removed from network {ref}")
 
 
 @network.command("delete")
@@ -315,6 +335,25 @@ def port_clear_sg(ctx, ref):
     click.echo(f"✓ Security groups cleared on port {ref}")
 
 
+@port.command("set-dns-name")
+@click.argument("ref")
+@click.argument("name")
+@click.pass_context
+def port_set_dns_name(ctx, ref, name):
+    """Give a port a host name (one DNS label) on its network and, when the network has a DNS domain, in DNS."""
+    _api("patch", f"{DEFAULT_URLS['network']}/ports/{ref}", ctx.obj["profile"], json={"dns_name": name})
+    click.echo(f"✓ DNS name {name} set on port {ref}")
+
+
+@port.command("clear-dns-name")
+@click.argument("ref")
+@click.pass_context
+def port_clear_dns_name(ctx, ref):
+    """Remove the host name of a port and its DNS records."""
+    _api("patch", f"{DEFAULT_URLS['network']}/ports/{ref}", ctx.obj["profile"], json={"dns_name": None})
+    click.echo(f"✓ DNS name removed from port {ref}")
+
+
 @port.command("set-qos-policy")
 @click.argument("ref")
 @click.argument("policy")
@@ -569,7 +608,7 @@ def network_segment_delete(ctx, segment_id):
 @cli.group("rbac")
 @click.pass_context
 def rbac(ctx):
-    """Share a network, a QoS policy, a subnet pool or an address scope with other projects (access_as_shared), or narrow who may use an external network (access_as_external)"""
+    """Share a network, a QoS policy, a subnet pool, an address scope or a security group with other projects (access_as_shared), or narrow who may use an external network (access_as_external)"""
 
 
 @rbac.command("create")
@@ -577,16 +616,17 @@ def rbac(ctx):
 @click.option("--qos-policy", help="QoS policy (id or name)")
 @click.option("--subnet-pool", help="Subnet pool (id or name)")
 @click.option("--address-scope", help="Address scope (id or name)")
+@click.option("--security-group", help="Security group (id or name); the target project uses it by id")
 @click.option("--action", type=click.Choice(["access_as_shared", "access_as_external"]), default="access_as_shared", show_default=True,
               help="access_as_external is for an external network only")
 @click.option("--target-project", required=True, help="A project id, or * for every project")
 @click.pass_context
-def rbac_create(ctx, network, qos_policy, subnet_pool, address_scope, action, target_project):
-    """Name exactly one object: --network, --qos-policy, --subnet-pool or --address-scope."""
+def rbac_create(ctx, network, qos_policy, subnet_pool, address_scope, security_group, action, target_project):
+    """Name exactly one object: --network, --qos-policy, --subnet-pool, --address-scope or --security-group."""
     named = [(kind, ref) for kind, ref in (("network", network), ("qos_policy", qos_policy), ("subnetpool", subnet_pool),
-                                           ("address_scope", address_scope)) if ref]
+                                           ("address_scope", address_scope), ("security_group", security_group)) if ref]
     if len(named) != 1:
-        raise click.UsageError("name exactly one of --network, --qos-policy, --subnet-pool, --address-scope")
+        raise click.UsageError("name exactly one of --network, --qos-policy, --subnet-pool, --address-scope, --security-group")
     kind, ref = named[0]
     if action == "access_as_external" and kind != "network":
         raise click.UsageError("access_as_external is for a network")

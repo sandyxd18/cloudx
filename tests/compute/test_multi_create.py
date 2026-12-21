@@ -81,7 +81,7 @@ def cloud(env, monkeypatch):
         with svc.SessionLocal() as db:
             return {s.name: s.status for s in db.query(svc.Server).all()}
 
-    c.create, c.rows, c.client = create, rows, env.client
+    c.create, c.rows, c.client, c.svc_clients = create, rows, env.client, svc.clients
     return c
 
 
@@ -242,3 +242,14 @@ def test_the_domain_quota_lock_is_not_held_while_block_store_and_networking_are_
 
     assert cloud.create(min_count=count).status_code == 201
     assert asked == [False] * (2 * count)
+
+
+@pytest.mark.parametrize("domain, names", [("example.com", ["my-web-1", "my-web-2"]), (None, [None, None])])
+def test_the_ports_get_the_servers_name_when_the_network_has_a_dns_domain(cloud, monkeypatch, domain, names):
+    post, get, seen = cloud.svc_clients.api_post, cloud.svc_clients.api_get, []
+    monkeypatch.setattr(cloud.svc_clients, "api_post", lambda url, payload, caller=None: seen.append(payload.get("dns_name")) or post(url, payload, caller=caller))
+    monkeypatch.setattr(cloud.svc_clients, "api_get", lambda url, caller=None: {**get(url, caller=caller), "dns_domain": domain})
+
+    assert cloud.create(name="My Web", min_count=2).status_code == 201
+
+    assert seen == names

@@ -49,6 +49,29 @@ The records are created by the owning service at create/delete and reconciled by
 
 A new subnet without `dns_nameservers` uses the platform resolver.
 
+## Names of servers and ports in your own zone
+
+Give a network a DNS domain, and have a zone for it (or for a domain above it) in the project:
+
+```
+cloudx dns zone create example.com
+cloudx network set-dns-domain my-net example.com     # or: cloudx network create my-net --dns-domain example.com
+cloudx port set-dns-name <port> db                   # db.example.com
+```
+
+- A server created on the network afterwards is registered by its name: `web-1` becomes `web-1.example.com`. Characters a host
+  name cannot have become hyphens. Servers that exist already get a name with `port set-dns-name`.
+- The records are A and AAAA with the **fixed** address of the port, not its floating IP. In a public zone these addresses
+  can be read by anyone who asks; use an `--internal` zone when that is not wanted.
+- The record goes to the best matching zone of the **port's** project. On a network shared with another project, the ports of that project
+  are registered in its own zones only. Without a matching zone nothing is registered; once there is one, the sweep adds the
+  names within 60 seconds.
+- A record you made yourself is never replaced, and of two ports with the same name the first keeps it. The other one gets
+  it when the name is free.
+- The record goes with the port, the name or the domain. It is read-only in the zone (409).
+
+`dns_name` also works without a domain: OVN answers the bare name to the machines on the same network.
+
 ## Secondary
 
 A public zone can have a secondary registered by IP: that server may AXFR and receives NOTIFY. CloudX is primary only. Loopback, unspecified and multicast addresses are rejected.

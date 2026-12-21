@@ -234,3 +234,15 @@ def test_start_names_the_floating_ips_an_older_version_misplaced(api, caplog):
     assert "203.0.113.32" in text and "does not serve" in text
     assert "203.0.113.33" not in text and "203.0.113.10" not in text
     assert api.nat.rows == {}   # only named: an administrator may have placed them on purpose
+
+
+def test_deleting_the_port_releases_the_floating_ip(api):
+    """Its NAT row would point at an address the next port on the subnet gets."""
+    add(api, api.models.Port(id="p-free", name="free", network_id="n-a", subnet_id="s-a", mac_address="02:00:00:00:01:07", ip_address="10.0.1.7",
+                             fixed_ip="10.0.1.7", project_id="proj-a"))
+    assert associate(api, port="p-free").status_code == 200
+
+    assert api.client.delete("/ports/p-free").status_code == 200
+
+    shown = api.client.get("/floating-ips/f-a").json()
+    assert api.nat.rows == {} and (shown["port_id"], shown["status"]) == (None, "DOWN")

@@ -4,7 +4,7 @@ from sqlalchemy import or_, select
 
 from ..access import is_admin, require_owned
 from ..db import DB
-from ..models import AddressScope, FloatingIP, Network, Port, QosPolicy, RbacPolicy, Router, Subnet, SubnetPool
+from ..models import AddressScope, FloatingIP, Network, Port, QosPolicy, RbacPolicy, Router, SecurityGroup, Subnet, SubnetPool
 from ..schemas import RbacPolicyIn, RbacPolicyUpdate
 
 router = APIRouter()
@@ -24,7 +24,8 @@ def _visible_entry(current: dict, db, entry_id: str) -> RbacPolicy:
     return entry
 
 
-# object_type -> (model, label, how the object is used: (model, column of the reference) pairs whose project_id is the user)
+# object_type -> (model, label, how the object is used: (model, column of the reference) pairs whose project_id is the user);
+# the groups of a port are a list of ids in one text column
 def _kinds() -> dict:
     return {
         "network": (Network, "network", ((Port, Port.network_id),)),
@@ -32,6 +33,7 @@ def _kinds() -> dict:
                                                  (FloatingIP, FloatingIP.qos_policy_id), (Router, Router.qos_policy_id))),
         "subnetpool": (SubnetPool, "subnet pool", ((Subnet, Subnet.subnetpool_id),)),
         "address_scope": (AddressScope, "address scope", ((SubnetPool, SubnetPool.address_scope_id),)),
+        "security_group": (SecurityGroup, "security group", ((Port, Port.security_group_ids),)),
     }
 
 
@@ -51,7 +53,8 @@ def _still_needed(db, entry: RbacPolicy) -> None:
         return
     projects = set()
     for user_model, column in usages:
-        used = select(user_model.project_id).where(column == obj.id, user_model.project_id.is_not(None), user_model.project_id != obj.project_id)
+        refers = column.contains(obj.id) if entry.object_type == "security_group" else column == obj.id
+        used = select(user_model.project_id).where(refers, user_model.project_id.is_not(None), user_model.project_id != obj.project_id)
         if entry.target_project != "*":
             used = used.where(user_model.project_id == entry.target_project)
         projects.update(db.scalars(used))

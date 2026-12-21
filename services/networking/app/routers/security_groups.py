@@ -5,13 +5,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from shared import policy
 from shared.auth_middleware import CurrentUser, UserOrInternal, require_user_or_internal
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from .. import ovn_cli
-from ..access import own, require_owned, scope
+from ..access import can_see, own, require_changeable, require_owned, scope
 from ..db import DB
 from ..quota import check_quota
 from ..ipam import parse_id_list
-from ..models import Port, SecurityGroup, SecurityGroupRule, now
+from ..models import Port, RbacPolicy, SecurityGroup, SecurityGroupRule, now
 from ..ovn_cli import (
     acl_match,
     acl_priority,
@@ -23,6 +24,15 @@ from ..schemas import SecurityGroupIn, SecurityGroupRuleIn
 from ..serializers import get_by_ref, obj_to_dict, require_by_ref, sg_to_os_dict
 
 router = APIRouter()
+
+
+def _ports_in(db: Session, group: SecurityGroup, current: dict, enforced_only: bool = False) -> tuple[list[Port], int]:
+    """The ports with the group: those the caller can see, and the number of the others (a shared group is on ports of
+    other projects, whose names and ids are not the caller's business)."""
+    ports = [p for p in db.scalars(select(Port).where(Port.security_group_ids.contains(group.id)).order_by(Port.created_at)).all()
+             if group.id in parse_id_list(p.security_group_ids) and (p.port_security_enabled or not enforced_only)]
+    seen = [p for p in ports if can_see(current, p)]
+    return seen, len(ports) - len(seen)
 
 
 @router.post("/security-groups", status_code=201)
@@ -87,7 +97,7 @@ def apply_security_group_preset(ref: str, payload: dict, current: CurrentUser, d
     if not preset_key or preset_key not in PRESET_SECURITY_GROUPS:
         raise HTTPException(status_code=400, detail=f"Invalid preset key '{preset_key}'. Allowed: {list(PRESET_SECURITY_GROUPS.keys())}")
 
-    group = require_owned(current, db, SecurityGroup, ref, "security-group")
+    group = require_changeable(current, db, SecurityGroup, ref, "security-group")
     preset = PRESET_SECURITY_GROUPS[preset_key]
     created_rules = []
 
@@ -121,12 +131,15 @@ def show_security_group(ref: str, current: UserOrInternal, db: DB):
 
 @router.delete("/security-groups/{ref}")
 def delete_security_group(ref: str, current: Annotated[dict, Depends(policy.require("networking:security-group:delete", require_user_or_internal))], db: DB):
-    group = require_owned(current, db, SecurityGroup, ref, "security-group")
-    in_use = [p.name for p in db.scalars(select(Port).where(Port.security_group_ids.is_not(None))).all() if group.id in parse_id_list(p.security_group_ids)]
-    if in_use:
-        raise HTTPException(status_code=409, detail=f"security-group is still attached to ports: {', '.join(in_use)}")
+    group = require_changeable(current, db, SecurityGroup, ref, "security-group")
+    seen, others = _ports_in(db, group, current)
+    if seen or others:
+        who = [p.name for p in seen] + ([f"{others} port{'s' if others > 1 else ''} of other projects"] if others else [])
+        raise HTTPException(status_code=409, detail=f"security-group is still attached to ports: {', '.join(who)}")
     for rule in db.scalars(select(SecurityGroupRule).where(SecurityGroupRule.security_group_id == group.id)).all():
         db.delete(rule)
+    for entry in db.scalars(select(RbacPolicy).where(RbacPolicy.object_type == "security_group", RbacPolicy.object_id == group.id)):
+        db.delete(entry)
     pg = port_group_name(group.id)
     # pg-del has no --if-exists, so look first; a real failure must surface instead of leaving an orphan port group
     if ovn_cli.ovn("--format=list", "--columns=name", "find", "port_group", f"name={pg}", check=False):
@@ -137,7 +150,7 @@ def delete_security_group(ref: str, current: Annotated[dict, Depends(policy.requ
 
 @router.post("/security-groups/{ref}/rules", status_code=201)
 def create_security_group_rule(ref: str, payload: SecurityGroupRuleIn, current: Annotated[dict, Depends(policy.require("networking:security-group-rule:create", require_user_or_internal))], db: DB):
-    group = require_owned(current, db, SecurityGroup, ref, "security-group")
+    group = require_changeable(current, db, SecurityGroup, ref, "security-group")
     if payload.direction not in {"ingress", "egress"}:
         raise HTTPException(status_code=400, detail="direction must be ingress or egress")
     if payload.protocol not in {"tcp", "udp", "icmp", "any"}:
@@ -180,6 +193,7 @@ def delete_security_group_rule(rule_id: str, current: Annotated[dict, Depends(po
     group = db.get(SecurityGroup, rule.security_group_id)
     if group:
         own(current, group, "security-group-rule")
+        require_changeable(current, db, SecurityGroup, group.id, "security-group")
     db.delete(rule)
     if group:
         group.updated_at = now()
@@ -192,10 +206,7 @@ def delete_security_group_rule(rule_id: str, current: Annotated[dict, Depends(po
 def security_group_ovn_show(ref: str, current: CurrentUser, db: DB):
     group = require_owned(current, db, SecurityGroup, ref, "security-group")
     pg = ensure_security_group_port_group(group)
-    members = []
-    for port in db.scalars(select(Port).where(Port.security_group_ids.is_not(None)).order_by(Port.created_at)).all():
-        if group.id in parse_id_list(port.security_group_ids) and port.port_security_enabled:
-            members.append(port.ovn_name)
+    seen, others = _ports_in(db, group, current, enforced_only=True)
     rules = db.scalars(select(SecurityGroupRule).where(SecurityGroupRule.security_group_id == group.id).order_by(SecurityGroupRule.created_at)).all()
     translated = [
         {
@@ -208,7 +219,8 @@ def security_group_ovn_show(ref: str, current: CurrentUser, db: DB):
         for rule in rules
     ]
     translated.append({"rule_id": "default-drop-ingress", "direction": "to-lport", "priority": "1001", "match": f"outport == @{pg} && ip4", "action": "drop"})
-    return {"security_group": obj_to_dict(group), "port_group": pg, "member_ports": members, "translated_rules": translated}
+    return {"security_group": obj_to_dict(group), "port_group": pg, "member_ports": [p.ovn_name for p in seen], "other_projects_ports": others,
+            "translated_rules": translated}
 
 @router.get("/ovn/show")
 def ovn_show():

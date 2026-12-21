@@ -96,7 +96,7 @@ def reload(role: str) -> bool:
     return r.returncode == 0
 
 
-SWEPT = ("floating_ip", "load_balancer", "load_balancer_internal", "server")  # buckets register on create/delete only
+SWEPT = ("floating_ip", "load_balancer", "load_balancer_internal", "server", "port", "port_v6")  # buckets register on create/delete only
 
 
 def sweep(want: list[dict], have: dict, keep_kinds=()) -> tuple[list[dict], list[str]]:
@@ -106,6 +106,10 @@ def sweep(want: list[dict], have: dict, keep_kinds=()) -> tuple[list[dict], list
     todo = [w for w in want if (h := have.get(w["owner"])) is None or (h["fqdn"], h["records"]) != (w["fqdn"], w["records"])]
     wanted = {w["owner"] for w in want}
     return todo, [o for o in have if (kind := o.split(":")[0]) in SWEPT and kind not in keep_kinds and o not in wanted]
+
+
+def port_records(ports: list[dict]) -> list[dict]:
+    return [r for p in ports for r in dns_names.port_records(p)]
 
 
 def _get(url: str, path: str) -> list:
@@ -136,6 +140,7 @@ def collect_want(unavailable: set | None = None) -> list[dict]:
         if ip:
             want.append({"owner": f"floating_ip:{f['id']}", "project_id": f.get("project_id"), "scope": "public", "type": "A",
                          "fqdn": dns_names.fip_fqdn(ip, base), "records": [ip]})
+    want += port_records(_get(networking, "/ports"))
     try:
         lbs = _get(load_balancer, "/load-balancers") if load_balancer else None
     except requests.RequestException as exc:  # best-effort: the load balancer API is optional
@@ -166,7 +171,9 @@ def run_sweep() -> None:
     for w in todo:
         r = requests.post(f"{api}/internal/records", json=w, headers=internal_headers(), timeout=10)
         if r.status_code >= 400:
-            log.warning("sweep register %s: %s %s", w["owner"], r.status_code, r.text[:120])
+            # a port whose project has no such zone, or whose name is taken, is not a fault of the platform
+            quiet = w["scope"] == "user" and r.status_code in (404, 409)
+            log.log(logging.DEBUG if quiet else logging.WARNING, "sweep register %s: %s %s", w["owner"], r.status_code, r.text[:120])
     for o in gone:
         requests.delete(f"{api}/internal/records", params={"owner": o}, headers=internal_headers(), timeout=10)
 

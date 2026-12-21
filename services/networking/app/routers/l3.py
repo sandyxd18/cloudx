@@ -16,6 +16,7 @@ from ..events import _actor, _publish_net_event
 from ..ipam import allocate_external_ip, has_pool, router_external_ip, shared_router_ip, subnet_ip_with_prefix
 from ..models import FloatingIP, Network, QosPolicy, Router, RouterInterface, Subnet, mac, new_id
 from ..ovn_cli import ensure_router_gateway_ovn
+from ..router_nat import sync_snat
 from ..schemas import RouterGatewayIn, RouterIn, RouterInterfaceIn, RouterUpdate
 from ..serializers import get_by_ref, network_mtu, obj_to_dict, router_to_os_dict
 
@@ -30,12 +31,6 @@ def _gateway_address(db, router: Router, network: Network) -> str | None:
     if not has_pool(db, network):
         return shared_router_ip(db, network)
     return allocate_external_ip(db, network, "addresses for a router gateway")
-
-
-def _snat(router_name: str, router_ip: str, port_ip: str) -> None:
-    cidr = str(ipaddress.ip_interface(port_ip).network)
-    ovn_cli.ovn("--may-exist", "lr-nat-add", router_name, "snat", router_ip, cidr, check=False)
-    ovn_cli.exempt_metadata_from_nat(router_name)
 
 
 @router.post("/routers", status_code=201)
@@ -133,8 +128,7 @@ def set_router_gateway(ref: str, payload: RouterGatewayIn, current: Annotated[di
         qos_ovn.apply_router_qos(db, router)  # the limit of the gateway address starts with the gateway
     db.commit()
     db.refresh(router)
-    for i in db.scalars(select(RouterInterface).where(RouterInterface.router_id == router.id)).all():
-        _snat(router.ovn_name, router_ip, i.ip_address)
+    sync_snat(db, router)
     ovn_cli.ovn("set", "logical_router", router.ovn_name, f"external_ids:external_network={network.ovn_name}")
     return {"router": router.name, "external_network": network.name, "status": "ACTIVE"}
 
@@ -191,8 +185,7 @@ def add_router_interface(ref: str, payload: RouterInterfaceIn, current: Annotate
     db.refresh(iface)
     from .routing import sync_peering_routes
     sync_peering_routes(db, router)
-    if router.external_network_id:
-        _snat(router.ovn_name, router_external_ip(db, router), port_ip)
+    sync_snat(db, router)
     # Add OVN static route for metadata service (169.254.169.254 → host)
     # Requires PROVIDER_HOST_IP to be set so OVN knows the nexthop.
     # On the host, iptables redirects :80 to metadata-proxy (default :8776).

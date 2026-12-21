@@ -30,6 +30,13 @@ def _run(*args):
 
 
 @pytest.mark.parametrize("args, expected", [
+    (["network", "create", "n1", "--dns-domain", "example.com"],
+     ("post", f"{NET}/networks", {"name": "n1", "external": False, "shared": False, "dns_domain": "example.com"})),
+    (["network", "create", "n1"], ("post", f"{NET}/networks", {"name": "n1", "external": False, "shared": False})),
+    (["network", "set-dns-domain", "n1", "example.com"], ("patch", f"{NET}/networks/n1", {"dns_domain": "example.com"})),
+    (["network", "clear-dns-domain", "n1"], ("patch", f"{NET}/networks/n1", {"dns_domain": None})),
+    (["port", "set-dns-name", "p1", "web"], ("patch", f"{NET}/ports/p1", {"dns_name": "web"})),
+    (["port", "clear-dns-name", "p1"], ("patch", f"{NET}/ports/p1", {"dns_name": None})),
     (["qos-policy", "create", "gold", "--shared", "--description", "fast"],
      ("post", f"{NET}/qos/policies", {"name": "gold", "shared": True, "description": "fast"})),
     (["qos-policy", "create", "plain"], ("post", f"{NET}/qos/policies", {"name": "plain", "shared": False})),
@@ -94,6 +101,8 @@ def test_scope_and_pool_commands(calls, args, expected):
      ("post", f"{NET}/rbac-policies", {"object_type": "subnetpool", "object_id": "pool1", "action": "access_as_shared", "target_project": "*"})),
     (["rbac", "create", "--address-scope", "scope1", "--target-project", "p1"],
      ("post", f"{NET}/rbac-policies", {"object_type": "address_scope", "object_id": "scope1", "action": "access_as_shared", "target_project": "p1"})),
+    (["rbac", "create", "--security-group", "web", "--target-project", "p1"],
+     ("post", f"{NET}/rbac-policies", {"object_type": "security_group", "object_id": "web", "action": "access_as_shared", "target_project": "p1"})),
     (["rbac", "list"], ("get", f"{NET}/rbac-policies", None)),
     (["rbac", "delete", "rb1"], ("delete", f"{NET}/rbac-policies/rb1", None)),
 ])

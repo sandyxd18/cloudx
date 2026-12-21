@@ -17,7 +17,7 @@ export default function NetworkCreatePage() {
   const toast = useToast()
   const [tab, setTab] = useState('network')
   const [networks, setNetworks] = useState([])
-  const [net, setNet] = useState({ name: '', external: false, shared: false })
+  const [net, setNet] = useState({ name: '', external: false, shared: false, dns_domain: '' })
   const [sub, setSub] = useState({
     name: '', network: null, cidr: '', gateway_ip: '',
     dns: '8.8.8.8,8.8.4.4', allocation_start: '', allocation_end: '',
@@ -36,7 +36,7 @@ export default function NetworkCreatePage() {
     try {
       if (tab === 'network') {
         if (!net.name) { setError('Network name is required.'); setLoading(false); return }
-        await api.createNetwork({ name: net.name, external: net.external, shared: net.shared })
+        await api.createNetwork({ name: net.name, external: net.external, shared: net.shared, dns_domain: net.dns_domain.trim() || undefined })
         toast('Network created', 'success')
       } else {
         if (!sub.name || !sub.network || !sub.cidr) { setError('Name, network, and CIDR are required.'); setLoading(false); return }
@@ -82,6 +82,9 @@ export default function NetworkCreatePage() {
                 <SpaceBetween size="l">
                   <FormField label="Network name">
                     <Input value={net.name} onChange={({ detail }) => setNet(n => ({ ...n, name: detail.value }))} placeholder="my-network" controlId="network-name" />
+                  </FormField>
+                  <FormField label="DNS domain" description="Optional. New servers on this network are registered under it, in a DNS zone of their project.">
+                    <Input value={net.dns_domain} onChange={({ detail }) => setNet(n => ({ ...n, dns_domain: detail.value }))} placeholder="example.com" controlId="network-dns-domain" />
                   </FormField>
                   <Checkbox checked={net.external} onChange={({ detail }) => setNet(n => ({ ...n, external: detail.checked }))} controlId="network-external">
                     External network — provides floating IPs and north-south routing

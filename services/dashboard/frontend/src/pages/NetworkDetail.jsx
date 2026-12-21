@@ -22,6 +22,7 @@ import { useToast } from '../context.jsx'
 import { ResourceStatus, BoolStatus, PageLoading, TableEmpty, fmtDate, shortId } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
 import QosPolicyModal from '../components/QosPolicyModal.jsx'
+import TextSettingModal from '../components/TextSettingModal.jsx'
 
 const SEGMENT_TYPES = [{ value: 'flat', label: 'flat' }, { value: 'vlan', label: 'vlan' }, { value: 'geneve', label: 'geneve' }]
 
@@ -105,6 +106,8 @@ export default function NetworkDetail() {
   const [selectedPort, setSelectedPort] = useState([])
   const [qosPort, setQosPort] = useState(null)
   const [qosNetwork, setQosNetwork] = useState(false)
+  const [dnsPort, setDnsPort] = useState(null)
+  const [dnsNetwork, setDnsNetwork] = useState(false)
   const [segmentOpen, setSegmentOpen] = useState(false)
   const [selectedSegment, setSelectedSegment] = useState([])
   const [segmentDelete, setSegmentDelete] = useState(false)
@@ -183,7 +186,12 @@ export default function NetworkDetail() {
               id: 'details',
               label: 'Details',
               content: (
-                <Container header={<Header variant="h2" actions={<Button onClick={() => setQosNetwork(true)} data-testid="network-qos-btn">Set QoS policy</Button>}>Network details</Header>}>
+                <Container header={<Header variant="h2" actions={
+                  <SpaceBetween direction="horizontal" size="xs">
+                    <Button onClick={() => setDnsNetwork(true)} data-testid="network-dns-btn">Set DNS domain</Button>
+                    <Button onClick={() => setQosNetwork(true)} data-testid="network-qos-btn">Set QoS policy</Button>
+                  </SpaceBetween>
+                }>Network details</Header>}>
                   <KeyValuePairs
                     columns={3}
                     items={[
@@ -246,7 +254,12 @@ export default function NetworkDetail() {
                       variant="h2"
                       counter={`(${ports.length})`}
                       description={`${attachedPorts.length} port(s) bound to a device`}
-                      actions={<Button disabled={selectedPort.length !== 1} onClick={() => setQosPort(selectedPort[0])} data-testid="port-qos-btn">Set QoS policy</Button>}
+                      actions={
+                        <SpaceBetween direction="horizontal" size="xs">
+                          <Button disabled={selectedPort.length !== 1} onClick={() => setDnsPort(selectedPort[0])} data-testid="port-dns-btn">Set DNS name</Button>
+                          <Button disabled={selectedPort.length !== 1} onClick={() => setQosPort(selectedPort[0])} data-testid="port-qos-btn">Set QoS policy</Button>
+                        </SpaceBetween>
+                      }
                     >
                       Ports
                     </Header>
@@ -348,6 +361,30 @@ export default function NetworkDetail() {
           description="Every port of this network without a policy of its own takes it. The ports of the network service (DHCP, router) are left out."
           save={policyId => api.updateNetwork(network.id, { qos_policy_id: policyId })}
           onDismiss={() => setQosNetwork(false)}
+          onDone={load}
+        />
+      )}
+      {dnsPort && (
+        <TextSettingModal
+          title={`DNS name — port ${shortId(dnsPort.id, 12)}`}
+          label="DNS name"
+          current={dnsPort.dns_name}
+          placeholder="web"
+          description="A host name without dots, known to the machines on this network. When the network has a DNS domain, it is also registered in a DNS zone of the port's project. Leave empty to remove."
+          save={name => api.updatePort(dnsPort.id, { dns_name: name })}
+          onDismiss={() => setDnsPort(null)}
+          onDone={() => { setSelectedPort([]); load() }}
+        />
+      )}
+      {dnsNetwork && (
+        <TextSettingModal
+          title={`DNS domain — network ${network.name}`}
+          label="DNS domain"
+          current={network.dns_domain}
+          placeholder="example.com"
+          description="New servers on this network and ports with a DNS name are registered under this domain, in a DNS zone of their own project. Leave empty to remove."
+          save={domain => api.updateNetwork(network.id, { dns_domain: domain })}
+          onDismiss={() => setDnsNetwork(false)}
           onDone={load}
         />
       )}
