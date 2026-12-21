@@ -28,6 +28,31 @@ def fetch_passphrase(key_id: str) -> str:
     return response.json()["payload"]
 
 
+class CertificateError(RuntimeError):
+    """A certificate secret could not be read: missing, of another type, or key-manager did not answer (`unavailable`)."""
+
+    def __init__(self, message: str, unavailable: bool = False):
+        super().__init__(message)
+        self.unavailable = unavailable
+
+
+def read_certificate(cert_id: str) -> dict:
+    """The PEM of the certificate secret `cert_id` and the project it belongs to: {"id", "pem", "project_id"}."""
+    try:
+        response = requests.get(f"{_url()}/internal/secrets/{cert_id}", headers=internal_headers(), timeout=TIMEOUT)
+    except (catalog.CatalogError, requests.RequestException) as exc:
+        raise CertificateError(f"key-manager unreachable while reading certificate {cert_id}: {type(exc).__name__}",
+                               unavailable=True) from None
+    if response.status_code == 404:
+        raise CertificateError(f"certificate {cert_id} not found")
+    if response.status_code != 200:
+        raise CertificateError(f"key-manager answered {response.status_code} for certificate {cert_id}", unavailable=True)
+    body = response.json()
+    if body.get("secret_type") != "certificate":
+        raise CertificateError(f"secret {cert_id} is not a certificate")
+    return {"id": cert_id, "pem": body["payload"], "project_id": body.get("project_id")}
+
+
 def _url() -> str:
     return catalog.url("key-manager").rstrip("/")
 

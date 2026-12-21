@@ -165,6 +165,12 @@ def health():
 @app.post("/secrets", response_model=SecretOut, status_code=201)
 def create_secret(payload: SecretIn, db: DB, user: dict = Depends(require_auth)):
     project_id = user.get("project_id", "default")
+    if payload.secret_type == "certificate":   # image signing reads it as one; refuse anything else now, not at boot
+        from cryptography import x509
+        try:
+            x509.load_pem_x509_certificate(payload.payload.encode("utf-8"))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="a certificate secret must hold one X.509 certificate in PEM") from None
     encrypted_bytes = _cipher.encrypt(payload.payload.encode("utf-8"))
     secret = Secret(
         name=payload.name,
@@ -283,7 +289,8 @@ def read_internal_key(secret_id: str, db: DB, _: dict = Depends(require_admin_or
     secret = db.get(Secret, secret_id)
     if not secret:
         raise HTTPException(status_code=404, detail="Secret not found")
-    return {"id": secret.id, "payload": _cipher.decrypt(secret.encrypted_payload.encode("utf-8")).decode("utf-8")}
+    return {"id": secret.id, "payload": _cipher.decrypt(secret.encrypted_payload.encode("utf-8")).decode("utf-8"),
+            "secret_type": secret.secret_type, "project_id": secret.project_id}
 
 
 class InternalKeyCopyIn(BaseModel):
