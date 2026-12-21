@@ -143,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
     tls_issue.add_argument("--force", action="store_true")
     tls_issue.add_argument("--libvirt", action="store_true",
                            help="a certificate for live migration over TLS (NAME.libvirt.crt/.key, server and client, OU=libvirt)")
+    tls_issue.add_argument("--signing", action="store_true",
+                           help="a certificate that only signs (NAME.signing.crt/.key), for the instance identity of metadata-api")
     tls_bundle = tls.add_parser("bundle", help="write ca-bundle.pem: the system CAs plus the internal CA")
     tls_bundle.add_argument("--ca", default=TLS_DIR + "/ca.crt")
     tls_bundle.add_argument("--out", default=TLS_DIR + "/ca-bundle.pem")
@@ -259,7 +261,7 @@ def run_tls(args) -> int:
             print(f"{args.dir}/ca.crt and ca.key written; copy only ca.crt to the nodes")
         elif args.action == "issue":
             for path in tls_pki.issue(Path(args.dir), args.name, args.ip, args.dns, args.days, args.haproxy_pem, args.force,
-                                      libvirt=args.libvirt):
+                                      libvirt=args.libvirt, signing=args.signing):
                 print(f"wrote {path}")
         elif args.action == "bundle":
             tls_pki.make_bundle(Path(args.ca), Path(args.out))

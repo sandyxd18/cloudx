@@ -572,8 +572,8 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | `/{version}/meta-data/local-hostname` | ✅ |
 | `/{version}/meta-data/instance-type` | ✅ |
 | `/{version}/meta-data/local-ipv4` | ✅ |
-| `/{version}/meta-data/public-ipv4` | ✅ |
-| `/{version}/meta-data/public-hostname` | ✅ |
+| `/{version}/meta-data/public-ipv4` | ❌ always 404 |
+| `/{version}/meta-data/public-hostname` | ❌ always 404 |
 | `/{version}/meta-data/ami-launch-index` | ✅ |
 | `/{version}/meta-data/reservation-id` | ✅ |
 | `/{version}/meta-data/block-device-mapping/` | ✅ |
@@ -589,7 +589,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | `/openstack/latest/vendor_data.json` | ✅ |
 | **`/openstack/latest/vendor_data2.json`** (v2 format) | ✅ |
 | `/openstack/latest/user_data` | ✅ |
-| `/openstack/latest/password` | ✅ |
+| `/openstack/latest/password` | ⚠️ empty answer |
 
 #### Instance Identity Document
 | Endpoint | Status |
@@ -598,6 +598,8 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **`/openstack/latest/identity/document`** (raw JSON) | ✅ |
 | **`/openstack/latest/identity/signature`** (HMAC-SHA256) | ✅ |
 | HMAC signing key via `METADATA_HMAC_KEY` (optional) | ✅ |
+| **PKCS7 (CMS) signature** with a certificate of the CloudX CA in `identity` (`cloudx-manage tls issue --signing`), and the certificate at `identity/certificate` | ✅ |
+| **Dynamic vendor_data2**: targets `name@url` (`metadata_vendor_data2_targets`), POST of the identity with a shared token, timeout, cache, a failing target leaves `{}` | ✅ |
 
 #### Lookup Mechanism
 | Feature | Status |
@@ -624,10 +626,10 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 ### ❌ Missing Features
 | Feature | Notes |
 |---|---|
-| **Dynamic vendor_data2** via webhook | The `dynamic` section is empty |
-| **X.509 instance identity cert** | HMAC only, no PKI |
+| **`public-ipv4` and `public-hostname`** | The EC2 paths answer 404 for every server, also for one with a floating IP |
+| **`password`** | A placeholder that answers an empty body: there is no guest agent that sets or reads it |
 
-**Estimated Metadata API similarity: ~92%**
+**Estimated Metadata API similarity: ~96%**
 
 ---
 

@@ -52,6 +52,11 @@ auth_api_url = http://127.0.0.1:8005
 # key_manager_api_url = http://127.0.0.1:8014
 # k8s_engine_api_url = http://127.0.0.1:8015
 # metadata_api_url = http://127.0.0.1:8775
+# metadata-api (set in /etc/cloudx/metadata-api/metadata-api.conf, see docs/metadata-service.md)
+# metadata_vendor_data2_targets = billing@https://billing.example/cloudx/vm
+# metadata_vendor_data2_token =
+# metadata_identity_cert = /etc/cloudx/tls/metadata-identity.crt
+# metadata_identity_key = /etc/cloudx/tls/metadata-identity.key
 
 storage_lvm_driver = true
 lvm_vg_name = vg-cloudx
