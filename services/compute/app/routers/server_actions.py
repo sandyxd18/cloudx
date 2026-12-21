@@ -209,9 +209,11 @@ def rebuild_server(ref: str, payload: ServerRebuildIn, current: Annotated[dict, 
     image = clients.api_get(f"{image_api_url()}/images/{path_ref(payload.image)}", caller=current)
     refuse_encrypted_root(server, "rebuild", strict=True)
     refuse_while_root_moves(server)
-    trusted = trusted_certificates(payload.trusted_image_certificates, current) if payload.trusted_image_certificates else None
+    # as Nova: no field keeps the server's list, a new one replaces it, null (or []) goes back to the cloud's default
+    replace = "trusted_image_certificates" in payload.model_fields_set
+    trusted = trusted_certificates(payload.trusted_image_certificates, current) if replace else None
     port, ports = ports_of(server)
-    if trusted:
+    if replace:
         server.trusted_image_certificates = trusted
     server.image_id = image["id"]
     server.status = "REBUILD"

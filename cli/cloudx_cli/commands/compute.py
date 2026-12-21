@@ -232,10 +232,16 @@ def server_migrate(ctx, ref, node, move_volumes):
 @click.option("--image", required=True)
 @click.option("--trusted-image-certificate", "trusted", multiple=True, metavar="CERT_ID",
               help="Replace the server's trusted image certificates, repeatable (else the server keeps its own)")
+@click.option("--no-trusted-image-certificates", "drop", is_flag=True,
+              help="Drop the server's trusted image certificates (the cloud's default applies, if any)")
 @click.pass_context
-def server_rebuild(ctx, ref, image, trusted):
-    _api("post", f"{DEFAULT_URLS['compute']}/servers/{ref}/rebuild",
-         ctx.obj["profile"], json={"image": image, **({"trusted_image_certificates": list(trusted)} if trusted else {})})
+def server_rebuild(ctx, ref, image, trusted, drop):
+    if trusted and drop:
+        raise click.UsageError("use --trusted-image-certificate or --no-trusted-image-certificates, not both")
+    body = {"image": image}
+    if trusted or drop:
+        body["trusted_image_certificates"] = list(trusted) or None
+    _api("post", f"{DEFAULT_URLS['compute']}/servers/{ref}/rebuild", ctx.obj["profile"], json=body)
     click.echo(f"✓ Server {ref} rebuilding with image {image}")
 
 

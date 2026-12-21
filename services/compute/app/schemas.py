@@ -44,7 +44,7 @@ class ServerResizeIn(BaseModel):
 
 class ServerRebuildIn(BaseModel):
     image: str
-    trusted_image_certificates: list[str] | None = Field(default=None, max_length=MAX_TRUSTED_CERTIFICATES)   # none: keep the server's
+    trusted_image_certificates: list[str] | None = Field(default=None, max_length=MAX_TRUSTED_CERTIFICATES)   # left out: keep the server's; null or []: the default
 
 
 class ServerRescueIn(BaseModel):

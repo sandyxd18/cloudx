@@ -80,7 +80,8 @@ chain must be a valid CA certificate that signed the one below. The caller must 
 in key-manager.
 
 The list stays on the server (`trusted_image_certificates`) and is used again for rescue and for a rebuild, which may
-name a new list (`server rebuild --trusted-image-certificate`). Servers created without a list get the cloud's
+name a new list (`server rebuild --trusted-image-certificate`) or drop it (`--no-trusted-image-certificates`, `null`
+in the API; the cloud's default then applies). Servers created without a list get the cloud's
 `default_trusted_certificate_ids` from `compute-api.conf`, if set. A list cannot be given with `boot_volume`: that
 volume was made already.
 

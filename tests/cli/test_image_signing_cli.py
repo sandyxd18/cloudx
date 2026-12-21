@@ -101,3 +101,17 @@ def test_server_rebuild_sends_them_too(api):
 
     assert result.exit_code == 0, result.output
     assert api[0][2] == {"image": "cirros", "trusted_image_certificates": ["root"]}
+
+
+def test_server_rebuild_can_drop_the_list(api):
+    result = CliRunner().invoke(cli, ["server", "rebuild", "web", "--image", "cirros", "--no-trusted-image-certificates"])
+
+    assert result.exit_code == 0, result.output
+    assert api[0][2] == {"image": "cirros", "trusted_image_certificates": None}
+
+
+def test_server_rebuild_refuses_both_a_list_and_no_list(api):
+    result = CliRunner().invoke(cli, ["server", "rebuild", "web", "--image", "cirros", "--trusted-image-certificate", "root",
+                                      "--no-trusted-image-certificates"])
+
+    assert result.exit_code != 0 and not api

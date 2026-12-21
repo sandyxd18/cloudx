@@ -3,7 +3,6 @@ checks that the caller may read each, keeps the list on the server and hands it 
 for the root volume, compute-worker for rebuild and rescue. Without a list the cloud's default_trusted_certificate_ids
 apply."""
 import pytest
-from fastapi import HTTPException
 
 from shared import key_client
 from tests.compute.test_multi_create import cloud, env  # noqa: F401  (fixtures)
@@ -28,7 +27,6 @@ def km(monkeypatch, cloud):  # noqa: F811
     CERTS["mine"] = OWNER["project_id"]
     CERTS["theirs"] = OTHER["project_id"]
     sent = []
-    block_post = cloud.__class__.__dict__.get("block_post")
     from services.compute.app import clients
     original = clients.block_post
     monkeypatch.setattr(clients, "block_post", lambda path, payload: sent.append(payload) or original(path, payload))
@@ -49,7 +47,7 @@ def test_the_list_goes_with_the_root_volume_and_stays_on_the_server(cloud, km, e
     assert server_row(env).trusted_image_certificates == ["mine"]
 
 
-def test_several_servers_share_the_list(cloud, km):
+def test_several_servers_share_the_list(cloud, km):  # noqa: F811
     r = cloud.create(trusted_image_certificates=["mine"], min_count=2)
 
     assert r.status_code == 201, r.text
@@ -59,7 +57,7 @@ def test_several_servers_share_the_list(cloud, km):
 
 @pytest.mark.parametrize("cert, code, word", [("theirs", 400, "not found"), ("nope", 400, "not found"),
                                               ("down", 503, "unreachable")])
-def test_a_certificate_the_caller_cannot_read_is_refused(cloud, km, cert, code, word):
+def test_a_certificate_the_caller_cannot_read_is_refused(cloud, km, cert, code, word):  # noqa: F811
     r = cloud.create(trusted_image_certificates=["mine", cert])
 
     assert r.status_code == code, r.text
@@ -67,7 +65,7 @@ def test_a_certificate_the_caller_cannot_read_is_refused(cloud, km, cert, code, 
     assert cloud.rows() == {} and km.sent == [] and cloud.claims == set()
 
 
-def test_at_most_50(cloud, km):
+def test_at_most_50(cloud, km):  # noqa: F811
     assert cloud.create(trusted_image_certificates=[f"c{i}" for i in range(51)]).status_code == 422
 
 
@@ -91,7 +89,7 @@ def test_without_any_list_nothing_is_sent(cloud, km, env, monkeypatch):  # noqa:
     assert server_row(env).trusted_image_certificates is None
 
 
-def test_a_boot_volume_with_a_list_is_refused(cloud, km):
+def test_a_boot_volume_with_a_list_is_refused(cloud, km):  # noqa: F811
     """The volume was made already: nothing would check its image."""
     r = cloud.create(image=None, boot_volume="data", trusted_image_certificates=["mine"])
 
@@ -130,6 +128,30 @@ def test_a_rebuild_keeps_the_list_unless_it_names_a_new_one(cloud, km, env):  # 
     assert r.status_code == 200, r.text
     assert cloud.casts[-1][1]["trusted_image_certificates"] == ["mine2"]
     assert server_row(env).trusted_image_certificates == ["mine2"]
+
+
+@pytest.mark.parametrize("empty", [None, []])
+def test_a_rebuild_with_an_empty_list_drops_the_servers_list_as_nova_does(cloud, km, env, monkeypatch, empty):  # noqa: F811
+    assert cloud.create(trusted_image_certificates=["mine"]).status_code == 201
+    _settle(env)
+
+    r = cloud.client.post("/servers/web/rebuild", json={"image": "cirros", "trusted_image_certificates": empty})
+
+    assert r.status_code == 200, r.text
+    assert server_row(env).trusted_image_certificates is None
+    assert not cloud.casts[-1][1].get("trusted_image_certificates")
+
+
+def test_a_rebuild_with_an_empty_list_falls_back_to_the_clouds_default(cloud, km, env, monkeypatch):  # noqa: F811
+    assert cloud.create(trusted_image_certificates=["mine"]).status_code == 201
+    _settle(env)
+    monkeypatch.setenv("DEFAULT_TRUSTED_CERTIFICATE_IDS", "cloud-root")
+
+    r = cloud.client.post("/servers/web/rebuild", json={"image": "cirros", "trusted_image_certificates": None})
+
+    assert r.status_code == 200, r.text
+    assert server_row(env).trusted_image_certificates == ["cloud-root"]
+    assert cloud.casts[-1][1]["trusted_image_certificates"] == ["cloud-root"]
 
 
 def test_a_rebuild_with_a_certificate_of_another_project_changes_nothing(cloud, km, env):  # noqa: F811
