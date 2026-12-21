@@ -21,6 +21,8 @@ project could change or delete the external network, and a port could take an ad
   project and admins.
 - A port on the external network could be made with the address of another project's floating IP or router gateway, asked for by hand or
   by accident, because ports and floating IPs were allocated without looking at each other. Every address there has one holder now (409).
+- Any project could set `allowed_address_pairs` on its port in a shared or external network, so that OVN answered for another project's
+  address. Pairs and turning port security off are now for the network's project and admins (403), as in Neutron.
 - `POST /floating-ips` took any `floating_ip` when no network was named, also an address in use. `external_network` is required now.
 
 ### Fixed
