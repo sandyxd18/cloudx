@@ -2,7 +2,7 @@
 
 Live migration moves a running server to another compute node without stopping it. `cloudx host drain` uses it to empty a node before maintenance. Cold migration (`POST /servers/{ref}/migrate`, which restarts the server on the target) still exists and is what `drain` uses for stopped servers.
 
-> Status: the code is covered by unit tests with a fake libvirt and a fake RPC, and it was run on the 8-node lab (three controllers, three Ceph nodes, two compute nodes, CirrOS servers and a k3s cluster) on 2026-11-27. The results are in "What was run on a lab" at the end of this page. The lab has two compute nodes; a bigger cloud, other guests and a slower network can behave differently.
+> Status: the code is covered by unit tests with a fake libvirt and a fake RPC, and it was run on the 8-node lab (three controllers, three Ceph nodes, two compute nodes, CirrOS servers and a k3s cluster) on 2026-11-27. The multi-chassis port handover and TLS were added later and run on the 5-node lab on 2026-12-21. The results are in "What was run on a lab" at the end of this page. The lab has two compute nodes; a bigger cloud, other guests and a slower network can behave differently.
 
 ## What can be moved
 
@@ -18,7 +18,7 @@ Only `ACTIVE` servers can be moved live. Paused, suspended, stopped and other st
 
 ## Prerequisites
 
-1. **ssh between the compute nodes.** The compute worker runs as root on every node and opens a libvirt connection `qemu+ssh://root@NODE/system` to the target. Nothing creates the keys for you: run the script from any machine that can ssh to all the compute nodes as a user with passwordless sudo (the lab notes use `ubuntu`). The `cloudx-cli` package installs it as `cloudx-setup-migration-ssh`; in a source checkout it is `scripts/setup-migration-ssh.sh` (same script, same options):
+1. **ssh between the compute nodes** (not needed with TLS, see *Live migration over TLS*). The compute worker runs as root on every node and opens a libvirt connection `qemu+ssh://root@NODE/system` to the target. Nothing creates the keys for you: run the script from any machine that can ssh to all the compute nodes as a user with passwordless sudo (the lab notes use `ubuntu`). The `cloudx-cli` package installs it as `cloudx-setup-migration-ssh`; in a source checkout it is `scripts/setup-migration-ssh.sh` (same script, same options):
 
    ```bash
    cloudx-setup-migration-ssh --dry-run comp01 comp02    # print the plan, run no ssh
@@ -28,7 +28,7 @@ Only `ACTIVE` servers can be moved live. Paused, suspended, stopped and other st
 
    For each node the script creates `/root/.ssh/cloudx_migration` (ed25519, no passphrase) when it is missing, adds the public key of every node to `/root/.ssh/authorized_keys` of every other node (no duplicates), fills `/root/.ssh/known_hosts` with the host keys of the other nodes (`ssh-keyscan`), and writes a `Host` block per other node in `/root/.ssh/config` that uses `IdentityFile /root/.ssh/cloudx_migration`. It can be run again. Use the same node names that `live_migration_host` will hold (by default the compute node name, `compute_host`), and make sure every node can resolve them. Use `--user NAME` or the environment variable `SSH_USER` for a different ssh user.
 
-2. **Network between the compute nodes.** TCP 22 (the libvirt connection) and TCP 49152-49215 (the memory of the guest, sent by QEMU) must be open from every compute node to every other one. Both go to the target's `live_migration_host`: the worker passes it to libvirt as the address of the memory stream (`tcp://HOST`), so set it to an address on the network you want that traffic on. The memory travels unencrypted. Nothing else changes: iSCSI and Ceph work as before.
+2. **Network between the compute nodes.** TCP 22 (the libvirt connection; TCP 16514 instead with TLS) and TCP 49152-49215 (the memory of the guest, sent by QEMU) must be open from every compute node to every other one. Both go to the target's `live_migration_host`: the worker passes it to libvirt as the address of the memory stream (`tcp://HOST`), so set it to an address on the network you want that traffic on. Without TLS the memory travels unencrypted. Nothing else changes: iSCSI and Ceph work as before.
 
 3. **A unique iSCSI initiator name per node.** The storage node keeps one access entry per initiator name, and during a live migration of a server with an LVM volume both compute nodes are logged in to that volume at once. Nodes cloned from one template share `/etc/iscsi/initiatorname.iscsi`; the target then refuses the migration (`... have the same iSCSI initiator name ...`) and nothing changes. Check with `sudo cat /etc/iscsi/initiatorname.iscsi` on each node, and give a node a new name when two match (log out of its iSCSI sessions first, or do it while no server with an LVM volume runs there):
 
@@ -50,7 +50,9 @@ All settings are optional and go in `/etc/cloudx/compute-worker/compute-worker.c
 | Key | Default | Meaning |
 |---|---|---|
 | `live_migration_host` | the node name (`compute_host`) | The name or address the other nodes use to reach this node. It is what is put into the URI below, so it must match the `Host` names the script wrote, and it is also where the memory stream goes (ports 49152-49215). An IPv6 address is written without brackets (`fd00:10::12`); the worker adds them in both URIs. |
-| `live_migration_uri` | `qemu+ssh://root@{host}/system` | Template of the libvirt connection to the target. `{host}` is replaced by the `live_migration_host` of the target. |
+| `live_migration_uri` | `qemu+ssh://root@{host}/system`, or `qemu+tls://{host}/system` when `live_migration_tls` is on | Template of the libvirt connection to the target. `{host}` is replaced by the `live_migration_host` of the target. |
+| `live_migration_tls` | `false` | Encrypt the libvirt connection and QEMU's memory stream with the node certificates (see *Live migration over TLS*). Every compute node needs the same value: a move between a node with TLS and one without is refused. |
+| `live_migration_multi_chassis` | `true` | Bind the ports of the guest on both nodes during the move, so the network pause is short (see *The network pause*). `false` brings back the old handover. |
 | `live_migration_timeout` | `1800` | Seconds in total before the migration is aborted and rolled back. |
 | `live_migration_max_downtime_ms` | `300` | The longest pause, in milliseconds, libvirt may take for the last step. |
 | `live_migration_bandwidth_mbps` | `0` | Cap on the memory transfer in megabits per second. `0` means no cap. |
@@ -82,7 +84,21 @@ While a server is `MIGRATING`, start, stop, reboot, pause, resume, suspend, rebu
 
 ### The network pause
 
-The guest is paused for a short moment while the last memory is copied (`live_migration_max_downtime_ms`). After that the network port of the guest has to be bound on the new node: the worker removes the tap on the source, then binds the port on the target. Expect a network pause of **one to three seconds**; Established TCP connections should survive a pause of that length. On the lab it was shorter, 0.6 to 0.8 seconds, with idle CirrOS servers between two virtual machines on one host; do not plan around the lab figure. There is no guarantee of zero packet loss (OVN multi-chassis binding, which would avoid the pause, is not used).
+The guest is paused for a short moment while the last memory is copied (`live_migration_max_downtime_ms`). Its ports must then be bound on the new node.
+
+With `live_migration_multi_chassis` on (the default), the source asks networking-api to bind every port of the server on both nodes before the memory is copied: OVN sets `requested-chassis="SOURCE,TARGET"` and `activation-strategy=rarp` on the logical switch port. The target's `ovn-controller` installs the flows in advance and lets traffic through as soon as the guest sends its RARP announcement from the new node. The worker binds the taps on the target before the move, so nothing waits for the worker after it. When the move ends, both options are removed again (also after a rollback), so the port is bound to the node the guest runs on and nothing pins it there. When networking-api or the chassis name cannot be reached, the move goes ahead with the old handover and the action's message says `multi-chassis handover not used (...); the ports moved the old way`.
+
+With the old handover (`live_migration_multi_chassis = false`, or the fallback above), the worker removes the taps on the source after the move and then binds the ports on the target, which takes longer.
+
+Measured on the lab on 2026-12-21 (OVN 24.03, CirrOS `tiny` servers, a ping every 50 ms from a controller to the floating IP and from another server on the same network to the fixed IP):
+
+| Handover | Lost pings | Longest gap |
+|---|---|---|
+| Multi-chassis (6 moves) | 2-3 | 100-200 ms |
+| Multi-chassis with TLS (3 moves) | 3-6 | 200-360 ms |
+| Old handover (3 moves) | 10-12 | 550-660 ms |
+
+A larger guest, a busy one or a slower network makes the pause longer; plan for up to a second. Established TCP connections survive a pause of that length. Zero packet loss is not guaranteed.
 
 ## Draining a node
 
@@ -140,6 +156,41 @@ The free space comes from `GET /scheduler-stats/get_pools` on block-store (admin
 
 A managed Kubernetes cluster that is deleted while one of its node VMs is `MIGRATING` waits for it: compute-api answers 409 for that VM, `cloudx-k8s-engine-worker` deletes the other VMs and tries the busy one again on its next pass, and removes the cluster once all are gone.
 
+## Live migration over TLS
+
+With `live_migration_tls = true` the worker opens the libvirt connection over libvirt's TLS listener (`qemu+tls://HOST/system`, TCP 16514) and asks libvirt to send the memory over TLS too: QEMU encrypts the stream on 49152-49215, and each side checks the other's certificate. Both ends use a certificate of the internal CA ([internal-tls.md](internal-tls.md)) made for this purpose. The ssh trust of prerequisite 1 is not needed then. TLS is off by default.
+
+1. On the machine that holds the CA ([internal-tls.md](internal-tls.md), section 2), issue one certificate per compute node. Give the name or address the other nodes use for it (`live_migration_host`): libvirt and QEMU check the target's certificate against that name.
+
+   ```bash
+   cloudx-manage tls issue --dir ./cloudx-ca --name comp01 --ip 172.20.0.177 --libvirt
+   ```
+
+   This writes `comp01.libvirt.crt` and `comp01.libvirt.key`: a certificate for server and client use, with `OU=libvirt` in its subject.
+
+2. Copy them to the node as `/etc/cloudx/tls/libvirt.crt` and `/etc/cloudx/tls/libvirt.key` (owner root, mode 0600 for the key), next to `/etc/cloudx/tls/ca.crt`.
+
+3. On each compute node:
+
+   ```bash
+   sudo cloudx-manage tls libvirt enable
+   ```
+
+   It copies the files to where libvirtd and QEMU read them (`/etc/pki/CA/cacert.pem`, `/etc/pki/libvirt/`, `/etc/pki/qemu/`; QEMU's keys are `root:kvm` 0640). A file that was there before is kept as `NAME.cloudx-orig`. It adds two settings blocks between `# cloudx-tls begin` and `# cloudx-tls end`: `tls_allowed_dn_list` in `/etc/libvirt/libvirtd.conf` and `migrate_tls_x509_cert_dir` with `migrate_tls_x509_verify = 1` in `/etc/libvirt/qemu.conf`. Then it enables `libvirtd-tls.socket` and restarts libvirtd (running guests keep running). If nothing listens on 16514 afterwards, all of it is undone and the command fails. Running it again changes nothing, unless a file differs.
+
+4. Check from each node that the others answer:
+
+   ```bash
+   sudo cloudx-manage tls check --host comp02 --port 16514 --kind libvirt --ca /etc/pki/CA/cacert.pem
+   sudo virsh -c qemu+tls://comp02/system hostname
+   ```
+
+5. Set `live_migration_tls = true` in `/etc/cloudx/compute-worker/compute-worker.conf` on every compute node and restart `cloudx-compute-worker`. Until all nodes have the same value, a move between two nodes that differ is refused, and nothing changes: `live migration failed: comp01 migrates over TLS and comp02 without it; set live_migration_tls the same on both nodes`. Make the switch when no move is planned.
+
+libvirtd lets in only clients with a certificate of that CA whose subject matches `O=CloudX,OU=libvirt,CN=*`. A node certificate made without `--libvirt` (the one nginx uses) is refused. libvirt compares the subject fields in the order the certificate has them; `virt-pki-query-dn /etc/pki/libvirt/clientcert.pem` prints them.
+
+To renew, issue new certificates, copy them as in step 2 and run `tls libvirt enable` again. To turn TLS off, set `live_migration_tls = false` (or remove it) on every node, restart the workers, then run `sudo cloudx-manage tls libvirt disable` on each node: it removes the files it wrote (putting back the `.cloudx-orig` ones), the settings blocks and the folders it made, disables `libvirtd-tls.socket` and restarts libvirtd.
+
 ## Limits and failure handling
 
 **A migration that fails before it completes.** When the preparation on the target, the disk mapping or the libvirt migration fails (or `live_migration_timeout` passes and the job is aborted), the worker first checks the source: it rolls the target back only when the domain still runs on the source and no migration call is left running. The rollback removes the taps it made on the target, logs out of iSCSI sessions it opened, removes the instance directory and stops a domain that libvirt may have created there. The server goes back to `ACTIVE` on the source host without an error state, and the placement claim goes back to the source. The reason is recorded in the instance actions of the server:
@@ -159,7 +210,7 @@ The reason is the message of the `live_migrate` entry of `GET /servers/{ref}/os-
 **The worker of the source node restarts during a migration.** libvirtd keeps running the migration job while the worker is gone. When the worker starts, for every `MIGRATING` server whose `host` is that node, that has an open `live_migrate` action and whose domain is `RUNNING` there (`recover_migrating_servers`, `services/compute_worker/app/main.py`):
 
 - a migration job that is still running is aborted, and the worker waits up to 30 seconds for it to end;
-- if the domain then runs there with no job, the server goes back to `ACTIVE` and the action is closed as an error (`the compute worker restarted during the live migration; the migration was aborted`), which puts the placement claim back on the source;
+- if the domain then runs there with no job, the server goes back to `ACTIVE` and the action is closed as an error (`the compute worker restarted during the live migration; the migration was aborted`), which puts the placement claim back on the source, and the multi-chassis options of its ports are removed;
 - if the job does not stop, or the domain has left the node meanwhile, the server stays `MIGRATING` and the worker logs a warning that names it.
 
 A server whose domain is not running on its `host` is left alone, and so is a `MIGRATING` server whose newest open move action (`migrate`, `evacuate` or `live_migrate`) is not a `live_migrate`: that is a cold migration (its `host` is already the target), which its build settles. A new `live_migrate`, `migrate` or `evacuate` request also closes any `live_migrate` action of the server that was left open (its report was lost); that action's message then starts with `superseded by a later ... request`. The target may keep the unbound taps and iSCSI sessions that the preparation made; they do no harm, and the next migration to that node replaces them (`ip link` / `iscsiadm -m session` show them).
@@ -213,11 +264,20 @@ If compute-api logged that the claim could not be put back (`... its placement c
 
 4. Optional, on the **source** node only (the target uses the same path for the guest): the source still holds the instance directory of the server (`/var/lib/cloudx/compute/instances/SERVER_ID/`) and, for an LVM volume that the source reached over iSCSI, an iSCSI session. Remove them by hand once you are sure the guest runs on the target.
 
+*In every case above*, the ports may still be bound on both nodes, because the worker leaves the multi-chassis options in place when it is unclear where the guest runs. Remove them once the server is settled. On a controller, for each port of the server (`LSP` is its `logical_port_name`):
+
+```bash
+sudo ovn-nbctl --if-exists remove Logical_Switch_Port LSP options requested-chassis
+sudo ovn-nbctl --if-exists remove Logical_Switch_Port LSP options activation-strategy
+```
+
+On an HA install, add `--db=` with the addresses of `ovn_nb_db` in the networking configuration.
+
 *The source node is dead.* Force it down (`PUT /os-services/NODE` with `{"forced_down": true}`) and evacuate the server (`POST /servers/{ref}/evacuate`, admin or the internal token): evacuate accepts a `MIGRATING` server once its source is forced down, and builds it again from its volumes on another node. **First check on the target of the live migration that the guest does not run there** (`virsh list`): if it does, the guest survived the move, and an evacuation would start a second copy on the same disks. Settle it with the steps for "the domain runs on the target" instead (skip step 1 and 4, the source is gone).
 
 ### Other limits
 
-- No libvirt block migration (disks are copied as a separate step, see *Moving local volumes too*), no TLS for the libvirt connection (the ssh connection is encrypted, the memory stream on 49152-49215 is not), no multi-chassis binding, and `ha-api` never evacuates a `MIGRATING` server on its own (it records it as skipped, with the reason); that case is for an operator.
+- No libvirt block migration (disks are copied as a separate step, see *Moving local volumes too*). Without `live_migration_tls` the memory stream on 49152-49215 is not encrypted (the ssh connection is). And `ha-api` never evacuates a `MIGRATING` server on its own (it records it as skipped, with the reason); that case is for an operator.
 - `host drain` migrates one server at a time; a node with many large servers takes long.
 - The worker's report names the `live_migrate` action it belongs to. compute-api records that action as soon as the server is `MIGRATING`, before it picks a target. A late report of an earlier migration of the same server, which arrives after a newer request has set the server `MIGRATING`, does not change the status or the placement claim of the newer migration. A request that is refused after that point (no valid host, a volume that is not `in-use`, ...) keeps its `live_migrate` action, closed as an error with the reason. The operator finish call above, which gives no action id, closes the newest open `live_migrate` action as before.
 - Without `--move-volumes`, servers with a local LV on the drained node are left behind.
@@ -236,6 +296,10 @@ sudo virsh -c qemu+ssh://root@comp02/system list               # the URI the wor
 |---|---|
 | `live migration failed: ... Host key verification failed` or `Permission denied (publickey)` | The ssh trust is missing or the node name differs from the one in `known_hosts` and `config`. Run `cloudx-setup-migration-ssh` (or `scripts/setup-migration-ssh.sh` from a source checkout) again with the names used in `live_migration_host`. If the host key of a node changed (a reinstalled node), the script does not replace it, because it skips peers that are already in `known_hosts`: on each affected node run `sudo ssh-keygen -R NODE -f /root/.ssh/known_hosts` first, then the script. |
 | `live migration failed: ... Connection refused` or a timeout on port 49152-49215 | The memory ports are blocked between the nodes. |
+| `live migration failed: comp01 migrates over TLS and comp02 without it ...` | `live_migration_tls` differs between the two nodes. Give every node the same value and restart the workers. |
+| `... Unable to read TLS confirmation: Input/output error` | The target's libvirtd refused the client certificate: it is from another CA, or it was made without `--libvirt`. The journal of libvirtd on the target says `Client's Distinguished Name is not on the list`. Compare `virt-pki-query-dn /etc/pki/libvirt/clientcert.pem` with `tls_allowed_dn_list`. |
+| `... Connection refused` on port 16514 | `tls libvirt enable` was not run on the target, or the port is blocked. |
+| The action's message has `multi-chassis handover not used (...)` | networking-api did not answer, or the node's Open vSwitch has no `external_ids:system-id`. The move worked with the old handover and a longer network pause. |
 | The migration fails at once with an unknown method error | The target node still runs an older worker. Upgrade the compute nodes before compute-api; with an older worker on the source node the server can stay `MIGRATING` (restart that worker, see above). |
 | `server ... cannot be live-migrated (needs ACTIVE)` | The server is not `ACTIVE`, or another migration is running. |
 | `live migration failed: Secret not found: no secret with matching uuid ...` | The target's worker is older than the source's and does not send its `ceph_secret_uuid`, so the XML names the source's libvirt secret. Upgrade the target first. Until then give both nodes the same UUID: define the secret on the target with the source's UUID (`virsh secret-define`, same usage name `client.cloudx secret`), run `cloudx-setup-ceph-secret` there (it keeps the UUID and sets the key) and restart `cloudx-compute-worker`. |
@@ -262,7 +326,19 @@ Run on 2026-11-27 on the 8-node lab (three controllers, three Ceph nodes, comput
 | `live_migration_host` set to an IPv6 address | Worked in both directions; the packet counters showed the memory stream on IPv6 only. |
 | A k3s cluster (one master, two workers) | Master moved in 10 s with 1 of 144 API probes failed; both workers moved with none failed out of 140; all nodes `Ready`, the pods with no restart. `cloudx cluster delete` right after a migration removed the VMs in about 13 s. |
 
-A drain started from the dashboard (Hypervisors page, 2026-12-01) was run on a node with two servers: the server on Ceph was live-migrated to the other node and shown as `migrated`, the one with a local LVM volume was shown as `skipped` with its reason, the node stayed disabled, and the dialog's summary matched the real state. What the lab did not cover: more than two compute nodes, a locked server in a drain, and traffic from outside the cloud to a floating IP during a move. The guest memory in the test was small; a large, busy guest needs `live_migration_timeout` and the bandwidth settings tuned for it.
+Run on 2026-12-21 on the 5-node lab (three controllers, `comp01` and `comp02`; OVN 24.03.8, libvirt 10.0, QEMU 8.2) with three CirrOS servers whose root disks were on LVM, Ceph RBD and NFS. The probe was a ping every 50 ms from a controller to each floating IP and from a fourth server to each fixed IP; the OVN Southbound binding of the port was read every 0.5 s.
+
+| What | Result |
+|---|---|
+| Multi-chassis handover, 6 moves in both directions | 2-3 pings lost per move, longest gap 100-200 ms. The binding showed the source, then both nodes, then the target; no options were left on the port. |
+| Old handover (`live_migration_multi_chassis = false`), 3 moves | 10-12 pings lost, longest gap 550-660 ms. |
+| Target refuses the memory ports, multi-chassis on | Rolled back, no ping lost, the port bound on the source only and its options removed. |
+| TLS on both nodes, 3 moves | All worked; 3-6 pings lost, longest gap 200-360 ms. The memory stream began with a TLS handshake, and QEMU's plain `QEVM` header did not appear in it (it did in a capture without TLS). |
+| TLS on one node only, both directions | Refused with the message above; the server stayed `ACTIVE` on its node. |
+| A certificate of the same CA without `OU=libvirt` | Refused by libvirtd. |
+| `tls libvirt disable` | `libvirtd.conf` and `qemu.conf` byte for byte as before, 16514 closed, the folders it made removed; the guests ran on through the libvirtd restarts. |
+
+A drain started from the dashboard (Hypervisors page, 2026-12-01) was run on a node with two servers: the server on Ceph was live-migrated to the other node and shown as `migrated`, the one with a local LVM volume was shown as `skipped` with its reason, the node stayed disabled, and the dialog's summary matched the real state. What the lab did not cover: more than two compute nodes and a locked server in a drain (traffic to a floating IP during a move was measured on 2026-12-21, above). The guest memory in the test was small; a large, busy guest needs `live_migration_timeout` and the bandwidth settings tuned for it.
 
 ## Dashboard
 
