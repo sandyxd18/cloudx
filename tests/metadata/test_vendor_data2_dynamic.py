@@ -140,3 +140,13 @@ def test_the_cache_is_off_with_zero(web):
     web.set(targets="a@http://a.example/x", cache=0)
     dynamic(); dynamic()
     assert len(web.calls) == 2
+
+
+def test_the_cache_does_not_grow_without_end_and_pruning_survives_other_requests(web, monkeypatch):
+    web.set(targets="a@http://a.example/x")
+    monkeypatch.setattr(vendor_data, "CACHE_LIMIT", 5)
+    for n in range(8):
+        dynamic({**INSTANCE, "uuid": f"i-{n}"})
+        web.clock[0] += 100                         # every earlier answer is out of date by the next request
+    assert len(vendor_data._cache) <= 5
+

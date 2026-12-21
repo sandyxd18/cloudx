@@ -96,7 +96,7 @@ def _ask(target: Target, body: dict, timeout: float) -> dict:
 
 def _prune(now: float) -> None:
     if len(_cache) > CACHE_LIMIT:
-        for key in [k for k, (until, _) in _cache.items() if until <= now]:
+        for key in [k for k, (until, _) in list(_cache.items()) if until <= now]:   # a copy: requests add entries meanwhile
             _cache.pop(key, None)
         if len(_cache) > CACHE_LIMIT:
             _cache.clear()

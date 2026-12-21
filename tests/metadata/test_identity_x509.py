@@ -129,3 +129,28 @@ def test_the_hmac_is_unchanged_and_independent(client, ca, tmp_path, monkeypatch
 
 def test_the_canonical_form_is_sorted_json(client):
     assert metadata_service.canonical_identity({"b": 1, "a": 2}) == json.dumps({"a": 2, "b": 1}, sort_keys=True).encode()
+
+
+def test_a_certificate_replaced_while_requests_run_never_fails_one(client, ca, tmp_path, monkeypatch):
+    crt, key = install(ca, tmp_path, monkeypatch)
+    assert identity_cert.sign(b"x")
+    other_crt, other_key = tls_pki.issue(ca, "metadata2", ips=[], dns=[], signing=True)
+    import threading
+    errors = []
+
+    def swap():
+        for n in range(40):
+            monkeypatch.setenv("METADATA_IDENTITY_CERT", str([crt, other_crt][n % 2]))
+            monkeypatch.setenv("METADATA_IDENTITY_KEY", str([key, other_key][n % 2]))
+
+    def ask():
+        for _ in range(200):
+            try:
+                identity_cert.sign(b"x"), identity_cert.certificate()
+            except Exception as exc:                # a request must get an answer, signed or not
+                errors.append(repr(exc))
+
+    threads = [threading.Thread(target=ask) for _ in range(4)] + [threading.Thread(target=swap)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert errors == []

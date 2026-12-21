@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.serialization import pkcs7
 log = logging.getLogger("metadata-api")
 
 _cache: dict[tuple, tuple | None] = {}
+_MISSING = object()
 
 
 def _load() -> tuple | None:
@@ -26,20 +27,23 @@ def _load() -> tuple | None:
         stamp = (cert_path, key_path, Path(cert_path).stat().st_mtime_ns, Path(key_path).stat().st_mtime_ns)
     except OSError:
         return None
-    if stamp not in _cache:
-        _cache.clear()
-        try:
-            pem = Path(cert_path).read_bytes()
-            cert = x509.load_pem_x509_certificate(pem)
-            key = serialization.load_pem_private_key(Path(key_path).read_bytes(), None)
-            public = serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
-            if cert.public_key().public_bytes(*public) != key.public_key().public_bytes(*public):
-                raise ValueError("the key does not belong to the certificate")
-            _cache[stamp] = (cert, key, pem.decode())
-        except Exception as exc:
-            log.warning("metadata identity signing is off: %s (%s)", type(exc).__name__, exc)
-            _cache[stamp] = None
-    return _cache[stamp]
+    hit = _cache.get(stamp, _MISSING)   # one lookup: another request may clear the cache between a test and a read
+    if hit is not _MISSING:
+        return hit
+    try:
+        pem = Path(cert_path).read_bytes()
+        cert = x509.load_pem_x509_certificate(pem)
+        key = serialization.load_pem_private_key(Path(key_path).read_bytes(), None)
+        public = serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        if cert.public_key().public_bytes(*public) != key.public_key().public_bytes(*public):
+            raise ValueError("the key does not belong to the certificate")
+        loaded = (cert, key, pem.decode())
+    except Exception as exc:
+        log.warning("metadata identity signing is off: %s (%s)", type(exc).__name__, exc)
+        loaded = None
+    _cache.clear()   # one entry: the files as they are now; the answer is a local, so a request in flight never misses it
+    _cache[stamp] = loaded
+    return loaded
 
 
 def certificate() -> str | None:
