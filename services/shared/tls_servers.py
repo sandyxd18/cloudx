@@ -206,8 +206,11 @@ def probe(host: str, port: int, kind: str = "https", ca: Path | None = None, tim
 LIBVIRT_BEGIN, LIBVIRT_END = "# cloudx-tls begin (cloudx-manage tls libvirt)", "# cloudx-tls end"
 LIBVIRT_STATE = "cloudx-tls-files"   # in /etc/libvirt: the files enable wrote, so disable removes only those
 ORIGINAL = ".cloudx-orig"
-# libvirtd lets in only certificates of the CloudX CA made with `tls issue --libvirt` (gnutls writes the DN this way)
-LIBVIRT_ALLOWED_DN = "CN=*,OU=libvirt,O=CloudX"
+MADE_DIR = "dir:"   # a state entry for a folder enable made (disable removes it when it is empty)
+# libvirtd lets in only certificates of the CloudX CA made with `tls issue --libvirt`. It compares the subject's fields
+# in the certificate's own order (`virt-pki-query-dn` on libvirt 10.0: O=CloudX,OU=libvirt,CN=comp01), and the
+# wildcard stays last, so a common name with an escaped comma cannot make up the unit.
+LIBVIRT_ALLOWED_DN = "O=CloudX,OU=libvirt,CN=*"
 
 
 def _libvirt_files(pki: Path) -> list[tuple[str, Path, int, tuple[str, str] | None]]:
@@ -254,7 +257,10 @@ def _undo_libvirt(pki: Path, etc: Path) -> list[str]:
     """Remove the files enable wrote (putting back what was there before) and the settings blocks."""
     lines = []
     state = etc / LIBVIRT_STATE
-    for name in (state.read_text().split() if state.exists() else []):
+    names = state.read_text().split() if state.exists() else []
+    for name in names:
+        if name.startswith(MADE_DIR):
+            continue
         path = Path(name)
         path.unlink(missing_ok=True)
         backup = path.with_name(path.name + ORIGINAL)
@@ -263,6 +269,12 @@ def _undo_libvirt(pki: Path, etc: Path) -> list[str]:
             lines.append(f"restored {path}")
         else:
             lines.append(f"removed {path}")
+    # the folders enable made, deepest first, when nothing else was put in them
+    for folder in sorted((Path(n[len(MADE_DIR):]) for n in names if n.startswith(MADE_DIR)), key=lambda p: len(p.parts), reverse=True):
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
     state.unlink(missing_ok=True)
     for conf in _libvirt_blocks(pki):
         path = etc / conf
@@ -297,6 +309,7 @@ def libvirt_enable(tls_dir: Path | None = None, pki_root: Path | None = None, li
         return []
     lines = []
     for src, target, mode, owner in files:
+        ours.update(MADE_DIR + str(d) for d in (target.parent, *target.parent.parents) if d.is_relative_to(pki) and not d.exists())
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists() and str(target) not in ours:
             target.rename(target.with_name(target.name + ORIGINAL))   # disable puts it back

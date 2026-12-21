@@ -1,6 +1,7 @@
 """TLS for live migration: `cloudx-manage tls issue --libvirt` makes a node certificate libvirt accepts on both ends
 (server and client, OU=libvirt), and `tls libvirt enable|disable` installs it for libvirtd (TLS listener 16514, only
 OU=libvirt certificates of the CloudX CA let in) and for QEMU's migration stream, and takes all of it back."""
+import fnmatch
 import stat
 import subprocess
 
@@ -12,6 +13,13 @@ from cryptography import x509  # noqa: E402
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID  # noqa: E402
 
 from services.shared import manage, tls_pki, tls_servers  # noqa: E402
+
+
+def _libvirt_dn(cert) -> str:
+    """The DN libvirtd compares with tls_allowed_dn_list: the subject's fields in the certificate's own order (as
+    `virt-pki-query-dn` prints them on libvirt 10.0, Ubuntu 24.04: O=CloudX,OU=libvirt,CN=comp01)."""
+    short = {NameOID.ORGANIZATION_NAME: "O", NameOID.ORGANIZATIONAL_UNIT_NAME: "OU", NameOID.COMMON_NAME: "CN"}
+    return ",".join(f"{short[a.oid]}={a.value}" for rdn in cert.subject.rdns for a in rdn)
 
 
 @pytest.fixture
@@ -41,6 +49,19 @@ def test_a_node_certificate_has_no_libvirt_unit_and_no_client_use(ca):
 
     assert not cert.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)
     assert list(cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) == [ExtendedKeyUsageOID.SERVER_AUTH]
+
+
+def test_libvirtd_lets_in_a_libvirt_certificate_and_refuses_a_node_certificate(ca):
+    # libvirtd matches the whole DN against the pattern, with * and ? as wildcards (g_pattern_match_simple)
+    good, _ = tls_pki.issue(ca, "comp01", ips=[], dns=[], libvirt=True)
+    node, _ = tls_pki.issue(ca, "ctl01", ips=[], dns=[])
+    dn = _libvirt_dn(x509.load_pem_x509_certificate(good.read_bytes()))
+
+    assert dn == "O=CloudX,OU=libvirt,CN=comp01"
+    assert fnmatch.fnmatchcase(dn, tls_servers.LIBVIRT_ALLOWED_DN)
+    assert not fnmatch.fnmatchcase(_libvirt_dn(x509.load_pem_x509_certificate(node.read_bytes())), tls_servers.LIBVIRT_ALLOWED_DN)
+    # the wildcard is last: a common name with an escaped comma cannot make up the unit
+    assert not fnmatch.fnmatchcase("O=CloudX,CN=x\\,OU=libvirt", tls_servers.LIBVIRT_ALLOWED_DN)
 
 
 def test_manage_issues_one_with_the_flag(ca):
@@ -116,7 +137,7 @@ def test_enable_lets_in_only_libvirt_certificates_and_verifies_the_migration_str
     _enable(node)
 
     libvirtd = (etc / "libvirtd.conf").read_text()
-    assert 'tls_allowed_dn_list = ["CN=*,OU=libvirt,O=CloudX"]' in libvirtd
+    assert 'tls_allowed_dn_list = ["O=CloudX,OU=libvirt,CN=*"]' in libvirtd
     assert "log_level = 3" in libvirtd   # the rest of the file is kept
     qemu = (etc / "qemu.conf").read_text()
     assert "migrate_tls_x509_verify = 1" in qemu and 'security_driver = "apparmor"' in qemu
@@ -172,6 +193,28 @@ def test_disable_takes_everything_back_and_restores_files_that_were_there(node):
     assert {f: (etc / f).read_text() for f in before} == before
     assert ["systemctl", "disable", "--now", "libvirtd-tls.socket"] in run.calls
     assert run.calls[-1] == ["systemctl", "restart", "libvirtd.service"]
+
+
+def test_disable_removes_the_folders_enable_made_and_keeps_the_others(node):
+    _tls, pki, etc = node
+    (pki / "CA").mkdir()   # there before, and empty after the CA file goes: it stays
+    _enable(node)
+
+    _disable(node)
+
+    assert sorted(p.name for p in pki.iterdir()) == ["CA"]
+    assert not (pki / "libvirt").exists() and not (pki / "qemu").exists()
+
+
+def test_disable_keeps_a_folder_enable_made_when_something_else_is_in_it(node):
+    _tls, pki, _etc = node
+    _enable(node)
+    (pki / "qemu" / "other.pem").write_text("NOT OURS")
+
+    _disable(node)
+
+    assert (pki / "qemu" / "other.pem").read_text() == "NOT OURS"
+    assert not (pki / "libvirt").exists()
 
 
 def test_disable_when_nothing_was_enabled_does_nothing(node):
