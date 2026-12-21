@@ -2,6 +2,7 @@ from typing import Annotated
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field, field_validator
 from shared import policy
 from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal, is_service_call, require_user_or_internal
 from sqlalchemy import or_, select, text
@@ -336,6 +337,44 @@ def delete_port_internal(ref: str, db: DB):
     """Service-to-service port deletion — used by compute-worker on instance teardown."""
     port = require_by_ref(db, Port, ref, "port")
     return _delete_port_record(db, port)
+
+class PortMigrationIn(BaseModel):
+    """The two chassis a server's port is bound to while its guest moves: the source, then the target."""
+    chassis: list[Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$")]] = Field(min_length=2, max_length=2)
+
+    @field_validator("chassis")
+    @classmethod
+    def _distinct(cls, value: list[str]) -> list[str]:
+        if value[0] == value[1]:
+            raise ValueError("the source and the target chassis must differ")
+        return value
+
+
+def _instance_port(db: Session, ref: str) -> Port:
+    port = require_by_ref(db, Port, ref, "port")
+    if port.device_owner != "compute:instance":
+        raise HTTPException(status_code=409, detail=f"port {port.id} is not a server's port")
+    return port
+
+
+@router.put("/internal/ports/{ref}/migration", dependencies=[InternalAuth])
+def start_port_migration(ref: str, payload: PortMigrationIn, db: DB):
+    """Live migration (compute-worker): bind the port on both chassis; OVN lets the target's copy pass traffic only
+    once the guest announces itself there (RARP), so the port never flaps between the two."""
+    port = _instance_port(db, ref)
+    ovn_cli.ovn("set", "Logical_Switch_Port", port.ovn_name, f'options:requested-chassis="{",".join(payload.chassis)}"',
+                "options:activation-strategy=rarp")
+    return {"id": port.id, "requested_chassis": payload.chassis}
+
+
+@router.delete("/internal/ports/{ref}/migration", dependencies=[InternalAuth])
+def end_port_migration(ref: str, db: DB):
+    """After a live migration, whatever its outcome: the port binds wherever its tap has the iface-id, as before."""
+    port = _instance_port(db, ref)
+    for option in ("requested-chassis", "activation-strategy"):
+        ovn_cli.ovn("--if-exists", "remove", "Logical_Switch_Port", port.ovn_name, "options", option)
+    return {"id": port.id, "requested_chassis": None}
+
 
 @router.post("/internal/ports/purge-orphaned", dependencies=[InternalAuth])
 def purge_orphaned_ports(db: DB):

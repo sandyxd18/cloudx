@@ -58,8 +58,21 @@ def _setting(name: str, default: str) -> str:
     return (os.getenv(name) or "").strip() or default
 
 
+def _flag(name: str, default: str) -> bool:
+    return _setting(name, default).lower() in ("true", "1", "yes")
+
+
+def default_migration_uri(tls: bool) -> str:
+    """The libvirt connection to the destination: over libvirt's TLS listener (16514) or over ssh as root."""
+    return "qemu+tls://{host}/system" if tls else "qemu+ssh://root@{host}/system"
+
+
 LIVE_MIGRATION_HOST = _setting("LIVE_MIGRATION_HOST", COMPUTE_HOST)
-LIVE_MIGRATION_URI = _setting("LIVE_MIGRATION_URI", "qemu+ssh://root@{host}/system")
+# TLS for both the libvirt connection and QEMU's memory stream (docs/live-migration.md); both nodes need the same value
+LIVE_MIGRATION_TLS = _flag("LIVE_MIGRATION_TLS", "false")
+LIVE_MIGRATION_URI = _setting("LIVE_MIGRATION_URI", default_migration_uri(LIVE_MIGRATION_TLS))
+# bind the server's ports on both chassis while the guest moves (OVN multi-chassis, activation on the guest's RARP)
+LIVE_MIGRATION_MULTI_CHASSIS = _flag("LIVE_MIGRATION_MULTI_CHASSIS", "true")
 LIVE_MIGRATION_TIMEOUT = int(_setting("LIVE_MIGRATION_TIMEOUT", "1800"))
 LIVE_MIGRATION_MAX_DOWNTIME_MS = int(_setting("LIVE_MIGRATION_MAX_DOWNTIME_MS", "300"))
 LIVE_MIGRATION_BANDWIDTH_MBPS = int(_setting("LIVE_MIGRATION_BANDWIDTH_MBPS", "0"))  # megabits per second, 0 = unlimited

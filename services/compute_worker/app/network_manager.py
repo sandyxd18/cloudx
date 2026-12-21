@@ -62,6 +62,14 @@ def bind_tap_to_ovs(name: str, logical_port_name: str, mac_address: str, server_
     set_tap_binding(name, logical_port_name, mac_address, server_id)
 
 
+def chassis_name() -> str:
+    """This node's OVN chassis: the system-id ovn-controller registers with (not always the host name)."""
+    out = run(["ovs-vsctl", "get", "Open_vSwitch", ".", "external_ids:system-id"]).stdout.strip().strip('"')
+    if not out:
+        raise RuntimeError("Open_vSwitch has no external_ids:system-id")
+    return out
+
+
 def delete_tap(name: str) -> None:
     run(["ovs-vsctl", "--if-exists", "del-port", name], check=False)
     run(["ip", "link", "delete", name], check=False)

@@ -144,8 +144,12 @@ def internal_list_servers(db: DB):
         action_id, action = newest.get(server_id, (None, None))
         return action_id if action == "live_migrate" else None
 
+    def port_ids(server: Server) -> list[str]:
+        ids = [server.port_id] if server.port_id else []
+        return ids + [p.strip() for p in (server.extra_port_ids or "").split(",") if p.strip() and p.strip() not in ids]
+
     return {"servers": [{"id": s.id, "host": s.host, "libvirt_domain_name": s.libvirt_domain_name, "status": s.status,
-                         "live_migrate_action_id": live_action(s.id)} for s in rows]}
+                         "live_migrate_action_id": live_action(s.id), "port_ids": port_ids(s)} for s in rows]}
 
 
 @router.get("/internal/resize-pending", dependencies=[InternalAuth])

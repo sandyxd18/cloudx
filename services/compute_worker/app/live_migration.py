@@ -14,10 +14,11 @@ from pathlib import Path
 
 from shared.rpc import host_queue
 
-from . import cloudinit, iscsi, libvirt_driver, network_manager, volume_manager, worker
+from . import cloudinit, iscsi, libvirt_driver, network_manager, port_chassis, volume_manager, worker
 from .config import (
     COMPUTE_HOST, INSTANCE_DIR, LIVE_MIGRATION_AUTO_CONVERGE, LIVE_MIGRATION_BANDWIDTH_MBPS, LIVE_MIGRATION_HOST,
-    LIVE_MIGRATION_MAX_DOWNTIME_MS, LIVE_MIGRATION_TIMEOUT, LIVE_MIGRATION_URI,
+    LIVE_MIGRATION_MAX_DOWNTIME_MS, LIVE_MIGRATION_MULTI_CHASSIS, LIVE_MIGRATION_TIMEOUT, LIVE_MIGRATION_TLS,
+    LIVE_MIGRATION_URI, endpoint,
 )
 
 log = logging.getLogger("compute-worker")
@@ -49,6 +50,17 @@ def _taps(args: dict) -> list[tuple[str, dict]]:
     port, extra_ports, interfaces = worker._nics_of(server_id, args)
     primary = args.get("tap_name") or network_manager.tap_name(server_id)
     return [(primary, port), *[(tap, extra) for (tap, _mac), extra in zip(interfaces, extra_ports)]]
+
+
+def _port_ids(args: dict) -> list[str]:
+    """The ids of the server's ports: the primary one first."""
+    primary = (args.get("port") or {}).get("id")
+    ids = [primary] if primary else []
+    return ids + [p["id"] for p in args.get("ports") or [] if p.get("id") and p["id"] not in ids]
+
+
+def _networking_url(args: dict) -> str:
+    return endpoint(args, "_networking_url", "NETWORKING_API_URL")
 
 
 def _logical_port(port: dict) -> str:
@@ -126,7 +138,11 @@ def prepare(args: dict, rpc) -> dict:
         if not dir_existed:
             shutil.rmtree(instance_dir, ignore_errors=True)
         raise
-    reply = {"disk_paths": disk_paths, "migration_host": LIVE_MIGRATION_HOST}
+    reply = {"disk_paths": disk_paths, "migration_host": LIVE_MIGRATION_HOST, "tls": LIVE_MIGRATION_TLS}
+    try:  # the source binds the ports to this chassis too (multi-chassis); without the name it uses the old handover
+        reply["chassis"] = network_manager.chassis_name()
+    except Exception as exc:
+        log.warning("live migration of %s: no OVN chassis name on this node (%s); the ports move the old way", server_id, exc)
     secret = libvirt_driver.ceph_secret_uuid()
     if secret:  # the source has to name this node's secret, not its own, in the XML it sends here
         reply["ceph_secret_uuid"] = secret
@@ -220,6 +236,29 @@ def _disk_mapping(server_id: str, volumes: list[dict], disk_paths: dict) -> dict
         if source != target:
             mapping[source] = target
     return mapping
+
+
+def _bind_on_both_chassis(args: dict, rpc, target: str, target_chassis: str, notes: list[str]) -> bool:
+    """Ask networking-api to bind the ports on this chassis and the target's, then let the target give its taps the
+    iface-id (finish), so the port is ready there before the guest arrives. True when that all worked. Otherwise the
+    options are taken away again, the old handover is used, and `notes` says why."""
+    url, port_ids = _networking_url(args), _port_ids(args)
+    try:
+        own = network_manager.chassis_name()
+    except Exception as exc:
+        notes.append(f"multi-chassis handover not used (no OVN chassis name here: {exc}); the ports moved the old way")
+        return False
+    error = port_chassis.start(url, port_ids, [own, target_chassis])
+    if error is None:
+        try:
+            _call(rpc, target, "live_migrate_finish", args, FINISH_TIMEOUT)
+            return True
+        except Exception as exc:
+            error = f"binding the ports on {target} failed: {exc}"
+    log.warning("live migration of %s: multi-chassis handover not used: %s", _server_id(args), error)
+    port_chassis.end(url, port_ids)
+    notes.append(f"multi-chassis handover not used ({error}); the ports moved the old way")
+    return False
 
 
 def _remove_dir(path: Path) -> None:
@@ -325,8 +364,14 @@ def _run(args: dict, rpc, update_server, notify) -> None:
 
     moved_root_path = None  # the root disk's path on the target, when it differs from the one here
     migrating = False  # set once migrate_domain is entered: from then on the guest may have left this node
+    multi = False  # the ports are bound on both chassis: the options go once the migration has ended, either way
+    notes = []  # told in the action's message, also on success
     try:
         prepared = _call(rpc, target, "live_migrate_prepare", args, PREPARE_TIMEOUT)
+        if bool(prepared.get("tls", False)) != LIVE_MIGRATION_TLS:
+            raise RuntimeError(
+                f"{COMPUTE_HOST} migrates {'over' if LIVE_MIGRATION_TLS else 'without'} TLS and {target} "
+                f"{'over' if prepared.get('tls') else 'without'} it; set live_migration_tls the same on both nodes")
         mapping = _disk_mapping(server_id, volumes, prepared.get("disk_paths") or {})
         root = next((v for v in volumes if v.get("target_dev") == "sda"), None)
         if root:
@@ -338,12 +383,14 @@ def _run(args: dict, rpc, update_server, notify) -> None:
         taps = libvirt_driver.interface_taps(domain)  # read now: the domain is gone from here once it has migrated
         # one address for both the libvirt connection and the QEMU memory stream (VIR_MIGRATE_PARAM_URI)
         migration_host = prepared.get("migration_host") or target
+        if LIVE_MIGRATION_MULTI_CHASSIS and prepared.get("chassis"):
+            multi = _bind_on_both_chassis(args, rpc, target, prepared["chassis"], notes)
         migrating = True
         libvirt_driver.migrate_domain(
             domain, LIVE_MIGRATION_URI.format(host=libvirt_driver.uri_host(migration_host)), dest_xml,
             timeout=LIVE_MIGRATION_TIMEOUT, bandwidth_mbps=LIVE_MIGRATION_BANDWIDTH_MBPS,
             max_downtime_ms=LIVE_MIGRATION_MAX_DOWNTIME_MS, auto_converge=LIVE_MIGRATION_AUTO_CONVERGE,
-            migration_host=migration_host,
+            migration_host=migration_host, tls=LIVE_MIGRATION_TLS,
         )
         moved_despite = None
     except Exception as exc:
@@ -366,6 +413,8 @@ def _run(args: dict, rpc, update_server, notify) -> None:
                 _call(rpc, target, "live_migrate_rollback", args, ROLLBACK_TIMEOUT)
             except Exception as rollback_exc:
                 log.warning("live migration of %s: rollback on %s failed: %s", server_id, target, rollback_exc)
+            if multi:  # after the rollback: the target's taps are gone, so only this chassis claims the ports
+                port_chassis.end(_networking_url(args), _port_ids(args))
             _report(server_id, {"status": "ACTIVE", "error_message": None}, "error", f"live migration failed: {exc}",
                     update_server, notify, **_with_action_id(args))
             return
@@ -389,6 +438,9 @@ def _run(args: dict, rpc, update_server, notify) -> None:
     cleaned = len(failures)
     attempt(f"finish on {target}", _call, rpc, target, "live_migrate_finish", args, FINISH_TIMEOUT)
     finish_failed = len(failures) > cleaned
+    if multi:  # this node's taps are gone and the target's are bound: one chassis left, the options can go
+        for failure in port_chassis.end(_networking_url(args), _port_ids(args)):
+            failures.append(f"take the multi-chassis options away: {failure}")
     for volume in volumes:
         if _reaches_over_iscsi(volume):
             attempt(f"disconnect volume {volume['volume_id']}", volume_manager.disconnect,
@@ -402,6 +454,8 @@ def _run(args: dict, rpc, update_server, notify) -> None:
         message = "migrated, but cleanup failed: " + "; ".join(failures)
         if finish_failed:
             message += (f"; the guest's network may be down until an operator re-binds its ports on {target}")
+    if notes:
+        message = "; ".join(([message] if message else []) + notes)
     fields = {"host": target, "status": "ACTIVE", "error_message": None}
     # rebuild and unrescue redefine the server with its recorded disk path: here, the one the target opens the root disk at
     if moved_root_path:

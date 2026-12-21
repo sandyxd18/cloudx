@@ -579,3 +579,23 @@ def test_a_migration_error_after_the_call_says_the_job_started(fake):
         _migrate(domain)
 
     assert err.value.job_started is True
+
+
+@pytest.mark.parametrize("tls", [False, True])
+def test_migrate_domain_asks_for_tls_only_when_told(fake, tls):
+    domain = FakeDomain()
+    fake(domain)
+
+    _migrate(domain, tls=tls)
+
+    [(_uri, _params, flags)] = domain.calls
+    assert bool(flags & 65536) is tls   # VIR_MIGRATE_TLS: the memory stream over QEMU's own TLS
+
+
+def test_migrate_domain_without_the_tls_keyword_is_plain(fake):
+    domain = FakeDomain()
+    fake(domain)
+
+    _migrate(domain)
+
+    assert not domain.calls[0][2] & 65536
