@@ -1,6 +1,6 @@
 from fastapi import HTTPException
 from shared.domain import can_see as domain_can_see
-from shared.domain import sees_all, visible_projects
+from shared.domain import owns, sees_all, visible_projects
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import object_session
 
@@ -109,3 +109,11 @@ def require_owned(current: dict, db, model, ref: str, label: str):
     from .serializers import require_by_ref
 
     return own(current, require_by_ref(db, model, ref, label, current=current), label)
+
+
+def require_changeable(current: dict, db, model, ref: str, label: str):
+    """require_owned, for a change: an object the caller only sees (shared, external, or without an owner) is a 403."""
+    obj = require_owned(current, db, model, ref, label)
+    if not owns(current, obj.project_id):
+        raise HTTPException(status_code=403, detail=f"the {label} belongs to another project")
+    return obj
