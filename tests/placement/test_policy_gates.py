@@ -38,8 +38,7 @@ def placement(monkeypatch, tmp_path, pfile):
 def test_each_gated_route_has_its_action(placement):
     found = {key: action for key, action in route_actions(placement.app).items() if action.startswith("placement:")}
 
-    assert found == EXPECTED
-    assert len(found) == 5
+    assert {key: found[key] for key in EXPECTED} == EXPECTED   # the other placement actions: test_read_policy.py
     assert not [path for (_, path) in found if path.startswith("/internal")]
 
 
