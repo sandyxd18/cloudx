@@ -32,8 +32,10 @@ def _key_pem(key) -> bytes:
     return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
 
 
-def _name(common_name: str) -> x509.Name:
-    return x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, "CloudX"), x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+def _name(common_name: str, unit: str | None = None) -> x509.Name:
+    unit_attr = [x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, unit)] if unit else []
+    return x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, "CloudX"), *unit_attr,
+                      x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
 
 
 def _now() -> dt.datetime:
@@ -61,7 +63,9 @@ def init_ca(dir: Path, days: int = 3650, force: bool = False) -> None:
 
 
 def issue(dir: Path, name: str, ips: list[str], dns: list[str], days: int = 365,
-          haproxy_pem: bool = False, force: bool = False) -> list[Path]:
+          haproxy_pem: bool = False, force: bool = False, libvirt: bool = False) -> list[Path]:
+    """A node certificate. With `libvirt`: NAME.libvirt.crt/.key for live migration over TLS, both a server and a
+    client certificate (libvirtd and QEMU use it on both ends), with OU=libvirt: the unit libvirtd lets in."""
     dir = Path(dir)
     if not (dir / "ca.crt").exists() or not (dir / "ca.key").exists():
         raise FileNotFoundError(f"no CA in {dir} (run `cloudx-manage tls init-ca --dir {dir}` first)")
@@ -70,14 +74,16 @@ def issue(dir: Path, name: str, ips: list[str], dns: list[str], days: int = 365,
     sans += [x509.IPAddress(a) for a in dict.fromkeys(addresses)]
     ca_cert = x509.load_pem_x509_certificate((dir / "ca.crt").read_bytes())
     ca_key = serialization.load_pem_private_key((dir / "ca.key").read_bytes(), None)
-    targets = [dir / f"{name}.crt", dir / f"{name}.key"] + ([dir / f"{name}.pem"] if haproxy_pem else [])
+    stem = f"{name}.libvirt" if libvirt else name
+    targets = [dir / f"{stem}.crt", dir / f"{stem}.key"] + ([dir / f"{stem}.pem"] if haproxy_pem else [])
     if not force:
         for t in targets:
             if t.exists():
                 raise FileExistsError(f"{t} exists (use --force to replace it)")
     key = ec.generate_private_key(ec.SECP256R1())
     now = _now()
-    cert = (x509.CertificateBuilder().subject_name(_name(name)).issuer_name(ca_cert.subject)
+    usages = [x509.oid.ExtendedKeyUsageOID.SERVER_AUTH] + ([x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH] if libvirt else [])
+    cert = (x509.CertificateBuilder().subject_name(_name(name, "libvirt" if libvirt else None)).issuer_name(ca_cert.subject)
             .public_key(key.public_key()).serial_number(x509.random_serial_number())
             .not_valid_before(now).not_valid_after(now + dt.timedelta(days=days))
             .add_extension(x509.SubjectAlternativeName(sans), critical=False)
@@ -85,7 +91,7 @@ def issue(dir: Path, name: str, ips: list[str], dns: list[str], days: int = 365,
             # Python 3.13+ verifies strictly and refuses a chain without these identifiers
             .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key()), critical=False)
-            .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(x509.ExtendedKeyUsage(usages), critical=False)
             .sign(ca_key, hashes.SHA256()))
     cert_pem = cert.public_bytes(serialization.Encoding.PEM)
     _write(targets[0], cert_pem, 0o644, force)

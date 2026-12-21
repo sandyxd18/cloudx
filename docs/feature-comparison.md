@@ -178,7 +178,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 #### Migration & Recovery
 | Feature | Endpoint | Status |
 |---|---|:---:|
-| **Live migration** of an `ACTIVE` server to another compute node (admin; the scheduler picks the target or `--host` names it; RBD disks, and LVM disks that the target reaches over iSCSI; a network pause of about one to three seconds; a failed migration leaves the server `ACTIVE` on the source; lab-tested; see docs/live-migration.md) | `POST /servers/{ref}/live-migrate` | ✅ |
+| **Live migration** of an `ACTIVE` server to another compute node (admin; the scheduler picks the target or `--host` names it; RBD disks, and LVM disks that the target reaches over iSCSI; a network pause of about 0.1-0.4 s with the OVN multi-chassis handover; optional TLS for the libvirt connection and the memory stream; a failed migration leaves the server `ACTIVE` on the source; lab-tested; see docs/live-migration.md) | `POST /servers/{ref}/live-migrate` | ✅ |
 | **Drain a compute node** (`cloudx host drain`: disables the node, live-migrates its `ACTIVE` servers and cold-migrates the `SHUTOFF` ones, one at a time, and skips what cannot move; with `--move-volumes --target NODE` it first copies the local LVM volumes of running servers, root disks included, to NODE (lab-tested); `cloudx host enable` puts the node back) | CLI over `PUT /os-services/{host}` and the two calls above | ✅ |
 | Cold migration | `POST /servers/{ref}/migrate` | ✅ |
 | List possible target hosts | `GET /servers/{ref}/migration-candidates` | ✅ |
@@ -271,7 +271,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|---|
 | **Separate ephemeral disk** | Volume-first, no ephemeral disk (flavors carry `ephemeral_gb` but it is not used) |
 | **One console proxy address** | Done and run on the lab (page, files and WebSocket through the dashboard, and the console in a browser; also with an https node proxy and with a node proxy that is down): with `console_base_url` set in compute-api, the link goes through the dashboard, which forwards the page and the WebSocket to the node's own proxy (`cloudx-novnc-proxy`, port 6080), so browsers reach only the dashboard (`docs/console.md`). Each node still runs its proxy, and the dashboard host must reach port 6080 on every node. Without the setting the link is the node's own, as before, and then browsers must reach every node |
-| **Live migration beyond the basics** | No libvirt block migration (local LVM volumes are copied as a separate step: online for a running server, with a cold migration for a stopped one), no TLS on the libvirt connection (ssh is used), no zero-loss network handover (OVN multi-chassis is not used), no automatic evacuation by `ha-api` |
+| **Live migration beyond the basics** | No libvirt block migration (local LVM volumes are copied as a separate step: online for a running server, with a cold migration for a stopped one), no guaranteed zero-loss network handover (the OVN multi-chassis handover leaves a pause of about 0.1-0.4 s), no automatic evacuation by `ha-api` |
 
 **Estimated Compute similarity: ~85%**
 

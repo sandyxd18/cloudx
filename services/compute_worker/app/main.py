@@ -38,7 +38,7 @@ from shared import catalog  # noqa: E402
 from shared.internal import internal_headers  # noqa: E402
 from shared.rpc import RPCClient, RPCConsumer, host_queue  # noqa: E402
 
-from . import console_proxy, disk_backup, guest_freeze, iscsi, libvirt_driver, live_migration, network_manager, volume_manager, worker  # noqa: E402
+from . import console_proxy, disk_backup, guest_freeze, iscsi, libvirt_driver, live_migration, network_manager, port_chassis, volume_manager, worker  # noqa: E402
 from .config import COMPUTE_HOST, CONSOLE_PROXY_HOST, LIBVIRT_URI, OVS_BRIDGE, ROOT_VOLUME_WAIT_TIMEOUT, endpoint  # noqa: E402
 FENCED_FLAG = Path("/var/lib/cloudx/ha-watchdog/fenced")  # written by cloudx-ha-watchdog after it destroyed VMs
 from shared.proc import CommandError, succeeds
@@ -245,6 +245,8 @@ def _recover_migrating_server(server: dict, domain_states: dict) -> None:
         return
     log.warning("[recover] server %s is MIGRATING but its domain runs here with no job — back to ACTIVE", server["id"])
     conductor_update_server(server["id"], {"status": "ACTIVE", "error_message": None})
+    if server.get("port_ids"):  # the guest stays here: no multi-chassis binding to the target may be left on its ports
+        port_chassis.end(endpoint({}, "_networking_url", "NETWORKING_API_URL"), server["port_ids"])
     # "error" makes compute-api move the placement claim back here (it went to the target when the migration began)
     action_id = server.get("live_migrate_action_id")
     _notify_action_finish(server["id"], "error", RECOVERED_MESSAGE, "live_migrate",

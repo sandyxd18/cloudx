@@ -39,6 +39,8 @@ def fakes(monkeypatch, tmp_path):
     monkeypatch.setattr(nm, "plug_tap", lambda n: f.log("plug_tap", n))
     monkeypatch.setattr(nm, "set_tap_binding", lambda *a: f.log("set_tap_binding", *a))
     monkeypatch.setattr(nm, "delete_tap", lambda n: f.log("delete_tap", n))
+    monkeypatch.setattr(nm, "chassis_name", lambda: "chassis-b")
+    monkeypatch.setattr(live_migration, "LIVE_MIGRATION_TLS", False)
     vm = live_migration.volume_manager
 
     def connect(volume, rpc):
@@ -108,6 +110,8 @@ def test_prepare_plugs_taps_without_binding_and_returns_disk_paths(fakes):
             "v-local": "/dev/vg/v-local",
         },
         "migration_host": "node-b.mig",
+        "chassis": "chassis-b",
+        "tls": False,
     }
     assert fakes.of("connect") == [("v-remote",)]  # RBD and this node's own LV need no session
 
@@ -382,3 +386,24 @@ def test_the_remote_volume_rule_is_volume_managers(fakes, monkeypatch):
     # v-remote lives on storage-1, which volume_manager now calls this node: no session; v-local is remote now
     assert fakes.of("connect") == [("v-local",)]
     assert result["disk_paths"]["v-remote"] == "/dev/vg/v-remote"
+
+
+def test_prepare_names_this_nodes_chassis_and_whether_it_migrates_over_tls(fakes, monkeypatch):
+    monkeypatch.setattr(live_migration.network_manager, "chassis_name", lambda: "chassis-b")
+    monkeypatch.setattr(live_migration, "LIVE_MIGRATION_TLS", True)
+
+    reply = live_migration.prepare(_args(fakes), rpc=object())
+
+    assert reply["chassis"] == "chassis-b" and reply["tls"] is True
+    assert fakes.of("set_tap_binding") == []   # bound only once the source has set the multi-chassis options
+
+
+def test_prepare_without_a_chassis_name_leaves_it_out(fakes, monkeypatch):
+    def broken():
+        raise RuntimeError("ovs-vsctl: database connection failed")
+
+    monkeypatch.setattr(live_migration.network_manager, "chassis_name", broken)
+
+    reply = live_migration.prepare(_args(fakes), rpc=object())
+
+    assert "chassis" not in reply and reply["tls"] is False

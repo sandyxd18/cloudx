@@ -129,11 +129,19 @@ dns_resolver_clients = 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 # dashboard host must reach port 6080 of each node. Leave it out and the link points at the node, as before.
 # console_base_url = https://dashboard.example.com:8080
 
-# Live migration (see docs/live-migration.md; all optional, the ssh trust between the compute nodes comes from scripts/setup-migration-ssh.sh):
+# Live migration (see docs/live-migration.md; all optional, the ssh trust between the compute nodes comes from scripts/setup-migration-ssh.sh,
+# or use TLS instead: live_migration_tls below):
 # Name or address the other compute nodes use to reach this node. Defaults to the node name (compute_host).
 # live_migration_host = comp01
 # Template of the libvirt connection to the target node; {host} is the target's live_migration_host.
+# The default is qemu+tls://{host}/system when live_migration_tls is on.
 # live_migration_uri = qemu+ssh://root@{host}/system
+# Encrypt the libvirt connection (port 16514) and QEMU's memory stream with this node's certificate
+# (cloudx-manage tls issue --libvirt, then cloudx-manage tls libvirt enable). Every compute node needs the same value.
+# live_migration_tls = false
+# Bind the ports of the guest on both nodes during the move (OVN multi-chassis): a pause of about 0.1-0.4 s
+# instead of about 0.6 s. false = the old handover.
+# live_migration_multi_chassis = true
 # Seconds in total before a migration is aborted and rolled back.
 # live_migration_timeout = 1800
 # The longest pause, in milliseconds, libvirt may take for the last step of a migration.

@@ -162,9 +162,16 @@ sudo cloudx-manage tls postgres disable
 
 ### 6.3 Check what a port serves
 
-`cloudx-manage tls check --host H --port P --kind https|amqps|postgres [--ca FILE]` does a real handshake with the internal CA and prints the
+`cloudx-manage tls check --host H --port P --kind https|amqps|postgres|libvirt [--ca FILE]` does a real handshake with the internal CA and prints the
 protocol, the certificate name and the days left; it exits 1 and says why when the name or the CA does not match, or when the port is plain
-(`does not offer TLS` for PostgreSQL). Without `--ca` it uses `/etc/cloudx/tls/ca-bundle.pem`.
+(`does not offer TLS` for PostgreSQL). Without `--ca` it uses `/etc/cloudx/tls/ca-bundle.pem`. `--kind libvirt` (port 16514 of a compute
+node) presents this node's libvirt client certificate, because libvirtd asks for one; pass `--ca /etc/pki/CA/cacert.pem` there.
+
+### 6.4 Live migration (libvirt and QEMU)
+
+`cloudx-manage tls issue ... --libvirt` makes a certificate for a compute node that libvirtd and QEMU use on both ends of a live migration
+(server and client use, `OU=libvirt`), and `sudo cloudx-manage tls libvirt enable|disable` installs it or takes it away. The steps, what the
+command changes and the worker setting (`live_migration_tls`) are in [live-migration.md](live-migration.md#live-migration-over-tls).
 
 Not covered: the traffic between the RabbitMQ nodes (Erlang distribution), etcd and the Patroni API stay plain on the cluster network.
 

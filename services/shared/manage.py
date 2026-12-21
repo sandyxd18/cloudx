@@ -7,6 +7,7 @@
     cloudx-manage policy defaults                        print the built-in policy as a commented YAML file
     cloudx-manage tls init-ca|issue|bundle|status|enable|disable|check   internal TLS: CA, node certificates, the nginx switch (docs/internal-tls.md)
     cloudx-manage tls rabbitmq|postgres enable|disable   TLS on this node's broker or database
+    cloudx-manage tls libvirt enable|disable             live migration over TLS on this compute node
     cloudx-manage ha render --inventory F --secrets F --out DIR [--force]   write the HA controllers' configuration files
 
 `conf init` never changes a secret that already has a value: rotating auth_secret_key would invalidate every token.
@@ -140,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
     tls_issue.add_argument("--days", type=int, default=365)
     tls_issue.add_argument("--haproxy-pem", action="store_true", help="also write NAME.pem (certificate, CA and key in one file)")
     tls_issue.add_argument("--force", action="store_true")
+    tls_issue.add_argument("--libvirt", action="store_true",
+                           help="a certificate for live migration over TLS (NAME.libvirt.crt/.key, server and client, OU=libvirt)")
     tls_bundle = tls.add_parser("bundle", help="write ca-bundle.pem: the system CAs plus the internal CA")
     tls_bundle.add_argument("--ca", default=TLS_DIR + "/ca.crt")
     tls_bundle.add_argument("--out", default=TLS_DIR + "/ca-bundle.pem")
@@ -153,10 +156,14 @@ def main(argv: list[str] | None = None) -> int:
         if extra:
             on.add_argument("--port", type=int, default=5671, help="the TLS port (default 5671)")
         sp.add_parser("disable", help="remove the TLS settings and the service's copy of the key")
+    sp = tls.add_parser("libvirt", help="live migration over TLS on this compute node (docs/live-migration.md)").add_subparsers(
+        dest="server_action", required=True)
+    sp.add_parser("enable", help="install /etc/cloudx/tls/libvirt.crt for libvirtd (TLS on 16514) and QEMU's migration stream")
+    sp.add_parser("disable", help="take the certificates and settings away again")
     tls_check = tls.add_parser("check", help="a real TLS handshake with the internal CA against a host and port (exit 1 when it fails)")
     tls_check.add_argument("--host", required=True)
     tls_check.add_argument("--port", type=int, required=True)
-    tls_check.add_argument("--kind", choices=["https", "amqps", "postgres"], default="https")
+    tls_check.add_argument("--kind", choices=["https", "amqps", "postgres", "libvirt"], default="https")
     tls_check.add_argument("--ca", help="CA file (default: /etc/cloudx/tls/ca-bundle.pem)")
 
     ha = groups.add_parser("ha", help="highly available control plane").add_subparsers(dest="action", required=True)
@@ -251,7 +258,8 @@ def run_tls(args) -> int:
             tls_pki.init_ca(Path(args.dir), args.days, args.force)
             print(f"{args.dir}/ca.crt and ca.key written; copy only ca.crt to the nodes")
         elif args.action == "issue":
-            for path in tls_pki.issue(Path(args.dir), args.name, args.ip, args.dns, args.days, args.haproxy_pem, args.force):
+            for path in tls_pki.issue(Path(args.dir), args.name, args.ip, args.dns, args.days, args.haproxy_pem, args.force,
+                                      libvirt=args.libvirt):
                 print(f"wrote {path}")
         elif args.action == "bundle":
             tls_pki.make_bundle(Path(args.ca), Path(args.out))
@@ -266,6 +274,10 @@ def run_tls(args) -> int:
             else:
                 lines = tls_servers.postgres_enable() if args.server_action == "enable" else tls_servers.postgres_disable()
             print("\n".join(lines) or f"nothing to change ({args.action} {args.server_action}d already)")
+        elif args.action == "libvirt":
+            from . import tls_servers
+            lines = tls_servers.libvirt_enable() if args.server_action == "enable" else tls_servers.libvirt_disable()
+            print("\n".join(lines) or f"nothing to change (libvirt TLS {args.server_action}d already)")
         elif args.action == "check":
             from . import tls_servers
             print(tls_servers.probe(args.host, args.port, args.kind, Path(args.ca) if args.ca else None))

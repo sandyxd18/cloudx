@@ -209,3 +209,12 @@ def test_internal_servers_ignores_a_live_migrate_row_older_than_an_open_move(wir
     (server,) = client.get("/internal/servers", headers=TOKEN).json()["servers"]
 
     assert server["live_migrate_action_id"] is None
+
+
+def test_internal_servers_names_the_ports_of_each_server(wired, internal):  # noqa: F811
+    svc, client, _, _ = wired
+    _server(svc, "MIGRATING", extra_port_ids="port2, port3,")
+
+    (server,) = client.get("/internal/servers", headers=TOKEN).json()["servers"]
+
+    assert server["port_ids"] == ["port1", "port2", "port3"]   # a restarting worker frees their multi-chassis options

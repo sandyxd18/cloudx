@@ -622,7 +622,7 @@ def domain_xml_for_migration(name: str) -> str:
 
 
 def migrate_domain(name: str, dest_uri: str, dest_xml: str, *, timeout: int, bandwidth_mbps: int,
-                   max_downtime_ms: int, auto_converge: bool, migration_host: str | None = None) -> None:
+                   max_downtime_ms: int, auto_converge: bool, migration_host: str | None = None, tls: bool = False) -> None:
     """Live-migrate the running domain to `dest_uri` (peer to peer) using `dest_xml` as its definition there.
     Blocks until it completes; raises MigrationError if libvirt fails it or `timeout` seconds pass (the job is aborted).
 
@@ -634,6 +634,8 @@ def migrate_domain(name: str, dest_uri: str, dest_xml: str, *, timeout: int, ban
              | getattr(libvirt, "VIR_MIGRATE_ABORT_ON_ERROR", 4096))
     if auto_converge:
         flags |= getattr(libvirt, "VIR_MIGRATE_AUTO_CONVERGE", 8192)
+    if tls:  # QEMU encrypts the memory stream with the certificates in /etc/pki/qemu (cloudx-manage tls libvirt enable)
+        flags |= getattr(libvirt, "VIR_MIGRATE_TLS", 65536)
     params = {getattr(libvirt, "VIR_MIGRATE_PARAM_DEST_XML", "destination_xml"): dest_xml}
     if migration_host:
         params[getattr(libvirt, "VIR_MIGRATE_PARAM_URI", "migrate_uri")] = f"tcp://{uri_host(migration_host)}"

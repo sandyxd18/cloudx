@@ -87,6 +87,7 @@ def fakes(monkeypatch, tmp_path):
     monkeypatch.setattr(live_migration, "LIVE_MIGRATION_BANDWIDTH_MBPS", 100)
     monkeypatch.setattr(live_migration, "LIVE_MIGRATION_MAX_DOWNTIME_MS", 300)
     monkeypatch.setattr(live_migration, "LIVE_MIGRATION_AUTO_CONVERGE", False)
+    monkeypatch.setattr(live_migration, "LIVE_MIGRATION_TLS", False)   # whatever the environment of the test run says
     ld = live_migration.libvirt_driver
     monkeypatch.setattr(ld, "interface_taps", lambda name: f.log("interface_taps", name) or ["tap-a", "tap-b"])
     monkeypatch.setattr(ld, "domain_xml_for_migration", lambda name: f.log("domain_xml", name) or DOMAIN_XML)
@@ -196,7 +197,7 @@ def test_migrate_domain_uses_the_configured_values(fakes):
     assert name == DOMAIN
     assert uri == "qemu+ssh://root@node-b.mig/system"
     assert kwargs == {"timeout": 1800, "bandwidth_mbps": 100, "max_downtime_ms": 300, "auto_converge": False,
-                      "migration_host": "node-b.mig"}
+                      "migration_host": "node-b.mig", "tls": False}
 
 
 def test_dest_xml_uses_the_target_paths_only_for_changed_disks(fakes):

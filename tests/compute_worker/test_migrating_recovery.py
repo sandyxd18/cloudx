@@ -212,3 +212,24 @@ def test_notify_action_finish_sends_the_action_id(monkeypatch):
 
     assert sent[0][1] == {"result": "error", "message": "boom", "action": "live_migrate", "action_id": "act-7"}
     assert "action_id" not in sent[1][1]
+
+
+def test_a_recovered_server_loses_the_multi_chassis_options_of_its_ports(env, monkeypatch):
+    ended = []
+    monkeypatch.setattr(main.port_chassis, "end", lambda url, ids: ended.append((url, list(ids))) or [])
+    monkeypatch.setattr(main, "endpoint", lambda args, key, env_name, default=None: "http://net")
+    env["setup"]([{**_server("MIGRATING", "node-a"), "port_ids": ["p1", "p2"]}], {"vm-1": "RUNNING"})
+
+    main.recover_migrating_servers()
+
+    assert ended == [("http://net", ["p1", "p2"])]
+
+
+def test_a_server_left_migrating_keeps_its_options(env, monkeypatch):
+    ended = []
+    monkeypatch.setattr(main.port_chassis, "end", lambda url, ids: ended.append(ids) or [])
+    env["setup"]([{**_server("MIGRATING", "node-a"), "port_ids": ["p1"]}], {})
+
+    main.recover_migrating_servers()
+
+    assert ended == []
