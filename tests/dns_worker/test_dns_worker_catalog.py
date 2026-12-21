@@ -45,7 +45,7 @@ def test_collect_want_asks_the_catalog_but_keeps_auth_on_its_own_setting(monkeyp
     _hosts(monkeypatch, network="http://n:8001/", **{"load-balancer": "http://l:8008"}, compute="http://c:8003")
     seen = _http(m, monkeypatch)
     assert m.collect_want() == []
-    assert seen == ["http://auth.test:8005/internal/projects", "http://n:8001/floating-ips",
+    assert seen == ["http://auth.test:8005/internal/projects", "http://n:8001/floating-ips", "http://n:8001/ports",
                     "http://l:8008/load-balancers", "http://c:8003/servers?limit=1000"]
 
 

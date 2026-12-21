@@ -19,10 +19,11 @@ def network(ctx):
 @click.argument("name")
 @click.option("--external", is_flag=True)
 @click.option("--shared", is_flag=True)
+@click.option("--dns-domain", help="Register new servers and ports with a DNS name under this domain, in a DNS zone of their project")
 @click.pass_context
-def network_create(ctx, name, external, shared):
+def network_create(ctx, name, external, shared, dns_domain):
     data = _api("post", f"{DEFAULT_URLS['network']}/networks", ctx.obj["profile"],
-                json={"name": name, "external": external, "shared": shared})
+                json={"name": name, "external": external, "shared": shared, **({"dns_domain": dns_domain} if dns_domain else {})})
     _output(data, ctx.obj["fmt"])
 
 
@@ -58,6 +59,25 @@ def network_clear_qos_policy(ctx, ref):
     """Detach the QoS policy of a network."""
     _api("patch", f"{DEFAULT_URLS['network']}/networks/{ref}", ctx.obj["profile"], json={"qos_policy_id": None})
     click.echo(f"✓ QoS policy removed from a network {ref}")
+
+
+@network.command("set-dns-domain")
+@click.argument("ref")
+@click.argument("domain")
+@click.pass_context
+def network_set_dns_domain(ctx, ref, domain):
+    """Register the names of a network's ports under a domain, in a DNS zone of each port's project."""
+    _api("patch", f"{DEFAULT_URLS['network']}/networks/{ref}", ctx.obj["profile"], json={"dns_domain": domain})
+    click.echo(f"✓ DNS domain {domain} set on network {ref}")
+
+
+@network.command("clear-dns-domain")
+@click.argument("ref")
+@click.pass_context
+def network_clear_dns_domain(ctx, ref):
+    """Remove the DNS domain of a network and the records of its ports."""
+    _api("patch", f"{DEFAULT_URLS['network']}/networks/{ref}", ctx.obj["profile"], json={"dns_domain": None})
+    click.echo(f"✓ DNS domain removed from network {ref}")
 
 
 @network.command("delete")
@@ -313,6 +333,25 @@ def port_clear_sg(ctx, ref):
     _api("post", f"{DEFAULT_URLS['network']}/ports/{ref}/security-groups/clear",
          ctx.obj["profile"])
     click.echo(f"✓ Security groups cleared on port {ref}")
+
+
+@port.command("set-dns-name")
+@click.argument("ref")
+@click.argument("name")
+@click.pass_context
+def port_set_dns_name(ctx, ref, name):
+    """Give a port a host name (one DNS label) on its network and, when the network has a DNS domain, in DNS."""
+    _api("patch", f"{DEFAULT_URLS['network']}/ports/{ref}", ctx.obj["profile"], json={"dns_name": name})
+    click.echo(f"✓ DNS name {name} set on port {ref}")
+
+
+@port.command("clear-dns-name")
+@click.argument("ref")
+@click.pass_context
+def port_clear_dns_name(ctx, ref):
+    """Remove the host name of a port and its DNS records."""
+    _api("patch", f"{DEFAULT_URLS['network']}/ports/{ref}", ctx.obj["profile"], json={"dns_name": None})
+    click.echo(f"✓ DNS name removed from port {ref}")
 
 
 @port.command("set-qos-policy")

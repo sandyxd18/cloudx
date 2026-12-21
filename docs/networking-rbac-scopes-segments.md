@@ -35,7 +35,7 @@ go out with their own addresses. Other subnets of the router keep their SNAT, an
 - The subnet's pool has to belong to the project that owns the scope. A project that only may use a shared scope can put a pool of
   its own in it, but the subnets of that pool keep their SNAT; otherwise it could send any source address to the outside.
 - The outside needs a route back to these subnets, through the router's gateway address: a static route on the upstream router, or
-  BGP ([bgp.md](bgp.md)). Without it replies do not arrive.
+  BGP ([bgp-dynamic-routing.md](bgp-dynamic-routing.md)). Without it replies do not arrive.
 
 Releases before 2.0 gave every subnet SNAT. On upgrade networking-api removes the rows of subnets that are in the external
 network's scope when it starts (`removed snat row ...` in its journal), so add the return routes first, or take the scope off.

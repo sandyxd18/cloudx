@@ -18,8 +18,8 @@ from ..events import _actor, _publish_net_event
 from ..metadata_port import META_OWNER
 from ..ipam import allocate_eui64_address, allocate_fixed_ip, format_id_list, parse_id_list, uses_eui64
 from ..models import FloatingIP, Network, Port, QosPolicy, Router, SecurityGroup, Subnet, mac, new_id
-from .. import qos_ovn, routed
-from ..ovn_cli import _ovn_register_dns, apply_security_groups, port_group_name
+from .. import port_dns, qos_ovn, routed
+from ..ovn_cli import apply_security_groups, port_group_name
 from ..schemas import PortIn, PortSecurityGroupsIn, PortUpdate
 from ..serializers import get_by_ref, port_to_dict, require_by_ref
 
@@ -171,12 +171,6 @@ def create_port(payload: PortIn, current: Annotated[dict, Depends(policy.require
         # best effort: the address is already in the port's addresses, DHCPv6 only lets a client ask for it
         ovn_cli.ovn("lsp-set-dhcpv6-options", port.ovn_name, ipv6_subnet.ovn_dhcp_options_uuid or ipv6_subnet.dhcp_options_id, check=False)
 
-    # Register DNS entry in OVN NB DB if dns_name provided
-    # This enables VM-to-VM hostname resolution within the network.
-    # Future: a Designate-like service can read these records via the API.
-    if payload.dns_name and fixed_ip:
-        _ovn_register_dns(network.ovn_name, payload.dns_name, fixed_ip)
-
     db.add(port)
     if qos_ovn.has_qos(db, port):
         db.flush()  # the rows carry the port id; an OVN failure here leaves nothing stored
@@ -184,6 +178,8 @@ def create_port(payload: PortIn, current: Annotated[dict, Depends(policy.require
     db.commit()
     db.refresh(port)
     apply_security_groups(db, port)
+    port_dns.sync_ovn(db, network, port.dns_name)
+    port_dns.replace([], port_dns.records(network, port))
     _publish_net_event("port.create.end", {
         "port_id":    port.id,
         "name":       port.name,
@@ -267,8 +263,15 @@ def update_port(ref: str, payload: PortUpdate, current: Annotated[dict, Depends(
         ovn_cli.ovn("lsp-set-addresses", port.ovn_name, *_lsp_addresses(port))
     if qos_changed:
         qos_ovn.apply_port_qos(db, port)  # before the commit: when OVN refuses, the new limit is not stored either
+    network = db.get(Network, port.network_id)
+    old_name, old_records = port.dns_name, port_dns.records(network, port)
+    if "dns_name" in payload.model_fields_set:
+        port.dns_name = payload.dns_name
     db.commit()
     db.refresh(port)
+    if port.dns_name != old_name:
+        port_dns.sync_ovn(db, network, old_name, port.dns_name)
+        port_dns.replace(old_records, port_dns.records(network, port))
     return port_to_dict(db, port)
 
 @router.get("/ports/{ref}/ovn")
@@ -293,14 +296,7 @@ def delete_port(ref: str, current: Annotated[dict, Depends(policy.require("netwo
         raise HTTPException(status_code=409, detail="the metadata port of a network goes with its subnet")
     if port.device_id and (port.device_owner or "").startswith("compute:") and current.get("role") != "admin":
         raise HTTPException(status_code=409, detail="port is in use by a server")
-    port.security_group_ids = None
-    apply_security_groups(db, port)
-    if qos_ovn.has_qos(db, port):
-        qos_ovn.clear_port_qos(port)
-    ovn_cli.ovn("--if-exists", "lsp-del", port.ovn_name)
-    db.delete(port)
-    db.commit()
-    return {"status": "deleted", "id": port.id, "name": port.name}
+    return _delete_port_record(db, port)
 
 # ── Internal port management (service-to-service, no auth) ────────────────────
 # Mirrors block-store's /internal/volumes pattern: compute-worker calls these
@@ -342,9 +338,14 @@ def _delete_port_record(db: Session, port: Port) -> dict:
     if qos_ovn.has_qos(db, port):
         qos_ovn.clear_port_qos(port)
     ovn_cli.ovn("--if-exists", "lsp-del", port.ovn_name)
+    deleted = {"status": "deleted", "id": port.id, "name": port.name}
+    network, dns_name = db.get(Network, port.network_id), port.dns_name
+    old_records = port_dns.records(network, port)
     db.delete(port)
     db.commit()
-    return {"status": "deleted", "id": port.id, "name": port.name}
+    port_dns.sync_ovn(db, network, dns_name)
+    port_dns.replace(old_records, [])
+    return deleted
 
 @router.delete("/internal/ports/{ref}", status_code=200, dependencies=[InternalAuth])
 def delete_port_internal(ref: str, db: DB):

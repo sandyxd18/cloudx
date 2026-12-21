@@ -30,6 +30,13 @@ def _run(*args):
 
 
 @pytest.mark.parametrize("args, expected", [
+    (["network", "create", "n1", "--dns-domain", "example.com"],
+     ("post", f"{NET}/networks", {"name": "n1", "external": False, "shared": False, "dns_domain": "example.com"})),
+    (["network", "create", "n1"], ("post", f"{NET}/networks", {"name": "n1", "external": False, "shared": False})),
+    (["network", "set-dns-domain", "n1", "example.com"], ("patch", f"{NET}/networks/n1", {"dns_domain": "example.com"})),
+    (["network", "clear-dns-domain", "n1"], ("patch", f"{NET}/networks/n1", {"dns_domain": None})),
+    (["port", "set-dns-name", "p1", "web"], ("patch", f"{NET}/ports/p1", {"dns_name": "web"})),
+    (["port", "clear-dns-name", "p1"], ("patch", f"{NET}/ports/p1", {"dns_name": None})),
     (["qos-policy", "create", "gold", "--shared", "--description", "fast"],
      ("post", f"{NET}/qos/policies", {"name": "gold", "shared": True, "description": "fast"})),
     (["qos-policy", "create", "plain"], ("post", f"{NET}/qos/policies", {"name": "plain", "shared": False})),

@@ -33,6 +33,21 @@ def internal_fqdn(name: str, project: str, base: str) -> str:
     return f"{slug(name)}.{slug(project)}.internal.{base}"
 
 
+def host_label(name: str) -> str | None:
+    """A server's name as one DNS label, as Nova makes a host name of it; None when nothing usable is left."""
+    s = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9-]+", "-", s).strip("-")[:63].strip("-") or None
+
+
+def port_records(port: dict) -> list[dict]:
+    """The records of a port with a dns_name on a network with a dns_domain, in a zone of the port's project (scope "user")."""
+    if not (port.get("dns_name") and port.get("dns_domain") and port.get("project_id")):
+        return []
+    return [{"owner": f"{kind}:{port['id']}", "project_id": port["project_id"], "scope": "user", "type": rtype,
+             "fqdn": f"{port['dns_name'].lower()}.{port['dns_domain']}", "records": [port[key]]}
+            for kind, rtype, key in (("port", "A", "fixed_ip"), ("port_v6", "AAAA", "ipv6_address")) if port.get(key)]
+
+
 def base() -> str:
     return os.getenv("DNS_PLATFORM_DOMAIN", "cloud.lab").strip().lower().rstrip(".")
 

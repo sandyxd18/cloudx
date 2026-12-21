@@ -44,3 +44,16 @@ def test_sweep_keeps_the_records_of_a_source_that_could_not_be_read():
     _, gone = m.sweep([], have, keep_kinds=("load_balancer", "load_balancer_internal"))
     assert gone == ["server:3"]  # a down load balancer API must not wipe the load balancer names
     assert m.sweep([], have)[1] == ["load_balancer:1", "load_balancer_internal:1", "server:3"]
+
+
+def test_port_names_are_wanted_with_their_networks_domain_and_swept():
+    m = worker()
+    ports = [{"id": "1", "project_id": "p", "dns_name": "web", "dns_domain": "example.com", "fixed_ip": "10.0.0.5", "ipv6_address": "fd00::5"},
+             {"id": "2", "project_id": "p", "dns_name": "db", "dns_domain": None, "fixed_ip": "10.0.0.6"},
+             {"id": "3", "project_id": "p", "dns_name": None, "dns_domain": "example.com", "fixed_ip": "10.0.0.7"},
+             {"id": "4", "project_id": None, "dns_name": "x", "dns_domain": "example.com", "fixed_ip": "10.0.0.8"}]
+    want = m.port_records(ports)
+    assert [(w["owner"], w["fqdn"], w["type"], w["records"], w["scope"], w["project_id"]) for w in want] == [
+        ("port:1", "web.example.com", "A", ["10.0.0.5"], "user", "p"), ("port_v6:1", "web.example.com", "AAAA", ["fd00::5"], "user", "p")]
+    _, gone = m.sweep(want, {o: {"fqdn": "web.example.com", "records": r} for o, r in (("port:1", ["10.0.0.5"]), ("port:9", ["1.1.1.1"]), ("port_v6:9", ["::1"]))})
+    assert gone == ["port:9", "port_v6:9"]

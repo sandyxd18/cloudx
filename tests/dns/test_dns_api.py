@@ -126,3 +126,40 @@ def test_quota(dns, monkeypatch):
     assert dns.post("/zones/a.org/recordsets", json={"name": "y", "type": "A", "records": ["1.1.1.1"]}).status_code == 413
     dns.post("/internal/records", json={"owner": "floating_ip:f9", "fqdn": "1-1-1-1.compute.cloud.lab", "records": ["1.1.1.1"]})
     assert zone(dns, "c.org").status_code == 413  # managed records and platform zones do not count; zone cap still holds
+
+# ── names of ports in the zones of their project ────────────────────────────────
+
+def port_name(c, fqdn="web.example.com", owner="port:1", project="p1", rtype="A", records=("10.0.0.5",)):
+    return c.post("/internal/records", json={"owner": owner, "project_id": project, "fqdn": fqdn, "type": rtype,
+                                             "records": list(records), "scope": "user"})
+
+
+def test_a_port_name_goes_to_the_best_zone_of_its_project(dns):
+    zone(dns)
+    zone(dns, "eu.example.com")
+    assert port_name(dns, "web.eu.example.com").json() == {"zone": "eu.example.com", "name": "web"}
+    assert port_name(dns, "web.us.example.com", "port:2").json() == {"zone": "example.com", "name": "web.us"}
+    assert port_name(dns, "web.eu.example.com", "port_v6:1", rtype="AAAA", records=["fd00::5"]).status_code == 200
+    rows = dns.get("/zones/eu.example.com/recordsets").json()["recordsets"]
+    assert {(r["type"], r["managed_by"], r["project_id"]) for r in rows} == {("A", "port:1", "p1"), ("AAAA", "port_v6:1", "p1")}
+
+
+def test_a_port_name_never_enters_another_projects_zone_or_the_platforms(dns):
+    zone(dns)
+    assert port_name(dns, project="p2").status_code == 404
+    assert port_name(dns, project=None).status_code == 404
+    assert port_name(dns, "web.cloud.lab").status_code == 404
+    assert port_name(dns, "example.com").status_code == 404   # the apex is not a port's name
+    assert dns.get("/zones/example.com/recordsets").json()["recordsets"] == []
+
+
+def test_a_users_record_and_the_first_port_keep_their_name(dns):
+    zone(dns)
+    dns.post("/zones/example.com/recordsets", json={"name": "web", "type": "A", "records": ["1.2.3.4"]})
+    dns.post("/zones/example.com/recordsets", json={"name": "www", "type": "CNAME", "records": ["x.com"]})
+    assert port_name(dns).status_code == 409
+    assert port_name(dns, "www.example.com").status_code in (400, 409)
+    assert port_name(dns, "db.example.com", "port:1").status_code == 200
+    assert port_name(dns, "db.example.com", "port:2").status_code == 409
+    records = {r["name"]: r["records"] for r in dns.get("/zones/example.com/recordsets").json()["recordsets"]}
+    assert records == {"web": ["1.2.3.4"], "www": ["x.com."], "db": ["10.0.0.5"]}

@@ -44,6 +44,7 @@ class Network(Base):
     bridge_mapping: Mapped[str | None] = mapped_column(String, nullable=True)
     provider_bridge: Mapped[str | None] = mapped_column(String, nullable=True)
     provider_cidr: Mapped[str | None] = mapped_column(String, nullable=True)
+    dns_domain: Mapped[str | None] = mapped_column(String, nullable=True)  # ports with a dns_name get a record under it
     mtu: Mapped[int | None] = mapped_column(Integer, nullable=True)  # NULL = 1442 (geneve) / 1500 (external)
     qos_policy_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)  # default policy of the ports of the network
     gateway_ip: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -123,7 +124,7 @@ class Port(Base):
     ip_address: Mapped[str | None] = mapped_column(String, nullable=True)    # primary (IPv4) IP
     fixed_ip: Mapped[str | None] = mapped_column(String, nullable=True)      # same as ip_address (legacy)
     ipv6_address: Mapped[str | None] = mapped_column(String, nullable=True)  # IPv6 address (dual-stack)
-    dns_name: Mapped[str | None] = mapped_column(String, nullable=True)      # DNS hostname for OVN DNS
+    dns_name: Mapped[str | None] = mapped_column(String, nullable=True)      # DNS label, see port_dns.py
     logical_switch_name: Mapped[str | None] = mapped_column(String, nullable=True)
     logical_port_name: Mapped[str | None] = mapped_column(String, nullable=True)
 

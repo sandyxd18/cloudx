@@ -1,10 +1,10 @@
 from typing import Annotated
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from shared import policy
 from shared.auth_middleware import CurrentUser, UserOrInternal
 from sqlalchemy import select
 
-from .. import ovn_cli, qos_ovn
+from .. import ovn_cli, port_dns, qos_ovn
 from ..access import require_changeable, require_owned, scope
 from ..db import DB
 from ..quota import check_quota
@@ -47,6 +47,7 @@ def create_network(payload: NetworkIn, current: Annotated[dict, Depends(policy.r
         allocation_end=allocation_end,
         project_id=current.get("project_id"),
         mtu=payload.mtu,
+        dns_domain=payload.dns_domain,
     )
     if payload.external:
         ensure_provider_ovn(network.ovn_name, provider_defaults["physical_network"], provider_defaults["provider_bridge"])
@@ -75,13 +76,17 @@ def show_network(ref: str, current: UserOrInternal, db: DB):
 
 @router.patch("/networks/{ref}")
 @router.put("/networks/{ref}")
-def update_network(ref: str, payload: NetworkUpdate, current: Annotated[dict, Depends(policy.require("networking:network:update"))], db: DB):
+def update_network(ref: str, payload: NetworkUpdate, current: Annotated[dict, Depends(policy.require("networking:network:update"))], db: DB, background: BackgroundTasks):
     network = require_changeable(current, db, Network, ref, "network")
     if "qos_policy_id" in payload.model_fields_set:  # null detaches, a missing field leaves it as it is
         policy = require_owned(current, db, QosPolicy, payload.qos_policy_id, "qos-policy") if payload.qos_policy_id else None
         network.qos_policy_id = policy.id if policy else None
         db.flush()
         qos_ovn.apply_network_qos(db, network)  # before the commit: when OVN refuses, the policy is not stored either
+    if "dns_domain" in payload.model_fields_set and payload.dns_domain != network.dns_domain:
+        old = port_dns.network_records(db, network)
+        network.dns_domain = payload.dns_domain
+        background.add_task(port_dns.replace, old, port_dns.network_records(db, network))   # one request per port: after the response
     db.commit()
     db.refresh(network)
     return network_to_os_dict(db, network, current)
@@ -94,6 +99,7 @@ def delete_network(ref: str, current: Annotated[dict, Depends(policy.require("ne
         raise HTTPException(status_code=409, detail="network still has subnets; delete them first")
     if db.scalar(select(Port.id).where(Port.network_id == network.id).limit(1)):
         raise HTTPException(status_code=409, detail="network still has ports; delete them first")
+    ovn_cli._ovn_delete_dns(network.ovn_name)   # the row is not the switch's, it would stay behind
     ovn_cli.ovn("--if-exists", "ls-del", network.ovn_name)
     for segment in db.scalars(select(NetworkSegment).where(NetworkSegment.network_id == network.id)):
         db.delete(segment)  # SQLite does not cascade without foreign keys on; the localnet ports went with the switch

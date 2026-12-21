@@ -399,7 +399,7 @@ class RegisterIn(BaseModel):
     fqdn: str
     type: str = "A"
     records: list[str]
-    scope: str = "public"
+    scope: str = "public"   # of the platform zone; "user": the best matching zone of the project
 
 
 @app.post("/internal/records", dependencies=[InternalAuth])
@@ -410,9 +410,14 @@ def register_record(body: RegisterIn, db: DB):
         fqdn = normalize_zone_name(body.fqdn)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    zones = db.scalars(select(Zone).where(Zone.kind == "platform")).all()
+    if body.scope == "user":   # a port's name: only ever in a zone of the port's own project
+        zones = db.scalars(select(Zone).where(Zone.kind == "user", Zone.project_id == body.project_id)).all() if body.project_id else []
+    else:
+        zones = db.scalars(select(Zone).where(Zone.kind == "platform")).all()
     z = max((x for x in zones if fqdn.endswith("." + x.name)), key=lambda x: len(x.name), default=None)
-    if not z or z.scope != body.scope:
+    if not z and body.scope == "user":
+        raise HTTPException(404, "the project has no zone for this name")
+    if not z or (body.scope != "user" and z.scope != body.scope):
         raise HTTPException(400, "fqdn is not inside a platform zone of that scope")
     name, data = _valid(db, z, fqdn[: -len(z.name) - 1], body.type, body.records, skip=_owned_id(db, body.owner))
     old = db.scalar(select(RecordSet).where(RecordSet.managed_by == body.owner))
