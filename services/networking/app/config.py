@@ -26,3 +26,21 @@ def metadata_mode() -> str:
 
 DEFAULT_SECURITY_GROUP_ALLOW_SSH = os.getenv("DEFAULT_SECURITY_GROUP_ALLOW_SSH", "true").lower() == "true"
 DEFAULT_SECURITY_GROUP_ALLOW_ICMP = os.getenv("DEFAULT_SECURITY_GROUP_ALLOW_ICMP", "true").lower() == "true"
+
+
+ANTI_SPOOFING_MODES = ("enforce", "audit", "off")
+ANTI_SPOOFING_DEFAULT = "audit"   # a setting that is missing (a cloud that was upgraded); new installs write `enforce` (cloudx.conf.sample)
+_bad_anti_spoofing: set[str] = set()
+
+
+def anti_spoofing() -> str:
+    """`anti_spoofing` = enforce | audit | off (docs/anti-spoofing.md): `enforce` sets OVN port_security on every server port
+    (it may send only from its own MAC and addresses), `audit` restricts nothing and logs what `enforce` would drop,
+    `off` does nothing. A missing, empty or unknown value is the default; an unknown one is reported once."""
+    value = os.getenv("ANTI_SPOOFING", "").strip().lower()
+    if value in ANTI_SPOOFING_MODES:
+        return value
+    if value and value not in _bad_anti_spoofing:
+        _bad_anti_spoofing.add(value)
+        log.warning("anti_spoofing = %r is not one of %s: using %s", value, ", ".join(ANTI_SPOOFING_MODES), ANTI_SPOOFING_DEFAULT)
+    return ANTI_SPOOFING_DEFAULT
