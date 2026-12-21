@@ -22,12 +22,17 @@ def secret_list(ctx):
 
 @secret.command("create")
 @click.argument("name")
-@click.option("--payload", required=True, help="Secret payload content / passphrase")
+@click.option("--payload", help="Secret payload content / passphrase")
+@click.option("--payload-file", type=click.File("r"), help="Read the payload from a file (a PEM certificate, for one)")
 @click.option("--type", "secret_type", default="symmetric", help="symmetric, passphrase, certificate, rsa, opaque")
 @click.option("--algorithm", default="aes")
 @click.option("--bit-length", type=int, default=256)
 @click.pass_context
-def secret_create(ctx, name, payload, secret_type, algorithm, bit_length):
+def secret_create(ctx, name, payload, payload_file, secret_type, algorithm, bit_length):
+    if (payload is None) == (payload_file is None):
+        raise click.UsageError("give exactly one of --payload and --payload-file")
+    if payload_file is not None:
+        payload = payload_file.read()
     body = {
         "name": name,
         "payload": payload,

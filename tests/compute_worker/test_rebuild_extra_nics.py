@@ -29,7 +29,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(worker.libvirt_driver, "rebuild", rebuild)
     monkeypatch.setattr(worker, "expose_to_host_libvirt", lambda *paths: None)
     from services.compute_worker.app import image_manager
-    monkeypatch.setattr(image_manager, "download_and_prepare_disk", lambda image, path: None)
+    monkeypatch.setattr(image_manager, "download_and_prepare_disk", lambda image, path, **kw: None)
     return seen, tmp_path
 
 
