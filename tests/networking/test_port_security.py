@@ -307,7 +307,7 @@ def test_reconcile_removes_the_audit_group_of_a_port_that_is_gone(api, monkeypat
     assert "pg_" + "1" * 32 in api.ovn.pgs
 
 
-def test_the_reconcile_loop_runs_the_port_pass_and_survives_its_failure(api, monkeypatch):
+def test_the_port_pass_survives_its_failure_and_runs_the_reconcile(api, monkeypatch):
     from services.networking.app import port_security, reconciler
 
     seen = []
@@ -319,4 +319,57 @@ def test_the_reconcile_loop_runs_the_port_pass_and_survives_its_failure(api, mon
         raise RuntimeError("OVN is away")
 
     monkeypatch.setattr(port_security, "reconcile", broken)
-    reconciler.reconcile_ports()   # logged, never raised: the loop goes on with the next pass
+    reconciler.reconcile_ports()   # logged, never raised: the next pass goes on
+
+
+def test_on_postgresql_only_the_worker_that_gets_the_lock_runs_the_pass(api, monkeypatch):
+    from services.networking.app import db as dbmod, port_security, reconciler
+
+    class Scalar:
+        def __init__(self, value):
+            self.value = value
+
+        def scalar(self):
+            return self.value
+
+    class Session:
+        def __init__(self, lock):
+            self.lock, self.statements, self.rolled_back = lock, [], False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_bind(self):
+            return type("Bind", (), {"dialect": type("Dialect", (), {"name": "postgresql"})()})()
+
+        def execute(self, statement):
+            self.statements.append(str(statement))
+            return Scalar(self.lock)
+
+        def rollback(self):
+            self.rolled_back = True
+
+    ran = []
+    monkeypatch.setattr(port_security, "reconcile", lambda db: ran.append(db))
+    for lock, runs in ((False, 0), (True, 1)):
+        ran.clear()
+        session = Session(lock)
+        monkeypatch.setattr(dbmod, "SessionLocal", lambda session=session: session)
+        reconciler.reconcile_ports()
+        assert len(ran) == runs and "pg_try_advisory_xact_lock" in session.statements[0]
+        assert session.rolled_back is bool(runs)   # the lock is released by ending the transaction
+
+
+def test_the_service_starts_the_port_pass(api, monkeypatch):
+    from services.networking.app import reconciler
+
+    started = []
+    monkeypatch.setattr(reconciler.threading, "Thread", lambda target, daemon: type("T", (), {"start": lambda self: started.append(target.__name__)})())
+
+    reconciler.start_port_security_thread()
+
+    assert started == ["port_security_loop"]
+    assert api.main.reconciler is reconciler

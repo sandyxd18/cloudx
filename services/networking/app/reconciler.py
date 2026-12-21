@@ -319,16 +319,39 @@ def reconcile_routers() -> None:
 # Daemon loop
 # ═══════════════════════════════════════════════════════════════════════════════
 
+PORT_PASS_INTERVAL = int(os.getenv("PORT_SECURITY_RECONCILE_SECONDS", "300"))
+
+
 def reconcile_ports() -> None:
-    """One pass: port_security and the audit groups of every port as `anti_spoofing` says (port_security.py)."""
+    """One pass: port_security and the audit groups of every port as `anti_spoofing` says (port_security.py). Every worker of
+    every controller runs one, so on PostgreSQL one of them at a time takes a transaction lock and the others skip the pass."""
+    from sqlalchemy import text
+
     from . import port_security
     from .db import SessionLocal
 
     try:
         with SessionLocal() as db:
+            if db.get_bind().dialect.name == "postgresql" and not db.execute(text("SELECT pg_try_advisory_xact_lock(80230002)")).scalar():
+                return
             port_security.reconcile(db)
+            db.rollback()   # releases the lock
     except Exception as exc:
         log.warning("[reconcile] ports: %s", exc)
+
+
+def port_security_loop() -> None:
+    time.sleep(5)   # the service is up first
+    while True:
+        reconcile_ports()
+        time.sleep(PORT_PASS_INTERVAL)
+
+
+def start_port_security_thread() -> threading.Thread:
+    """At startup (a new `anti_spoofing` takes a restart) and then every PORT_PASS_INTERVAL: ports made before the mode, or changed in OVN by hand, follow it."""
+    t = threading.Thread(target=port_security_loop, daemon=True)
+    t.start()
+    return t
 
 
 def reconcile_loop() -> None:
@@ -342,7 +365,6 @@ def reconcile_loop() -> None:
         reconcile_networks()
         reconcile_subnets()
         reconcile_routers()
-        reconcile_ports()
 
 
 def start_reconcile_thread() -> threading.Thread:

@@ -9,7 +9,7 @@ from shared.cors import cors_origins
 from shared.schema import require_schema
 from sqlalchemy import text
 
-from . import qos_ovn
+from . import qos_ovn, reconciler
 from .bootstrap import (bootstrap_default_security_group, bootstrap_metadata_nat_exemption, bootstrap_metadata_ports,
                         bootstrap_orphan_snat, bootstrap_router_advertisements,
                         report_misplaced_floating_ips)
@@ -86,6 +86,10 @@ def startup():
             qos_ovn.restore_all(db)
     except Exception as exc:
         print(f"port QoS restore skipped: {exc}", flush=True)
+    try:
+        reconciler.start_port_security_thread()
+    except Exception as exc:
+        print(f"port security pass skipped: {exc}", flush=True)
 
 @app.get("/health")
 def health():
