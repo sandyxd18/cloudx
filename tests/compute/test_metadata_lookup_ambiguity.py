@@ -88,3 +88,12 @@ def test_a_deleted_server_keeps_no_port(api):
 
     assert _by_ports(client, "port-a").status_code == 404
     assert _by_ports(client, "port-s1").status_code == 404
+
+
+def test_the_answer_names_the_project_of_the_server(api):
+    svc, client, _, _ = api
+    _add(svc, "s1", "10.0.0.5", project="p7")
+
+    body = client.get("/servers/metadata-lookup", params={"instance_id": "s1"}).json()
+
+    assert body["project_id"] == "p7"   # meta_data.json and the signed identity say whose server it is
