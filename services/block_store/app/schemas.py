@@ -30,6 +30,7 @@ class VolumeInternalIn(BaseModel):
     project_id:       str | None = None
     encrypted:        bool = False
     image_encryption_key_id: str | None = None   # the image is a LUKS container (`cinder_encryption_key_id` of the image)
+    trusted_image_certificates: list[str] = Field(default_factory=list, max_length=50)   # of the server, checked by the worker
 
 
 class AttachIn(BaseModel):

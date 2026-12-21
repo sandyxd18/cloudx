@@ -1,7 +1,8 @@
 from pydantic import BaseModel, Field, model_validator
 
 
-MAX_SERVERS_PER_REQUEST = 20   # they are made one after another within the request: ports, root volumes, host claims
+MAX_SERVERS_PER_REQUEST = 20
+MAX_TRUSTED_CERTIFICATES = 50   # as in Nova   # they are made one after another within the request: ports, root volumes, host claims
 
 
 class ServerIn(BaseModel):
@@ -23,6 +24,8 @@ class ServerIn(BaseModel):
     encrypted_root: bool = False      # LUKS-encrypt the root volume made from the image (key in key-manager)
     ipv6: bool = False                # also allocate an IPv6 address on every network (refused if one has no IPv6 subnet)
     # Several servers, named name-1 .. name-N: max_count if they fit, at least min_count or none. max_count is min_count if left out.
+    # key-manager certificates the image's signer must chain to (as Nova); none: default_trusted_certificate_ids
+    trusted_image_certificates: list[str] | None = Field(default=None, max_length=MAX_TRUSTED_CERTIFICATES)
     min_count: int = Field(default=1, ge=1, le=MAX_SERVERS_PER_REQUEST)
     max_count: int | None = Field(default=None, ge=1, le=MAX_SERVERS_PER_REQUEST)
 
@@ -41,6 +44,7 @@ class ServerResizeIn(BaseModel):
 
 class ServerRebuildIn(BaseModel):
     image: str
+    trusted_image_certificates: list[str] | None = Field(default=None, max_length=MAX_TRUSTED_CERTIFICATES)   # none: keep the server's
 
 
 class ServerRescueIn(BaseModel):

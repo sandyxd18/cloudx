@@ -31,7 +31,8 @@ from ..schemas import (
     VolumeAttachIn,
 )
 from ..serializers import obj_to_dict
-from ..service import comma_list, format_comma_list, release_allocation, require_reach, segment_hosts, server_worker_payload
+from ..service import (comma_list, format_comma_list, release_allocation, require_reach, segment_hosts, server_worker_payload,
+                       trusted_certificates)
 
 router = APIRouter()
 
@@ -208,7 +209,10 @@ def rebuild_server(ref: str, payload: ServerRebuildIn, current: Annotated[dict, 
     image = clients.api_get(f"{image_api_url()}/images/{path_ref(payload.image)}", caller=current)
     refuse_encrypted_root(server, "rebuild", strict=True)
     refuse_while_root_moves(server)
+    trusted = trusted_certificates(payload.trusted_image_certificates, current) if payload.trusted_image_certificates else None
     port, ports = ports_of(server)
+    if trusted:
+        server.trusted_image_certificates = trusted
     server.image_id = image["id"]
     server.status = "REBUILD"
     db.commit()

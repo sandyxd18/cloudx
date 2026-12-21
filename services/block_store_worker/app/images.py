@@ -19,12 +19,13 @@ from datetime import datetime, timedelta
 
 import requests
 
+from shared import image_signature, image_trust
 from shared.internal import internal_headers
 from shared.proc import output
 
 from . import encrypted_images, luks
 from .drivers import ceph, lvm, nfs
-from .image_cache import ImageCache
+from .image_cache import SHA256, ImageCache
 
 log = logging.getLogger(__name__)
 
@@ -95,11 +96,30 @@ def _fits(path: str, size_gb: int, room: int | None = None) -> dict:
     return info
 
 
+def _digest_of(image: dict, url: str):
+    """The digest of the bytes this node uses, for the signature check: SHA-256 is the record's checksum, which every
+    download into the cache is matched against (and a Ceph base is used only for that checksum); another hash method
+    reads the cached file."""
+    def compute(method: str) -> bytes:
+        checksum = image.get("checksum") or ""
+        if method == "SHA-256" and SHA256.match(checksum):
+            return bytes.fromhex(checksum)
+        h = image_signature.new_hash(method)
+        with CACHE.open(image, fetcher(image, url)) as src, open(src, "rb") as fh:
+            while chunk := fh.read(4 * 1024 * 1024):
+                h.update(chunk)
+        return h.digest()
+    return compute
+
+
 def make_volume(lv: str, backend: str, size_gb: int, image: dict, url: str, key_id: str | None = None,
-                lvm_type: str = "default", encrypted_image: bool = False) -> str:
+                lvm_type: str = "default", encrypted_image: bool = False, trusted: list[str] | None = None) -> str:
     """Make the volume `lv` from `image`; returns its path. With `key_id` the volume is encrypted: a full copy written
     through the LUKS layer, never a clone (an encrypted volume holds other bytes than the base). An encrypted image
-    (`encrypted_image`, `key_id` the volume's copy of its key) is copied as the container it is (encrypted_images)."""
+    (`encrypted_image`, `key_id` the volume's copy of its key) is copied as the container it is (encrypted_images).
+    Before anything is made the image must pass the signature check (shared.image_trust), with the certificates the
+    server trusts (`trusted`)."""
+    image_trust.check(image, _digest_of(image, url), trusted)
     if encrypted_image:
         if not key_id:
             raise RuntimeError("the image is encrypted but the volume has no key")

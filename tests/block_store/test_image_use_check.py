@@ -344,3 +344,19 @@ def test_with_internal_token_unset_image_api_reads_the_call_as_anonymous(env, mo
     assert refused.status_code == 404 and refused.json() == {"detail": "image 'mine' not found"}
     assert all("X-Internal-Token" not in h and "X-Caller-Claims" not in h for h in env.seen["image_calls"])
     assert volume_rows(env) == 1 and len(env.seen["casts"]) == 1
+
+
+
+def test_the_trusted_certificates_of_a_server_reach_the_worker(env):
+    """compute-api names them for a root volume; block-store passes them on with the image, for the worker to check."""
+    env.make_image("x", "private")
+
+    r = env.client.post("/internal/volumes", headers=internal_headers(),
+                        json={"name": "root", "size_gb": 1, "image_ref": "x", "project_id": "p1",
+                              "trusted_image_certificates": ["c1", "c2"]})
+    plain = env.client.post("/internal/volumes", headers=internal_headers(),
+                            json={"name": "root2", "size_gb": 1, "image_ref": "x", "project_id": "p1"})
+
+    assert r.status_code == 201 and plain.status_code == 201, (r.text, plain.text)
+    assert env.seen["casts"][0]["trusted_image_certificates"] == ["c1", "c2"]
+    assert "trusted_image_certificates" not in env.seen["casts"][1]

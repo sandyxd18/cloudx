@@ -249,6 +249,8 @@ def _create_volume_record(
         message["encryption_key_id"] = key_id  # the id only: the worker reads the passphrase from key-manager itself
     if image_key:
         message["image_encrypted"] = True   # copy the container, never write the image through a new LUKS layer
+    if image_ref and getattr(payload, "trusted_image_certificates", None):
+        message["trusted_image_certificates"] = list(payload.trusted_image_certificates)   # the root volume of a server
     try:
         clients.cast_to_worker("create_volume", message)
     except Exception:
