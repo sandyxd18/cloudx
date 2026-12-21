@@ -57,3 +57,22 @@ def test_delete_key_is_best_effort(km, monkeypatch):
         raise requests.ConnectionError("refused")
     monkeypatch.setattr(requests, "delete", down)
     assert key_client.delete_key("k-1") is False
+
+
+def test_read_certificate_returns_the_pem_and_its_owner(km, monkeypatch):
+    body = {"id": "c1", "payload": "-----BEGIN CERTIFICATE-----\n", "secret_type": "certificate", "project_id": "p1"}
+    monkeypatch.setattr(requests, "get", lambda url, **kw: km.append(url) or Reply(200, body))
+
+    assert key_client.read_certificate("c1") == {"id": "c1", "pem": body["payload"], "project_id": "p1"}
+    assert km == ["http://km.test/internal/secrets/c1"]
+
+
+@pytest.mark.parametrize("reply, word", [(Reply(404), "not found"),
+                                         (Reply(200, {"payload": "x", "secret_type": "passphrase", "project_id": "p"}), "not a certificate"),
+                                         (Reply(500), "500")])
+def test_read_certificate_says_what_is_wrong(km, monkeypatch, reply, word):
+    monkeypatch.setattr(requests, "get", lambda url, **kw: reply)
+
+    with pytest.raises(key_client.CertificateError) as e:
+        key_client.read_certificate("c1")
+    assert word in str(e.value) and "c1" in str(e.value)

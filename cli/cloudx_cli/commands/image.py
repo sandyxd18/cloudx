@@ -1,3 +1,4 @@
+import json
 import sys
 from urllib.parse import quote
 
@@ -12,6 +13,16 @@ from cloudx_cli.common import DEFAULT_URLS, _api, _get_token, _output
 # IMAGE
 # ═══════════════════════════════════════════════════════════════════════════════
 FORMATS = ["qcow2", "raw", "vmdk", "vdi", "vhd"]   # the disk formats image-api stores and converts between
+
+
+def _properties(pairs) -> dict:
+    found = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not key:
+            raise click.BadParameter(f"'{pair}' is not KEY=VALUE", param_hint="--property")
+        found[key] = value
+    return found
 
 @cli.group()
 @click.pass_context
@@ -54,8 +65,11 @@ def image_show(ctx, ref):
 @click.option("--disk-format", default="qcow2", type=click.Choice(FORMATS))
 @click.option("--visibility", default="public", type=click.Choice(["public", "private", "shared"]))
 @click.option("--convert-to", type=click.Choice(FORMATS), help="Convert the image after the upload, in the background (status 'converting' until it ends); raw spares a boot from Ceph or LVM the conversion")
+@click.option("--property", "properties", multiple=True, metavar="KEY=VALUE",
+              help="An image property, repeatable; the four img_signature* properties sign the image (checked at upload)")
 @click.pass_context
-def image_upload(ctx, name, filepath, disk_format, visibility, convert_to):
+def image_upload(ctx, name, filepath, disk_format, visibility, convert_to, properties):
+    props = _properties(properties)
     token = _get_token(ctx.obj["profile"])
     if not token:
         click.echo("❌ Not authenticated", err=True); sys.exit(1)
@@ -63,7 +77,8 @@ def image_upload(ctx, name, filepath, disk_format, visibility, convert_to):
         r = requests.post(
             f"{DEFAULT_URLS['image']}/images",
             headers={"X-Auth-Token": token},
-            data={"name": name, "disk_format": disk_format, "visibility": visibility, **({"convert_to": convert_to} if convert_to else {})},
+            data={"name": name, "disk_format": disk_format, "visibility": visibility,
+                  **({"convert_to": convert_to} if convert_to else {}), **({"properties": json.dumps(props)} if props else {})},
             files={"file": f},
             timeout=300,
         )
@@ -82,6 +97,20 @@ def image_convert(ctx, ref, disk_format):
     data = _api("post", f"{DEFAULT_URLS['image']}/images/{quote(ref, safe='')}/convert", ctx.obj["profile"],
                 json={"disk_format": disk_format})
     click.echo(f"✓ Image {data.get('name', ref)} is {data.get('status', 'converting')} from {data.get('disk_format')} to {disk_format}")
+
+
+@image.command("set")
+@click.argument("ref")
+@click.option("--property", "properties", multiple=True, metavar="KEY=VALUE", help="Set a property, repeatable")
+@click.option("--unset", multiple=True, metavar="KEY", help="Remove a property, repeatable")
+@click.pass_context
+def image_set(ctx, ref, properties, unset):
+    """Set or remove image properties. Changing any img_signature* property checks the whole signature again."""
+    changes = {**_properties(properties), **{key: None for key in unset}}
+    if not changes:
+        raise click.UsageError("give --property KEY=VALUE or --unset KEY")
+    _api("patch", f"{DEFAULT_URLS['image']}/images/{quote(ref, safe='')}", ctx.obj["profile"], json={"properties": changes})
+    click.echo(f"✓ Image {ref} updated")
 
 
 @image.command("delete")

@@ -103,6 +103,13 @@ dns_resolver_clients = 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 # Config drive of the servers built on this node: iso9660 (a CD-ROM) or vfat (a small disk; needs dosfstools and mtools).
 # A server keeps the format it was built with (docs/cloud-init.md).
 # config_drive_format = iso9660
+# Refuse images without a signature for rebuild and rescue on this node (docs/image-signing.md). Set it on the
+# block-store workers too: they make the root volumes.
+# require_signed_images = false
+
+# Block-store workers (put this in /etc/cloudx/block-store-worker/block-store-worker.conf under [DEFAULT]):
+# Refuse to make a volume from an image without a signature (docs/image-signing.md). A signed image is always checked.
+# require_signed_images = false
 # Address browsers use to reach port 6080 (websockify) on this node; the console link points here. Defaults to the node name.
 # console_proxy_host = 203.0.113.10
 # Serve the console proxy over https: a certificate and its key, both as files this node's root can read (put the
@@ -110,6 +117,11 @@ dns_resolver_clients = 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 # console link starts with https://. console_proxy_host must be a name or address the certificate covers.
 # console_proxy_cert = /etc/cloudx/tls/console.crt
 # console_proxy_key = /etc/cloudx/tls/console.key
+
+# Trusted image certificates of servers created without their own list (put this in
+# /etc/cloudx/compute-api/compute-api.conf under [DEFAULT]): key-manager certificate ids, comma separated. An image must then
+# be signed by a certificate that chains to these (docs/image-signing.md).
+# default_trusted_certificate_ids =
 
 # Console through the dashboard (put this in /etc/cloudx/compute-api/compute-api.conf under [DEFAULT]): the base address of the
 # dashboard as your users' browsers reach it. With it, the console link is <base>/console/<token>/vnc.html and the dashboard

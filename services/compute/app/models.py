@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from .config import ONLY_BACKEND
@@ -65,6 +65,7 @@ class Server(Base):
     resize_pending_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # set while status is VERIFY_RESIZE
     reservation_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)   # the servers of one create request share it
     launch_index: Mapped[int] = mapped_column(Integer, default=0, server_default="0")        # 0..N-1 within that request
+    trusted_image_certificates: Mapped[list | None] = mapped_column(JSON, nullable=True)   # key-manager certificate ids
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 

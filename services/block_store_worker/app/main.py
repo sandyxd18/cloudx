@@ -182,7 +182,8 @@ def handle_create_volume(args: dict) -> None:
     try:
         if image_ref:   # a clone of the image's base on Ceph, else a conversion of the cached image file (encrypted: always)
             path = images.make_volume(lv, backend, size_gb, images.record(image_ref, image_api_url), image_api_url,
-                                      key_id=key_id, lvm_type=lvm_type, encrypted_image=bool(args.get("image_encrypted")))
+                                      key_id=key_id, lvm_type=lvm_type, encrypted_image=bool(args.get("image_encrypted")),
+                                      trusted=args.get("trusted_image_certificates") or None)
 
         elif snapshot_id and snapshot_path:
             snap_lv = _snap_lv_name(snapshot_id)

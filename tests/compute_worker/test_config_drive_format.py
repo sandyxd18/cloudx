@@ -92,7 +92,7 @@ def test_making_the_domain_again_passes_the_drive_the_server_has(tmp_path, monke
     monkeypatch.setattr(worker.libvirt_driver, "rebuild", lambda *a, **k: None)
     monkeypatch.setattr(worker, "expose_to_host_libvirt", lambda *paths: None)
     from services.compute_worker.app import image_manager
-    monkeypatch.setattr(image_manager, "download_and_prepare_disk", lambda image, path: None)
+    monkeypatch.setattr(image_manager, "download_and_prepare_disk", lambda image, path, **kw: None)
 
     getattr(worker, action)("server-1", {
         "id": "server-1", "name": "web-3", "libvirt_domain_name": "vm", "instance_dir": str(tmp_path), "tap_name": "tap0",

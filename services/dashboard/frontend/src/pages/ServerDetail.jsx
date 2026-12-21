@@ -280,6 +280,7 @@ export default function ServerDetail() {
                           ),
                         },
                         { label: 'Flavor', value: server.flavor_name || server.flavor || '—' },
+                        { label: 'Trusted image certificates', value: server.trusted_image_certificates?.length ? server.trusted_image_certificates.map(c => shortId(c, 8)).join(', ') : 'None' },
                         { label: 'Locked', value: server.locked ? <Badge color="red">Locked</Badge> : 'No' },
                         { label: 'Created', value: fmtDate(server.created_at) },
                         {

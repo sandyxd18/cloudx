@@ -25,7 +25,7 @@ from pydantic import BaseModel
 from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text, UniqueConstraint, create_engine, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from shared import key_client, policy
+from shared import image_signature, key_client, policy
 from shared.auth_middleware import CurrentUser, InternalAuth, OptionalUserOrInternal, UserOrInternal, require_user_or_internal
 from shared.schema import require_schema
 
@@ -349,15 +349,88 @@ def obj_to_dict(obj):
 
 
 class _Hashed:
-    """File wrapper that also computes the multihash (sha512) Glance exposes as os_hash_value."""
+    """File wrapper that also computes the multihash (sha512) Glance exposes as os_hash_value, and the digest of the
+    signature's hash method when that is another one (`extra`)."""
 
-    def __init__(self, file):
+    def __init__(self, file, extra: str | None = None):
         self.file, self.sha512 = file, hashlib.sha512()
+        self.extra = image_signature.new_hash(extra) if extra and extra not in ("SHA-256", "SHA-512") else None
+        self.extra_method = extra
 
     def read(self, n=-1):
         chunk = self.file.read(n)
         self.sha512.update(chunk)
+        if self.extra is not None:
+            self.extra.update(chunk)
         return chunk
+
+    def digests(self, checksum: str) -> dict[str, bytes]:
+        found = {"SHA-256": bytes.fromhex(checksum), "SHA-512": self.sha512.digest()}
+        if self.extra is not None:
+            found[self.extra_method] = self.extra.digest()
+        return found
+
+
+def _signature(props: dict) -> "image_signature.Signature | None":
+    try:
+        return image_signature.signature_of(props)
+    except image_signature.SignatureError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+def _signing_certificate(sig, owner: str | None, internal: bool) -> dict:
+    """The signer's certificate: a key-manager certificate of the image's project (a service or an image without an owner
+    may use any), as Glance reads it from Barbican for the user."""
+    try:
+        cert = key_client.read_certificate(sig.certificate_id)
+    except key_client.CertificateError as exc:
+        raise HTTPException(status_code=503 if exc.unavailable else 400, detail=str(exc)) from None
+    if owner and not internal and cert.get("project_id") != owner:
+        raise HTTPException(status_code=400, detail=f"certificate {sig.certificate_id} belongs to another project")
+    return cert
+
+
+def _check_signature(sig, cert: dict, digest: bytes) -> None:
+    try:
+        image_signature.verify(sig, digest, cert["pem"])
+    except image_signature.SignatureError as exc:
+        raise HTTPException(status_code=400, detail=f"image signature verification failed: {exc}") from None
+
+
+def _stored_digest(image, method: str) -> bytes:
+    """The digest of the stored image: the hashes image-api kept at upload, else read back from the store."""
+    if method == "SHA-256" and image.checksum:
+        return bytes.fromhex(image.checksum)
+    if method == "SHA-512" and image.os_hash_algo == "sha512" and image.os_hash_value:
+        return bytes.fromhex(image.os_hash_value)
+    h = image_signature.new_hash(method)
+    if image.storage_backend == "minio":
+        backend = MinioStorageBackend()
+        body = backend.client.get_object(Bucket=backend.bucket, Key=image.object_name)["Body"]
+        try:
+            for chunk in body.iter_chunks(chunk_size=1024 * 1024):
+                h.update(chunk)
+        finally:
+            body.close()
+        return h.digest()
+    with FileStorageBackend(IMAGE_STORE_PATH).path_for(image.object_name or Path(image.filename).name).open("rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            h.update(chunk)
+    return h.digest()
+
+
+def _upload_properties(text: str | None, internal: bool) -> dict:
+    if text is None or text == "":
+        return {}
+    try:
+        props = json.loads(text)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="properties must be a JSON object") from None
+    if not isinstance(props, dict):
+        raise HTTPException(status_code=400, detail="properties must be a JSON object")
+    if KEY_PROPERTIES & props.keys() and not internal:
+        raise HTTPException(status_code=403, detail="the key of an encrypted image is set by the image service only")
+    return {str(k): v for k, v in props.items() if v is not None}
 
 
 CONVERT_FORMATS = ("raw", "qcow2", "vmdk", "vdi", "vhd")
@@ -575,8 +648,13 @@ def upload_image(
     project_id: str | None = Form(None),   # only a service may name the owner: it uploads on a user's behalf
     convert_to: str | None = Form(None),   # one of CONVERT_FORMATS: image-worker converts the stored image in the background
     encryption_key_id: str | None = Form(None),   # a service uploading an encrypted volume: the id of the image's copy of its key
+    properties: str | None = Form(None),   # a JSON object; a signature (img_signature*) is checked before the image is ACTIVE
 ):
     internal = current.get("sub") == "internal"
+    extra_props = _upload_properties(properties, internal)
+    sig = _signature(extra_props)
+    if sig and convert_to:
+        raise HTTPException(status_code=400, detail="a signed image cannot be converted: the signature is over these bytes")
     if encryption_key_id and not internal:
         raise HTTPException(status_code=403, detail="only a service uploads an encrypted image")
     if convert_to:
@@ -586,6 +664,10 @@ def upload_image(
     owner = project_id if project_id and internal else current["project_id"]
     if name_taken(db, name, owner):   # names are unique per project
         raise HTTPException(status_code=409, detail="image already exists")
+    cert = _signing_certificate(sig, owner, internal) if sig else None
+    if encryption_key_id:
+        extra_props.update({"cinder_encryption_key_id": encryption_key_id,
+                            "cinder_encryption_key_deletion_policy": "on_image_deletion"})
     image_id = new_id()
     object_name = f"{image_id}-{Path(file.filename or name).name}"
     backend = storage_backend()
@@ -602,15 +684,16 @@ def upload_image(
         status="saving",
         visibility=visibility,
         project_id=owner,
-        properties=json.dumps({"cinder_encryption_key_id": encryption_key_id,
-                               "cinder_encryption_key_deletion_policy": "on_image_deletion"}) if encryption_key_id else None,
+        properties=json.dumps(extra_props) if extra_props else None,
     )
     db.add(image)
     db.commit()
-    stream = _Hashed(file.file)
+    stream = _Hashed(file.file, sig.hash_method if sig else None)
     try:
         image.size, image.checksum = backend.save_image(stream, object_name)
         image.os_hash_algo, image.os_hash_value = "sha512", stream.sha512.hexdigest()
+        if sig:
+            _check_signature(sig, cert, stream.digests(image.checksum)[sig.hash_method])
         if backend.name == "file":
             image.virtual_size = _inspect(IMAGE_STORE_PATH / object_name, disk_format, encrypted=bool(encryption_key_id))
         image.status = "ACTIVE"
@@ -922,6 +1005,15 @@ def update_image(ref: str, payload: dict, current: Annotated[dict, Depends(polic
         raise HTTPException(status_code=403, detail="the key of an encrypted image is set by the image service only")
     if isinstance(payload.get("name"), str) and name_taken(db, payload["name"], image.project_id, but=image.id):
         raise HTTPException(status_code=409, detail=f"image '{payload['name']}' already exists")
+    changes = payload.get("properties") if isinstance(payload.get("properties"), dict) else {}
+    if set(changes) & set(image_signature.PROPERTIES):   # all four are checked together, against the stored bytes
+        if image.status == "converting":
+            raise HTTPException(status_code=409, detail="the image is being converted; sign it once that has ended")
+        after = {**_props(image), **changes}
+        sig = _signature({k: v for k, v in after.items() if v is not None})
+        if sig:
+            cert = _signing_certificate(sig, image.project_id, current.get("sub") == "internal")
+            _check_signature(sig, cert, _stored_digest(image, sig.hash_method))
     allowed = {"visibility", "name", "disk_format", "container_format", "min_ram_mb", "protected",
                "status", "size", "checksum", "object_name", "filename", "storage_backend"}
     for key, value in payload.items():
@@ -949,6 +1041,9 @@ def convert_image(ref: str, payload: ConvertIn, current: Annotated[dict, Depends
     _check_format(payload.disk_format, "disk_format")
     if encryption_key(image):
         raise HTTPException(status_code=409, detail="an encrypted image cannot be converted: its file is a LUKS container")
+    if any(_props(image).get(k) for k in image_signature.PROPERTIES):
+        raise HTTPException(status_code=400, detail="a signed image cannot be converted: the signature is over its bytes; "
+                                                    "convert it yourself, sign the result and upload that")
     if image.protected:
         raise HTTPException(status_code=409, detail="image is protected; clear 'protected' first")
     if image.status == "converting":

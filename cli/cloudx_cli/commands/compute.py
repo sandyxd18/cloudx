@@ -33,9 +33,11 @@ def server(ctx):
 @click.option("--count", type=int, help="Create this many servers, named NAME-1 .. NAME-N, or none")
 @click.option("--min-count", type=int, help="Create at least this many servers, or none")
 @click.option("--max-count", type=int, help="Create up to this many servers, as many as the quota and the nodes allow (at most 20)")
+@click.option("--trusted-image-certificate", "trusted", multiple=True, metavar="CERT_ID",
+              help="A key-manager certificate the image's signer must chain to, repeatable (the image must be signed)")
 @click.pass_context
 def server_create(ctx, name, image, flavor, networks, key_name, security_groups, user_data, volume_size, ipv6, volume_type,
-                  encrypted_root, count, min_count, max_count):
+                  encrypted_root, count, min_count, max_count, trusted):
     if count is not None:
         if min_count is not None or max_count is not None:
             raise click.UsageError("--count sets both limits; use it without --min-count and --max-count")
@@ -54,6 +56,7 @@ def server_create(ctx, name, image, flavor, networks, key_name, security_groups,
     if encrypted_root:    payload["encrypted_root"] = True
     if min_count is not None: payload["min_count"] = min_count
     if max_count is not None: payload["max_count"] = max_count
+    if trusted:           payload["trusted_image_certificates"] = list(trusted)
     if user_data:
         with open(user_data) as f:
             payload["user_data"] = f.read()
@@ -227,10 +230,18 @@ def server_migrate(ctx, ref, node, move_volumes):
 @server.command("rebuild")
 @click.argument("ref")
 @click.option("--image", required=True)
+@click.option("--trusted-image-certificate", "trusted", multiple=True, metavar="CERT_ID",
+              help="Replace the server's trusted image certificates, repeatable (else the server keeps its own)")
+@click.option("--no-trusted-image-certificates", "drop", is_flag=True,
+              help="Drop the server's trusted image certificates (the cloud's default applies, if any)")
 @click.pass_context
-def server_rebuild(ctx, ref, image):
-    _api("post", f"{DEFAULT_URLS['compute']}/servers/{ref}/rebuild",
-         ctx.obj["profile"], json={"image": image})
+def server_rebuild(ctx, ref, image, trusted, drop):
+    if trusted and drop:
+        raise click.UsageError("use --trusted-image-certificate or --no-trusted-image-certificates, not both")
+    body = {"image": image}
+    if trusted or drop:
+        body["trusted_image_certificates"] = list(trusted) or None
+    _api("post", f"{DEFAULT_URLS['compute']}/servers/{ref}/rebuild", ctx.obj["profile"], json=body)
     click.echo(f"✓ Server {ref} rebuilding with image {image}")
 
 

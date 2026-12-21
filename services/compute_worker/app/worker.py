@@ -250,7 +250,7 @@ def rebuild_server(server_id: str, payload: dict) -> dict:
 
     from .image_manager import download_and_prepare_disk
     new_disk_path = instance_dir / "disk-rebuild.qcow2"
-    download_and_prepare_disk(image_ref, new_disk_path)
+    download_and_prepare_disk(image_ref, new_disk_path, trusted=payload.get("trusted_image_certificates") or None)
     expose_to_host_libvirt(new_disk_path)
 
     port, extra_ports, extra_interfaces = _nics_of(server_id, payload)
@@ -284,7 +284,7 @@ def rescue_server(server_id: str, payload: dict) -> dict:
 
     from .image_manager import download_and_prepare_disk
     rescue_disk = instance_dir / "disk-rescue.qcow2"
-    download_and_prepare_disk(rescue_image_id, rescue_disk)
+    download_and_prepare_disk(rescue_image_id, rescue_disk, trusted=payload.get("trusted_image_certificates") or None)
     expose_to_host_libvirt(rescue_disk)
 
     port, extra_ports, extra_interfaces = _nics_of(server_id, payload)

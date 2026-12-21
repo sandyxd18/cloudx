@@ -35,6 +35,7 @@ from ..service import (
     record_action,
     selected_backend,
     server_metadata_payload,
+    trusted_certificates,
     server_worker_payload,
 )
 
@@ -63,6 +64,7 @@ class _Launch:
     networks: list[dict]                   # the first one is the primary network
     ipv6_fixed_ips: dict[str, list[dict]]  # by network id
     reach: set[str] | None
+    trusted: list[str] | None = None       # trusted image certificates, for the worker that makes the root volume
 
 
 @dataclass
@@ -107,6 +109,10 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
     if payload.encrypted_root and payload.boot_volume:
         raise HTTPException(status_code=400, detail="encrypted_root is for a root volume made from an image; a boot volume "
                                                     "keeps the encryption it has")
+    if payload.trusted_image_certificates and payload.boot_volume:
+        raise HTTPException(status_code=400, detail="trusted image certificates are checked when a root volume is made from "
+                                                    "an image; a boot volume was made already")
+    trusted = trusted_certificates(payload.trusted_image_certificates, current) if payload.image else None
     backend = selected_backend(payload.backend)
     keypair_ref = payload.key_name or payload.keypair
     keypair = require_keypair(db, keypair_ref, current) if keypair_ref else None
@@ -136,7 +142,8 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
             networks[network_ref] = clients.api_get(f"{networking_url}/networks/{path_ref(network_ref)}", caller=current)
     reach = segment_hosts(network_ids=list(dict.fromkeys(n["id"] for n in networks.values())))
     launch = _Launch(payload=payload, current=current, reservation_id=f"r-{new_id()[:8]}", backend=backend, flavor=flavor,
-                     keypair=keypair, group=group, networks=list(networks.values()), ipv6_fixed_ips=ipv6_fixed_ips, reach=reach)
+                     keypair=keypair, group=group, networks=list(networks.values()), ipv6_fixed_ips=ipv6_fixed_ips, reach=reach,
+                     trusted=trusted)
 
     # First make everything the servers need, and tell the compute workers only when there are enough of them: until then
     # all of it can be taken back.
@@ -197,6 +204,7 @@ def _prepare_server(db, launch: _Launch, name: str, index: int) -> _Made:
                     "volume_type": payload.volume_type,
                     "project_id": project_id,
                     **({"encrypted": True} if payload.encrypted_root else {}),
+                    **({"trusted_image_certificates": launch.trusted} if launch.trusted else {}),
                     # an encrypted image (a LUKS container): the root gets a copy of its key
                     **({"image_encryption_key_id": key} if (key := (image.get("properties") or {}).get("cinder_encryption_key_id")) else {}),
                 },
@@ -261,6 +269,7 @@ def _prepare_server(db, launch: _Launch, name: str, index: int) -> _Made:
             ip_address=port.get("fixed_ip") or port.get("ip_address") or port.get("ipv6_address"),
             reservation_id=launch.reservation_id,
             launch_index=index,
+            trusted_image_certificates=launch.trusted,
             status="BUILD",
         )
         _check_project_quota(db, project_id, flavor.vcpus, flavor.ram_mb)  # again, under the domain lock the commit below releases

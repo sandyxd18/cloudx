@@ -100,3 +100,34 @@ def test_a_plain_user_cannot_copy_a_key(client):
     source = client.post("/internal/secrets", json={"project_id": "proj-1", "name": "k"}, headers=INTERNAL).json()["id"]
     res = client.post(f"/internal/secrets/{source}/copy", json={"project_id": "proj-1", "name": "x"}, headers=_bearer("member"))
     assert res.status_code == 403
+
+
+def _pem() -> str:
+    from datetime import datetime, timedelta, timezone
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP384R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "signer")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1).not_valid_before(now).not_valid_after(now + timedelta(days=1)).sign(key, hashes.SHA256()))
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def test_a_service_reads_the_type_and_owner_of_a_secret(client):
+    """image-api and the workers read an image signing certificate: they check its type and whose it is."""
+    made = client.post("/secrets", json={"name": "signer", "payload": _pem(), "secret_type": "certificate"},
+                       headers=_bearer("member")).json()
+    got = client.get(f"/internal/secrets/{made['id']}", headers=INTERNAL).json()
+    assert (got["secret_type"], got["project_id"]) == ("certificate", "proj-1")
+    assert got["payload"].startswith("-----BEGIN CERTIFICATE-----")
+
+
+def test_a_certificate_secret_must_be_a_pem_certificate(client):
+    res = client.post("/secrets", json={"name": "bad", "payload": "not a certificate", "secret_type": "certificate"},
+                      headers=_bearer("member"))
+    assert res.status_code == 400
+    assert "certificate" in res.json()["detail"]

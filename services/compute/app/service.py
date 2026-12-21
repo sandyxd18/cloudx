@@ -14,7 +14,9 @@ from sqlalchemy.orm import Session
 
 from . import clients
 from .clients import response_detail
+from shared import key_client
 from shared.catalog import CatalogError
+from shared.domain import can_see
 from shared.internal import internal_headers
 from .config import (
     AUTH_API_URL,
@@ -373,3 +375,20 @@ def project_limits(db: Session, project_id: str) -> dict:
         "maxTotalInstances": quota.get("max_instances"), "totalInstancesUsed": len(live),
         "maxTotalCores": quota.get("max_vcpus"), "totalCoresUsed": sum(s.vcpus or 0 for s in live),
         "maxTotalRAMSize": quota.get("max_ram_mb"), "totalRAMUsed": sum(s.ram_mb or 0 for s in live)}}
+
+
+def trusted_certificates(ids: list[str] | None, current: dict) -> list[str] | None:
+    """The trusted certificates of a server: the ones the caller names, each a key-manager certificate the caller may
+    read, or else the cloud's default_trusted_certificate_ids (unchecked: the operator chose them). None: no list."""
+    if ids:
+        ids = list(dict.fromkeys(ids))
+        for cert_id in ids:
+            try:
+                cert = key_client.read_certificate(cert_id)
+            except key_client.CertificateError as exc:
+                raise HTTPException(status_code=503 if exc.unavailable else 400, detail=str(exc)) from None
+            if not can_see(current, cert.get("project_id")):
+                raise HTTPException(status_code=400, detail=f"certificate {cert_id} not found")
+        return ids
+    default = [i.strip() for i in os.getenv("DEFAULT_TRUSTED_CERTIFICATE_IDS", "").split(",") if i.strip()]
+    return default or None

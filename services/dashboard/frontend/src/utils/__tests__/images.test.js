@@ -41,3 +41,12 @@ test('the description names the format and says when the image is encrypted', ()
   assert.equal(plain.description, 'qcow2')
   assert.equal(enc.description, 'raw · encrypted')
 })
+
+test('a signed image says how, and a convert is not offered for it', async () => {
+  const { signatureLabel } = await import('../images.js')
+  const signed = img({ properties: { img_signature: 'c2ln', img_signature_hash_method: 'SHA-256',
+    img_signature_key_type: 'RSA-PSS', img_signature_certificate_uuid: 'abcdef0123456789' } })
+  assert.equal(signatureLabel(signed), 'Signed (RSA-PSS, SHA-256, certificate abcdef01)')
+  assert.equal(signatureLabel(img()), 'Not signed')
+  assert.match(convertBlocker(signed), /signed/)
+})
