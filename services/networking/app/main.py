@@ -11,7 +11,8 @@ from sqlalchemy import text
 
 from . import qos_ovn
 from .bootstrap import (bootstrap_default_security_group, bootstrap_metadata_nat_exemption, bootstrap_metadata_ports,
-                        bootstrap_orphan_snat, bootstrap_router_advertisements)
+                        bootstrap_orphan_snat, bootstrap_router_advertisements,
+                        report_misplaced_floating_ips)
 from .config import log
 from .db import DB, SessionLocal, engine
 from .routers import (
@@ -72,6 +73,10 @@ def startup():
         bootstrap_orphan_snat()
     except Exception as exc:
         print(f"orphan SNAT cleanup skipped: {exc}", flush=True)
+    try:
+        report_misplaced_floating_ips()
+    except Exception as exc:
+        print(f"floating IP check skipped: {exc}", flush=True)
     try:
         bootstrap_metadata_ports()
     except Exception as exc:

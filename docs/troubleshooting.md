@@ -125,6 +125,10 @@ networking network show public-net
 networking router set-gateway router1 public-net
 ```
 
+`no router connects the port's subnet to the floating IP's external network` (409): the router needs an interface on the server's
+subnet (`router add-interface`) and its gateway on the network the floating IP comes from. See
+[floating-ip.md](floating-ip.md#which-port-and-which-router).
+
 Host bridge preparation is explicit and dry-run by default:
 
 ```bash
