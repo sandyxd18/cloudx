@@ -21,10 +21,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from shared import policy
-from shared.auth_middleware import AdminOrInternal, CurrentUser, InternalAuth
+from shared.auth_middleware import CurrentUser, InternalAuth, require_user_or_internal
 from shared.schema import require_schema
+from . import microversion
+from .microversion import needs, param_needs
 from shared.cors import cors_origins
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import (
@@ -131,6 +134,11 @@ def _get_db():
         db.close()
 
 DB = Annotated[Session, Depends(_get_db)]
+
+
+def Gate(action: str):
+    """The caller as a user the central policy lets do `action`, or a service holding INTERNAL_TOKEN (the synthetic admin)."""
+    return Annotated[dict, Depends(policy.require(action, authenticate=require_user_or_internal))]
 
 
 # ── Schemas ────────────────────────────────────────────────────────────────────
@@ -377,26 +385,39 @@ def list_rps_internal(
 @app.post("/resource_providers", status_code=201)
 def create_rp(
     payload: RPIn,
-    _: Annotated[dict, Depends(policy.require("placement:resource-provider:create"))],
+    request: Request,
+    _: Gate("placement:resource-provider:create"),
     db: DB,
 ):
-    return create_rp_internal(payload, db)
+    param_needs(request, "parent_provider_id", payload.parent_provider_id, "1.14")
+    return _versioned_rp(create_rp_internal(payload, db), request)
+
+
+def _versioned_rp(rp: dict, request: Request) -> dict:
+    """The provider as the request's version shows it: the parent field is 1.14."""
+    if microversion.used(request) < (1, 14):
+        rp = {k: v for k, v in rp.items() if k != "parent_provider_id"}
+    return rp
 
 
 @app.get("/resource_providers")
 def list_rps(
-    _: CurrentUser,
+    request: Request,
+    _: Gate("placement:resource-provider:list"),
     db: DB,
     in_tree: str | None = None,
     name: str | None = None,
     parent_provider_id: str | None = None,
 ):
-    return list_rps_internal(db, in_tree, name, parent_provider_id)
+    param_needs(request, "in_tree", in_tree, "1.14")
+    param_needs(request, "parent_provider_id", parent_provider_id, "1.14")
+    out = list_rps_internal(db, in_tree, name, parent_provider_id)
+    return {"resource_providers": [_versioned_rp(rp, request) for rp in out["resource_providers"]]}
 
 
 @app.get("/resource_providers/{rp_uuid}")
-def show_rp(rp_uuid: str, _: CurrentUser, db: DB):
-    return _rp_to_dict(_get_rp(db, rp_uuid))
+def show_rp(rp_uuid: str, request: Request, _: Gate("placement:resource-provider:show"), db: DB):
+    return _versioned_rp(_rp_to_dict(_get_rp(db, rp_uuid)), request)
 
 
 # ── Compute Node Heartbeat (Phase 6.1 Multi-Node) ──────────────────────────────
@@ -413,7 +434,7 @@ class HeartbeatIn(BaseModel):
 
 
 @app.post("/resource_providers/{rp_uuid}/heartbeat", status_code=200)
-def heartbeat(rp_uuid: str, payload: HeartbeatIn, _: AdminOrInternal, db: DB):
+def heartbeat(rp_uuid: str, payload: HeartbeatIn, _: Gate("placement:resource-provider:heartbeat"), db: DB):
     """Receive heartbeat from a compute node worker."""
     rp = _get_rp(db, rp_uuid)
     hb = db.get(ComputeNodeHeartbeat, rp.uuid)
@@ -442,7 +463,7 @@ def heartbeat(rp_uuid: str, payload: HeartbeatIn, _: AdminOrInternal, db: DB):
 
 
 @app.get("/resource_providers/{rp_uuid}/heartbeat")
-def get_heartbeat(rp_uuid: str, _: CurrentUser, db: DB):
+def get_heartbeat(rp_uuid: str, _: Gate("placement:resource-provider:show"), db: DB):
     """Get last heartbeat for a compute node."""
     rp = _get_rp(db, rp_uuid)
     hb = db.get(ComputeNodeHeartbeat, rp.uuid)
@@ -464,7 +485,7 @@ def get_heartbeat(rp_uuid: str, _: CurrentUser, db: DB):
 
 
 @app.get("/compute_nodes")
-def list_compute_nodes(_: CurrentUser, db: DB):
+def list_compute_nodes(_: Gate("placement:compute-node:list"), db: DB):
     """List all active compute nodes with their current status."""
     nodes = _get_active_compute_nodes(db)
     result = []
@@ -489,7 +510,7 @@ def list_compute_nodes(_: CurrentUser, db: DB):
 @app.delete("/resource_providers/{rp_uuid}", status_code=204)
 def delete_rp(
     rp_uuid: str,
-    _: Annotated[dict, Depends(policy.require("placement:resource-provider:delete"))],
+    _: Gate("placement:resource-provider:delete"),
     db: DB,
 ):
     rp = _get_rp(db, rp_uuid)
@@ -510,7 +531,7 @@ def delete_rp(
 def set_inventories(
     rp_uuid: str,
     payload: InventoriesIn,
-    _: Annotated[dict, Depends(policy.require("placement:inventory:set"))],
+    _: Gate("placement:inventory:set"),
     db: DB,
 ):
     rp = _get_rp(db, rp_uuid)
@@ -532,7 +553,7 @@ def set_inventories(
 
 
 @app.get("/resource_providers/{rp_uuid}/inventories")
-def get_inventories(rp_uuid: str, _: CurrentUser, db: DB):
+def get_inventories(rp_uuid: str, _: Gate("placement:inventory:list"), db: DB):
     rp = _get_rp(db, rp_uuid)
     inventories = db.scalars(select(Inventory).where(Inventory.resource_provider_id == rp.uuid)).all()
     result = {}
@@ -557,8 +578,8 @@ def _get_used(db: Session, rp_uuid: str, rc: str) -> int:
 
 
 # ── Traits ────────────────────────────────────────────────────────────────────
-@app.get("/resource_providers/{rp_uuid}/traits")
-def get_traits(rp_uuid: str, _: CurrentUser, db: DB):
+@app.get("/resource_providers/{rp_uuid}/traits", dependencies=[Depends(needs("1.6"))])
+def get_traits(rp_uuid: str, _: Gate("placement:trait:list"), db: DB):
     rp = _get_rp(db, rp_uuid)
     rp_traits = db.scalars(
         select(ResourceProviderTrait).where(ResourceProviderTrait.resource_provider_id == rp.uuid)
@@ -566,8 +587,8 @@ def get_traits(rp_uuid: str, _: CurrentUser, db: DB):
     return {"traits": [t.trait_name for t in rp_traits], "resource_provider_generation": rp.generation}
 
 
-@app.put("/resource_providers/{rp_uuid}/traits")
-def set_traits(rp_uuid: str, payload: TraitIn, _: AdminOrInternal, db: DB):
+@app.put("/resource_providers/{rp_uuid}/traits", dependencies=[Depends(needs("1.6"))])
+def set_traits(rp_uuid: str, payload: TraitIn, _: Gate("placement:trait:set"), db: DB):
     rp = _get_rp(db, rp_uuid)
     # Clear existing
     existing = db.scalars(
@@ -585,8 +606,8 @@ def set_traits(rp_uuid: str, payload: TraitIn, _: AdminOrInternal, db: DB):
     return {"traits": payload.traits}
 
 
-@app.get("/traits")
-def list_traits(_: CurrentUser, db: DB):
+@app.get("/traits", dependencies=[Depends(needs("1.6"))])
+def list_traits(_: Gate("placement:trait:list"), db: DB):
     traits = db.scalars(select(Trait)).all()
     return {"traits": [t.name for t in traits]}
 
@@ -611,8 +632,8 @@ class CustomResourceClass(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
-@app.get("/resource_classes")
-def list_resource_classes(_: CurrentUser, db: DB):
+@app.get("/resource_classes", dependencies=[Depends(needs("1.2"))])
+def list_resource_classes(_: Gate("placement:resource-class:list"), db: DB):
     """List all resource classes (standard + custom)."""
     custom = db.scalars(select(CustomResourceClass)).all()
     custom_names = [rc.name for rc in custom]
@@ -625,8 +646,8 @@ def list_resource_classes(_: CurrentUser, db: DB):
     }
 
 
-@app.put("/resource_classes/{name}", status_code=201)
-def create_or_update_resource_class(name: str, _: AdminOrInternal, db: DB):
+@app.put("/resource_classes/{name}", status_code=201, dependencies=[Depends(needs("1.2"))])
+def create_or_update_resource_class(name: str, request: Request, _: Gate("placement:resource-class:set"), db: DB):
     """
     Create a custom resource class. Name must start with 'CUSTOM_'.
     Standard classes cannot be created via this endpoint.
@@ -643,14 +664,16 @@ def create_or_update_resource_class(name: str, _: AdminOrInternal, db: DB):
         )
     existing = db.get(CustomResourceClass, name)
     if existing:
+        if microversion.used(request) >= (1, 7):   # 1.7: 204 for a class that is already there
+            return Response(status_code=204)
         return {"name": name, "created": False, "message": "resource class already exists"}
     db.add(CustomResourceClass(name=name))
     db.commit()
     return {"name": name, "created": True}
 
 
-@app.get("/resource_classes/{name}")
-def show_resource_class(name: str, _: CurrentUser, db: DB):
+@app.get("/resource_classes/{name}", dependencies=[Depends(needs("1.2"))])
+def show_resource_class(name: str, _: Gate("placement:resource-class:list"), db: DB):
     """Show a specific resource class (standard or custom)."""
     if name in _STANDARD_RESOURCE_CLASSES:
         return {"name": name, "standard": True}
@@ -660,8 +683,8 @@ def show_resource_class(name: str, _: CurrentUser, db: DB):
     return {"name": rc.name, "standard": False, "created_at": rc.created_at.isoformat()}
 
 
-@app.delete("/resource_classes/{name}", status_code=204)
-def delete_resource_class(name: str, _: AdminOrInternal, db: DB):
+@app.delete("/resource_classes/{name}", status_code=204, dependencies=[Depends(needs("1.2"))])
+def delete_resource_class(name: str, _: Gate("placement:resource-class:delete"), db: DB):
     """Delete a custom resource class. Standard classes cannot be deleted."""
     if name in _STANDARD_RESOURCE_CLASSES:
         raise HTTPException(status_code=400, detail="Cannot delete a standard resource class")
@@ -675,8 +698,8 @@ def delete_resource_class(name: str, _: AdminOrInternal, db: DB):
 
 
 # ── Aggregates ────────────────────────────────────────────────────────────────
-@app.get("/resource_providers/{rp_uuid}/aggregates")
-def get_aggregates(rp_uuid: str, _: CurrentUser, db: DB):
+@app.get("/resource_providers/{rp_uuid}/aggregates", dependencies=[Depends(needs("1.1"))])
+def get_aggregates(rp_uuid: str, _: Gate("placement:aggregate:list"), db: DB):
     """List aggregate UUIDs associated with a resource provider."""
     rp = _get_rp(db, rp_uuid)
     aggs = db.scalars(
@@ -685,8 +708,8 @@ def get_aggregates(rp_uuid: str, _: CurrentUser, db: DB):
     return {"aggregates": [a.aggregate_uuid for a in aggs], "resource_provider_generation": rp.generation}
 
 
-@app.put("/resource_providers/{rp_uuid}/aggregates")
-def set_aggregates(rp_uuid: str, payload: dict, _: AdminOrInternal, db: DB):
+@app.put("/resource_providers/{rp_uuid}/aggregates", dependencies=[Depends(needs("1.1"))])
+def set_aggregates(rp_uuid: str, payload: dict, _: Gate("placement:aggregate:set"), db: DB):
     """Set the aggregate UUIDs for a resource provider (replaces existing)."""
     rp = _get_rp(db, rp_uuid)
     aggregate_uuids = payload.get("aggregates", [])
@@ -707,10 +730,10 @@ def set_aggregates(rp_uuid: str, payload: dict, _: AdminOrInternal, db: DB):
 
 
 # ── Allocations ───────────────────────────────────────────────────────────────
-@app.post("/allocations", status_code=201)
+@app.post("/allocations", status_code=201, dependencies=[Depends(needs("1.13"))])
 def create_allocations(
     payload: AllocationIn,
-    _: Annotated[dict, Depends(policy.require("placement:allocation:create"))],
+    _: Gate("placement:allocation:create"),
     db: DB,
 ):
     """Claim resources for a consumer (server)."""
@@ -798,7 +821,7 @@ def set_inventories_internal(name: str, payload: InventoriesIn, db: DB):
 
 
 @app.get("/allocations/{consumer_uuid}")
-def get_allocations(consumer_uuid: str, _: CurrentUser, db: DB):
+def get_allocations(consumer_uuid: str, _: Gate("placement:allocation:list"), db: DB):
     allocations = db.scalars(
         select(Allocation).where(Allocation.consumer_uuid == consumer_uuid)
     ).all()
@@ -813,7 +836,7 @@ def get_allocations(consumer_uuid: str, _: CurrentUser, db: DB):
 @app.delete("/allocations/{consumer_uuid}", status_code=204)
 def delete_allocations(
     consumer_uuid: str,
-    _: Annotated[dict, Depends(policy.require("placement:allocation:delete"))],
+    _: Gate("placement:allocation:delete"),
     db: DB,
 ):
     """Release all resources for a consumer (server deleted)."""
@@ -826,12 +849,13 @@ def delete_allocations(
 
 
 # ── Usages ────────────────────────────────────────────────────────────────────
-@app.get("/usages")
-def get_usages(current: CurrentUser, db: DB, project_id: str | None = None):
+@app.get("/usages", dependencies=[Depends(needs("1.9"))])
+def get_usages(current: Gate("placement:usage:list"), db: DB, project_id: str | None = None):
     """Get resource usage, optionally filtered by project."""
-    target_project = project_id
-    if not target_project or current.get("role") != "admin":
-        target_project = project_id if (current.get("role") == "admin" and project_id) else current["project_id"]
+    own = current.get("project_id")
+    if project_id and project_id != own and current.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="admin role required")
+    target_project = project_id or own
 
     q = select(Allocation).where(Allocation.project_id == target_project)
 
@@ -848,7 +872,7 @@ def get_usages(current: CurrentUser, db: DB, project_id: str | None = None):
 
 
 @app.get("/resource_providers/{rp_uuid}/usages")
-def get_rp_usages(rp_uuid: str, _: CurrentUser, db: DB):
+def get_rp_usages(rp_uuid: str, _: Gate("placement:resource-provider:show"), db: DB):
     rp = _get_rp(db, rp_uuid)
     inventories = db.scalars(select(Inventory).where(Inventory.resource_provider_id == rp.uuid)).all()
     result = {}
@@ -865,19 +889,23 @@ def get_rp_usages(rp_uuid: str, _: CurrentUser, db: DB):
 
 # ── Microversions ──────────────────────────────────────────────────────────────
 # OpenStack Placement uses the "OpenStack-API-Version: placement X.Y" header.
-# We support a version range of 1.0 – 1.36.
+# We support a version range of 1.0 – 1.36 (see microversion.py).
 
-PLACEMENT_MIN_VERSION = "1.0"
-PLACEMENT_MAX_VERSION = "1.36"
-PLACEMENT_CURRENT_VERSION = "1.36"
+PLACEMENT_MIN_VERSION = microversion.fmt(microversion.MIN)
+PLACEMENT_MAX_VERSION = microversion.fmt(microversion.MAX)
 
 
 @app.middleware("http")
 async def microversion_middleware(request, call_next):
-    """Respond with OpenStack-Placement-Microversion headers on every response."""
+    """Read OpenStack-API-Version, refuse a bad one (400, 406) and name the version used on every answer."""
+    try:
+        version = microversion.negotiate(request.headers.getlist("openstack-api-version"))
+    except microversion.VersionError as exc:
+        return JSONResponse(exc.body(), status_code=exc.status, headers={"Vary": "OpenStack-API-Version"})
+    request.state.microversion = version
     response = await call_next(request)
-    response.headers["OpenStack-API-Version"] = f"placement {PLACEMENT_CURRENT_VERSION}"
-    response.headers["X-Compute-API-Version"] = PLACEMENT_CURRENT_VERSION
+    response.headers["OpenStack-API-Version"] = f"placement {microversion.fmt(version)}"
+    response.headers["X-Compute-API-Version"] = microversion.fmt(version)
     response.headers["Vary"] = "OpenStack-API-Version"
     return response
 
@@ -898,12 +926,13 @@ def placement_root(_: CurrentUser):
 
 # ── Allocation Candidates ──────────────────────────────────────────────────────
 
-@app.get("/allocation_candidates")
+@app.get("/allocation_candidates", dependencies=[Depends(needs("1.10"))])
 def get_allocation_candidates(
     resources: str,
-    _: CurrentUser,
+    request: Request,
+    _: Gate("placement:allocation-candidate:list"),
     db: DB,
-    limit: int = 1000,
+    limit: int | None = None,
     required: str | None = None,   # comma-sep trait names that RP MUST have
     forbidden: str | None = None,  # comma-sep trait names that RP MUST NOT have
 ):
@@ -920,6 +949,10 @@ def get_allocation_candidates(
 
     Returns a list of candidate provider summaries and allocation requests.
     """
+    param_needs(request, "limit", limit, "1.16")
+    param_needs(request, "required", required, "1.17")
+    param_needs(request, "forbidden", forbidden, "1.22")
+    limit = 1000 if limit is None else limit
     # Parse resources string
     requested: dict[str, int] = {}
     try:
@@ -1022,7 +1055,7 @@ class ScheduleRequest(BaseModel):
 
 
 @app.post("/scheduler/select_destination")
-def select_destination(payload: ScheduleRequest, _: CurrentUser, db: DB):
+def select_destination(payload: ScheduleRequest, _: Gate("placement:scheduler:select"), db: DB):
     """Select best compute node for a new server based on scheduling strategy."""
     nodes = _get_active_compute_nodes(db)
     if not nodes:
@@ -1104,8 +1137,8 @@ class ReshaperIn(BaseModel):
     allocations:  dict[str, dict]   # consumer_uuid → {allocations: {...}, project_id: str}
 
 
-@app.post("/reshaper", status_code=204)
-def reshape(payload: ReshaperIn, _: AdminOrInternal, db: DB):
+@app.post("/reshaper", status_code=204, dependencies=[Depends(needs("1.30"))])
+def reshape(payload: ReshaperIn, _: Gate("placement:reshaper:reshape"), db: DB):
     """
     Atomically move inventories and allocations between resource providers.
     Used when restructuring resource providers (e.g., adding nested providers).

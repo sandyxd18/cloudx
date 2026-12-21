@@ -25,6 +25,7 @@ from shared.auth_middleware import CurrentUser
 from shared.cors import cors_origins
 from shared.refs import path_ref
 from shared.domain import owns, visible_projects
+from shared.internal import internal_headers
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 
@@ -95,8 +96,9 @@ def health():
 def _pid(current: dict) -> str:
     return current.get("project_id") or current.get("tenant_id") or ""   # "" for a domain token: no fixed project
 
-def _call(request: Request, service: str, path: str):
-    h = {k: v for k, v in request.headers.items() if k.lower() in ("x-auth-token", "authorization")}
+def _call(request: Request, service: str, path: str, as_service: bool = False):
+    # as_service: data of the whole cloud (placement's providers), not of the caller's project: the service's own token
+    h = internal_headers() if as_service else {k: v for k, v in request.headers.items() if k.lower() in ("x-auth-token", "authorization")}
     try:
         base = catalog.url(service).rstrip("/")
         r = requests.get(f"{base}{path}", headers=h, timeout=10)
@@ -111,8 +113,8 @@ def _call(request: Request, service: str, path: str):
 def cluster_capacity(request: Request) -> tuple[int, int]:
     """(vcpus, ram_mb) schedulable in Placement: sum of (total - reserved) x allocation_ratio over all providers."""
     v = r = 0
-    for rp in _call(request, "placement", "/resource_providers").get("resource_providers", []):
-        inv = _call(request, "placement", f"/resource_providers/{rp['uuid']}/inventories")["inventories"]
+    for rp in _call(request, "placement", "/resource_providers", as_service=True).get("resource_providers", []):
+        inv = _call(request, "placement", f"/resource_providers/{rp['uuid']}/inventories", as_service=True)["inventories"]
         for rc, acc in (("VCPU", "v"), ("MEMORY_MB", "r")):
             if rc in inv:
                 n = int((inv[rc]["total"] - inv[rc]["reserved"]) * inv[rc]["allocation_ratio"])

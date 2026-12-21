@@ -18,11 +18,11 @@
 | `networking-api` | **Networking** | ~80% |
 | `image-api` | **Image** | ~78% |
 | `block-store-api` | **Block Storage** | ~82% |
-| `metadata-api` | **Metadata API** | ~92% |
-| `placement-api` | **Placement** | ~82% |
+| `metadata-api` | **Metadata API** | ~96% |
+| `placement-api` | **Placement** | ~90% |
 | `dashboard` | **CloudX Dashboard** | ~90% |
 
-**Average over these eight services: ~83%**
+**Average over these eight services: ~84%**
 
 The services below have no percentage because they are partial re-implementations, "not 1:1" with their counterparts.
 Section 9 says what each one covers: Heat, Swift, Barbican, Octavia, Ceilometer/Aodh, CloudKitty, Panko, Designate,
@@ -129,7 +129,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 #### Policy & Audit
 | Feature | Endpoint | Status |
 |---|---|:---:|
-| The effective rule of each of the 133 actions that a policy file can change (30 of `auth-api`, 39 admin-only actions of the other services, 64 actions of project members in compute, block-store, image and networking), and whether it comes from the file or the built-in default | `GET /policy` | ✅ |
+| The effective rule of each of the 150 actions that a policy file can change (30 of `auth-api`, 55 admin-only actions of the other services, 65 actions of project members in compute, block-store, image, networking and placement), and whether it comes from the file or the built-in default | `GET /policy` | ✅ |
 | Per-project rules that narrow any of those actions in one project (admin, or domain admin in its domain), seen by every service within 30 s | `GET /projects/{ref}/policy`, `PUT\|DELETE /projects/{ref}/policy/{action}`, `cloudx auth project policy` | ✅ |
 | Check whether the caller's token may perform one of those actions (the rule and the caller's project rule are evaluated against the token; the other service is not called) | `POST /policy/enforce` | ✅ |
 | Audit log | `GET\|POST /audit-logs` | ✅ |
@@ -139,7 +139,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 |---|---|
 | **Federation / SAML / OAuth2** | Partly: SSO with OpenID Connect and SAML 2.0 (Keycloak tested): providers registered per domain, users made on first login, provider groups mapped to member/reader roles per project, dashboard login (OIDC code + PKCE, SAML with a signed answer) and `cloudx auth login --sso` (OIDC device code). Not done: logout at the provider, roles above member through a mapping, SAML on the CLI |
 | **Multi-factor authentication** | Yes: TOTP (secret in key-manager, 10 recovery codes, replay protection, lockout, admin reset) and security keys (WebAuthn, dashboard only); MFA can be required per project or per domain, and a user without a second factor then gets a 15-minute token that can only set one up. Not done: MFA for access keys and application credentials (OpenStack does not cover them either) |
-| **Policy files (oslo.policy)** | Partly: `/etc/cloudx/policy.yaml` (its own rule language, not oslo.policy syntax) overrides the rule of 127 actions (24 of `auth-api`, the 39 admin-only actions of compute, block-store, placement, billing, telemetry, networking, object-store and ha, and 64 create/delete/change actions of project members in compute, block-store, image and networking), reloads without a restart and is checked with `cloudx-manage policy check` (`docs/policy.md`). The file has to be the same on every node that runs an API service. Ownership, visibility and state checks, internal routes and the bulk billing and telemetry routes stay in code. Per-project rules in `auth-api` narrow any action for one project |
+| **Policy files (oslo.policy)** | Partly: `/etc/cloudx/policy.yaml` (its own rule language, not oslo.policy syntax) overrides the rule of 144 actions (24 of `auth-api`, the 55 admin-only actions of compute, block-store, placement, billing, telemetry, networking, object-store and ha, and 65 create/delete/change/read actions of project members in compute, block-store, image, networking and placement), reloads without a restart and is checked with `cloudx-manage policy check` (`docs/policy.md`). The file has to be the same on every node that runs an API service. Ownership, visibility and state checks, internal routes and the bulk billing and telemetry routes stay in code. Per-project rules in `auth-api` narrow any action for one project |
 
 **Estimated Identity similarity: ~75%**
 
@@ -677,13 +677,20 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Usage per project (quota-like) | `GET /usages` | ✅ |
 | Usage per resource provider | `GET /resource_providers/{uuid}/usages` | ✅ |
 
+#### Versions and access
+| Feature | Endpoint | Status |
+|---|---|:---:|
+| `OpenStack-API-Version: placement X.Y` or `latest` is read (a request without the header gets 1.36, Placement itself answers 1.0); a bad header is 400, a version outside 1.0-1.36 is 406; the answer names the version used | every route | ✅ |
+| Routes and parameters newer than the requested version are hidden (404) or refused (400): aggregates 1.1, resource classes 1.2, traits 1.6, `PUT` resource class 201/204 1.7, usages 1.9, allocation candidates 1.10, `POST /allocations` 1.13, `in_tree` and the parent field 1.14, `limit` 1.16, `required` 1.17, `forbidden` 1.22, reshaper 1.30 (`docs/placement.md`) | see the list | ✅ |
+| Every route is gated by the central policy (22 `placement:*` actions): admin by default; a member only reads the usage of the own project; a service with the internal token passes as admin | see the list | ✅ |
+
 ### ❌ Missing Features (vs. the real Placement service)
 | Feature | Notes |
 |---|---|
-| **Microversion** negotiation | Every response carries `OpenStack-API-Version: placement 1.36` and `GET /` answers the version range, but a request's version header is not read: there is one behaviour, no negotiation |
-| **RBAC** at the placement level | Basic auth token only |
+| Microversions after 1.36 | Placement itself is at 1.39 (any-traits syntax and others); CloudX stops at 1.36 |
+| Nested provider candidates, `same_subtree`, granular request groups, consumer generations | Not implemented; the candidates list is flat |
 
-**Estimated Placement similarity: ~82%**
+**Estimated Placement similarity: ~90%**
 
 ---
 
@@ -807,8 +814,8 @@ Compute            █████████████████░░░ 
 Networking         ████████████████░░░░  ~80%
 Image              ███████████████▌░░░░  ~78%
 Block Storage      ████████████████▌░░░  ~82%
-Metadata API       ██████████████████▌░  ~92%
-Placement          ████████████████▌░░░  ~82%
+Metadata API       ███████████████████░  ~96%
+Placement          ██████████████████░░  ~90%
 CloudX Dashboard   ██████████████████░░  ~90%
 ```
 

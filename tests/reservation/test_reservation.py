@@ -59,3 +59,37 @@ def test_validation(rv):
     assert lease(rv, "x", 1, amount=0).status_code == 422
     assert lease(rv, "bad name", 1).status_code == 422
     assert rv.get("/leases/nope").status_code == 404
+
+
+def test_the_capacity_is_read_from_placement_as_a_service_not_with_the_token_of_the_member(monkeypatch, tmp_path):
+    """Placement lists providers and inventories to admins and services only; a member still makes a lease."""
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'cap.sqlite'}")
+    monkeypatch.setenv("INTERNAL_TOKEN", "service-token")
+    import services.reservation.app.main as m
+    m = importlib.reload(m)
+    sent = []
+
+    class Answer:
+        status_code, ok = 200, True
+
+        def __init__(self, body):
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    def fake_get(url, headers=None, timeout=None):
+        sent.append((url, dict(headers or {})))
+        if url.endswith("/resource_providers"):
+            return Answer({"resource_providers": [{"uuid": "rp-1"}]})
+        inv = {"VCPU": {"total": 4, "reserved": 0, "allocation_ratio": 2.0},
+               "MEMORY_MB": {"total": 4096, "reserved": 1024, "allocation_ratio": 1.0}}
+        return Answer({"inventories": inv})
+
+    monkeypatch.setattr(m.catalog, "url", lambda service: "http://placement.test")
+    monkeypatch.setattr(m.requests, "get", fake_get)
+    request = type("R", (), {"headers": {"x-auth-token": "member-jwt"}})()
+
+    assert m.cluster_capacity(request) == (8, 3072)
+    assert [u.rsplit("/", 1)[-1] for u, _ in sent] == ["resource_providers", "inventories"]
+    assert all(h == {"X-Internal-Token": "service-token"} for _, h in sent)

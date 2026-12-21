@@ -20,6 +20,11 @@ NEW_ACTIONS = {
     "block-store:volume:force-detach", "block-store:volume:force-delete", "block-store:volume:reset-status",
     "placement:resource-provider:create", "placement:resource-provider:delete",
     "placement:inventory:set", "placement:allocation:create", "placement:allocation:delete",
+    "placement:resource-provider:list", "placement:resource-provider:show", "placement:resource-provider:heartbeat",
+    "placement:compute-node:list", "placement:inventory:list", "placement:trait:list", "placement:trait:set",
+    "placement:aggregate:list", "placement:aggregate:set", "placement:resource-class:list",
+    "placement:resource-class:set", "placement:resource-class:delete", "placement:allocation:list",
+    "placement:allocation-candidate:list", "placement:scheduler:select", "placement:reshaper:reshape",
     "billing:rating-sheet:create", "billing:rating-sheet:update", "billing:usage-record:create",
     "networking:qos-policy:delete", "networking:subnet-pool:delete",
     "object-store:bucket-type:create", "object-store:bucket-type:delete",
@@ -31,13 +36,13 @@ ADMIN = {"role": "admin"}
 MEMBER = {"role": "member"}
 
 
-def test_the_table_has_137_actions_39_admin_only_and_68_for_project_users():
-    assert len(NEW_ACTIONS) == 39
-    assert len(policy.DEFAULT_RULES) == 137
+def test_the_table_has_154_actions_55_admin_only_and_69_for_project_users():
+    assert len(NEW_ACTIONS) == 55
+    assert len(policy.DEFAULT_RULES) == 154
     for action in NEW_ACTIONS:
         assert policy.DEFAULT_RULES[action] == "role:admin", action
     users = {a for a, rule in policy.DEFAULT_RULES.items() if rule == "@"}
-    assert len(users) == 68 and not any(a.startswith("identity:") for a in users)
+    assert len(users) == 69 and not any(a.startswith("identity:") for a in users)
     new = set(policy.DEFAULT_RULES) - {a for a in policy.DEFAULT_RULES if a.startswith("identity:")} - users
     assert new == NEW_ACTIONS
     assert len([a for a in policy.DEFAULT_RULES if a.startswith("identity:")]) == 30
