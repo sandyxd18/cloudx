@@ -185,7 +185,7 @@ cloudx image upload ubuntu --file ./ubuntu.qcow2 --disk-format qcow2
 cloudx image set ubuntu --property os_distro=ubuntu    # --unset KEY removes one
 # signed images: --property img_signature*=... at upload, trusted certificates at server create (image-signing.md)
 cloudx object-store list
-cloudx object-store --help                        # buckets, objects, visibility
+cloudx object-store --help                        # buckets, objects, sharing, signed URLs, limits (object-store.md)
 ```
 
 Image names are unique within a project. A name looks in your own project first, then at public images, then at
