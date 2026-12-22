@@ -7,6 +7,9 @@ auth_admin_password =
 key_manager_master_key =
 metrics_token =
 internal_token =
+# Keys that key-manager only reads with, comma separated, while its secrets move to a new key_manager_master_key
+# (`cloudx-manage key-manager rotate-master`, docs/key-manager.md). Leave it unset otherwise.
+# key_manager_old_master_keys =
 
 rabbitmq_url = amqp://cloudx:cloudx@127.0.0.1:5672/
 database_url = postgresql+psycopg2://cloudx:cloudx@127.0.0.1:5432/cloudx

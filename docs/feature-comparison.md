@@ -782,7 +782,7 @@ The linked page for each says what is and is not covered.
 |---|---|---|---|
 | **Heat** | `orchestration-api` | Stacks (create, update, preview, delete), resources, events, outputs, template; auto-scaling groups with scale-out and scale-in; docs/orchestration-vpc-bgp.md | Not 1:1; stacks run in a thread of the API process, so a restart mid-run leaves the stack `*_IN_PROGRESS` |
 | **Swift** | `object-store-api` | Buckets, objects, bucket types; `s3` or `filesystem` driver | Not 1:1; the API is its own, not Swift's |
-| **Barbican** | `key-manager-api` | Secrets and secret containers, stored encrypted with a master key | No orders or ACLs; block-store keeps the passphrases of encrypted data volumes in it |
+| **Barbican** | `key-manager-api` | Secrets (expiry, payload given later, metadata, raw `/payload`, base64 for binary), typed containers (generic, rsa, certificate) with named references, orders for AES keys and RSA key pairs, rotation of the master key, a policy action for every route; docs/key-manager.md | No ACLs or consumers yet, no certificate orders (no CA), no quota, one store (encrypted in PostgreSQL); block-store keeps the passphrases of encrypted data volumes in it |
 | **Octavia** | `load-balancer-api`, `lb-worker` | Load balancers, listeners, pools, members, health monitors, L7 policies and rules, certificates; HAProxy for L7 and OVN for L4 | Not 1:1 with Octavia's API |
 | **Ceilometer / Aodh** | `telemetry-api`, `telemetry-worker` | Per-VM metrics from libvirt, alarms, rollups, retention; docs/telemetry-billing-events.md | Not 1:1 |
 | **CloudKitty** | `billing-api`, `billing-worker` | Rating sheets, usage records, invoices (PDF/HTML); docs/telemetry-billing-events.md | Not 1:1 |

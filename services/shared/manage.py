@@ -180,7 +180,13 @@ def main(argv: list[str] | None = None) -> int:
     spoof.add_argument("--file", help="ovn-controller's log (default: /var/log/ovn/ovn-controller.log)")
     spoof.add_argument("--json", action="store_true", help="print JSON instead of a table")
 
+    km = groups.add_parser("key-manager", help="key-manager commands").add_subparsers(dest="action", required=True)
+    km.add_parser("status", help="how many secrets still use an old master key (key_manager_old_master_keys)")
+    km.add_parser("rotate-master", help="write every secret again under the primary master key (docs/key-manager.md)")
+
     args = ap.parse_args(argv)
+    if args.group == "key-manager":
+        return run_key_manager(args)
     if args.group == "networking":
         return run_spoof_audit(args)
     if args.group == "ha":
@@ -211,6 +217,25 @@ def main(argv: list[str] | None = None) -> int:
         print(policy.defaults_yaml(), end="")
         return 0
     return 2
+
+
+def run_key_manager(args) -> int:
+    load_service_config("key-manager-api")   # the master keys and the database of the service, from the conf files
+    try:
+        from services.key_manager.app import rotation
+        from services.key_manager.app.db import SessionLocal
+    except ModuleNotFoundError as exc:
+        print(f"cloudx-manage key-manager: key-manager-api is not installed on this node ({exc.name})", file=sys.stderr)
+        return 1
+    with SessionLocal() as db:
+        result = rotation.rotate(db) if args.action == "rotate-master" else rotation.status(db)
+    if args.action == "rotate-master":
+        print(f"rotated {result['rotated']} of {result['payloads']} payloads to the primary master key")
+    else:
+        print(f"{result['stale']} of {result['payloads']} payloads still use an old key")
+    if result["unreadable"]:
+        print(f"WARNING: {result['unreadable']} payloads are not opened by any key: put back the master key they were written with", file=sys.stderr)
+    return 1 if result["unreadable"] else 0
 
 
 def run_spoof_audit(args) -> int:

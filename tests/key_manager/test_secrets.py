@@ -52,7 +52,7 @@ def test_key_manager_secrets_crud(monkeypatch, tmp_path: Path):
     container_payload = {
         "name": "tls-cert-bundle",
         "container_type": "certificate",
-        "secret_refs": [secret_id]
+        "secret_refs": [{"name": "certificate", "secret_id": secret_id}]   # a certificate container names its parts
     }
     res = client.post("/containers", json=container_payload, headers=AUTH)
     assert res.status_code == 201

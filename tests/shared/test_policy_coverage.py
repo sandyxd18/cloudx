@@ -22,7 +22,8 @@ def _import_every_service(monkeypatch, tmp_path):
     monkeypatch.setenv("VOLUME_STORE_PATH", str(tmp_path / "volumes"))
     monkeypatch.setenv("REVOCATION_CHECK", "false")
     monkeypatch.setenv("INTERNAL_TOKEN", "service-token")
-    for name in ("auth", "compute", "block_store", "networking"):
+    monkeypatch.setenv("KEY_MANAGER_MASTER_KEY", "master-key-for-the-coverage-test")
+    for name in ("auth", "compute", "block_store", "networking", "key_manager"):
         fresh_service(name, monkeypatch, tmp_path)
     for name in SINGLE_MODULE_SERVICES:
         monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / (name + '.sqlite')}")
@@ -41,4 +42,4 @@ def test_every_action_is_used_by_a_route_or_is_a_known_inline_action(monkeypatch
         f"in the table but gated nowhere: {sorted(set(policy.DEFAULT_RULES) - used)}; "
         f"gated but not in the table: {sorted(used - set(policy.DEFAULT_RULES))}"
     )
-    assert len(policy.DEFAULT_RULES) == 154
+    assert len(policy.DEFAULT_RULES) == 169

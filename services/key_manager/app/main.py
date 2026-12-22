@@ -17,7 +17,7 @@ from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 
 from .db import engine
-from .routers import containers, internal, secrets
+from .routers import containers, internal, orders, secrets
 
 log = logging.getLogger("key-manager-api")
 
@@ -53,3 +53,4 @@ def health():
 app.include_router(secrets.router)
 app.include_router(internal.router)
 app.include_router(containers.router)
+app.include_router(orders.router)

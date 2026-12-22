@@ -178,6 +178,22 @@ _PROJECT_USER_ACTIONS = (
     "networking:security-group:delete",
     "networking:security-group-rule:create",
     "networking:security-group-rule:delete",
+    # key-manager
+    "key-manager:secret:create",
+    "key-manager:secret:list",
+    "key-manager:secret:show",
+    "key-manager:secret:payload",
+    "key-manager:secret:update",
+    "key-manager:secret:delete",
+    "key-manager:secret:metadata",
+    "key-manager:container:create",
+    "key-manager:container:list",
+    "key-manager:container:show",
+    "key-manager:container:delete",
+    "key-manager:order:create",
+    "key-manager:order:list",
+    "key-manager:order:show",
+    "key-manager:order:delete",
 )
 
 # Read-only: no caller can add or change an action at runtime.

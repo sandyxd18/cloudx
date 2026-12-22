@@ -19,8 +19,9 @@ def test_every_project_user_action_gates_a_route_of_compute_block_store_image_or
     for name in ("compute", "block_store", "networking", "image"):
         app = fresh_service(name, monkeypatch, tmp_path).app
         found.update({k: a for k, a in route_actions(app).items() if policy.DEFAULT_RULES[a] == "@"})
-    # placement:usage:list is the one project-user action of another service: tests/placement/test_read_policy.py
-    assert set(found.values()) == set(policy._PROJECT_USER_ACTIONS) - {"placement:usage:list"}
+    # placement:usage:list and the key-manager actions belong to other services: tests/placement/test_read_policy.py, tests/key_manager/test_policy.py
+    elsewhere = {"placement:usage:list"} | {a for a in policy._PROJECT_USER_ACTIONS if a.startswith("key-manager:")}
+    assert set(found.values()) == set(policy._PROJECT_USER_ACTIONS) - elsewhere
     assert found[("POST", "/servers")] == "compute:server:create"
     assert found[("DELETE", "/networks/{ref}")] == "networking:network:delete"
     assert found[("POST", "/keypairs/import")] == "compute:keypair:create"
