@@ -51,7 +51,7 @@ Kept as history. New installs use the packages above.
 `metadata-service.md`, `metadata-proxy.md`, `vpn-site-to-site.md`, `bgp-dynamic-routing.md`, `dns.md`, `networking-qos.md` (limits and DSCP marking in OVN), `networking-rbac-scopes-segments.md` (subnets from pools, address scopes, segments, RBAC policies)
 
 ## Storage and data
-`storage-backends.md` (all backends), `image-storage.md` (images), `image-signing.md` (signed images, trusted certificates), `key-manager.md` (secrets, orders, master key rotation), `snapshot.md` (volumes and backups), `file-store.md` (NFS shares), `database.md` (database
+`storage-backends.md` (all backends), `image-storage.md` (images), `image-signing.md` (signed images, trusted certificates), `key-manager.md` (secrets, orders, master key rotation), `object-store.md` (buckets, objects, bucket types), `snapshot.md` (volumes and backups), `file-store.md` (NFS shares), `database.md` (database
 instances), `messaging.md` (queues)
 
 ## Observability and orchestration

@@ -186,7 +186,11 @@ cloudx object-store type create local-files --driver filesystem     # files unde
 cloudx object-store type create minio --driver s3 \
   --config '{"endpoint_url": "http://<minio-host>:9000", "access_key": "<key>", "secret_key": "<secret>", "use_ssl": false}'
 cloudx object-store type list
+cloudx object-store type set minio --default                        # the type of buckets that name none; at first the oldest type
 ```
+
+With more than one controller the directory of the `filesystem` driver must be the same storage on all of them (a mounted share):
+each API writes to its own disk, and an upload is found again only by the controller that took it. See [object-store.md](object-store.md).
 
 The `s3` driver is meant for MinIO, AWS S3 and Ceph Object Gateway. Only the S3 protocol is used. Ceph Object Gateway was not tried, and no run of either driver is recorded for this release.
 

@@ -1,6 +1,7 @@
 """What a backend sends through the dashboard's origin is data: a page among it gets no scripts and no access to the login."""
 import importlib
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from shared import catalog
@@ -13,18 +14,10 @@ def client(monkeypatch):
     dashboard = importlib.import_module("services.dashboard.app.main")
     monkeypatch.setattr(catalog, "url", lambda service, interface="internal": "http://backend")
 
-    class Resp:
-        content = PAGE
-        status_code = 200
-        headers = {"content-type": "text/html", "content-security-policy": "script-src *"}
+    def answer(request):
+        return httpx.Response(200, headers={"content-type": "text/html", "content-security-policy": "script-src *"}, stream=httpx.ByteStream(PAGE))
 
-    class Http:
-        async def get(self, *a, **k):
-            return Resp()
-
-        request = get
-
-    monkeypatch.setattr(dashboard, "_http_client", Http())
+    monkeypatch.setattr(dashboard, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
     return TestClient(dashboard.app)
 
 

@@ -25,6 +25,3 @@ def get_driver(name: str) -> Type[ObjectStoreDriver]:
         raise ValueError(f"Unknown object-store driver: {name!r}. Available: {list(_REGISTRY.keys())}")
     return driver_cls
 
-
-def list_drivers() -> list[str]:
-    return list(_REGISTRY.keys())

@@ -1,29 +1,32 @@
 """A bucket is its project's own storage, whatever other buckets are called."""
-import importlib
-
 import pytest
 from fastapi.testclient import TestClient
 
 from shared.auth_middleware import optional_auth, require_auth
+from tests.stack import fresh_service
 
 
 @pytest.fixture
 def store(monkeypatch, tmp_path):
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'object-store.sqlite'}")
-    import services.object_store.app.main as m
-    m = importlib.reload(m)
-    m.Base.metadata.create_all(bind=m.engine)
+    m = fresh_service("object_store", monkeypatch, tmp_path)
     monkeypatch.setattr(m.dns_names, "register", lambda *a, **k: None)
     monkeypatch.setattr(m.dns_names, "unregister", lambda *a, **k: None)
     m.root = tmp_path / "objects"
     with m.SessionLocal() as db:
-        db.add(m.BucketType(id="fs", name="fs", driver="filesystem", config=f'{{"root": "{m.root}"}}'))
+        db.add(m.BucketType(id="fs", name="fs", driver="filesystem", config=f'{{"root": "{m.root}"}}', is_default=True))
         db.commit()
     m.who = {"role": "member", "project_id": "a"}
-    m.app.dependency_overrides[require_auth] = lambda: m.who
-    m.app.dependency_overrides[optional_auth] = lambda: m.who or None
-    m.client = TestClient(m.app, client=("127.0.0.1", 50000))
+    app = m.main.app
+    app.dependency_overrides[require_auth] = lambda: m.who
+    app.dependency_overrides[optional_auth] = lambda: m.who or None
+    m.client = TestClient(app, client=("203.0.113.9", 50000))   # not an address of the cloud
     return m
+
+
+def sweep(store):
+    """The sweeper's work, without its grace period."""
+    with store.SessionLocal() as db:
+        store.sweeper.collect_garbage(db, ignore_grace=True)
 
 
 def as_project(store, project):
@@ -85,6 +88,7 @@ def test_a_bucket_of_the_same_name_does_not_overwrite_the_other_projects_objects
 
 def test_deleting_a_bucket_of_the_same_name_leaves_the_other_projects_objects(two_buckets):
     assert two_buckets.client.delete("/buckets/photos").status_code == 200
+    sweep(two_buckets)
 
     as_project(two_buckets, "a")
     assert get(two_buckets, "k") == b"of a"
@@ -98,6 +102,7 @@ def test_a_bucket_that_already_exists_in_the_backend_is_not_taken_over(store):
 
     assert get(store, "backup") == 404
     store.client.delete("/buckets/photos")
+    sweep(store)
     assert (store.root / "photos" / "backup").read_bytes() == b"not a tenant's"
 
 
@@ -105,7 +110,8 @@ def test_a_deleted_bucket_leaves_nothing_in_the_backend(store):
     create(store)
     put(store, "k", b"x")
 
-    store.client.delete("/buckets/photos")
+    store.client.delete("/buckets/photos?force=true")
+    sweep(store)
 
     assert list(store.root.iterdir()) == []
 
@@ -116,7 +122,8 @@ def test_a_bucket_from_before_the_upgrade_keeps_its_objects(store):
     assert get(store, "k") == b"a"
     assert put(store, "new", b"n") == 200
     assert get(store, "new") == b"n"
-    assert store.client.delete("/buckets/photos").status_code == 200
+    assert store.client.delete("/buckets/photos?force=true").status_code == 200
+    sweep(store)
     assert not (store.root / "photos").exists()
 
 
@@ -136,7 +143,8 @@ def test_buckets_that_shared_storage_before_the_upgrade_do_not_overwrite_each_ot
 
     as_project(store, "b")
 
-    assert put(store, "of-a", b"b") == 409
+    assert put(store, "of-a", b"b") == 200
+    assert get(store, "of-a") == b"b"
     as_project(store, "a")
     assert get(store, "of-a") == b"a"
 
@@ -148,6 +156,7 @@ def test_an_object_two_projects_stored_at_the_same_key_before_the_upgrade_is_not
     for project in ("a", "b"):
         as_project(store, project)
         assert get(store, "k") == 409
+        assert put(store, "k", b"new") == 409   # it would leave the other one with content that may not be its own
 
 
 def test_deleting_the_object_of_one_project_leaves_the_one_the_other_holds_at_that_key(store):
@@ -156,6 +165,7 @@ def test_deleting_the_object_of_one_project_leaves_the_one_the_other_holds_at_th
     as_project(store, "a")
 
     assert store.client.delete("/buckets/photos/objects/k").status_code == 200
+    sweep(store)
 
     as_project(store, "b")
     assert get(store, "k") == b"b"
@@ -166,7 +176,8 @@ def test_deleting_a_bucket_that_shared_storage_before_the_upgrade_leaves_the_oth
     old_bucket(store, "b", "of-b")
     as_project(store, "b")
 
-    assert store.client.delete("/buckets/photos").status_code == 200
+    assert store.client.delete("/buckets/photos?force=true").status_code == 200
+    sweep(store)
 
     assert not (store.root / "photos" / "of-b").exists()
     as_project(store, "a")
@@ -190,6 +201,7 @@ def test_deleting_an_object_a_bucket_does_not_hold_leaves_the_backend_alone(stor
     (store.root / "photos" / "backup").write_bytes(b"not a tenant's")
 
     store.client.delete("/buckets/photos/objects/backup")
+    sweep(store)
 
     assert (store.root / "photos" / "backup").exists()
 

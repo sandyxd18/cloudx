@@ -29,7 +29,7 @@ import httpx
 import websockets
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from pymemcache.client.base import PooledClient as MemcacheClient
@@ -320,7 +320,8 @@ async def ws_xshell(ws: WebSocket):
 @app.on_event("startup")
 async def startup():
     global _http_client, _event_consumer, _event_loop, _memcached
-    _http_client = httpx.AsyncClient(timeout=60.0, follow_redirects=True)
+    _http_client = httpx.AsyncClient(timeout=60.0, follow_redirects=True,
+                                     limits=httpx.Limits(max_connections=None, max_keepalive_connections=50))   # a long download is one connection
     _event_loop = asyncio.get_event_loop()
 
     host, port = MEMCACHED_URL.split(":") if ":" in MEMCACHED_URL else (MEMCACHED_URL, 11211)
@@ -955,6 +956,11 @@ def _resolve_backend(path: str) -> tuple[str, str] | None:
     return None
 
 
+@app.api_route("/api/object-store/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+async def object_store_proxy(path: str, request: Request):
+    return await _object_store(request, f"/{_object_key(path)}")
+
+
 @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
 async def proxy(path: str, request: Request):
     full_path = f"/api/{path}"
@@ -1017,88 +1023,54 @@ def _object_key(key: str) -> str:
     return quote(key, safe="/")
 
 
-@app.get("/storage/{bucket_name}", include_in_schema=False)
-@app.get("/storage/{bucket_name}/", include_in_schema=False)
+OBJECT_HEADERS = {"accept", "content-type", "content-length", "range", "if-match", "if-none-match", "x-copy-from", "x-delete-at", "x-delete-after"}
+CREDENTIALS = ("x-auth-token", "authorization", "x-access-key-id", "x-secret-access-key")
+HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "date", "server"}
+OBJECT_TIMEOUT = httpx.Timeout(60.0, read=3600.0)   # a copy of a large object answers when it is done
+
+
+async def _object_store(request: Request, path: str) -> Response:
+    """Pass a request on to object-store and its answer back, both piece by piece: an object can be larger than the memory."""
+    try:
+        store = await asyncio.to_thread(_backend_url, "object-store")
+    except catalog.CatalogError as exc:
+        return Response(content=f"storage gateway error: {exc}", status_code=502)
+    headers = {k: v for k, v in request.headers.items() if k in OBJECT_HEADERS or k.startswith("x-object-meta-")}
+    session = _get_session(session_id) if (session_id := request.cookies.get(SESSION_COOKIE_NAME)) else None
+    if session and session.get("token"):
+        headers["x-auth-token"] = session["token"]
+    else:
+        headers |= {k: request.headers[k] for k in CREDENTIALS if k in request.headers}
+    has_body = "transfer-encoding" in request.headers or request.headers.get("content-length", "0") != "0"
+    try:
+        resp = await _http_client.send(_http_client.build_request(
+            request.method, f"{store}{path}" + (f"?{request.url.query}" if request.url.query else ""), headers=headers,
+            content=request.stream() if has_body else None, timeout=OBJECT_TIMEOUT), stream=True)
+    except httpx.HTTPError as exc:
+        log.error("object-store: %s", exc)
+        return Response(content="storage gateway error: object-store does not answer", status_code=502)
+
+    async def body():
+        try:
+            async for piece in resp.aiter_raw():
+                yield piece
+        finally:
+            await resp.aclose()
+
+    return StreamingResponse(body(), status_code=resp.status_code, headers={k: v for k, v in resp.headers.items() if k not in HOP_BY_HOP})
+
+
+@app.api_route("/storage/{bucket_name}", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route("/storage/{bucket_name}/", methods=["GET", "HEAD"], include_in_schema=False)
 async def storage_gateway_list(bucket_name: str, request: Request):
     """List objects in a bucket via the storage gateway."""
-    try:
-        store = await asyncio.to_thread(_backend_url, "object-store")
-    except catalog.CatalogError as exc:
-        return Response(content=f"storage gateway error: {exc}", status_code=502)
-    target = f"{store}/buckets/{path_ref(bucket_name)}/objects"
-    qs = str(request.url.query)
-    if qs:
-        target = f"{target}?{qs}"
-
-    fwd_headers = {}
-    client_ip = request.client.host if request.client else "127.0.0.1"
-    fwd_headers["x-forwarded-for"] = client_ip
-
-    session_id = request.cookies.get(SESSION_COOKIE_NAME)
-    if session_id:
-        data = _get_session(session_id)
-        if data and data.get("token"):
-            fwd_headers["x-auth-token"] = data["token"]
-
-    for hdr in ("x-auth-token", "authorization"):
-        val = request.headers.get(hdr)
-        if val and hdr not in fwd_headers:
-            fwd_headers[hdr] = val
-
-    try:
-        resp = await _http_client.get(target, headers=fwd_headers)
-        return Response(
-            content=resp.content,
-            status_code=resp.status_code,
-            headers=dict(resp.headers),
-            media_type=resp.headers.get("content-type"),
-        )
-    except Exception as exc:
-        return Response(content=f"storage gateway error: {exc}", status_code=502)
+    return await _object_store(request, f"/buckets/{path_ref(bucket_name)}/objects")
 
 
-@app.get("/storage/{bucket_name}/{key:path}", include_in_schema=False)
+@app.api_route("/storage/{bucket_name}/{key:path}", methods=["GET", "HEAD"], include_in_schema=False)
 async def storage_gateway(bucket_name: str, key: str, request: Request):
-    """Path-style gateway for object downloads: /storage/<bucket>/<key>.
-    
-    Forwards X-Forwarded-For so object-store-api can enforce network scope.
-    Auth tokens from session cookie are forwarded for private bucket access.
-    """
-    try:
-        store = await asyncio.to_thread(_backend_url, "object-store")
-    except catalog.CatalogError as exc:
-        return Response(content=f"storage gateway error: {exc}", status_code=502)
-    target = f"{store}/buckets/{path_ref(bucket_name)}/objects/{_object_key(key)}"
-    qs = str(request.url.query)
-    if qs:
-        target = f"{target}?{qs}"
-
-    fwd_headers = {}
-    client_ip = request.client.host if request.client else "127.0.0.1"
-    fwd_headers["x-forwarded-for"] = client_ip
-
-    session_id = request.cookies.get(SESSION_COOKIE_NAME)
-    if session_id:
-        data = _get_session(session_id)
-        if data and data.get("token"):
-            fwd_headers["x-auth-token"] = data["token"]
-
-    for hdr in ("x-auth-token", "authorization", "x-access-key-id", "x-secret-access-key"):
-        val = request.headers.get(hdr)
-        if val and hdr not in fwd_headers:
-            fwd_headers[hdr] = val
-
-    try:
-        resp = await _http_client.get(target, headers=fwd_headers)
-        return Response(
-            content=resp.content,
-            status_code=resp.status_code,
-            headers={k: v for k, v in resp.headers.items()
-                     if k.lower() not in ("transfer-encoding",)},
-            media_type=resp.headers.get("content-type"),
-        )
-    except Exception as exc:
-        return Response(content=f"storage gateway error: {exc}", status_code=502)
+    """Path-style gateway for object downloads: /storage/<bucket>/<key>, with the login of the dashboard for a private bucket."""
+    return await _object_store(request, f"/buckets/{path_ref(bucket_name)}/objects/{_object_key(key)}")
 
 
 # ── Console proxy: one address for every server's noVNC console ────────────────
