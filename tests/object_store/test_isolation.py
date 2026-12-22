@@ -192,3 +192,12 @@ def test_deleting_an_object_a_bucket_does_not_hold_leaves_the_backend_alone(stor
     store.client.delete("/buckets/photos/objects/backup")
 
     assert (store.root / "photos" / "backup").exists()
+
+
+def test_an_uploaded_page_is_sent_without_scripts(store):
+    create(store, "public-read")
+    store.client.put("/buckets/photos/objects/x.html", files={"file": ("x.html", b"<script>1</script>", "text/html")})
+    r = store.client.get("/buckets/photos/objects/x.html")
+    assert r.content == b"<script>1</script>" and r.headers["content-type"].startswith("text/html")
+    assert r.headers["content-security-policy"] == "sandbox"
+    assert r.headers["x-content-type-options"] == "nosniff"

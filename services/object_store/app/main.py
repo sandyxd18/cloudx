@@ -561,7 +561,9 @@ def get_object(name: str, key: str, request: Request, current: OptionalAuth = No
 
     media_type = obj_meta.content_type or "application/octet-stream"
 
-    return Response(content=data, media_type=media_type)
+    # the type is the uploader's choice: a page is shown without scripts and in an origin of its own
+    return Response(content=data, media_type=media_type,
+                    headers={"Content-Security-Policy": "sandbox", "X-Content-Type-Options": "nosniff"})
 
 
 @app.delete("/buckets/{name}/objects/{key:path}")
