@@ -323,6 +323,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Set security group on a port | `POST /ports/{ref}/security-groups` | ✅ |
 | Clear security groups | `POST /ports/{ref}/security-groups/clear` | ✅ |
 | Enable / Disable port security | `POST /ports/{ref}/security/enable\|disable` | ✅ |
+| Anti-spoofing (MAC/IP/ARP source checks with allowed address pairs): `anti_spoofing = enforce\|audit\|off`, `cloudx-manage networking spoof-audit` | OVN `port_security` | ✅ |
 | Inspect a port's OVN state | `GET /ports/{ref}/ovn` | ✅ |
 | Automatic MAC address | Integrated | ✅ |
 | IPv6 on a port: automatic on a network with no IPv4 subnet; opt-in with `fixed_ips` where an IPv4 subnet exists. The address is allocated and checked | `POST /ports` | ✅ |

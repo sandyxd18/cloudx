@@ -14,6 +14,11 @@ memcached_url = 127.0.0.1:11211
 
 auth_api_url = http://127.0.0.1:8005
 
+# Anti-spoofing of server ports (docs/anti-spoofing.md): `enforce` = a port can only send from its own MAC and addresses
+# (and its allowed address pairs), `audit` = nothing is restricted and the packets `enforce` would drop are logged
+# (`cloudx-manage networking spoof-audit`), `off` (the default of this release line) = nothing. Read by networking-api.
+# anti_spoofing = off
+
 # Other services are found through the catalog served by auth. The keys below are optional overrides that beat the
 # catalog; leave them commented. URLs of services on other nodes go in /etc/cloudx/auth-api/auth-api.conf and are
 # loaded into the catalog by `cloudx-manage catalog sync`.
