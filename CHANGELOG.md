@@ -4,6 +4,15 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.30 (2026-12-22)
+
+A security release: a page uploaded to a bucket could act with the dashboard login of whoever opened it. No schema change; see `docs/releases/v1.0.30.md`.
+
+### Security
+- The dashboard showed the objects of a bucket (`/storage/<bucket>/<key>`) as pages of its own, so a script in an uploaded HTML or SVG file could read
+  the login token of a user who opened the link. The dashboard now sends everything under `/storage/` and `/api/`, and object-store every object, with
+  `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`.
+
 ## 1.0.29 (2026-12-22)
 
 Adds `anti_spoofing = enforce | audit | off` (default `off`: nothing changes until it is set) so that a guest can only send with its own MAC, fixed IPs and allowed address pairs, and `cloudx-manage networking spoof-audit` to see what `enforce` would drop. No schema change; see `docs/releases/v1.0.29.md` and `docs/anti-spoofing.md`.
