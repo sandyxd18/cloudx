@@ -33,7 +33,7 @@ from urllib.parse import quote
 import requests
 
 # Append parent so shared/ is importable
-from shared import catalog  # noqa: E402
+from shared import catalog, disk_image  # noqa: E402
 from shared.internal import internal_headers  # noqa: E402
 from shared.proc import run  # noqa: E402
 from shared import iscsi_initiator  # noqa: E402
@@ -152,7 +152,8 @@ def _image_api_url(args: dict) -> str:
 
 
 def download_image(image_ref: str, image_api_url: str) -> tuple[str, dict]:
-    """Download an image to a tmp file. Returns (tmp_path, image_dict)."""
+    """Download an image to a tmp file. Returns (tmp_path, image_dict). An image that takes data from another file is refused:
+    converting it would copy that file (any file of this node) into the volume."""
     resp = requests.get(f"{image_api_url}/images/{image_ref}", headers=internal_headers(), timeout=15)
     resp.raise_for_status()
     image = resp.json()
@@ -164,8 +165,12 @@ def download_image(image_ref: str, image_api_url: str) -> tuple[str, dict]:
             for chunk in dl.iter_content(chunk_size=4 * 1024 * 1024):
                 if chunk:
                     tmp.write(chunk)
-    finally:
         tmp.close()
+        disk_image.check(tmp.name)
+    except BaseException:
+        tmp.close()
+        Path(tmp.name).unlink(missing_ok=True)
+        raise
     return tmp.name, image
 
 

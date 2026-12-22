@@ -4,6 +4,19 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.31 (2026-12-22)
+
+A security release: an uploaded image could bring a file of the compute or storage node with it, and image imports and webhooks could be
+led to addresses inside the cloud. No schema change; read "Before you upgrade" in `docs/releases/v1.0.31.md` if you import images or
+send webhooks inside your own network.
+
+### Security
+- A qcow2 with a backing or data file, or a VMDK that names its extents, made the worker (root) copy the named file of its node into the
+  user's volume or server disk. Such an image is now refused at upload, at import, and on every node that uses it.
+- `POST /v2/tasks` downloaded images from any address the controller can reach. Webhooks were checked when subscribed, but not when
+  sent, and followed redirects. Both now go to public addresses only, checked at the moment of the request, or to the networks in the
+  new setting `outbound_allowed_networks`. Webhooks no longer follow redirects.
+
 ## 1.0.30 (2026-12-22)
 
 A security release: a page uploaded to a bucket could act with the dashboard login of whoever opened it. No schema change; see `docs/releases/v1.0.30.md`.

@@ -8,7 +8,7 @@ import hashlib
 import json
 import shutil
 import logging
-from shared import proc
+from shared import disk_image, proc
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -365,12 +365,20 @@ def _inspect(path: Path, disk_format: str) -> int | None:
 
     ponytail: file backend only; skipped when qemu-img is missing. Minio objects are not inspected.
     """
+    try:
+        disk_image.check_header(path)   # before qemu-img, which opens the files that the image names
+    except disk_image.Refused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     out = proc.run(["qemu-img", "info", "--output=json", str(path)], check=False, timeout=60)
     if out.returncode in (proc.NOT_FOUND, proc.TIMED_OUT):
         return None
     if out.returncode != 0:
         raise HTTPException(status_code=400, detail=f"not a valid disk image: {out.stderr.strip()[:200]}")
     info = json.loads(out.stdout)
+    try:
+        disk_image.check_info(info)
+    except disk_image.Refused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     if disk_format in ("qcow2", "raw", "vdi", "vmdk", "vhd") and info.get("format") != {"vhd": "vpc"}.get(disk_format, disk_format):
         raise HTTPException(status_code=400, detail=f"disk_format is '{disk_format}' but the file is '{info.get('format')}'")
     return info.get("virtual-size")

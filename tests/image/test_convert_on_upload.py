@@ -43,7 +43,10 @@ def img(monkeypatch, tmp_path):
     return m
 
 
-def upload(m, name="i1", disk_format="qcow2", convert_to=None, data=b"QFI\xfb-not-really"):
+QCOW2 = b"QFI\xfb".ljust(100, b"\0") + b"-not-really"   # a header that names no other file
+
+
+def upload(m, name="i1", disk_format="qcow2", convert_to=None, data=QCOW2):
     form = {"name": name, "disk_format": disk_format}
     if convert_to:
         form["convert_to"] = convert_to

@@ -47,11 +47,12 @@ def test_properties_merge_and_protected_blocks_delete(img):
 
 
 def test_inspect_rejects_wrong_format(img, tmp_path, monkeypatch):
+    (tmp_path / "f").write_bytes(b"x")
     class R:
         returncode, stdout, stderr = 0, '{"format": "raw", "virtual-size": 5}', ""
 
     monkeypatch.setattr(img.proc, "run", lambda *a, **k: R())
-    assert img._inspect(tmp_path, "raw") == 5
+    assert img._inspect(tmp_path / "f", "raw") == 5
     with pytest.raises(Exception) as e:
-        img._inspect(tmp_path, "qcow2")
+        img._inspect(tmp_path / "f", "qcow2")
     assert e.value.status_code == 400

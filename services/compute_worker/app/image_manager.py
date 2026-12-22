@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import requests
-from shared import catalog
+from shared import catalog, disk_image
 from shared.internal import internal_headers
 
 from .config import IMAGE_CACHE_DIR
@@ -53,7 +53,8 @@ def download_and_prepare_disk(image_ref: str, target: Path) -> Path:
     """
     image = fetch_image_meta(image_ref)
     cached = download_image(image)
+    info = disk_image.check(cached)   # this worker is root: an image must not bring a file of the node into the disk
     target.parent.mkdir(parents=True, exist_ok=True)
     # Convert to standalone qcow2 (breaks backing-file chain if image is an overlay)
-    run(["qemu-img", "convert", "-O", "qcow2", str(cached), str(target)], timeout=3600)
+    run(["qemu-img", "convert", "-f", info["format"], "-O", "qcow2", str(cached), str(target)], timeout=3600)
     return target
