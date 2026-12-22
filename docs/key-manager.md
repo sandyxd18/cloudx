@@ -28,7 +28,7 @@ cloudx secret list --name disk-key --type passphrase --limit 20
 | Metadata | up to 64 key-value pairs, a value up to 256 characters: `GET`, `PUT`, `POST /secrets/{id}/metadata`, and `GET`, `PUT`, `DELETE .../metadata/{key}`. |
 | Other projects | A secret, container or order of another project answers `404`, as if it did not exist (before 2.0 it answered 403). |
 
-`GET /secrets/{id}` still returns the payload, as it always did; `/payload` is what Barbican clients use.
+`GET /secrets/{id}` still returns the payload, as it always did, but only to a caller the policy lets read `/payload`; `/payload` is what Barbican clients use.
 
 ## Containers
 
@@ -59,7 +59,7 @@ authority, make the certificate yourself and store it as a `certificate` secret.
 
 Every route has an action (`key-manager:secret:create`, `...:payload`, `key-manager:order:create`, and so on; table in
 [policy.md](policy.md)). By default any member of a project may use them on the own project's objects, which is how it was; an
-operator can narrow one in `policy.yaml`, for example to keep the payload away from members:
+operator can narrow one in `policy.yaml`, for example to keep the payload away from members (`show` then leaves it out too):
 
 ```yaml
 "key-manager:secret:payload": "role:admin"

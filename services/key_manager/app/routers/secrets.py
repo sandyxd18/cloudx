@@ -60,7 +60,12 @@ def list_secrets(db: DB, user: Caller("key-manager:secret:list"), name: str | No
 
 @router.get("/secrets/{secret_id}", response_model=SecretOut)
 def get_secret(secret_id: str, db: DB, user: Caller("key-manager:secret:show")):
-    return secret_out(secret_or_404(db, user, secret_id), with_payload=True)
+    secret = secret_or_404(db, user, secret_id)
+    try:   # show still carries the payload (older clients read it there), but only for who may read /payload
+        policy.check("key-manager:secret:payload", user)
+    except HTTPException:
+        return secret_out(secret)
+    return secret_out(secret, with_payload=True)
 
 
 @router.put("/secrets/{secret_id}", status_code=204)

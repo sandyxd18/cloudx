@@ -48,8 +48,10 @@ def test_an_operator_can_take_the_payload_away_from_members(km, pfile):
 
     denied = km.client.get(f"/secrets/{sid}/payload", headers=A)
     assert denied.status_code == 403 and denied.json() == {"detail": "Policy does not allow key-manager:secret:payload"}
-    assert km.client.get(f"/secrets/{sid}", headers=A).status_code == 200
+    shown = km.client.get(f"/secrets/{sid}", headers=A)
+    assert shown.status_code == 200 and shown.json()["payload"] is None   # show must not hand out what /payload refuses
     assert km.client.get(f"/secrets/{sid}/payload", headers=bearer(role="admin")).status_code == 200
+    assert km.client.get(f"/secrets/{sid}", headers=bearer(role="admin")).json()["payload"] == "x"
 
 
 def test_the_reader_role_cannot_write(km):
