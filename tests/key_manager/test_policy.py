@@ -25,6 +25,14 @@ EXPECTED = {
     ("GET", "/orders"): "key-manager:order:list",
     ("GET", "/orders/{order_id}"): "key-manager:order:show",
     ("DELETE", "/orders/{order_id}"): "key-manager:order:delete",
+    **{(method, f"/{kind}/{{{one}_id}}/acl"): action
+       for kind, one in (("secrets", "secret"), ("containers", "container"))
+       for method, action in (("GET", "key-manager:acl:show"), ("PUT", "key-manager:acl:set"),
+                              ("POST", "key-manager:acl:set"), ("DELETE", "key-manager:acl:delete"))},
+    **{(method, f"/{kind}/{{{one}_id}}/consumers"): action
+       for kind, one in (("secrets", "secret"), ("containers", "container"))
+       for method, action in (("POST", "key-manager:consumer:create"), ("GET", "key-manager:consumer:list"),
+                              ("DELETE", "key-manager:consumer:delete"))},
 }
 
 

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from shared.auth_middleware import require_admin_or_internal
 
+from .. import acl
 from ..crypto import cipher
 from ..db import DB
 from ..models import Secret
@@ -70,5 +71,6 @@ def copy_internal_key(secret_id: str, payload: InternalKeyCopyIn, db: DB, _: dic
 def delete_internal_key(secret_id: str, db: DB, _: dict = Depends(require_admin_or_internal)):
     secret = db.get(Secret, secret_id)
     if secret:  # idempotent: a key that is already gone is the wanted state
+        acl.forget(db, "secret", secret.id)
         db.delete(secret)
         db.commit()

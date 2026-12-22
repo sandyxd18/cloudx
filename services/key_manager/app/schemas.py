@@ -1,7 +1,7 @@
 """Request and response bodies of key-manager-api."""
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class SecretIn(BaseModel):
@@ -29,6 +29,7 @@ class SecretOut(BaseModel):
     secret_type: str
     status: str = "ACTIVE"
     payload: str | None = None
+    has_payload: bool = False   # the list and a policy that hides the payload leave `payload` empty; this says whether there is one
     payload_content_type: str | None = None
     payload_content_encoding: str | None = None
     algorithm: str | None = None
@@ -93,3 +94,72 @@ class OrderOut(BaseModel):
     creator_id: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+def _user_ids(values: list[str]) -> list[str]:
+    cleaned = []
+    for value in values:
+        value = value.strip()
+        if not value or len(value) > 64:
+            raise ValueError("a user id is 1 to 64 characters")
+        if value not in cleaned:
+            cleaned.append(value)
+    return cleaned
+
+
+class AclRead(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    users: list[str] = Field(default_factory=list, max_length=100)
+    project_access: bool = Field(True, alias="project-access", strict=True)
+
+    _users = field_validator("users")(_user_ids)
+
+
+class AclIn(BaseModel):
+    """PUT: the whole read ACL, replaced."""
+    model_config = ConfigDict(extra="forbid")
+    read: AclRead
+
+
+class AclReadPatch(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    users: list[str] | None = Field(None, max_length=100)
+    project_access: bool | None = Field(None, alias="project-access", strict=True)
+
+    @field_validator("users")
+    @classmethod
+    def _users(cls, values):
+        return None if values is None else _user_ids(values)
+
+
+class AclPatchIn(BaseModel):
+    """POST: only what is named changes."""
+    model_config = ConfigDict(extra="forbid")
+    read: AclReadPatch
+
+
+class AclOut(BaseModel):
+    read: AclRead
+
+
+class ConsumerIn(BaseModel):
+    service: str = Field(..., min_length=1, max_length=64)
+    resource_type: str = Field(..., min_length=1, max_length=64)
+    resource_id: str = Field(..., min_length=1, max_length=128)
+    resource_url: str | None = Field(None, max_length=512)
+
+
+class ConsumerKey(BaseModel):
+    service: str = Field(..., min_length=1, max_length=64)
+    resource_type: str = Field(..., min_length=1, max_length=64)
+    resource_id: str = Field(..., min_length=1, max_length=128)
+
+
+class ConsumerOut(BaseModel):
+    id: str
+    service: str
+    resource_type: str
+    resource_id: str
+    resource_url: str | None = None
+    creator_id: str | None = None
+    created_at: datetime

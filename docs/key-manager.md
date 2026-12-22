@@ -55,6 +55,42 @@ The key is random bytes stored as base64 (`application/octet-stream`); the priva
 SubjectPublicKeyInfo PEM. Deleting an order leaves the secrets it made. `type=certificate` answers 400: there is no certificate
 authority, make the certificate yourself and store it as a `certificate` secret.
 
+## Who may read: ACLs
+
+By default every member of the project reads its secrets and containers. A read ACL changes that for one secret or one container.
+
+```
+cloudx secret acl show sec-0123456789ab
+cloudx secret acl set sec-0123456789ab --user 7f3a... --user 91bc... --no-project-access   # replaces the ACL
+cloudx secret acl delete sec-0123456789ab                                                 # the whole project reads again
+cloudx secret-container acl set ctr-0123456789ab --user 7f3a...
+```
+
+| | |
+|---|---|
+| Body | `{"read": {"users": ["<user id>", ...], "project-access": true}}`. `PUT` replaces it, `POST` changes only what it names, `DELETE` removes it, `GET` shows it (`users: []`, `project-access: true` when there is none). Up to 100 users. |
+| Who reads | With `project-access` on (the default): the project, and the listed users even if they belong to another project. With it off: only the creator, the listed users and admins. |
+| What it covers | `GET` of the secret or container, `/payload`, `/metadata`, and the list. A secret the caller may not read is not listed and answers `404`, like one that does not exist. Shared secrets of other projects are read by id; they are not in the list. |
+| What it does not cover | Changing and deleting stay with the project: a user from another project can read but never change. Someone who cannot read a secret cannot change it either. A container's ACL does not reach its secrets; give each secret its own. |
+| Who sets it | The creator of the secret or container, an admin, or a domain admin of its domain. Anyone else in the project gets `403` (`404` if they cannot see it at all). Secrets made before 2.0 have no creator, so only admins set theirs. |
+| Services | The `/internal/secrets` routes ignore ACLs: block-store still reads a volume key whatever the ACL says. |
+
+## Consumers
+
+A consumer says "this resource uses this secret". While there is one, deleting the secret or the container is refused (`409`).
+
+```
+cloudx secret consumer add sec-0123456789ab --service block-store --resource-type volume --resource-id vol-1 --resource-url http://...
+cloudx secret consumer list sec-0123456789ab
+cloudx secret consumer remove sec-0123456789ab --service block-store --resource-type volume --resource-id vol-1
+cloudx secret delete sec-0123456789ab --force          # admin only, when consumers exist
+```
+
+The same use registered twice is one consumer (`200` the second time). Whoever may read the secret may register or remove a consumer, so
+a user it was shared with can say the secret is in use. At most 100 consumers per secret or container. `--force` needs the policy
+action `key-manager:secret:force-delete` (or `key-manager:container:force-delete`), which is admin-only; without consumers no force
+is needed. CloudX services do not register consumers by themselves yet: block-store reads its volume keys through the internal routes.
+
 ## Policy
 
 Every route has an action (`key-manager:secret:create`, `...:payload`, `key-manager:order:create`, and so on; table in

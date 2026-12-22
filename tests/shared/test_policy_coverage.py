@@ -8,8 +8,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "services
 from shared import policy  # noqa: E402
 from tests.stack import fresh_service  # noqa: E402
 
-# decided inside POST /volumes/{ref}/action by policy.check(), so no route dependency carries them
-INLINE_ACTIONS = {"block-store:volume:force-delete", "block-store:volume:reset-status"}
+# decided inside a route by policy.check(), so no route dependency carries them: POST /volumes/{ref}/action, and
+# DELETE /secrets/{id}?force=true and DELETE /containers/{id}?force=true of key-manager
+INLINE_ACTIONS = {"block-store:volume:force-delete", "block-store:volume:reset-status",
+                  "key-manager:secret:force-delete", "key-manager:container:force-delete"}
 
 # services whose app is one main.py; they are imported anew so that every require() runs again
 SINGLE_MODULE_SERVICES = ("placement", "billing", "telemetry", "object_store", "ha", "image")
@@ -42,4 +44,4 @@ def test_every_action_is_used_by_a_route_or_is_a_known_inline_action(monkeypatch
         f"in the table but gated nowhere: {sorted(set(policy.DEFAULT_RULES) - used)}; "
         f"gated but not in the table: {sorted(used - set(policy.DEFAULT_RULES))}"
     )
-    assert len(policy.DEFAULT_RULES) == 169
+    assert len(policy.DEFAULT_RULES) == 177
