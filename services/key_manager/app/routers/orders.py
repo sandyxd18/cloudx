@@ -76,7 +76,7 @@ def _rsa(db, user: dict, meta: dict):
                                                         payload=phrase, algorithm=None, bit_length=None, mode=None)
     db.flush()
     container = SecretContainer(
-        name=name, container_type="rsa", project_id=user.get("project_id", "default"), creator_id=user.get("user_id"),
+        name=name, container_type="rsa", project_id=user.get("project_id", "default"), creator_id=user.get("sub"),
         secret_refs_json=json.dumps([{"name": part, "secret_id": secret.id} for part, secret in parts.items()]),
     )
     db.add(container)
@@ -95,7 +95,7 @@ def create_order(body: OrderIn, db: DB, user: Caller("key-manager:order:create")
         raise HTTPException(status_code=400, detail=f"type must be one of {', '.join(MAKERS)}")
     secret_id, container_id = MAKERS[body.type](db, user, body.meta)
     order = Order(order_type=body.type, status="ACTIVE", meta_json=json.dumps(body.meta), secret_id=secret_id,
-                  container_id=container_id, project_id=user.get("project_id", "default"), creator_id=user.get("user_id"),
+                  container_id=container_id, project_id=user.get("project_id", "default"), creator_id=user.get("sub"),
                   created_at=utcnow(), updated_at=utcnow())
     db.add(order)
     db.commit()

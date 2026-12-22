@@ -59,7 +59,7 @@ def create_container(payload: ContainerIn, db: DB, user: Caller("key-manager:con
     check_refs(db, user, payload.container_type, payload.secret_refs)
     container = SecretContainer(
         name=payload.name, container_type=payload.container_type, project_id=user.get("project_id", "default"),
-        creator_id=user.get("user_id"),
+        creator_id=user.get("sub"),
         secret_refs_json=json.dumps([r if isinstance(r, str) else r.model_dump() for r in payload.secret_refs]),
     )
     db.add(container)

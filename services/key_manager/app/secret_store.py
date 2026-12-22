@@ -66,7 +66,7 @@ def create_secret(db: Session, *, user: dict, name: str, secret_type: str = "sym
             check_certificate(payload)
     secret = Secret(
         name=name, secret_type=secret_type, algorithm=algorithm, bit_length=bit_length, mode=mode,
-        project_id=user.get("project_id", "default"), creator_id=user.get("user_id"),
+        project_id=user.get("project_id", "default"), creator_id=user.get("sub"),
         expiration=check_expiration(expiration), meta_json=json.dumps(check_metadata(metadata or {})),
         payload_content_type=content_type or ("text/plain" if payload is not None else None),
         payload_content_encoding=encoding,

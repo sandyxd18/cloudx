@@ -10,7 +10,7 @@ INTERNAL = {"X-Internal-Token": "internal-secret"}
 
 
 def bearer(role="member", project="p1", user="u1", **extra) -> dict:
-    claims = {"project_id": project, "role": role, "user_id": user, **extra}
+    claims = {"project_id": project, "role": role, "sub": user, **extra}
     return {"Authorization": "Bearer " + jwt.encode(claims, os.environ["AUTH_SECRET_KEY"], algorithm="HS256")}
 
 
