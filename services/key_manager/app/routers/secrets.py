@@ -8,6 +8,7 @@ from shared import policy
 from shared.domain import visible_projects
 from sqlalchemy import select
 
+from .. import acl
 from ..access import aware, expired, secret_or_404
 from ..crypto import cipher
 from ..db import DB
@@ -25,7 +26,7 @@ def secret_out(secret: Secret, with_payload: bool = False) -> SecretOut:
     if with_payload and secret.encrypted_payload:
         payload = cipher.decrypt(secret.encrypted_payload.encode("utf-8")).decode("utf-8")
     return SecretOut(
-        id=secret.id, name=secret.name, secret_type=secret.secret_type, payload=payload,
+        id=secret.id, name=secret.name, secret_type=secret.secret_type, payload=payload, has_payload=secret.encrypted_payload is not None,
         payload_content_type=secret.payload_content_type, payload_content_encoding=secret.payload_content_encoding,
         algorithm=secret.algorithm, bit_length=secret.bit_length, mode=secret.mode, expiration=aware(secret.expiration),
         metadata=json.loads(secret.meta_json or "{}"), creator_id=secret.creator_id, project_id=secret.project_id,
@@ -55,12 +56,14 @@ def list_secrets(db: DB, user: Caller("key-manager:secret:list"), name: str | No
     if secret_type is not None:
         stmt = stmt.where(Secret.secret_type == secret_type)
     rows = db.scalars(stmt.order_by(Secret.created_at, Secret.id)).all()
-    return [secret_out(s) for s in [s for s in rows if not expired(s)][offset:offset + limit]]
+    acls = acl.load_all(db, "secret")
+    shown = [s for s in rows if not expired(s) and acl.may_read(user, s, acls.get(s.id))]   # a private secret is not even listed
+    return [secret_out(s) for s in shown[offset:offset + limit]]
 
 
 @router.get("/secrets/{secret_id}", response_model=SecretOut)
 def get_secret(secret_id: str, db: DB, user: Caller("key-manager:secret:show")):
-    secret = secret_or_404(db, user, secret_id)
+    secret = secret_or_404(db, user, secret_id, write=False)
     try:   # show still carries the payload (older clients read it there), but only for who may read /payload
         policy.check("key-manager:secret:payload", user)
     except HTTPException:
@@ -85,7 +88,7 @@ def set_payload(secret_id: str, body: SecretPayloadIn, db: DB, user: Caller("key
 @router.get("/secrets/{secret_id}/payload")
 def get_payload(secret_id: str, db: DB, user: Caller("key-manager:secret:payload")):
     """The payload as it was given: raw bytes (base64 decoded), with its content type."""
-    secret = secret_or_404(db, user, secret_id)
+    secret = secret_or_404(db, user, secret_id, write=False)
     if secret.encrypted_payload is None:
         raise HTTPException(status_code=404, detail="the secret has no payload yet")
     text = cipher.decrypt(secret.encrypted_payload.encode("utf-8")).decode("utf-8")
@@ -94,8 +97,11 @@ def get_payload(secret_id: str, db: DB, user: Caller("key-manager:secret:payload
 
 
 @router.delete("/secrets/{secret_id}", status_code=204)
-def delete_secret(secret_id: str, db: DB, user: Caller("key-manager:secret:delete")):
-    db.delete(secret_or_404(db, user, secret_id, allow_expired=True))
+def delete_secret(secret_id: str, db: DB, user: Caller("key-manager:secret:delete"), force: bool = False):
+    secret = secret_or_404(db, user, secret_id, allow_expired=True)
+    acl.guard_delete(db, user, "secret", secret.id, force)
+    acl.forget(db, "secret", secret.id)
+    db.delete(secret)
     db.commit()
     return Response(status_code=204)
 
@@ -113,7 +119,7 @@ def _save(db, secret: Secret, metadata: dict[str, str]) -> None:
 
 @router.get("/secrets/{secret_id}/metadata")
 def get_metadata(secret_id: str, db: DB, user: Caller("key-manager:secret:metadata")):
-    return {"metadata": _metadata(secret_or_404(db, user, secret_id))}
+    return {"metadata": _metadata(secret_or_404(db, user, secret_id, write=False))}
 
 
 @router.put("/secrets/{secret_id}/metadata")
@@ -135,7 +141,7 @@ def add_metadata(secret_id: str, body: MetadataItemIn, db: DB, user: Caller("key
 
 @router.get("/secrets/{secret_id}/metadata/{key}")
 def get_metadata_key(secret_id: str, key: str, db: DB, user: Caller("key-manager:secret:metadata")):
-    metadata = _metadata(secret_or_404(db, user, secret_id))
+    metadata = _metadata(secret_or_404(db, user, secret_id, write=False))
     if key not in metadata:
         raise HTTPException(status_code=404, detail="metadata key not found")
     return {"key": key, "value": metadata[key]}

@@ -79,7 +79,7 @@ def test_cli_upgrades_one_service_and_reports_current(tmp_path, capfd):
     url = sqlite_url(tmp_path)
     main(["--services-dir", str(ROOT), "--url", url, "key_manager"])
     main(["--services-dir", str(ROOT), "--url", url, "--current", "key_manager"])
-    assert "key_manager_0002" in capfd.readouterr().out
+    assert "key_manager_0003" in capfd.readouterr().out
     assert inspect(create_engine(url)).get_table_names()
 
 def test_compute_legacy_database_is_brought_up_to_date(tmp_path):

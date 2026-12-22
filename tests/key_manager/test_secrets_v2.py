@@ -26,6 +26,13 @@ def test_another_project_gets_404_not_403_for_a_secret_and_a_container(km):
     assert km.client.get(f"/secrets/{sid}", headers=A).status_code == 200
 
 
+def test_has_payload_tells_a_hidden_payload_from_a_missing_one(km):
+    sid = make(km).json()["id"]
+
+    assert km.client.get(f"/secrets/{sid}", headers=A).json()["has_payload"] is True
+    assert [s["has_payload"] for s in km.client.get("/secrets", headers=A).json()] == [True]   # the list has no payload but says there is one
+
+
 def test_the_creator_and_the_status_are_recorded(km):
     body = make(km).json()
 
@@ -70,6 +77,7 @@ def test_an_expired_secret_can_still_be_deleted_by_its_project(km):
 
 def test_a_deferred_secret_gets_its_payload_once(km):
     sid = km.client.post("/secrets", json={"name": "later"}, headers=A).json()["id"]
+    assert km.client.get(f"/secrets/{sid}", headers=A).json()["has_payload"] is False
     assert km.client.get(f"/secrets/{sid}", headers=A).json()["payload"] is None
     assert km.client.get(f"/secrets/{sid}/payload", headers=A).status_code == 404
 

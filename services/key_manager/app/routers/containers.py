@@ -7,6 +7,7 @@ from shared import policy
 from shared.domain import visible_projects
 from sqlalchemy import select
 
+from .. import acl
 from ..access import container_or_404, secret_or_404
 from ..db import DB
 from ..models import SecretContainer
@@ -49,7 +50,7 @@ def check_refs(db, user: dict, container_type: str, refs: list) -> None:
     for ref in refs:
         secret_id = ref if isinstance(ref, str) else ref.secret_id
         try:
-            secret_or_404(db, user, secret_id)
+            secret_or_404(db, user, secret_id, write=False)   # a secret shared with the caller may go in a container
         except HTTPException:
             raise HTTPException(status_code=400, detail=f"secret {secret_id} does not exist or is not yours to read") from None
 
@@ -79,17 +80,21 @@ def list_containers(db: DB, user: Caller("key-manager:container:list"), name: st
         stmt = stmt.where(SecretContainer.name == name)
     if type is not None:
         stmt = stmt.where(SecretContainer.container_type == type)
-    rows = db.scalars(stmt.order_by(SecretContainer.created_at, SecretContainer.id).offset(offset).limit(limit)).all()
-    return [container_out(c) for c in rows]
+    rows = db.scalars(stmt.order_by(SecretContainer.created_at, SecretContainer.id)).all()
+    acls = acl.load_all(db, "container")
+    return [container_out(c) for c in [c for c in rows if acl.may_read(user, c, acls.get(c.id))][offset:offset + limit]]
 
 
 @router.get("/containers/{container_id}", response_model=ContainerOut)
 def get_container(container_id: str, db: DB, user: Caller("key-manager:container:show")):
-    return container_out(container_or_404(db, user, container_id))
+    return container_out(container_or_404(db, user, container_id, write=False))
 
 
 @router.delete("/containers/{container_id}", status_code=204)
-def delete_container(container_id: str, db: DB, user: Caller("key-manager:container:delete")):
-    db.delete(container_or_404(db, user, container_id))
+def delete_container(container_id: str, db: DB, user: Caller("key-manager:container:delete"), force: bool = False):
+    container = container_or_404(db, user, container_id)
+    acl.guard_delete(db, user, "container", container.id, force)
+    acl.forget(db, "container", container.id)
+    db.delete(container)
     db.commit()
     return Response(status_code=204)

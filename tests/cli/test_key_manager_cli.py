@@ -113,3 +113,44 @@ def test_a_container_takes_named_references(api):
 
     assert api[0][2]["secret_refs"] == [{"name": "public_key", "secret_id": "sec-1"}, {"name": "private_key", "secret_id": "sec-2"}]
     assert api[1][2]["secret_refs"] == ["sec-3"]
+
+
+def test_acl_commands_for_secrets_and_containers(api):
+    run("secret", "acl", "show", "sec-1")
+    run("secret", "acl", "set", "sec-1", "--user", "u3", "--user", "u4", "--no-project-access")
+    run("secret", "acl", "set", "sec-1")
+    run("secret", "acl", "delete", "sec-1")
+    run("secret-container", "acl", "show", "ctr-1")
+    run("secret-container", "acl", "set", "ctr-1", "--user", "u2")
+    run("secret-container", "acl", "delete", "ctr-1")
+
+    assert [(m, u.removeprefix(BASE)) for m, u, *_ in api] == [
+        ("get", "/secrets/sec-1/acl"), ("put", "/secrets/sec-1/acl"), ("put", "/secrets/sec-1/acl"), ("delete", "/secrets/sec-1/acl"),
+        ("get", "/containers/ctr-1/acl"), ("put", "/containers/ctr-1/acl"), ("delete", "/containers/ctr-1/acl")]
+    assert api[1][2] == {"read": {"users": ["u3", "u4"], "project-access": False}}
+    assert api[2][2] == {"read": {"users": [], "project-access": True}}   # set replaces: no option = the default again
+    assert api[5][2] == {"read": {"users": ["u2"], "project-access": True}}
+
+
+def test_consumer_commands(api):
+    use = ["--service", "block-store", "--resource-type", "volume", "--resource-id", "vol-1"]
+    run("secret", "consumer", "add", "sec-1", *use, "--resource-url", "http://x/v")
+    run("secret", "consumer", "list", "sec-1")
+    run("secret", "consumer", "remove", "sec-1", *use)
+    run("secret-container", "consumer", "add", "ctr-1", *use)
+
+    assert [(m, u.removeprefix(BASE)) for m, u, *_ in api] == [
+        ("post", "/secrets/sec-1/consumers"), ("get", "/secrets/sec-1/consumers"), ("delete", "/secrets/sec-1/consumers"),
+        ("post", "/containers/ctr-1/consumers")]
+    assert api[0][2] == {"service": "block-store", "resource_type": "volume", "resource_id": "vol-1", "resource_url": "http://x/v"}
+    assert api[2][2] == {"service": "block-store", "resource_type": "volume", "resource_id": "vol-1"}
+    assert api[3][2] == {"service": "block-store", "resource_type": "volume", "resource_id": "vol-1"}
+
+
+def test_delete_can_force(api):
+    run("secret", "delete", "sec-1")
+    run("secret", "delete", "sec-1", "--force")
+    run("secret-container", "delete", "ctr-1", "--force")
+
+    assert [(m, u.removeprefix(BASE), p) for m, u, _, p in api] == [
+        ("delete", "/secrets/sec-1", None), ("delete", "/secrets/sec-1", {"force": "true"}), ("delete", "/containers/ctr-1", {"force": "true"})]

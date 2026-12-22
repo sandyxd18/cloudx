@@ -30,6 +30,20 @@ const cases = [
   [() => api.getComputeServices(), 'GET', '/api/compute/os-services'],
   [() => api.setComputeService('comp01', { disabled: true }), 'PUT', '/api/compute/os-services/comp01'],
   [() => api.getAllServers(), 'GET', '/api/compute/servers?limit=1000'],
+  [() => api.setSecretPayload('s1', { payload: 'x' }), 'PUT', '/api/key-manager/secrets/s1'],
+  [() => api.setSecretMetadata('s1', { a: 'b' }), 'PUT', '/api/key-manager/secrets/s1/metadata'],
+  [() => api.getSecretAcl('s1'), 'GET', '/api/key-manager/secrets/s1/acl'],
+  [() => api.setSecretAcl('s1', {}), 'PUT', '/api/key-manager/secrets/s1/acl'],
+  [() => api.deleteSecretAcl('s1'), 'DELETE', '/api/key-manager/secrets/s1/acl'],
+  [() => api.getContainerAcl('c1'), 'GET', '/api/key-manager/containers/c1/acl'],
+  [() => api.setContainerAcl('c1', {}), 'PUT', '/api/key-manager/containers/c1/acl'],
+  [() => api.deleteContainerAcl('c1'), 'DELETE', '/api/key-manager/containers/c1/acl'],
+  [() => api.getSecretConsumers('s1'), 'GET', '/api/key-manager/secrets/s1/consumers'],
+  [() => api.getContainerConsumers('c1'), 'GET', '/api/key-manager/containers/c1/consumers'],
+  [() => api.createOrder({ type: 'key' }), 'POST', '/api/key-manager/orders'],
+  [() => api.deleteSecret('s1', true), 'DELETE', '/api/key-manager/secrets/s1?force=true'],
+  [() => api.deleteSecret('s1'), 'DELETE', '/api/key-manager/secrets/s1'],
+  [() => api.deleteSecretContainer('c1', true), 'DELETE', '/api/key-manager/containers/c1?force=true'],
 ]
 
 for (const [fn, method, url] of cases) {

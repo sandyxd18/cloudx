@@ -99,6 +99,9 @@ _NEW_ADMIN_ACTIONS = (
     "telemetry:alarm:evaluate",
     # ha
     "ha:host:reset",
+    # key-manager: delete something that still has consumers
+    "key-manager:secret:force-delete",
+    "key-manager:container:force-delete",
 )
 
 # What every authenticated user of a project may do today (ownership is checked by the route itself; the reader role is
@@ -194,6 +197,12 @@ _PROJECT_USER_ACTIONS = (
     "key-manager:order:list",
     "key-manager:order:show",
     "key-manager:order:delete",
+    "key-manager:acl:show",
+    "key-manager:acl:set",
+    "key-manager:acl:delete",
+    "key-manager:consumer:create",
+    "key-manager:consumer:list",
+    "key-manager:consumer:delete",
 )
 
 # Read-only: no caller can add or change an action at runtime.
