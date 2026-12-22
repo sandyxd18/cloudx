@@ -75,7 +75,7 @@ def _set_audit(port: Port, entries: list[str]) -> None:
 
 
 def _clear_audit(port_id: str) -> None:
-    ovn_cli.ovn("--if-exists", "pg-del", spoof_group(port_id), check=False)
+    _drop_group(spoof_group(port_id))
 
 
 def sync_port_security(port: Port) -> None:
@@ -88,6 +88,11 @@ def sync_port_security(port: Port) -> None:
     ovn_cli.ovn("lsp-set-port-security", port.ovn_name, *(entries if mode == "enforce" and protected else []))
     if mode == "audit":
         _set_audit(port, entries) if protected else _clear_audit(port.id)
+
+
+def _drop_group(group: str) -> None:
+    """pg-del has no --if-exists (and fails when the group is missing); destroy takes it, and the group's ACLs go with it."""
+    ovn_cli.ovn("--if-exists", "destroy", "Port_Group", group, check=False)
 
 
 def forget(port: Port) -> None:
@@ -132,4 +137,4 @@ def reconcile(db: Session) -> None:
             if spoof_group(port.id) not in present:
                 _set_audit(port, entries)
     for group in present - wanted:
-        ovn_cli.ovn("--if-exists", "pg-del", group, check=False)
+        _drop_group(group)

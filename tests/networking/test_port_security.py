@@ -37,7 +37,10 @@ class Ovn:
         elif cmd == "pg-add":
             self.pgs.setdefault(rest[0], {"ports": set(), "acls": []})
         elif cmd == "pg-del":
-            self.pgs.pop(rest[0], None)
+            if "--if-exists" not in flags:   # the real pg-del has no --if-exists: it fails, and the caller does not look
+                self.pgs.pop(rest[0], None)
+        elif cmd == "destroy" and rest[0] == "Port_Group":   # with --if-exists a group that is not there is no error
+            self.pgs.pop(rest[1], None)
         elif cmd == "acl-del":
             self.pgs[rest[0]]["acls"] = []
         elif cmd == "acl-add":
