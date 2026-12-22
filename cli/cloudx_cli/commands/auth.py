@@ -379,6 +379,37 @@ def project_delete(ctx, ref):
     click.echo(f"✓ Project {ref} deleted")
 
 
+@auth_project.group("quota")
+def project_quota():
+    """How much a project may have"""
+
+
+@project_quota.command("show")
+@click.argument("project")
+@click.pass_context
+def project_quota_show(ctx, project):
+    _output(_api("get", f"{DEFAULT_URLS['auth']}/projects/{project}/quota", ctx.obj["profile"]), ctx.obj["fmt"])
+
+
+QUOTAS = ("max_instances", "max_vcpus", "max_ram_mb", "max_volume_gb", "max_networks", "max_subnets", "max_ports", "max_routers", "max_floating_ips",
+          "max_security_groups", "max_zones", "max_recordsets", "max_buckets", "max_object_gb")
+
+
+@project_quota.command("set")
+@click.argument("project")
+@click.argument("limits", nargs=-1, required=True, metavar="NAME=NUMBER...")
+@click.pass_context
+def project_quota_set(ctx, project, limits):
+    """Change limits of a project (admin), such as max_buckets=20 max_object_gb=1000; "quota show" has the names"""
+    body = {}
+    for limit in limits:
+        name, _, number = limit.partition("=")
+        if name not in QUOTAS or not number.isdigit():
+            raise click.BadParameter(f"{limit!r}: use NAME=NUMBER with one of {', '.join(QUOTAS)}")
+        body[name] = int(number)
+    _output(_api("put", f"{DEFAULT_URLS['auth']}/projects/{project}/quota", ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+
 @auth_project.group("policy")
 def project_policy():
     """Per-project policy rules: they narrow what the cloud policy allows in one project"""
