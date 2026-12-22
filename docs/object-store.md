@@ -4,7 +4,7 @@
 backend that an admin sets up as a bucket type: MinIO or another S3 store, or a directory. The API is CloudX's own, so S3 and Swift
 clients do not work with it.
 
-CLI: `cloudx object-store ...`. The dashboard has a Buckets page.
+CLI: `cloudx object-store ...`. In the dashboard: Storage > Object Store, and Administration > Bucket types.
 
 ## Buckets
 
@@ -21,7 +21,8 @@ A name is unique in its project, not in the cloud. `GET /buckets/{name}` and eve
 |---|---|
 | A member of the project | reads and writes its buckets, from any network |
 | Everybody, without a login | reads objects of a `public-read` bucket and lists it. When several projects have a public bucket of one name, the name means the oldest; the id is exact |
-| Another project | a public bucket as above; a private one answers `404` |
+| Another project | a public bucket as above; one that is [shared](#sharing-a-bucket) with it, by the id; any other answers `404` |
+| Whoever has a [signed URL](#signed-urls) | the one object the URL is for |
 | Without a login, a private bucket | `401`, the same as a bucket that does not exist |
 | A domain token | the buckets of the projects of its domain |
 | An admin | reads every bucket |
@@ -30,6 +31,64 @@ What each project member may do can be narrowed with the `object-store:*` action
 
 `endpoint_url` in the answers is `<gateway_base_url>/storage/<bucket>/` when `gateway_base_url` (the address of the dashboard) is set in
 `/etc/cloudx/object-store-api/object-store-api.conf`, else the public address of the service from the catalog.
+
+## Sharing a bucket
+
+```
+cloudx object-store acl allow photos --read --project <project id>
+cloudx object-store acl allow photos --read --write --user <user id>
+cloudx object-store acl show photos
+cloudx object-store acl deny photos --write --user <user id>
+cloudx object-store acl clear photos
+```
+
+| Permission | What it allows |
+|---|---|
+| `read` | List, download and copy the objects. |
+| `write` | Upload (also in parts), replace, change and delete objects. It does not include `read`. |
+
+Projects and users are named by id. A user keeps the access whatever project they work in. They use **the id of the bucket**, since its name is
+only unique in its project; `cloudx object-store list --shared` (`GET /buckets?shared=true`) lists what is shared with the caller, and the
+dashboard shows it under "Shared with me". Old versions, settings and the list itself stay with the project of the bucket, and what others upload
+counts for its limits.
+
+`GET`, `PUT` and `DELETE /buckets/{bucket}/acl`; the body is `{"read": {"projects": [], "users": []}, "write": {...}}`, at most 100 ids in each list.
+`PUT` replaces all of it. Ids are not checked: one that does not exist gives access to nobody.
+
+## Signed URLs
+
+```
+cloudx object-store object sign photos 2026/cat.jpg --expires-in 86400
+cloudx object-store object sign photos inbox/report.pdf --method put      # then: curl -T report.pdf "<url>"
+cloudx object-store cancel-signed-urls photos
+```
+
+A signed URL reads (`GET`, `HEAD`) or writes (`PUT`) one object without a login, for 1 second to 7 days (`expires_in`, an hour by default).
+Whoever has it can use it, so treat it like a password. Only members of the bucket's project make them (`POST /buckets/{bucket}/signed-urls` with
+`key`, `method`, `expires_in`), and only for what they may do themselves. A URL keeps working when the user who made it is disabled or removed.
+
+One URL cannot be taken back alone. `DELETE /buckets/{bucket}/signed-urls` cancels all of the bucket. A URL that is changed, over or cancelled
+answers `403`, the same as one for a bucket that does not exist.
+
+The URL goes through the dashboard when `gateway_base_url` is set, else to the public address of the service. That address must be one that the reader can reach.
+
+## Limits
+
+```
+cloudx object-store set-limits photos --max-bytes 10G --max-objects 5000      # none takes a limit away
+cloudx object-store usage
+cloudx auth project quota set <project> max_buckets=20 max_object_gb=1000     # admin
+```
+
+| Limit | Set by | Default |
+|---|---|---|
+| `max_bytes`, `max_objects` of a bucket (`PATCH /buckets/{bucket}`) | members of the project | none |
+| `max_buckets`, `max_object_gb` (GiB, over all buckets) of a project | an admin | 100 and 500 |
+| the same two, over all projects of a domain | an admin (dashboard: Projects & users > Domains) | none |
+
+Bytes are those of objects, old versions and the parts of unfinished uploads; `max_objects` counts the objects only. What goes over a limit answers
+`413`, before the content is sent if the request says how long it is. Nothing is ever deleted for a limit: one that is set below what is there only
+stops growth. When auth-api does not answer, the limits of projects and domains are not checked (the log says so).
 
 ## Objects
 
@@ -149,3 +208,5 @@ An upload that dies with its process is found the same way, after 24 hours.
 - Private buckets can be read with a login from any network. 1.0 refused every address that was not in a few fixed ranges.
 - Deleting a bucket that has objects, old versions or unfinished uploads needs `force=true` (`--force`); 1.0 deleted them without asking.
 - `limit` of a listing is at most 1000 (`422` above it).
+- Every project gets a limit of 100 buckets and 500 GiB (run `cloudx-manage db sync auth` too). A project that is over it keeps what it has but cannot
+  store more: raise its `max_object_gb` first.

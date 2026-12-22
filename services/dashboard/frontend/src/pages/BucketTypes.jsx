@@ -1,25 +1,15 @@
 import { useEffect, useState, useCallback } from 'react'
-import Box from '@cloudscape-design/components/box'
 import Button from '@cloudscape-design/components/button'
 import ContentLayout from '@cloudscape-design/components/content-layout'
-import FormField from '@cloudscape-design/components/form-field'
 import Header from '@cloudscape-design/components/header'
-import Input from '@cloudscape-design/components/input'
-import Modal from '@cloudscape-design/components/modal'
-import Select from '@cloudscape-design/components/select'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Table from '@cloudscape-design/components/table'
 import TextFilter from '@cloudscape-design/components/text-filter'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
-import { TableEmpty, TableNoMatch, counterText } from '../components/common.jsx'
+import { BoolStatus, TableEmpty, TableNoMatch, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
-
-const DRIVER_OPTIONS = [
-  { value: 'file', label: 'File (Local storage)' },
-  { value: 'minio', label: 'MinIO (S3 Compatible)' },
-  { value: 'ceph', label: 'Ceph RGW' },
-]
+import BucketTypeModal from '../components/bucket/BucketTypeModal.jsx'
 
 export default function BucketTypesPage() {
   const toast = useToast()
@@ -27,10 +17,7 @@ export default function BucketTypesPage() {
   const [loading, setLoading]   = useState(true)
   const [filter, setFilter]     = useState('')
   const [selected, setSelected] = useState([])
-  const [showCreateModal, setShowCreateModal] = useState(false)
-  const [createForm, setCreateForm] = useState({ name: '', driver: DRIVER_OPTIONS[0], description: '' })
-  const [creating, setCreating] = useState(false)
-  const [createError, setCreateError] = useState('')
+  const [editing, setEditing]   = useState(undefined)   // null: a new one
   const [deleteModal, setDeleteModal] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
@@ -44,35 +31,14 @@ export default function BucketTypesPage() {
 
   useEffect(() => { load() }, [load])
 
-  const handleCreate = async () => {
-    if (!createForm.name.trim()) {
-      setCreateError('Bucket type name is required.')
-      return
-    }
-    setCreating(true); setCreateError('')
-    try {
-      await api.createBucketType({
-        name: createForm.name.trim(),
-        driver: createForm.driver.value,
-        description: createForm.description.trim() || undefined,
-      })
-      toast('Bucket type created successfully', 'success')
-      setShowCreateModal(false)
-      setCreateForm({ name: '', driver: DRIVER_OPTIONS[0], description: '' })
-      load()
-    } catch (e) {
-      setCreateError(e.message)
-    } finally {
-      setCreating(false)
-    }
-  }
-
   const handleDelete = async () => {
     if (!selected.length) return
     setDeleting(true)
+    let done = 0
     for (const t of selected) {
       try {
-        await api.deleteBucketType(t.id || t.name)
+        await api.deleteBucketType(t.id)
+        done++
       } catch (e) {
         toast(`${t.name}: ${e.message}`, 'error')
       }
@@ -80,7 +46,7 @@ export default function BucketTypesPage() {
     setDeleting(false)
     setDeleteModal(false)
     setSelected([])
-    toast(`${selected.length} bucket type(s) deleted`, 'success')
+    if (done) toast(`${done} bucket type(s) deleted`, 'success')
     load()
   }
 
@@ -93,12 +59,13 @@ export default function BucketTypesPage() {
         <Header
           variant="h1"
           counter={counterText(types.length, selected.length)}
-          description="Administration of object store bucket profiles and backend storage drivers"
+          description="The storage behind the buckets"
           actions={
             <SpaceBetween direction="horizontal" size="xs">
               <Button iconName="refresh" onClick={load} ariaLabel="Refresh bucket types" />
+              <Button disabled={selected.length !== 1} onClick={() => setEditing(selected[0])}>Edit</Button>
               <Button disabled={!selected.length} onClick={() => setDeleteModal(true)}>Delete</Button>
-              <Button variant="primary" onClick={() => setShowCreateModal(true)}>Create type</Button>
+              <Button variant="primary" onClick={() => setEditing(null)} data-testid="bucket-type-create">Create type</Button>
             </SpaceBetween>
           }
         >
@@ -116,6 +83,8 @@ export default function BucketTypesPage() {
         columnDefinitions={[
           { id: 'name', header: 'Name', cell: item => item.name, sortingField: 'name' },
           { id: 'driver', header: 'Driver', cell: item => item.driver },
+          { id: 'place', header: 'Place', cell: item => item.config.endpoint_url || item.config.root || '-' },
+          { id: 'default', header: 'Default', cell: item => <BoolStatus value={item.is_default} /> },
           { id: 'description', header: 'Description', cell: item => item.description || '-' },
         ]}
         items={filtered}
@@ -132,52 +101,12 @@ export default function BucketTypesPage() {
           filter ? (
             <TableNoMatch onClear={() => setFilter('')} />
           ) : (
-            <TableEmpty title="No bucket types" subtitle="Create a bucket type profile to get started." />
+            <TableEmpty title="No bucket types" description="Create one so that projects can make buckets." />
           )
         }
       />
 
-      {showCreateModal && (
-        <Modal
-          visible
-          onDismiss={() => setShowCreateModal(false)}
-          header="Create Bucket Type"
-          footer={
-            <Box float="right">
-              <SpaceBetween direction="horizontal" size="xs">
-                <Button onClick={() => setShowCreateModal(false)}>Cancel</Button>
-                <Button variant="primary" loading={creating} onClick={handleCreate}>Create type</Button>
-              </SpaceBetween>
-            </Box>
-          }
-        >
-          <SpaceBetween size="m">
-            {createError && <Box color="text-status-error">{createError}</Box>}
-            <FormField label="Type Name" description="Name of the bucket profile.">
-              <Input
-                value={createForm.name}
-                onChange={({ detail }) => setCreateForm(f => ({ ...f, name: detail.value }))}
-                placeholder="standard-file"
-                autoFocus
-              />
-            </FormField>
-            <FormField label="Backend Driver">
-              <Select
-                selectedOption={createForm.driver}
-                onChange={({ detail }) => setCreateForm(f => ({ ...f, driver: detail.selectedOption }))}
-                options={DRIVER_OPTIONS}
-              />
-            </FormField>
-            <FormField label="Description (optional)">
-              <Input
-                value={createForm.description}
-                onChange={({ detail }) => setCreateForm(f => ({ ...f, description: detail.value }))}
-                placeholder="Default local file storage driver"
-              />
-            </FormField>
-          </SpaceBetween>
-        </Modal>
-      )}
+      {editing !== undefined && <BucketTypeModal type={editing} onDismiss={() => setEditing(undefined)} onDone={() => { setSelected([]); load() }} />}
 
       {deleteModal && (
         <DeleteModal

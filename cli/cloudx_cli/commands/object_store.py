@@ -1,6 +1,7 @@
 import json
 import mimetypes
 import os
+import re
 import sys
 import time
 from contextlib import nullcontext
@@ -24,8 +25,13 @@ def object_store(ctx):
 
 
 @object_store.command("list")
+@click.option("--shared", is_flag=True, help="The buckets that other projects share with you or your project")
 @click.pass_context
-def bucket_list(ctx):
+def bucket_list(ctx, shared):
+    if shared:
+        data = _api("get", f"{DEFAULT_URLS['object-store']}/buckets", ctx.obj["profile"], params={"shared": "true"})
+        _output(data["buckets"], ctx.obj["fmt"], ["id", "name", "project_id", "access", "endpoint_url"])
+        return
     data = _api("get", f"{DEFAULT_URLS['object-store']}/buckets", ctx.obj["profile"])
     _output(data.get("buckets", data), ctx.obj["fmt"],
             ["id", "name", "visibility", "endpoint_url", "object_count", "size_bytes", "created_at"])
@@ -67,6 +73,116 @@ def bucket_set_visibility(ctx, name, visibility):
 def bucket_set_versioning(ctx, name, versioning):
     """Keep what is replaced or deleted as old versions (suspended: keep those there are, add none)"""
     _output(_api("patch", f"{DEFAULT_URLS['object-store']}/buckets/{name}", ctx.obj["profile"], json={"versioning": versioning}), ctx.obj["fmt"])
+
+
+def _bytes(ctx, param, value):
+    """A number of bytes, with K, M, G or T for the powers of 1024; "none" is None."""
+    if value is None or value.lower() == "none":
+        return value and [None]
+    m = re.fullmatch(r"(\d+)([kmgt]?)", value.lower())
+    if not m:
+        raise click.BadParameter("use a number, with K, M, G or T after it if you like, or none")
+    return [int(m.group(1)) * 1024 ** " kmgt".index(m.group(2) or " ")]
+
+
+@object_store.command("set-limits")
+@click.argument("name")
+@click.option("--max-bytes", callback=_bytes, help="Bytes in objects, old versions and unfinished uploads, such as 500M or 10G; none: no limit")
+@click.option("--max-objects", callback=_bytes, help="Number of objects; none: no limit")
+@click.pass_context
+def bucket_set_limits(ctx, name, **limits):
+    """How much the bucket may hold; what is there already stays"""
+    body = {k: v[0] for k, v in limits.items() if v}
+    if not body:
+        raise click.UsageError("nothing to change: pass --max-bytes or --max-objects")
+    _output(_api("patch", f"{DEFAULT_URLS['object-store']}/buckets/{quote(name, safe='')}", ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+
+@object_store.command("usage")
+@click.pass_context
+def usage(ctx):
+    """What the project uses in all its buckets, and may use"""
+    _output(_api("get", f"{DEFAULT_URLS['object-store']}/usage", ctx.obj["profile"]), ctx.obj["fmt"])
+
+
+# ── Sharing ──────────────────────────────────────────────────────────────────
+@object_store.group("acl")
+def acl_cmd():
+    """Share a bucket with other projects and users (by id)"""
+
+
+def _acl_url(bucket):
+    return f"{DEFAULT_URLS['object-store']}/buckets/{quote(bucket, safe='')}/acl"
+
+
+def _acl_out(ctx, acl):
+    rows = [{"permission": p, "kind": kind, "id": i} for p in ("read", "write") for kind in ("project", "user") for i in acl.get(p, {}).get(f"{kind}s", [])]
+    _output(rows, ctx.obj["fmt"], ["permission", "kind", "id"])
+
+
+@acl_cmd.command("show")
+@click.argument("bucket")
+@click.pass_context
+def acl_show(ctx, bucket):
+    _acl_out(ctx, _api("get", _acl_url(bucket), ctx.obj["profile"]))
+
+
+def _who(f):
+    for option in (click.option("--user", "users", multiple=True, metavar="ID", help="Repeatable"),
+                   click.option("--project", "projects", multiple=True, metavar="ID", help="Repeatable"),
+                   click.option("--write", is_flag=True, help="Upload, replace and delete objects"),
+                   click.option("--read", is_flag=True, help="List and download objects")):
+        f = option(f)
+    return f
+
+
+def _acl_change(ctx, bucket, read, write, projects, users, change):
+    if not (read or write) or not (projects or users):
+        raise click.UsageError("say what with --read or --write, and for whom with --project or --user")
+    acl = _api("get", _acl_url(bucket), ctx.obj["profile"])
+    for permission, wanted in (("read", read), ("write", write)):
+        if wanted:
+            acl[permission] = {kind: sorted(change(set(acl[permission][kind]), set(ids))) for kind, ids in (("projects", projects), ("users", users))}
+    _acl_out(ctx, _api("put", _acl_url(bucket), ctx.obj["profile"], json=acl))
+
+
+@acl_cmd.command("allow")
+@click.argument("bucket")
+@_who
+@click.pass_context
+def acl_allow(ctx, bucket, **what):
+    """Let projects or users read or write the objects; they use the id of the bucket"""
+    _acl_change(ctx, bucket, change=set.union, **what)
+
+
+@acl_cmd.command("deny")
+@click.argument("bucket")
+@_who
+@click.pass_context
+def acl_deny(ctx, bucket, **what):
+    """Take back what was allowed"""
+    _acl_change(ctx, bucket, change=set.difference, **what)
+
+
+@acl_cmd.command("clear")
+@click.argument("bucket")
+@click.pass_context
+def acl_clear(ctx, bucket):
+    _api("delete", _acl_url(bucket), ctx.obj["profile"])
+    click.echo(f"✓ Bucket {bucket} is not shared any more")
+
+
+def _signed_url(bucket):
+    return f"{DEFAULT_URLS['object-store']}/buckets/{quote(bucket, safe='')}/signed-urls"
+
+
+@object_store.command("cancel-signed-urls")
+@click.argument("bucket")
+@click.pass_context
+def cancel_signed_urls(ctx, bucket):
+    """Cancel every signed URL of the bucket"""
+    _api("delete", _signed_url(bucket), ctx.obj["profile"])
+    click.echo(f"✓ All signed URLs of bucket {bucket} are cancelled")
 
 
 @object_store.group("lifecycle")
@@ -306,6 +422,21 @@ def object_get(ctx, bucket, key, out, version_id):
             f.write(piece)
     if out:
         click.echo(f"✓ Object {key} saved to {out}")
+
+
+@object_cmd.command("sign")
+@click.argument("bucket")
+@click.argument("key")
+@click.option("--method", type=click.Choice(["GET", "PUT"], case_sensitive=False), default="GET", help="GET to download, PUT to upload")
+@click.option("--expires-in", type=click.IntRange(min=1, max=604800), default=3600, show_default=True, metavar="SECONDS", help="At most 7 days")
+@click.pass_context
+def object_sign(ctx, bucket, key, method, expires_in):
+    """A URL for one object that works without a login"""
+    data = _api("post", _signed_url(bucket), ctx.obj["profile"], json={"key": key, "method": method.upper(), "expires_in": expires_in})
+    if ctx.obj["fmt"] == "table":   # a table would cut it
+        click.echo(data["url"])
+    else:
+        _output(data, ctx.obj["fmt"])
 
 
 @object_cmd.command("copy")

@@ -50,12 +50,25 @@ class Bucket(Base):
     versioning:      Mapped[str] = mapped_column(String, default="off", server_default="off")       # off | enabled | suspended
     lifecycle_json:  Mapped[str | None] = mapped_column(Text, nullable=True)           # list of rules
     lifecycle_at:    Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # when the rules were last carried out
+    max_bytes:       Mapped[int | None] = mapped_column(BigInteger, nullable=True)     # of size_bytes + other_bytes; None: no limit
+    max_objects:     Mapped[int | None] = mapped_column(Integer, nullable=True)        # of object_count
+    signing_key:     Mapped[str | None] = mapped_column(String, nullable=True)         # of its signed URLs; None: there are none
     created_at:      Mapped[datetime] = mapped_column(DateTime, default=now)
 
     @property
     def backend(self) -> str:
         """The bucket's name in the storage backend."""
         return self.backend_name or self.name
+
+
+class Grant(Base):
+    """What a project or user that the bucket does not belong to may do with its objects."""
+    __tablename__ = "object_store_grants"
+
+    bucket_id:    Mapped[str] = mapped_column(String, ForeignKey("object_store_buckets.id", ondelete="CASCADE"), primary_key=True)
+    permission:   Mapped[str] = mapped_column(String, primary_key=True)   # read | write
+    kind:         Mapped[str] = mapped_column(String, primary_key=True)   # project | user
+    grantee:      Mapped[str] = mapped_column(String, primary_key=True, index=True)
 
 
 class Content:

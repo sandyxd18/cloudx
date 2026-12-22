@@ -41,3 +41,22 @@ def test_dns_quota_fields_roundtrip(auth):  # noqa: F811
 def test_internal_project_names(auth):  # noqa: F811
     r = auth.client.get("/internal/projects")
     assert r.status_code == 200 and "p1" in r.json()["projects"]
+
+
+def test_object_store_quota_fields_roundtrip(auth):  # noqa: F811
+    sys_h = _tok(auth, username="sys", password="a")
+    q = auth.client.get("/internal/projects/p1/quota").json()
+    assert (q["max_buckets"], q["max_object_gb"]) == (100, 500)
+    assert auth.client.put("/projects/p1/quota", json={"max_buckets": 0}, headers=sys_h).json()["max_buckets"] == 0
+    assert auth.client.put("/v3/domains/d1/quota", json={"max_object_gb": 9}, headers=sys_h).json()["max_object_gb"] == 9
+    assert auth.client.get("/projects/p1/quota", headers=sys_h).json()["domain"]["caps"]["max_object_gb"] == 9
+
+
+def test_the_cli_and_the_dashboard_know_every_quota():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    from services.auth.app.routers.projects import QUOTA_FIELDS
+    for path in ("cli/cloudx_cli/commands/auth.py", "services/dashboard/frontend/src/pages/Admin.jsx"):
+        text = (root / path).read_text()
+        assert [f for f in QUOTA_FIELDS if f not in text] == [], path
