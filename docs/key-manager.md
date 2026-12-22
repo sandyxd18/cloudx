@@ -24,7 +24,7 @@ cloudx secret list --name disk-key --type passphrase --limit 20
 | Types | `symmetric`, `public`, `private`, `passphrase`, `certificate`, `opaque`; `rsa` is still accepted (what 1.0 CLIs sent). Anything else is 400. A `certificate` has to be one X.509 certificate in PEM. |
 | Payload | text; or base64 with `payload_content_encoding=base64` for binary. A payload may be left out and given once with `PUT /secrets/{id}` (409 the second time). An empty payload is 400. |
 | Content type | `payload_content_type`, `text/plain` by default; `GET /secrets/{id}/payload` returns the bytes with it. |
-| Expiry | `expiration`, ISO 8601, in the future. After it the secret is gone for users (404, not listed); services that read keys with the internal token (volume encryption) are not affected by expiry. |
+| Expiry | `expiration`, ISO 8601, in the future. After it the secret is gone for users (404, not listed; its project can still delete it by id); services that read keys with the internal token (volume encryption) are not affected by expiry. |
 | Metadata | up to 64 key-value pairs, a value up to 256 characters: `GET`, `PUT`, `POST /secrets/{id}/metadata`, and `GET`, `PUT`, `DELETE .../metadata/{key}`. |
 | Other projects | A secret, container or order of another project answers `404`, as if it did not exist (before 2.0 it answered 403). |
 

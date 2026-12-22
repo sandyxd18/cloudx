@@ -90,7 +90,7 @@ def get_payload(secret_id: str, db: DB, user: Caller("key-manager:secret:payload
 
 @router.delete("/secrets/{secret_id}", status_code=204)
 def delete_secret(secret_id: str, db: DB, user: Caller("key-manager:secret:delete")):
-    db.delete(secret_or_404(db, user, secret_id))
+    db.delete(secret_or_404(db, user, secret_id, allow_expired=True))
     db.commit()
     return Response(status_code=204)
 

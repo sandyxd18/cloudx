@@ -56,6 +56,18 @@ def test_expiration_must_be_in_the_future_and_an_expired_secret_disappears(km):
     assert km.client.get(f"/internal/secrets/{sid}", headers=INTERNAL).status_code == 200   # services read keys without expiry
 
 
+def test_an_expired_secret_can_still_be_deleted_by_its_project(km):
+    """It is hidden, but its row and key must not stay for ever with no way to remove them."""
+    sid = make(km, expiration=future(1)).json()["id"]
+    with km.db.SessionLocal() as db:
+        db.get(km.models.Secret, sid).expiration = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db.commit()
+
+    assert km.client.delete(f"/secrets/{sid}", headers=bearer(project="p2")).status_code == 404
+    assert km.client.delete(f"/secrets/{sid}", headers=A).status_code == 204
+    assert km.client.get(f"/internal/secrets/{sid}", headers=INTERNAL).status_code == 404
+
+
 def test_a_deferred_secret_gets_its_payload_once(km):
     sid = km.client.post("/secrets", json={"name": "later"}, headers=A).json()["id"]
     assert km.client.get(f"/secrets/{sid}", headers=A).json()["payload"] is None
