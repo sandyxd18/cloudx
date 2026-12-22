@@ -81,7 +81,9 @@ def networking(monkeypatch, tmp_path):
     """networking-api freshly imported on a sqlite DB (see tests/stack.py)."""
     from tests.stack import fresh_service
 
-    return fresh_service("networking", monkeypatch, tmp_path)
+    m = fresh_service("networking", monkeypatch, tmp_path)
+    monkeypatch.setattr(m.ovn_cli, "ovn", m.ovn_cli.ovn)   # tests put their own in its place: the real one comes back after each
+    return m
 
 
 @pytest.fixture
