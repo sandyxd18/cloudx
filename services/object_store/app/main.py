@@ -20,7 +20,7 @@ from sqlalchemy import text
 from . import sweeper
 from .db import DB, engine
 from .drivers.filesystem import PathEscape
-from .routers import bucket_types, buckets, objects
+from .routers import bucket_types, buckets, objects, uploads, versions
 
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
@@ -73,4 +73,6 @@ def healthcheck(db: DB):
 
 app.include_router(bucket_types.router)
 app.include_router(buckets.router)
+app.include_router(uploads.router)
+app.include_router(versions.router)
 app.include_router(objects.router)

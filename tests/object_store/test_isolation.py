@@ -26,7 +26,8 @@ def store(monkeypatch, tmp_path):
 def sweep(store):
     """The sweeper's work, without its grace period."""
     with store.SessionLocal() as db:
-        store.sweeper.collect_garbage(db, ignore_grace=True)
+        while store.sweeper.collect_garbage(db, ignore_grace=True) == store.sweeper.BATCH:
+            pass
 
 
 def as_project(store, project):
