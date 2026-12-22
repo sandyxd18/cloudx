@@ -224,7 +224,8 @@ def test_an_image_is_gone_only_on_a_404(monkeypatch, status, expected):
 
 
 def test_virtual_size_reads_qemu_img_info(monkeypatch):
-    monkeypatch.setattr(images, "output", lambda cmd, **kw: '{"virtual-size": 117440512, "format": "qcow2"}')
+    monkeypatch.setattr(images.disk_image, "check_header", lambda path: None)   # there is no such file
+    monkeypatch.setattr(images.disk_image, "output", lambda cmd, **kw: '{"virtual-size": 117440512, "format": "qcow2"}')
     assert images.virtual_size("/x") == 117440512
 
 

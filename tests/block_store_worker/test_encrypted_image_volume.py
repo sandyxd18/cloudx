@@ -18,7 +18,8 @@ def env(monkeypatch):
     calls, info = [], {"virtual-size": 1 * GIB, "format": "qcow2"}
     monkeypatch.setattr(key_client, "fetch_passphrase", lambda key_id: PASS)
     monkeypatch.setattr(luks, "run", lambda argv, **kw: calls.append(("qemu-img", argv)))
-    monkeypatch.setattr(images, "output", lambda argv, **kw: json.dumps(info))
+    monkeypatch.setattr(images.disk_image, "check_header", lambda path: None)   # there is no such file
+    monkeypatch.setattr(images.disk_image, "output", lambda argv, **kw: json.dumps(info))
     monkeypatch.setattr(w.lvm, "create", lambda lv, gb, lvm_type="default": calls.append(("lvm.create", lv, gb)) or f"/dev/vg/{lv}")
     monkeypatch.setattr(w.lvm, "delete", lambda lv: calls.append(("lvm.delete", lv)))
     monkeypatch.setattr(w.ceph, "delete", lambda lv: calls.append(("ceph.delete", lv)))

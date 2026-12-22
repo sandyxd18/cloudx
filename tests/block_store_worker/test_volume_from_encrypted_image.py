@@ -31,7 +31,8 @@ def env(monkeypatch):
     monkeypatch.setattr(encrypted_images, "run", run)
     monkeypatch.setattr(luks, "run", lambda argv, **kw: calls.append(("luks", argv)))
     monkeypatch.setattr(encrypted_images, "output", lambda argv, **kw: json.dumps(state["info"]))
-    monkeypatch.setattr(images, "output", lambda argv, **kw: json.dumps(state["info"]))
+    monkeypatch.setattr(images.disk_image, "check_header", lambda path: None)   # there is no such file
+    monkeypatch.setattr(images.disk_image, "output", lambda argv, **kw: json.dumps(state["info"]))
     monkeypatch.setattr(encrypted_images.os.path, "getsize", lambda path: state["file_size"])
     monkeypatch.setattr(w.lvm, "create", lambda lv, gb, lvm_type="default": calls.append(("lvm.create", lv, gb)) or f"/dev/vg/{lv}")
     monkeypatch.setattr(w.lvm, "fit", lambda lv, source: calls.append(("lvm.fit", lv, source)))

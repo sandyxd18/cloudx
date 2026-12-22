@@ -54,6 +54,7 @@ def node(monkeypatch, tmp_path):
     monkeypatch.setattr(image_manager.requests, "get", get)
     monkeypatch.setattr(image_manager.image_trust, "check", check)
     monkeypatch.setattr(image_manager, "run", lambda cmd, **kw: state["converted"].append(cmd))
+    monkeypatch.setattr(image_manager.disk_image, "check", lambda path, **kw: {"format": "qcow2"})   # not a real image, and CI has no qemu-img
     return state, tmp_path
 
 

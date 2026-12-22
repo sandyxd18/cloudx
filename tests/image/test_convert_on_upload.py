@@ -59,7 +59,10 @@ def img(monkeypatch, tmp_path):
     return m
 
 
-def upload(m, name="i1", disk_format="qcow2", convert_to=None, data=b"QFI\xfb-not-really", **extra):
+QCOW2 = b"QFI\xfb".ljust(100, b"\0") + b"-not-really"   # a header that names no other file
+
+
+def upload(m, name="i1", disk_format="qcow2", convert_to=None, data=QCOW2, **extra):
     form = {"name": name, "disk_format": disk_format, **extra}
     if convert_to:
         form["convert_to"] = convert_to
@@ -87,7 +90,7 @@ def test_an_upload_with_convert_to_is_kept_as_uploaded_and_handed_to_the_worker(
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["status"] == "converting" and body["disk_format"] == "qcow2"
-    assert body["checksum"] == hashlib.sha256(b"QFI\xfb-not-really").hexdigest()
+    assert body["checksum"] == hashlib.sha256(QCOW2).hexdigest()
     assert "conversion_started_at" in body["properties"]
     assert img.casts == [("image", "convert_image", {"image_id": body["id"], "disk_format": "raw"})]
 

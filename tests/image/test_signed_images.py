@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 
-DATA = b"QFI\xfb signed image bytes " * 100
+DATA = b"QFI\xfb".ljust(100, b"\0") + b" signed image bytes " * 100   # a header that names no other file
 OWNER = {"project_id": "p1", "role": "member", "sub": "u-owner"}
 INTERNAL = {"sub": "internal", "username": "admin", "project_id": "admin", "project_name": "admin", "role": "admin",
             "roles": ["admin"], "scope_type": "system", "jti": "internal"}

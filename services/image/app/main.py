@@ -7,7 +7,7 @@ load_service_config("image-api")
 import hashlib
 import json
 import logging
-from shared import proc
+from shared import disk_image, proc
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -445,12 +445,20 @@ def _inspect(path: Path, disk_format: str, encrypted: bool = False) -> int | Non
 
     ponytail: file backend only; skipped when qemu-img is missing. Minio objects are not inspected.
     """
+    try:
+        disk_image.check_header(path)   # before qemu-img, which opens the files that the image names
+    except disk_image.Refused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     out = proc.run(["qemu-img", "info", "--output=json", str(path)], check=False, timeout=60)
     if out.returncode in (proc.NOT_FOUND, proc.TIMED_OUT):
         return None
     if out.returncode != 0:
         raise HTTPException(status_code=400, detail=f"not a valid disk image: {out.stderr.strip()[:200]}")
     info = json.loads(out.stdout)
+    try:
+        disk_image.check_info(info)
+    except disk_image.Refused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     if encrypted:
         if info.get("format") != "luks":
             raise HTTPException(status_code=400, detail=f"an encrypted image must be a LUKS container; the file is '{info.get('format')}'")
