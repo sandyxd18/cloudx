@@ -24,8 +24,8 @@ Ports that belong to the network itself are never restricted: routers, VPN and B
 | `audit` | nothing is dropped; the packets `enforce` would drop are logged, see below |
 | `off` | nothing is done, and what a previous mode set is removed |
 
-A **new install** gets `anti_spoofing = enforce` from `cloudx.conf.sample`. A cloud that was **upgraded** keeps its conf, which has
-no line, and runs in `audit`: no guest is cut off by an upgrade.
+In the 1.0 release line the default is `off`: without a line in the conf nothing changes, on a new install and on an upgrade.
+Version 2.0 audits upgraded clouds and enforces on new installs. To protect a 1.0 cloud, follow "Moving a cloud to enforce" below.
 
 After a restart (and then every five minutes) `networking-api` brings every port to the mode: it sets or clears
 `port_security` where it differs, creates or removes the audit rules, and does nothing else. A change of mode therefore needs
@@ -33,7 +33,7 @@ no work per port. A port is also brought to the mode when it is created, changed
 
 ## Moving a cloud to enforce
 
-1. Leave `anti_spoofing` unset (audit), or write `anti_spoofing = audit`, and restart `networking-api` on every controller.
+1. Write `anti_spoofing = audit` in `/etc/cloudx/cloudx.conf` and restart `networking-api` on every controller.
 2. Let the cloud run through a normal week, including what runs rarely (failovers, backups, scheduled jobs).
 3. On **each compute node** run `sudo cloudx-manage networking spoof-audit`. It reads `/var/log/ovn/ovn-controller.log`
    (`--file` names another file, `--json` prints JSON) and counts, per port, the source MAC and address that `enforce` would drop:

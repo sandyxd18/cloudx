@@ -116,5 +116,5 @@ Limits in this release:
 - External networks get no metadata port, and an IPv4 subnet without DHCP has no route to give (config drive only).
 - No IPv6 metadata (`fe80::a9fe:a9fe`).
 - A guest whose port has port security off can send with another address of its network, and so be taken for that VM,
-  as with any metadata service that names a VM by its address. With `anti_spoofing = enforce` (the default of a new install,
-  docs/anti-spoofing.md) every other guest port can only send from its own addresses; with `audit` or `off` it can too.
+  as with any metadata service that names a VM by its address. With `anti_spoofing = enforce` (docs/anti-spoofing.md; not the
+  default in the 1.0 line) every other guest port can only send from its own addresses; with `audit` or `off` it can too.

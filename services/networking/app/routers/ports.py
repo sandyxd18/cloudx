@@ -292,6 +292,7 @@ def delete_port(ref: str, current: UserOrInternal, db: DB):
     apply_security_groups(db, port)
     if qos_ovn.has_qos(db, port):
         qos_ovn.clear_port_qos(port)
+    port_security.forget(port)
     ovn_cli.ovn("--if-exists", "lsp-del", port.ovn_name)
     db.delete(port)
     db.commit()

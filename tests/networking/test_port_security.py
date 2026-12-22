@@ -178,8 +178,8 @@ def test_off_never_touches_port_security_or_port_groups(api, monkeypatch):
     assert api.ovn.spoof_groups() == {}
 
 
-@pytest.mark.parametrize("value, expected", [(None, "audit"), ("", "audit"), ("ENFORCE", "enforce"), (" off ", "off"), ("sure", "audit")])
-def test_the_setting_defaults_to_audit_and_a_bad_value_counts_as_the_default(api, monkeypatch, value, expected):
+@pytest.mark.parametrize("value, expected", [(None, "off"), ("", "off"), ("ENFORCE", "enforce"), (" off ", "off"), ("sure", "off")])
+def test_the_setting_defaults_to_off_and_a_bad_value_counts_as_the_default(api, monkeypatch, value, expected):
     mode(monkeypatch, value)
 
     assert api.config.anti_spoofing() == expected
