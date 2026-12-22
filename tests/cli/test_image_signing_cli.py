@@ -73,13 +73,12 @@ def test_secret_create_reads_the_payload_from_a_file(api, tmp_path):
     assert api[0][2]["payload"] == pem.read_text() and api[0][2]["secret_type"] == "certificate"
 
 
-def test_secret_create_needs_exactly_one_payload(api, tmp_path):
+def test_secret_create_takes_at_most_one_payload(api, tmp_path):
     pem = tmp_path / "c.pem"
     pem.write_text("x")
     both = CliRunner().invoke(cli, ["secret", "create", "s", "--payload", "a", "--payload-file", str(pem)])
-    none = CliRunner().invoke(cli, ["secret", "create", "s"])
 
-    assert both.exit_code != 0 and none.exit_code != 0 and api == []
+    assert both.exit_code != 0 and api == []   # no payload at all makes a deferred secret: tests/cli/test_key_manager_cli.py
 
 
 def test_server_create_sends_the_trusted_certificates(api):

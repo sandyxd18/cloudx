@@ -21,7 +21,7 @@ SERVICES = {
     "ha":            ("ha-api",            ["DATABASE_URL"],                                  "cloudx",               "services.ha.app.main"),
     "image":         ("image-api",         ["DATABASE_URL"],                                  "cloudx",               "services.image.app.main"),
     "k8s_engine":    ("k8s-engine-api",    ["DATABASE_URL"],                                  "cloudx_k8s_engine",    "services.k8s_engine.app.main"),
-    "key_manager":   ("key-manager-api",   ["KEY_MANAGER_DATABASE_URL", "DATABASE_URL"],      "cloudx_key_manager",   "services.key_manager.app.main"),
+    "key_manager":   ("key-manager-api",   ["KEY_MANAGER_DATABASE_URL", "DATABASE_URL"],      "cloudx_key_manager",   "services.key_manager.app.models"),
     "load_balancer": ("load-balancer-api", ["DATABASE_URL"],                                  "cloudx",               "services.load_balancer.app.main"),
     "messaging":     ("messaging-api",     ["DATABASE_URL"],                                  "cloudx",               "services.messaging.app.main"),
     "reservation":   ("reservation-api",   ["DATABASE_URL"],                                  "cloudx",               "services.reservation.app.main"),

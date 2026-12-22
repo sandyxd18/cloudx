@@ -1,11 +1,12 @@
 import base64
-import importlib
 import os
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from jose import jwt
+
+from tests.stack import fresh_service
 
 INTERNAL = {"X-Internal-Token": "internal-secret"}
 
@@ -17,13 +18,9 @@ def _bearer(role: str) -> dict:
 
 @pytest.fixture
 def client(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'key_manager.sqlite'}")
     monkeypatch.setenv("KEY_MANAGER_MASTER_KEY", "super-secret-master-key-32bytes-len!!")
     monkeypatch.setenv("INTERNAL_TOKEN", "internal-secret")
-    import services.key_manager.app.main as km_main
-    km_main = importlib.reload(km_main)
-    km_main.Base.metadata.create_all(bind=km_main.engine)
-    return TestClient(km_main.app)
+    return TestClient(fresh_service("key_manager", monkeypatch, tmp_path).main.app)
 
 
 def test_create_returns_only_an_id_and_stores_a_random_passphrase(client):

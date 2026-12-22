@@ -1,23 +1,18 @@
-import importlib
 import os
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 from jose import jwt
 
+from tests.stack import fresh_service
+
 AUTH = {"Authorization": "Bearer " + jwt.encode(
     {"project_id": "proj-admin", "role": "admin", "user_id": "usr-1"}, os.environ["AUTH_SECRET_KEY"], algorithm="HS256")}
 
 def test_key_manager_secrets_crud(monkeypatch, tmp_path: Path):
-    db_path = tmp_path / "key_manager.sqlite"
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
     monkeypatch.setenv("KEY_MANAGER_MASTER_KEY", "super-secret-master-key-32bytes-len!!")
 
-    import services.key_manager.app.main as km_main
-    km_main = importlib.reload(km_main)
-    km_main.Base.metadata.create_all(bind=km_main.engine)
-
-    client = TestClient(km_main.app)
+    client = TestClient(fresh_service("key_manager", monkeypatch, tmp_path).main.app)
 
     # 1. Health check
     res = client.get("/health")
@@ -57,7 +52,7 @@ def test_key_manager_secrets_crud(monkeypatch, tmp_path: Path):
     container_payload = {
         "name": "tls-cert-bundle",
         "container_type": "certificate",
-        "secret_refs": [secret_id]
+        "secret_refs": [{"name": "certificate", "secret_id": secret_id}]   # a certificate container names its parts
     }
     res = client.post("/containers", json=container_payload, headers=AUTH)
     assert res.status_code == 201
