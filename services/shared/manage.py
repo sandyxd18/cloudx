@@ -221,6 +221,10 @@ def main(argv: list[str] | None = None) -> int:
 
 def run_key_manager(args) -> int:
     load_service_config("key-manager-api")   # the master keys and the database of the service, from the conf files
+    from .migrate import services_dir
+    root = str(services_dir().parent)   # /opt/cloudx: `services.<name>.app` imports from there, as cloudx-db-migrate does
+    if root not in sys.path:
+        sys.path.insert(0, root)
     try:
         from services.key_manager.app import rotation
         from services.key_manager.app.db import SessionLocal
