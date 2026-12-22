@@ -88,6 +88,30 @@ app.add_middleware(
     allow_credentials=True,
 )
 
+
+class StoredContentHeaders:
+    """What the backends send through this origin is data, some of it uploaded by users with a content type of their choice. A page
+    among it is shown without scripts and in an origin of its own, so it cannot use the login of whoever opens it."""
+    HEADERS = {b"content-security-policy": b"sandbox", b"x-content-type-options": b"nosniff"}
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith(("/api/", "/storage/")):
+            return await self.app(scope, receive, send)
+
+        async def with_headers(message):
+            if message["type"] == "http.response.start":
+                kept = [(k, v) for k, v in message.get("headers", []) if k.lower() not in self.HEADERS]
+                message = {**message, "headers": [*kept, *self.HEADERS.items()]}
+            await send(message)
+
+        await self.app(scope, receive, with_headers)
+
+
+app.add_middleware(StoredContentHeaders)
+
 _http_client: httpx.AsyncClient | None = None
 GATEWAY_TIMEOUT = httpx.Timeout(60.0, read=300.0)   # compute-api makes several servers one after another before it answers
 _memcached: MemcacheClient | None = None
