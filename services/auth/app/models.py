@@ -54,6 +54,8 @@ class ProjectQuota(Base):
     max_security_groups: Mapped[int] = mapped_column(Integer, default=20, server_default="20")
     max_zones: Mapped[int] = mapped_column(Integer, default=10, server_default="10")
     max_recordsets: Mapped[int] = mapped_column(Integer, default=200, server_default="200")
+    max_buckets: Mapped[int] = mapped_column(Integer, default=100, server_default="100")
+    max_object_gb: Mapped[int] = mapped_column(Integer, default=500, server_default="500")
     updated_at:    Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -169,6 +171,8 @@ class DomainQuota(Base):
     max_security_groups: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_zones: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_recordsets: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_buckets: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_object_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

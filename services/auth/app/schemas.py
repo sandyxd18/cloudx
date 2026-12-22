@@ -29,6 +29,8 @@ class QuotaUpdate(BaseModel):
     max_security_groups: int | None = Field(default=None, ge=0)
     max_zones: int | None = Field(default=None, ge=0)
     max_recordsets: int | None = Field(default=None, ge=0)
+    max_buckets: int | None = Field(default=None, ge=0)
+    max_object_gb: int | None = Field(default=None, ge=0)
 
 
 class DomainQuotaUpdate(QuotaUpdate):

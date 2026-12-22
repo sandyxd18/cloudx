@@ -2,13 +2,13 @@
 import json
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from shared import policy
 from sqlalchemy import func, select
 
 from .. import storage
-from ..access import own_bucket
+from ..access import own_bucket, writable_bucket
 from ..db import DB
 from ..models import Bucket, ObjectMeta, Part, Upload
 from ..schemas import CompleteIn, UploadIn
@@ -29,16 +29,9 @@ def part_out(p: Part) -> dict:
     return {"number": p.number, "size": p.size, "etag": p.etag, "created_at": utc(p.created_at)}
 
 
-def _locked(db, name: str, current: dict) -> Bucket:
-    b = storage.lock_bucket(db, own_bucket(db, name, current).id)
-    if not b:
-        raise HTTPException(status_code=404, detail="bucket not found")
-    return b
-
-
 @router.post("/buckets/{name}/uploads", status_code=201)
 def start_upload(name: str, payload: UploadIn, current: Caller("object-store:object:put"), db: DB):
-    b = own_bucket(db, name, current)
+    b = writable_bucket(db, name, current)
     up = Upload(bucket_id=b.id, key=checked_key(payload.key), content_type=checked_type(payload.content_type), meta_json=checked_metadata(payload.metadata),
                 expires_at=future(payload.expires_at) if payload.expires_at else None)
     db.add(up)
@@ -56,7 +49,8 @@ def list_uploads(name: str, current: Caller("object-store:object:list"), db: DB,
 
 @router.get(UPLOAD)
 def show_upload(name: str, upload_id: str, current: Caller("object-store:object:list"), db: DB):
-    up = storage.find_upload(db, own_bucket(db, name, current), upload_id)
+    """Also for those who may only write: they need to know which parts have arrived."""
+    up = storage.find_upload(db, writable_bucket(db, name, current), upload_id)
     parts = storage.parts_of(db, up.id)
     return {**upload_out(up, len(parts), sum(p.size for p in parts)), "parts": [part_out(p) for p in parts]}
 
@@ -68,7 +62,7 @@ async def put_part(name: str, upload_id: str, number: Annotated[int, Path(ge=1, 
     refuse_too_large(request)
 
     def prepare() -> Bucket:
-        b = own_bucket(db, name, current)
+        b = writable_bucket(db, name, current)
         storage.find_upload(db, b, upload_id)
         return b
 
@@ -79,7 +73,7 @@ async def put_part(name: str, upload_id: str, number: Annotated[int, Path(ge=1, 
 @router.post(UPLOAD + "/complete")
 def complete_upload(name: str, upload_id: str, request: Request, current: Caller("object-store:object:put"), db: DB, payload: CompleteIn | None = None):
     """The parts, in the order of their numbers, become the object. Parts that are not named are dropped."""
-    b = _locked(db, name, current)
+    b = storage.locked(db, writable_bucket(db, name, current))
     done = storage.find_version(db, b, upload_id)
     if isinstance(done, ObjectMeta):   # asked again: the answer to the first request was lost
         return object_out(done)
@@ -93,6 +87,6 @@ def complete_upload(name: str, upload_id: str, request: Request, current: Caller
 
 @router.delete(UPLOAD, status_code=204)
 def abort_upload(name: str, upload_id: str, current: Caller("object-store:object:put"), db: DB):
-    b = _locked(db, name, current)
+    b = storage.locked(db, writable_bucket(db, name, current))
     storage.abort_upload(db, b, storage.find_upload(db, b, upload_id))
     db.commit()

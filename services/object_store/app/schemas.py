@@ -1,7 +1,10 @@
 """Request bodies."""
 from datetime import datetime
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from .signing import MAX_SECONDS
 
 
 class BucketTypeIn(BaseModel):
@@ -27,12 +30,37 @@ class BucketIn(BaseModel):
 class BucketUpdateIn(BaseModel):
     visibility: str | None = Field(default=None, pattern="^(private|public-read)$")
     versioning: str | None = Field(default=None, pattern="^(enabled|suspended)$")
+    max_bytes: int | None = Field(default=None, ge=0, le=2 ** 63 - 1)      # null: no limit
+    max_objects: int | None = Field(default=None, ge=0, le=2 ** 31 - 1)
 
     @model_validator(mode="after")
     def _something(self):
-        if self.visibility is None and self.versioning is None:
+        if self.visibility is None and self.versioning is None and not self.model_fields_set & {"max_bytes", "max_objects"}:
             raise ValueError("nothing to change")
         return self
+
+
+Id = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+class Grantees(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    projects: list[Id] = Field(default_factory=list, max_length=100)   # ids
+    users: list[Id] = Field(default_factory=list, max_length=100)
+
+
+class AclIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    read: Grantees = Field(default_factory=Grantees)
+    write: Grantees = Field(default_factory=Grantees)
+
+
+class SignIn(BaseModel):
+    key: str
+    method: Literal["GET", "PUT"] = "GET"
+    expires_in: int = Field(default=3600, ge=1, le=MAX_SECONDS)   # seconds
 
 
 class LifecycleRule(BaseModel):

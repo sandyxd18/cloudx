@@ -16,7 +16,8 @@ from sqlalchemy import delete, func, insert, literal, select
 from sqlalchemy.orm import Session, aliased
 
 from .drivers import ObjectStoreDriver, get_driver
-from .models import CONTENT, Bucket, BucketType, Garbage, ObjectMeta, ObjectVersion, Part, Upload, new_id, now
+from . import quota
+from .models import CONTENT, Bucket, BucketType, Garbage, Grant, ObjectMeta, ObjectVersion, Part, Upload, new_id, now
 
 log = logging.getLogger("object-store-api")
 
@@ -89,11 +90,16 @@ def _discard(db: Session, b: Bucket, row: ObjectMeta | ObjectVersion) -> None:
         db.add(_garbage(b, row.backend_key or row.key, GRACE))
 
 
+def _kept(b: Bucket, obj: ObjectMeta) -> bool:
+    """Whether the content of `obj` stays as an old version when it is replaced or deleted."""
+    return b.versioning == "enabled" or (b.versioning == "suspended" and obj.versioned)
+
+
 def _retire(db: Session, b: Bucket, obj: ObjectMeta) -> None:
     """The content of `obj` is no longer the object's: it becomes an old version, or garbage."""
     b.size_bytes = max(0, b.size_bytes - obj.size)
     b.object_count = max(0, b.object_count - 1)
-    if b.versioning == "enabled" or (b.versioning == "suspended" and obj.versioned):
+    if _kept(b, obj):
         db.add(ObjectVersion(version_id=obj.version, bucket_id=b.id, key=obj.key, retired_at=now(), **{c: getattr(obj, c) for c in CONTENT}))
         b.other_bytes += obj.size
         db.flush()
@@ -104,6 +110,12 @@ def _retire(db: Session, b: Bucket, obj: ObjectMeta) -> None:
 def lock_bucket(db: Session, bucket_id: str) -> Bucket | None:
     """The bucket with its row locked: its counters and the rows of its objects change one request at a time."""
     return db.execute(select(Bucket).where(Bucket.id == bucket_id).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
+
+
+def locked(db: Session, b: Bucket) -> Bucket:
+    if not (b := lock_bucket(db, b.id)):
+        raise HTTPException(status_code=404, detail="bucket not found")
+    return b
 
 
 def find_object(db: Session, b: Bucket, key: str) -> ObjectMeta | None:
@@ -191,7 +203,7 @@ def remove_bucket(db: Session, b: Bucket) -> None:
     for keys in (held, old, select(Part.backend_key).where(Part.bucket_id == b.id)):
         keys = keys.add_columns(*(literal(v, Garbage.__table__.c[k].type) for k, v in row.items()))
         db.execute(insert(Garbage).from_select(["backend_key", *row], keys))
-    for model in (ObjectMeta, ObjectVersion, Part, Upload):
+    for model in (ObjectMeta, ObjectVersion, Part, Upload, Grant):
         db.execute(delete(model).where(model.bucket_id == b.id))
     if not others:
         db.add(Garbage(**row))
@@ -232,21 +244,18 @@ def open_content(db: Session, b: Bucket, row: ObjectMeta | ObjectVersion, start:
 
 # ── storing content ──────────────────────────────────────────────────────────
 
-class TooLarge(Exception):
-    pass
-
-
 class _Counted:
-    """A body that is counted and hashed while the driver reads it."""
+    """A body that is counted and hashed while the driver reads it; 413 as soon as it is longer than `most`."""
 
-    def __init__(self, body: BinaryIO):
-        self._body, self.size, self._md5 = body, 0, hashlib.md5(usedforsecurity=False)
+    def __init__(self, body: BinaryIO, most: int, why: str):
+        self._body, self._most, self._why = body, most, why
+        self.size, self._md5 = 0, hashlib.md5(usedforsecurity=False)
 
     def read(self, n: int) -> bytes:
         chunk = self._body.read(n)
         self.size += len(chunk)
-        if self.size > MAX_OBJECT:
-            raise TooLarge
+        if self.size > self._most:
+            raise HTTPException(status_code=413, detail=self._why)
         self._md5.update(chunk)
         return chunk
 
@@ -276,20 +285,21 @@ def claim(db: Session, slot_id: int) -> bool:
     return db.execute(delete(Garbage).where(Garbage.id == slot_id)).rowcount == 1
 
 
-def _upload(db: Session, b: Bucket, body: BinaryIO, record: Callable[[Bucket, str, _Counted], object]):
+def _upload(db: Session, b: Bucket, body: BinaryIO, freed: int, record: Callable[[Bucket, str, _Counted], object]):
     """Put `body` into the backend, then call `record(bucket, backend key, body)` with the bucket locked; it writes the rows that hold the
-    content, and all is committed together. Whatever fails, nobody holds the content and the sweeper removes it."""
-    bucket_id, driver = b.id, driver_for(db, b)
+    content, and all is committed together. Whatever fails, nobody holds the content and the sweeper removes it. `freed` is the size of
+    what the new content replaces; a body that says how long it is (`declared`) and does not fit is refused before it is read."""
+    bucket_id, driver, limits = b.id, driver_for(db, b), quota.limits_of(b.project_id)
+    most, why = min((MAX_OBJECT, TOO_LARGE), quota.room(db, b, limits, freed) or (MAX_OBJECT, TOO_LARGE))
+    if (getattr(body, "declared", None) or 0) > most:
+        raise HTTPException(status_code=413, detail=why)
     slot = reserve(db, b)
     slot_id, where = slot.id, (slot.backend_bucket, slot.backend_key)
     db.commit()   # no transaction is open while the body comes in
-    body = _Counted(body)
+    body = _Counted(body, most, why)
     try:
         driver.put_object(*where, body)
-    except TooLarge:
-        release(db, slot_id)
-        raise HTTPException(status_code=413, detail=TOO_LARGE)
-    except HTTPException:   # the body itself failed: the client went away
+    except HTTPException:   # the body itself: too long, or the client went away
         release(db, slot_id)
         raise
     except Exception as exc:
@@ -299,7 +309,9 @@ def _upload(db: Session, b: Bucket, body: BinaryIO, record: Callable[[Bucket, st
         b = lock_bucket(db, bucket_id)
         if not b:
             raise HTTPException(status_code=404, detail="bucket not found")
+        before = quota.counters(b)
         result = record(b, where[1], body)
+        quota.check_growth(db, b, limits, before)
         if not claim(db, slot_id):
             raise HTTPException(status_code=409, detail="the upload took too long; try again")
         db.commit()
@@ -332,7 +344,10 @@ def store_object(db: Session, b: Bucket, key: str, body: BinaryIO, *, content_ty
         check_replace(db, b, find_object(db, b, key), only_new)
         return _set_object(db, b, key, version_id=new_id(), backend_key=backend_key, size=body.size, etag=body.etag,
                            content_type=content_type, meta_json=meta_json, expires_at=expires_at)
-    return _upload(db, b, body, record)
+    old = find_object(db, b, key)
+    if not old and b.max_objects is not None and b.object_count >= b.max_objects:   # `record` would find out, after the upload
+        raise HTTPException(status_code=413, detail=quota.too_many(b))
+    return _upload(db, b, body, old.size if old and not _kept(b, old) else 0, record)
 
 
 def check_replace(db: Session, b: Bucket, old: ObjectMeta | None, only_new: bool) -> None:
@@ -355,20 +370,23 @@ def find_upload(db: Session, b: Bucket, upload_id: str) -> Upload:
 
 
 def store_part(db: Session, b: Bucket, upload_id: str, number: int, body: BinaryIO) -> Part:
+    same = select(Part).where(Part.version_id == upload_id, Part.number == number)
+
     def record(b: Bucket, backend_key: str, body: _Counted) -> Part:
         find_upload(db, b, upload_id)
-        old = list(db.scalars(select(Part).where(Part.version_id == upload_id, Part.number == number)))
+        old = list(db.scalars(same))
         _drop_parts(db, b, old, GRACE)
         part = Part(bucket_id=b.id, version_id=upload_id, number=number, backend_key=backend_key, size=body.size, etag=body.etag)
         db.add(part)
         b.other_bytes += body.size - sum(p.size for p in old)
         return part
-    return _upload(db, b, body, record)
+    return _upload(db, b, body, sum(p.size for p in db.scalars(same)), record)
 
 
 def complete_upload(db: Session, b: Bucket, up: Upload, wanted: list[tuple[int, str | None]] | None, only_new: bool) -> ObjectMeta:
     """The parts, or those of `wanted` (number, etag), become the object. As in S3 its etag is the MD5 of the MD5s of the parts, and their
     number. The bucket is locked."""
+    before = b.object_count
     parts = parts_of(db, up.id)
     b.other_bytes = max(0, b.other_bytes - sum(p.size for p in parts))
     if wanted is not None:
@@ -386,6 +404,7 @@ def complete_upload(db: Session, b: Bucket, up: Upload, wanted: list[tuple[int, 
     etag = hashlib.md5(b"".join(bytes.fromhex(p.etag) for p in parts), usedforsecurity=False).hexdigest()
     obj = _set_object(db, b, up.key, version_id=up.id, backend_key=f"parts/{up.id}", part_count=len(parts), size=sum(p.size for p in parts),
                       etag=f"{etag}-{len(parts)}", content_type=up.content_type, meta_json=up.meta_json, expires_at=up.expires_at)
+    quota.check_count(b, before)   # the bytes of the parts are counted already
     db.delete(up)
     return obj
 

@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from shared import policy
 
-from .. import listing, storage
+from .. import listing, quota, storage
 from ..access import own_bucket
 from ..db import DB
 from ..models import ObjectVersion
@@ -40,13 +40,15 @@ def list_versions(name: str, current: Caller("object-store:version:list"), db: D
 @router.post("/buckets/{name}/versions/{version_id}/restore")
 def restore_version(name: str, version_id: str, current: Caller("object-store:version:restore"), db: DB):
     """Make an old version the object again; what is the object now becomes an old version."""
-    b = storage.lock_bucket(db, own_bucket(db, name, current).id)
-    row = storage.find_version(db, b, version_id) if b else None
+    b = storage.locked(db, own_bucket(db, name, current))
+    row = storage.find_version(db, b, version_id)
     if not row:
         raise HTTPException(status_code=404, detail="version not found")
     if isinstance(row, ObjectVersion):
         if row.is_marker:
             raise HTTPException(status_code=400, detail="this version says that the object was deleted; delete it to have the version before it back")
+        before = b.object_count
         row = storage.restore_version(db, b, row)
+        quota.check_count(b, before)
         db.commit()
     return object_out(row)

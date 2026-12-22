@@ -21,6 +21,12 @@ MEMBERS = {
     ("GET", "/buckets/{name}/lifecycle"): "object-store:bucket:show",
     ("PUT", "/buckets/{name}/lifecycle"): "object-store:bucket:update",
     ("DELETE", "/buckets/{name}/lifecycle"): "object-store:bucket:update",
+    ("GET", "/usage"): "object-store:bucket:list",
+    ("GET", "/buckets/{name}/acl"): "object-store:acl:show",
+    ("PUT", "/buckets/{name}/acl"): "object-store:acl:set",
+    ("DELETE", "/buckets/{name}/acl"): "object-store:acl:set",
+    ("POST", "/buckets/{name}/signed-urls"): "object-store:signed-url:create",   # also object-store:object:get or :put
+    ("DELETE", "/buckets/{name}/signed-urls"): "object-store:signed-url:revoke",
     ("PUT", "/buckets/{name}/objects/{key:path}"): "object-store:object:put",
     ("PATCH", "/buckets/{name}/objects/{key:path}"): "object-store:object:update",
     ("DELETE", "/buckets/{name}/objects/{key:path}"): "object-store:object:delete",   # with a version_id also object-store:version:delete

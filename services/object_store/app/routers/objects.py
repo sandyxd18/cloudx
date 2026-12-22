@@ -4,7 +4,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
-from typing import Annotated
+from typing import Annotated, Callable
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from starlette.requests import ClientDisconnect
 
 from .. import listing, storage
-from ..access import own_bucket, readable_bucket
+from ..access import own_bucket, readable_bucket, writable_bucket
 from ..db import DB
 from ..models import Bucket, ObjectMeta, ObjectVersion, now
 from ..schemas import ObjectUpdateIn
@@ -118,7 +118,7 @@ def _names(value: str | None, etag: str | None) -> bool:
     return "*" in tags or (etag is not None and etag in tags)
 
 
-def _found(db: Session, b: Bucket, key: str) -> ObjectMeta:
+def find_live(db: Session, b: Bucket, key: str) -> ObjectMeta:
     obj = storage.find_object(db, b, key)
     if not storage.live(obj):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
@@ -156,7 +156,12 @@ def get_object(name: str, key: str, request: Request, db: DB, current: OptionalA
         b, obj = _found_version(db, name, key, version_id, current)
     else:
         b = readable_bucket(db, name, current, "object-store:object:get")
-        obj = _found(db, b, key)
+        obj = find_live(db, b, key)
+    return send(db, b, obj, request)
+
+
+def send(db: Session, b: Bucket, obj: ObjectMeta | ObjectVersion, request: Request) -> Response:
+    """The answer to a GET or HEAD of this content."""
     expires_at = getattr(obj, "expires_at", None)   # an old version has none
     headers = {**AS_DATA, "Accept-Ranges": "bytes", "Cache-Control": "no-cache",
                "Content-Type": obj.content_type,   # not as media_type: that adds a charset to text
@@ -191,6 +196,8 @@ class RequestBody:
 
     def __init__(self, request: Request):
         self._pieces, self._loop, self._rest = request.stream(), asyncio.get_running_loop(), b""
+        length = request.headers.get("content-length", "")
+        self.declared = int(length) if length.isdigit() else None
 
     async def _next(self) -> bytes | None:
         return await anext(self._pieces, None)
@@ -211,8 +218,8 @@ class RequestBody:
 class _Chunks:
     """An iterator of pieces as a file."""
 
-    def __init__(self, pieces):
-        self._pieces, self._rest = pieces, b""
+    def __init__(self, pieces, size: int):
+        self._pieces, self._rest, self.declared = pieces, b"", size
 
     def read(self, n: int) -> bytes:
         while not self._rest:
@@ -235,7 +242,7 @@ def _copy_source(db: Session, value: str, current: dict) -> tuple[Bucket, Object
         b, obj = _found_version(db, name, key, unquote(query.removeprefix("version_id=")), current)
     else:
         b = readable_bucket(db, name, current, "object-store:object:get")
-        obj = _found(db, b, key)
+        obj = find_live(db, b, key)
     if obj.size > storage.MAX_OBJECT:
         raise HTTPException(status_code=413, detail="only an object of at most 5 GiB can be copied")
     return b, obj
@@ -256,6 +263,11 @@ def refuse_too_large(request: Request) -> None:
 @router.put(OBJECT)
 async def put_object(name: str, key: str, request: Request, current: Caller("object-store:object:put"), db: DB):
     """The body is the content (or, from older clients, a form with a `file`); X-Copy-From takes the content of another object."""
+    return await receive(db, key, request, lambda: writable_bucket(db, name, current), current)
+
+
+async def receive(db: Session, key: str, request: Request, find_bucket: Callable[[], Bucket], current: dict | None = None) -> dict:
+    """Make what the request brings the content of `key`."""
     checked_key(key)
     refuse_too_large(request)
     only_new = request.headers.get("if-none-match", "").strip() == "*"
@@ -263,7 +275,7 @@ async def put_object(name: str, key: str, request: Request, current: Caller("obj
     attrs = {"content_type": request.headers.get("content-type"), "meta_json": checked_metadata(meta), "expires_at": _expiry(request), "only_new": only_new}
 
     def prepare() -> Bucket:
-        b = own_bucket(db, name, current)
+        b = find_bucket()
         storage.check_replace(db, b, storage.find_object(db, b, key), only_new)
         return b
 
@@ -275,7 +287,7 @@ async def put_object(name: str, key: str, request: Request, current: Caller("obj
         source, obj = _copy_source(db, value, current)
         attrs["content_type"] = attrs["content_type"] or obj.content_type
         attrs["meta_json"] = attrs["meta_json"] or obj.meta_json
-        return store(b, _Chunks(_open(db, source, obj)))
+        return store(b, _Chunks(_open(db, source, obj), obj.size))
 
     b = await run_in_threadpool(prepare)
     if "x-copy-from" in request.headers:
@@ -292,10 +304,8 @@ async def put_object(name: str, key: str, request: Request, current: Caller("obj
 
 @router.patch(OBJECT)
 def update_object(name: str, key: str, payload: ObjectUpdateIn, current: Caller("object-store:object:update"), db: DB):
-    b = storage.lock_bucket(db, own_bucket(db, name, current).id)
-    if not b:
-        raise HTTPException(status_code=404, detail="bucket not found")
-    obj = _found(db, b, key)
+    b = storage.locked(db, writable_bucket(db, name, current))
+    obj = find_live(db, b, key)
     if payload.metadata is not None:
         obj.meta_json = checked_metadata(payload.metadata)
     if payload.content_type is not None:
@@ -311,13 +321,13 @@ def delete_object(name: str, key: str, current: Caller("object-store:object:dele
     """Without a version the object, which a bucket with versioning keeps as an old version; with one that version, for good."""
     if version_id:
         policy.check("object-store:version:delete", current)
-    b, marker = storage.lock_bucket(db, own_bucket(db, name, current).id), None
+    b, marker = storage.locked(db, (own_bucket if version_id else writable_bucket)(db, name, current)), None
     if version_id:
-        row = storage.find_version(db, b, version_id, key) if b else None
+        row = storage.find_version(db, b, version_id, key)
         if not row:
             raise HTTPException(status_code=404, detail="version not found")
         storage.remove_version(db, b, row)
-    elif b and (obj := storage.find_object(db, b, key)):
+    elif (obj := storage.find_object(db, b, key)):
         marker = storage.remove_object(db, b, obj)
     db.commit()
     return {"status": "deleted", "bucket": name, "key": key, "version_id": version_id, "delete_marker": marker}
