@@ -13,10 +13,8 @@ Service Phase 5.3: menangkap event audit/system dan mengirim webhook.
 """
 
 
-import ipaddress
 import json
 import logging
-import socket
 from datetime import datetime, timezone
 from typing import Annotated
 from urllib.parse import urlparse
@@ -30,6 +28,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
+from shared import outbound
 from shared.auth_middleware import CurrentUser, OptionalAuth, UserOrInternal
 from shared.schema import require_schema
 
@@ -145,20 +144,14 @@ def _is_admin(user: dict) -> bool:
 
 
 def _check_url(url: str) -> None:
-    """SSRF guard: reject hosts resolving to loopback/private/link-local/etc."""
-    host = urlparse(url).hostname
-    if not host:
+    """The worker checks the address again at every delivery; here the caller learns about it at once."""
+    parts = urlparse(url)
+    if not parts.hostname:
         raise ValueError("URL has no host")
-    if ALLOW_PRIVATE:
-        return
     try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
-        raise ValueError("URL host cannot be resolved")
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
-            raise ValueError("URL host resolves to a non-public address")
+        outbound.addresses(parts.hostname, parts.port or 443, ALLOW_PRIVATE)
+    except outbound.Refused as exc:
+        raise ValueError(str(exc)) from None
 
 
 def persist_event(db: Session, event_type: str, resource_type: str, resource_id: str | None,

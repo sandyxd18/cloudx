@@ -24,7 +24,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import requests
-from shared import catalog
+from shared import catalog, outbound
 from shared.internal import internal_headers
 
 
@@ -37,6 +37,7 @@ POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "10"))  # seconds
 WEBHOOK_TIMEOUT = int(os.getenv("WEBHOOK_TIMEOUT", "10"))
 MAX_RETRY_ATTEMPTS = int(os.getenv("MAX_RETRY_ATTEMPTS", "5"))
 BASE_RETRY_DELAY = int(os.getenv("BASE_RETRY_DELAY", "60"))  # seconds
+ALLOW_PRIVATE = os.getenv("EVENT_ALLOW_PRIVATE_WEBHOOKS", "").lower() == "true"   # as in event-api
 
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
@@ -63,6 +64,19 @@ def _sign_payload(secret: str, payload: dict) -> str:
     return f"sha256={signature}"
 
 
+def _start_of(answer) -> str:
+    """The first 1000 bytes of the body, or what came of them: the status says how the delivery went."""
+    text = b""
+    try:
+        for chunk in answer.iter_content(1000):
+            text += chunk
+            if len(text) >= 1000:
+                break
+    except OSError as exc:
+        log.info("body of the answer not read: %s", exc)
+    return text[:1000].decode("utf-8", "replace").replace("\0", "")
+
+
 def _deliver_webhook(endpoint_url: str, secret: str | None, event_type: str, event_id: str, payload: dict) -> tuple[int, str]:
     """Send webhook HTTP POST and return (status_code, response_body)."""
     full_payload = {
@@ -82,16 +96,16 @@ def _deliver_webhook(endpoint_url: str, secret: str | None, event_type: str, eve
         headers["X-CloudX-Signature"] = _sign_payload(secret, full_payload)
     
     try:
-        r = requests.post(
-            endpoint_url,
-            headers=headers,
-            json=full_payload,
-            timeout=WEBHOOK_TIMEOUT,
-        )
-        return r.status_code, r.text[:1000]  # Limit response body
-    except requests.exceptions.Timeout:
+        with outbound.send("POST", endpoint_url, headers=headers, json=full_payload, timeout=WEBHOOK_TIMEOUT,
+                           deadline=2 * WEBHOOK_TIMEOUT, allow_private=ALLOW_PRIVATE) as r:
+            if r.status_code in outbound.REDIRECTS:
+                return r.status_code, "the endpoint redirects, and redirects are not followed; subscribe the final URL"
+            return r.status_code, _start_of(r)
+    except outbound.Refused as e:
+        return -3, str(e)
+    except TimeoutError:
         return -1, "Timeout"
-    except requests.exceptions.ConnectionError:
+    except OSError:
         return -2, "Connection Error"
     except Exception as e:
         return -3, str(e)[:1000]

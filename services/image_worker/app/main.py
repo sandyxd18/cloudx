@@ -23,7 +23,7 @@ from pathlib import Path
 import requests
 
 # Append parent so shared/ is importable
-from shared import catalog  # noqa: E402
+from shared import catalog, disk_image, outbound  # noqa: E402
 from shared.internal import internal_headers  # noqa: E402
 from shared.rpc import RPCConsumer  # noqa: E402
 
@@ -36,6 +36,7 @@ MINIO_ACCESS_KEY      = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
 MINIO_SECRET_KEY      = os.getenv("MINIO_SECRET_KEY", "minioadmin")
 MINIO_BUCKET          = os.getenv("MINIO_BUCKET", "cloudx-images")
 LOG_LEVEL             = os.getenv("LOG_LEVEL", "INFO")
+IMPORT_DEADLINE       = 6 * 3600   # seconds one download may take
 
 logging.basicConfig(
     level=getattr(logging, LOG_LEVEL.upper(), logging.INFO),
@@ -46,19 +47,34 @@ log = logging.getLogger("image-worker")
 
 # ── Storage helpers ───────────────────────────────────────────────────────────
 
-def _save_to_file(stream, object_name: str) -> tuple[int, str]:
-    """Save a streaming response body to local filesystem. Returns (size, sha256)."""
-    dest = IMAGE_STORE_PATH / object_name
+def _receive(stream) -> tuple[Path, int, str]:
+    """Write the body to a new file of the store: (path, size, sha256). An image that takes data from another file is refused."""
     IMAGE_STORE_PATH.mkdir(parents=True, exist_ok=True)
+    tmp_path = IMAGE_STORE_PATH / f"_tmp_{uuid.uuid4()}"
     sha = hashlib.sha256()
     size = 0
-    with open(dest, "wb") as f:
-        for chunk in stream.iter_content(chunk_size=65536):
-            if chunk:
+    try:
+        with open(tmp_path, "wb") as f:
+            for chunk in stream.iter_content(65536):
                 f.write(chunk)
                 sha.update(chunk)
                 size += len(chunk)
-    return size, sha.hexdigest()
+        disk_image.check(tmp_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return tmp_path, size, sha.hexdigest()
+
+
+def _save_to_file(stream, object_name: str) -> tuple[int, str]:
+    """Save a streaming response body to local filesystem. Returns (size, sha256)."""
+    tmp_path, size, checksum = _receive(stream)
+    try:
+        tmp_path.replace(IMAGE_STORE_PATH / object_name)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return size, checksum
 
 
 def _save_to_minio(stream, object_name: str) -> tuple[int, str]:
@@ -75,19 +91,12 @@ def _save_to_minio(stream, object_name: str) -> tuple[int, str]:
             config=BotoConfig(signature_version="s3v4"),
         )
         # Buffer to temp file first (MinIO needs Content-Length for multipart)
-        tmp_path = IMAGE_STORE_PATH / f"_tmp_{uuid.uuid4()}"
-        IMAGE_STORE_PATH.mkdir(parents=True, exist_ok=True)
-        sha = hashlib.sha256()
-        size = 0
-        with open(tmp_path, "wb") as f:
-            for chunk in stream.iter_content(chunk_size=65536):
-                if chunk:
-                    f.write(chunk)
-                    sha.update(chunk)
-                    size += len(chunk)
-        s3.upload_file(str(tmp_path), MINIO_BUCKET, object_name)
-        tmp_path.unlink(missing_ok=True)
-        return size, sha.hexdigest()
+        tmp_path, size, checksum = _receive(stream)
+        try:
+            s3.upload_file(str(tmp_path), MINIO_BUCKET, object_name)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return size, checksum
     except Exception as exc:
         raise RuntimeError(f"MinIO upload failed: {exc}") from exc
 
@@ -149,10 +158,10 @@ def handle_import_image_task(args: dict) -> None:
 
     try:
         # Stream-download the image
-        resp = requests.get(import_from, stream=True, timeout=300)
-        resp.raise_for_status()
-
-        size, checksum = _save_image(resp, object_name)
+        with outbound.send("GET", import_from, timeout=300, deadline=IMPORT_DEADLINE, redirects=5) as resp:
+            if resp.status_code != 200:
+                raise RuntimeError(f"HTTP error downloading {import_from}: {resp.status_code}")
+            size, checksum = _save_image(resp, object_name)
 
         # Update image record: set size, checksum, object_name, status=ACTIVE
         _patch_image(image_id, {
@@ -171,12 +180,6 @@ def handle_import_image_task(args: dict) -> None:
         })
         log.info("Image import task=%s completed: image=%s size=%d checksum=%s",
                  task_id, image_id, size, checksum)
-
-    except requests.exceptions.HTTPError as exc:
-        msg = f"HTTP error downloading {import_from}: {exc}"
-        log.error("Task %s failed: %s", task_id, msg)
-        _patch_task(task_id, {"status": "failure", "message": msg})
-        _patch_image(image_id, {"status": "error"})
 
     except Exception as exc:
         msg = str(exc)

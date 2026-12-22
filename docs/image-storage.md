@@ -52,3 +52,17 @@ cloudx image upload ubuntu --file ./ubuntu.qcow2 --convert-to raw
 The API form field is `convert_to=raw` on `POST /images` and on `POST /images/import-path`. After the file is saved and checked, `qemu-img convert -f <disk_format> -O raw` writes a raw file in `IMAGE_CONVERT_DIR` on the image-api node's own disk (default `/var/lib/cloudx/image-convert`; plan room for the raw file there), and a copy of it written byte by byte replaces the stored one. Since 1.0.27: before, qemu-img wrote into the store, and on a CephFS store the data next to the holes of the raw file read back as zeros once the page cache was dropped. The image then has `disk_format=raw`, and its `size`, `checksum`, `os_hash_value` and `virtual_size` are those of the raw file (the raw file is sparse where the guest has holes, but it is as large as the virtual size when it is copied, so plan the space). An image that is already raw is kept as it is. With `import-path` the file the operator named is never changed: the copy in the store is converted.
 
 Limits: only `raw` is a valid target (400 otherwise); the file backend only (400 with MinIO, where the image is not inspected); a failed conversion is a 502 and the upload is removed, as for any failed upload. The CLI waits up to an hour for the answer when `--convert-to` is given, because the server converts before it answers. Not done: converting in the background, other target formats, a conversion option in the dashboard, and converting an image that is already stored.
+
+## What an image file may be
+
+An image must be one whole file. A file that takes its data from another one is refused, at upload (`400`), at import, and again on
+the node that makes a volume or a server disk from it: a qcow2 with a backing file or an external data file, and a VMDK that names
+its extents (`monolithicFlat`, `twoGbMaxExtent...`; `monolithicSparse` and `streamOptimized` are fine). Make one file of it first:
+`qemu-img convert -O qcow2 disk.vmdk disk.qcow2`.
+
+## Importing from a URL
+
+`POST /v2/tasks` downloads an image from an `http` or `https` URL. image-worker only contacts public addresses, checks every
+redirect the same way (at most 5), and gives a download 6 hours. To import from a mirror inside your network, list its network in
+`outbound_allowed_networks` in `cloudx.conf` on the node of image-worker and restart it. The reason for a failure is in the
+`message` of the task.
