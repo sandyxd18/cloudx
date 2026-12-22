@@ -215,6 +215,10 @@ _PROJECT_USER_ACTIONS = (
     "object-store:object:put",
     "object-store:object:update",
     "object-store:object:delete",
+    "object-store:version:list",
+    "object-store:version:get",
+    "object-store:version:restore",
+    "object-store:version:delete",
 )
 
 # Read-only: no caller can add or change an action at runtime.

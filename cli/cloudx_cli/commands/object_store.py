@@ -2,6 +2,7 @@ import json
 import mimetypes
 import os
 import sys
+import time
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
@@ -59,9 +60,60 @@ def bucket_set_visibility(ctx, name, visibility):
     _output(data, ctx.obj["fmt"])
 
 
+@object_store.command("set-versioning")
+@click.argument("name")
+@click.argument("versioning", type=click.Choice(["enabled", "suspended"]))
+@click.pass_context
+def bucket_set_versioning(ctx, name, versioning):
+    """Keep what is replaced or deleted as old versions (suspended: keep those there are, add none)"""
+    _output(_api("patch", f"{DEFAULT_URLS['object-store']}/buckets/{name}", ctx.obj["profile"], json={"versioning": versioning}), ctx.obj["fmt"])
+
+
+@object_store.group("lifecycle")
+def lifecycle_cmd():
+    """Rules that delete objects, old versions and unfinished uploads after some days"""
+
+
+def _lifecycle_url(bucket):
+    return f"{DEFAULT_URLS['object-store']}/buckets/{quote(bucket, safe='')}/lifecycle"
+
+
+RULE = ["prefix", "expire_days", "old_version_days", "abort_upload_days"]
+
+
+@lifecycle_cmd.command("show")
+@click.argument("bucket")
+@click.pass_context
+def lifecycle_show(ctx, bucket):
+    _output(_api("get", _lifecycle_url(bucket), ctx.obj["profile"])["rules"], ctx.obj["fmt"], RULE)
+
+
+@lifecycle_cmd.command("add")
+@click.argument("bucket")
+@click.option("--prefix", default="", help="Only keys that start with this (default: all)")
+@click.option("--expire-days", type=click.IntRange(min=1), default=None, help="Delete objects this many days after they were stored")
+@click.option("--old-version-days", type=click.IntRange(min=1), default=None, help="Delete old versions this many days after they were replaced")
+@click.option("--abort-upload-days", type=click.IntRange(min=1), default=None, help="Drop unfinished uploads after this many days (always after 7)")
+@click.pass_context
+def lifecycle_add(ctx, bucket, **rule):
+    if not any(v for k, v in rule.items() if k != "prefix"):
+        raise click.UsageError("a rule needs --expire-days, --old-version-days or --abort-upload-days")
+    url, profile = _lifecycle_url(bucket), ctx.obj["profile"]
+    rules = [*_api("get", url, profile)["rules"], {k: v for k, v in rule.items() if v is not None}]
+    _output(_api("put", url, profile, json={"rules": rules}).get("rules", rules), ctx.obj["fmt"], RULE)
+
+
+@lifecycle_cmd.command("clear")
+@click.argument("bucket")
+@click.pass_context
+def lifecycle_clear(ctx, bucket):
+    _api("delete", _lifecycle_url(bucket), ctx.obj["profile"])
+    click.echo(f"✓ Bucket {bucket} has no lifecycle rules")
+
+
 @object_store.command("delete")
 @click.argument("name")
-@click.option("--force", is_flag=True, help="Delete the objects in it too")
+@click.option("--force", is_flag=True, help="Delete the objects, old versions and unfinished uploads in it too")
 @click.pass_context
 def bucket_delete(ctx, name, force):
     _api("delete", f"{DEFAULT_URLS['object-store']}/buckets/{name}", ctx.obj["profile"], **({"params": {"force": "true"}} if force else {}))
@@ -93,6 +145,17 @@ def _pairs(values) -> dict:
             raise click.BadParameter(f"{v!r} is not key=value", param_hint="--meta")
         out[k] = value
     return out
+
+
+def _all(url: str, what: str, profile: str, params: dict) -> list:
+    """Every page of a listing."""
+    rows, marker = [], None
+    while True:
+        data = _api("get", url, profile, params={**params, "limit": 1000, **({"marker": marker} if marker else {})})
+        rows += data.get(what, [])
+        marker = data.get("next_marker")
+        if not marker:
+            return rows
 
 
 def _checked(r, what: str):
@@ -141,6 +204,64 @@ def object_show(ctx, bucket, key):
              "metadata": {k.removeprefix("x-object-meta-"): v for k, v in h.items() if k.startswith("x-object-meta-")}}, ctx.obj["fmt"])
 
 
+PART_SIZE = 64 * 1024 * 1024
+
+
+def _part_size(size: int) -> int:
+    return max(PART_SIZE, -(-size // 1000))   # an upload has at most 1000 parts
+
+
+class _Piece:
+    """`length` bytes of a file from `start`, as a request body."""
+
+    def __init__(self, f, start: int, length: int):
+        self._f, self._left, self._length = f, length, length
+        f.seek(start)
+
+    def __len__(self):
+        return self._length
+
+    def read(self, n: int = -1) -> bytes:
+        out = self._f.read(self._left if n < 0 else min(n, self._left))
+        self._left -= len(out)
+        return out
+
+
+def _uploads_url(bucket, upload=None):
+    url = f"{DEFAULT_URLS['object-store']}/buckets/{quote(bucket, safe='')}/uploads"
+    return f"{url}/{quote(upload, safe='')}" if upload else url
+
+
+def _put_part(profile: str, url: str, f, start: int, length: int) -> dict:
+    """Send one part, three times at most when the network or the server fails."""
+    for wait in (2, 5, None):
+        try:
+            r = requests.put(url, headers={**_headers(profile), "Content-Type": "application/octet-stream"}, data=_Piece(f, start, length), timeout=LONG)
+            if r.ok or r.status_code < 500 or wait is None:
+                return _checked(r, "Upload").json()
+        except requests.RequestException as exc:
+            if wait is None:
+                click.echo(f"❌ Upload failed: {exc}", err=True)
+                sys.exit(1)
+        time.sleep(wait)
+
+
+def _put_in_parts(profile: str, bucket: str, path: str, start: dict, only_new: bool) -> dict:
+    size = os.path.getsize(path)
+    step = _part_size(size)
+    url = _uploads_url(bucket, _api("post", _uploads_url(bucket), profile, json=start)["id"])
+    try:
+        parts = []
+        with open(path, "rb") as f:
+            for n, at in enumerate(range(0, size, step), 1):
+                part = _put_part(profile, f"{url}/parts/{n}", f, at, min(step, size - at))
+                parts.append({"number": n, "etag": part["etag"]})
+        return _api("post", f"{url}/complete", profile, timeout=LONG, json={"parts": parts}, **({"headers": {"If-None-Match": "*"}} if only_new else {}))
+    except BaseException:   # Ctrl-C too: nobody will finish it
+        _api("delete", url, profile)
+        raise
+
+
 @object_cmd.command("put")
 @click.argument("bucket")
 @click.argument("local_file", type=click.Path(exists=True, dir_okay=False))
@@ -151,9 +272,16 @@ def object_show(ctx, bucket, key):
 @click.option("--no-overwrite", is_flag=True, help="Fail when the key is already there")
 @click.pass_context
 def object_put(ctx, bucket, local_file, key, content_type, meta, expires_after, no_overwrite):
+    """Upload a file; one over 64 MiB goes up in parts"""
     key = key or os.path.basename(local_file)
+    content_type = content_type or mimetypes.guess_type(local_file)[0] or "application/octet-stream"
+    if os.path.getsize(local_file) > PART_SIZE:
+        expires_at = (datetime.now(timezone.utc) + timedelta(seconds=expires_after)).isoformat() if expires_after else None
+        start = {"key": key, "content_type": content_type, "metadata": _pairs(meta), "expires_at": expires_at}
+        _output(_put_in_parts(ctx.obj["profile"], bucket, local_file, start, no_overwrite), ctx.obj["fmt"])
+        return
     headers = _headers(ctx.obj["profile"])
-    headers["Content-Type"] = content_type or mimetypes.guess_type(local_file)[0] or "application/octet-stream"
+    headers["Content-Type"] = content_type
     headers |= {f"X-Object-Meta-{k}": v for k, v in _pairs(meta).items()}
     if expires_after:
         headers["X-Delete-After"] = str(expires_after)
@@ -168,9 +296,11 @@ def object_put(ctx, bucket, local_file, key, content_type, meta, expires_after, 
 @click.argument("bucket")
 @click.argument("key")
 @click.option("--out", default=None, help="Output file path (default: stdout)")
+@click.option("--version-id", default=None, help="An old version (see: object versions)")
 @click.pass_context
-def object_get(ctx, bucket, key, out):
-    r = _checked(requests.get(_objects_url(bucket, key), headers=_headers(ctx.obj["profile"]), timeout=LONG, stream=True), "Download")
+def object_get(ctx, bucket, key, out, version_id):
+    r = _checked(requests.get(_objects_url(bucket, key), headers=_headers(ctx.obj["profile"]), timeout=LONG, stream=True,
+                              params={"version_id": version_id} if version_id else None), "Download")
     with open(out, "wb") if out else nullcontext(click.get_binary_stream("stdout")) as f:
         for piece in r.iter_content(1024 * 1024):
             f.write(piece)
@@ -217,10 +347,55 @@ def object_set(ctx, bucket, key, content_type, meta, clear_meta, expires_after, 
 @object_cmd.command("delete")
 @click.argument("bucket")
 @click.argument("key")
+@click.option("--version-id", default=None, help="Delete this version for good; without it a bucket with versioning keeps the content")
 @click.pass_context
-def object_delete(ctx, bucket, key):
-    _api("delete", _objects_url(bucket, key), ctx.obj["profile"])
-    click.echo(f"✓ Object {key} deleted from bucket {bucket}")
+def object_delete(ctx, bucket, key, version_id):
+    _api("delete", _objects_url(bucket, key), ctx.obj["profile"], **({"params": {"version_id": version_id}} if version_id else {}))
+    click.echo(f"✓ {'Version ' + version_id + ' of object' if version_id else 'Object'} {key} deleted from bucket {bucket}")
+
+
+@object_cmd.command("versions")
+@click.argument("bucket")
+@click.option("--key", default=None, help="Only this object")
+@click.option("--prefix", default=None, help="Only keys that start with this")
+@click.pass_context
+def object_versions(ctx, bucket, key, prefix):
+    """The objects and their old versions, the newest first"""
+    params = {k: v for k, v in (("key", key), ("prefix", prefix)) if v}
+    rows = _all(f"{DEFAULT_URLS['object-store']}/buckets/{quote(bucket, safe='')}/versions", "versions", ctx.obj["profile"], params)
+    _output(rows, ctx.obj["fmt"], ["key", "version_id", "is_latest", "is_delete_marker", "size", "last_modified"])
+
+
+@object_cmd.command("restore")
+@click.argument("bucket")
+@click.argument("version_id")
+@click.pass_context
+def object_restore(ctx, bucket, version_id):
+    """Make an old version the object again"""
+    url = f"{DEFAULT_URLS['object-store']}/buckets/{quote(bucket, safe='')}/versions/{quote(version_id, safe='')}/restore"
+    _output(_api("post", url, ctx.obj["profile"]), ctx.obj["fmt"])
+
+
+# ── Uploads in parts ─────────────────────────────────────────────────────────
+@object_store.group("upload")
+def upload_cmd():
+    """Uploads in parts that are not finished"""
+
+
+@upload_cmd.command("list")
+@click.argument("bucket")
+@click.pass_context
+def upload_list(ctx, bucket):
+    _output(_all(_uploads_url(bucket), "uploads", ctx.obj["profile"], {}), ctx.obj["fmt"], ["id", "key", "part_count", "size", "created_at"])
+
+
+@upload_cmd.command("abort")
+@click.argument("bucket")
+@click.argument("upload_id")
+@click.pass_context
+def upload_abort(ctx, bucket, upload_id):
+    _api("delete", _uploads_url(bucket, upload_id), ctx.obj["profile"])
+    click.echo(f"✓ Upload {upload_id} aborted")
 
 
 # ── Object Store Bucket Types (Admin) ═════════════════════════════════════════

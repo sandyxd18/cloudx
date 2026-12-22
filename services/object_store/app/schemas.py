@@ -1,7 +1,7 @@
 """Request bodies."""
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class BucketTypeIn(BaseModel):
@@ -25,7 +25,49 @@ class BucketIn(BaseModel):
 
 
 class BucketUpdateIn(BaseModel):
-    visibility: str = Field(..., pattern="^(private|public-read)$")
+    visibility: str | None = Field(default=None, pattern="^(private|public-read)$")
+    versioning: str | None = Field(default=None, pattern="^(enabled|suspended)$")
+
+    @model_validator(mode="after")
+    def _something(self):
+        if self.visibility is None and self.versioning is None:
+            raise ValueError("nothing to change")
+        return self
+
+
+class LifecycleRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prefix: str = Field(default="", max_length=1024)
+    expire_days: int | None = Field(default=None, ge=1, le=36500)         # delete objects
+    old_version_days: int | None = Field(default=None, ge=1, le=36500)    # delete old versions for good
+    abort_upload_days: int | None = Field(default=None, ge=1, le=36500)   # drop uploads that are not completed
+
+    @model_validator(mode="after")
+    def _something(self):
+        if self.expire_days is self.old_version_days is self.abort_upload_days is None:
+            raise ValueError("a rule needs expire_days, old_version_days or abort_upload_days")
+        return self
+
+
+class LifecycleIn(BaseModel):
+    rules: list[LifecycleRule] = Field(..., max_length=100)
+
+
+class UploadIn(BaseModel):
+    key: str
+    content_type: str = "application/octet-stream"
+    metadata: dict[str, str] = Field(default_factory=dict)
+    expires_at: datetime | None = None
+
+
+class PartRef(BaseModel):
+    number: int
+    etag: str | None = None
+
+
+class CompleteIn(BaseModel):
+    parts: list[PartRef] | None = None   # without it: all that were uploaded
 
 
 class ObjectUpdateIn(BaseModel):

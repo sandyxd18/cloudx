@@ -215,3 +215,7 @@
 # object-store:object:put: "@"
 # object-store:object:update: "@"
 # object-store:object:delete: "@"
+# object-store:version:list: "@"
+# object-store:version:get: "@"
+# object-store:version:restore: "@"
+# object-store:version:delete: "@"

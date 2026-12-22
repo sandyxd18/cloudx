@@ -18,9 +18,20 @@ MEMBERS = {
     ("GET", "/buckets/{name}"): "object-store:bucket:show",
     ("PATCH", "/buckets/{name}"): "object-store:bucket:update",
     ("DELETE", "/buckets/{name}"): "object-store:bucket:delete",
+    ("GET", "/buckets/{name}/lifecycle"): "object-store:bucket:show",
+    ("PUT", "/buckets/{name}/lifecycle"): "object-store:bucket:update",
+    ("DELETE", "/buckets/{name}/lifecycle"): "object-store:bucket:update",
     ("PUT", "/buckets/{name}/objects/{key:path}"): "object-store:object:put",
     ("PATCH", "/buckets/{name}/objects/{key:path}"): "object-store:object:update",
-    ("DELETE", "/buckets/{name}/objects/{key:path}"): "object-store:object:delete",
+    ("DELETE", "/buckets/{name}/objects/{key:path}"): "object-store:object:delete",   # with a version_id also object-store:version:delete
+    ("GET", "/buckets/{name}/versions"): "object-store:version:list",
+    ("POST", "/buckets/{name}/versions/{version_id}/restore"): "object-store:version:restore",
+    ("GET", "/buckets/{name}/uploads"): "object-store:object:list",
+    ("GET", "/buckets/{name}/uploads/{upload_id}"): "object-store:object:list",
+    ("POST", "/buckets/{name}/uploads"): "object-store:object:put",
+    ("PUT", "/buckets/{name}/uploads/{upload_id}/parts/{number}"): "object-store:object:put",
+    ("POST", "/buckets/{name}/uploads/{upload_id}/complete"): "object-store:object:put",
+    ("DELETE", "/buckets/{name}/uploads/{upload_id}"): "object-store:object:put",
 }
 BUCKET_TYPE = {"name": "fs", "driver": "filesystem", "config": {"root": "/tmp/cloudx-test-unused"}}
 

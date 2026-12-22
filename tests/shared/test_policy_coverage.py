@@ -12,7 +12,8 @@ from tests.stack import fresh_service  # noqa: E402
 # DELETE /secrets/{id}?force=true and DELETE /containers/{id}?force=true of key-manager
 INLINE_ACTIONS = {"block-store:volume:force-delete", "block-store:volume:reset-status",
                   "key-manager:secret:force-delete", "key-manager:container:force-delete",
-                  "object-store:object:list", "object-store:object:get"}   # not asked of a public bucket
+                  "object-store:object:list", "object-store:object:get",     # not asked of a public bucket
+                  "object-store:version:get", "object-store:version:delete"}   # GET and DELETE of an object with a version_id
 
 # services whose app is one main.py; they are imported anew so that every require() runs again
 SINGLE_MODULE_SERVICES = ("placement", "billing", "telemetry", "ha", "image")
@@ -45,4 +46,4 @@ def test_every_action_is_used_by_a_route_or_is_a_known_inline_action(monkeypatch
         f"in the table but gated nowhere: {sorted(set(policy.DEFAULT_RULES) - used)}; "
         f"gated but not in the table: {sorted(used - set(policy.DEFAULT_RULES))}"
     )
-    assert len(policy.DEFAULT_RULES) == 188
+    assert len(policy.DEFAULT_RULES) == 192

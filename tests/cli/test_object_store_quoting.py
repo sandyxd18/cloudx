@@ -35,6 +35,7 @@ def invoke(monkeypatch, args, tmp_path=None):
 
     def fake_http(method):
         def call(url, **kw):
+            seen["params"] = kw.get("params")
             seen["method"], seen["url"], seen["headers"], seen["body"] = method, url, kw.get("headers"), kw["data"].read() if kw.get("data") else None
             return _Resp()
         return call
@@ -123,3 +124,101 @@ def test_force_and_types(monkeypatch):
     assert invoke(monkeypatch, ["type", "create", "t", "--default"])["kw"]["json"]["is_default"] is True
     seen = invoke(monkeypatch, ["type", "set", "t", "--config", '{"region": "eu"}', "--default"])
     assert (seen["method"], seen["kw"]["json"]) == ("patch", {"config": {"region": "eu"}, "is_default": True})
+
+
+def test_versions(monkeypatch, tmp_path):
+    seen = invoke(monkeypatch, ["object", "get", "bkt", "k", "--version-id", "v1", "--out", str(tmp_path / "o")])
+    assert seen["params"] == {"version_id": "v1"}
+    assert invoke(monkeypatch, ["object", "delete", "bkt", "k", "--version-id", "v1"])["kw"]["params"] == {"version_id": "v1"}
+    assert "params" not in invoke(monkeypatch, ["object", "delete", "bkt", "k"])["kw"]
+    seen = invoke(monkeypatch, ["object", "restore", "bkt", "v1"])
+    assert (seen["method"], seen["url"]) == ("post", f"{BASE}/buckets/bkt/versions/v1/restore")
+    seen = invoke(monkeypatch, ["set-versioning", "bkt", "enabled"])
+    assert (seen["method"], seen["kw"]["json"]) == ("patch", {"versioning": "enabled"})
+
+    PAGES[:] = [{"versions": [{"version_id": "2", "key": "k"}], "next_marker": "7:k"}, {"versions": [{"version_id": "1", "key": "k"}], "next_marker": None}]
+    seen = invoke(monkeypatch, ["object", "versions", "bkt", "--key", "k"])
+    assert [c[2]["params"] for c in seen["calls"]] == [{"key": "k", "limit": 1000}, {"key": "k", "limit": 1000, "marker": "7:k"}]
+    assert [v["version_id"] for v in osc.json.loads(seen["out"])] == ["2", "1"]
+
+
+def test_lifecycle(monkeypatch):
+    PAGES[:] = [{"rules": [{"prefix": "a", "expire_days": 1}]}]
+    seen = invoke(monkeypatch, ["lifecycle", "add", "bkt", "--prefix", "log/", "--expire-days", "30", "--old-version-days", "5"])
+    assert seen["calls"][1][:2] == ("put", f"{BASE}/buckets/bkt/lifecycle")
+    assert seen["kw"]["json"] == {"rules": [{"prefix": "a", "expire_days": 1}, {"prefix": "log/", "expire_days": 30, "old_version_days": 5}]}
+    PAGES[:] = [{"rules": []}]
+    assert invoke(monkeypatch, ["lifecycle", "show", "bkt"])["method"] == "get"
+    assert invoke(monkeypatch, ["lifecycle", "clear", "bkt"])["method"] == "delete"
+
+
+class _Parts:
+    """object-store for uploads in parts; the first try of part 2 fails with `fail`."""
+
+    def __init__(self, monkeypatch, fail=None, times=1):
+        self.parts, self.calls, self.fail, self.times = {}, [], fail, times
+        monkeypatch.setattr(osc, "_api", self.api)
+        monkeypatch.setattr(osc.requests, "put", self.put)
+        monkeypatch.setattr(osc, "_headers", lambda profile="default": {"Content-Type": "application/json", "X-Auth-Token": "t"})
+        monkeypatch.setattr(osc.time, "sleep", lambda s: None)
+        monkeypatch.setattr(osc, "PART_SIZE", 4)
+
+    def api(self, method, url, profile="default", **kw):
+        self.calls.append((method, url, kw))
+        return {"id": "up1", "key": "k"} if method == "post" else {"uploads": []}
+
+    def put(self, url, headers=None, data=None, timeout=None):
+        body, n = data.read(), int(url.rsplit("/", 1)[1])
+        assert len(data) == len(body) and headers["X-Auth-Token"] == "t"
+        if n == 2 and self.fail and self.times:
+            self.times -= 1
+            if isinstance(self.fail, Exception):
+                raise self.fail
+            r = _Resp()
+            r.ok, r.status_code, r.json = False, self.fail, lambda: {"detail": "no"}
+            return r
+        self.parts[n] = body
+        r = _Resp()
+        r.json = lambda: {"number": n, "etag": f"e{n}"}
+        return r
+
+    def run(self, tmp_path, *more):
+        f = tmp_path / "f.bin"
+        f.write_bytes(b"aaaabbbbc")
+        return CliRunner().invoke(cli, ["-o", "json", "object-store", "object", "put", "bkt", str(f), *more])
+
+
+def test_a_large_file_goes_up_in_parts(monkeypatch, tmp_path):
+    s = _Parts(monkeypatch)
+    res = s.run(tmp_path, "--meta", "a=1", "--expires-after", "60", "--no-overwrite")
+    assert res.exit_code == 0, res.output
+    assert s.parts == {1: b"aaaa", 2: b"bbbb", 3: b"c"}
+    (_, url, kw), (_, end, kw2) = s.calls
+    assert url == f"{BASE}/buckets/bkt/uploads" and end == f"{BASE}/buckets/bkt/uploads/up1/complete"
+    assert (kw["json"]["key"], kw["json"]["metadata"], kw["json"]["content_type"]) == ("f.bin", {"a": "1"}, "application/octet-stream") and kw["json"]["expires_at"]
+    assert kw2["json"] == {"parts": [{"number": n, "etag": f"e{n}"} for n in (1, 2, 3)]} and kw2["headers"] == {"If-None-Match": "*"}
+
+
+def test_a_part_that_fails_is_sent_again(monkeypatch, tmp_path):
+    for fail in (502, osc.requests.ConnectionError("gone")):
+        s = _Parts(monkeypatch, fail)
+        assert s.run(tmp_path).exit_code == 0 and len(s.parts) == 3
+
+
+def test_an_upload_that_cannot_go_on_is_aborted(monkeypatch, tmp_path):
+    for fail, times in ((502, 9), (403, 1)):   # a refusal is not tried again
+        s = _Parts(monkeypatch, fail, times)
+        res = s.run(tmp_path)
+        assert res.exit_code == 1 and [c[0] for c in s.calls] == ["post", "delete"]
+
+
+def test_the_parts_of_a_very_large_file_are_at_most_1000():
+    assert osc._part_size(10 * 1024 ** 3) == osc.PART_SIZE
+    size = 3 * 1024 ** 4 + 1
+    assert -(-size // osc._part_size(size)) <= 1000
+
+
+def test_uploads(monkeypatch):
+    PAGES[:] = [{"uploads": [{"id": "u"}], "next_marker": None}]
+    assert osc.json.loads(invoke(monkeypatch, ["upload", "list", "bkt"])["out"])[0]["id"] == "u"
+    assert invoke(monkeypatch, ["upload", "abort", "bkt", "u"])["url"] == f"{BASE}/buckets/bkt/uploads/u"

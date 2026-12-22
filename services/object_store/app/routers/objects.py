@@ -18,7 +18,7 @@ from starlette.requests import ClientDisconnect
 from .. import listing, storage
 from ..access import own_bucket, readable_bucket
 from ..db import DB
-from ..models import Bucket, ObjectMeta, now
+from ..models import Bucket, ObjectMeta, ObjectVersion, now
 from ..schemas import ObjectUpdateIn
 
 router = APIRouter()
@@ -33,17 +33,17 @@ AS_DATA = {"Content-Security-Policy": "sandbox", "X-Content-Type-Options": "nosn
 
 # ── what is known of an object ───────────────────────────────────────────────
 
-def _utc(t: datetime | None) -> str | None:
+def utc(t: datetime | None) -> str | None:
     return t.replace(tzinfo=timezone.utc).isoformat() if t else None
 
 
 def object_out(o: ObjectMeta) -> dict:
-    return {"id": o.id, "bucket_id": o.bucket_id, "key": o.key, "size": o.size, "content_type": o.content_type, "etag": o.etag,
-            "metadata": json.loads(o.meta_json or "{}"), "expires_at": _utc(o.expires_at),
-            "created_at": o.created_at.isoformat() if o.created_at else None, "last_modified": _utc(o.created_at)}
+    return {"id": o.id, "bucket_id": o.bucket_id, "key": o.key, "version_id": o.version, "size": o.size, "content_type": o.content_type, "etag": o.etag,
+            "metadata": json.loads(o.meta_json or "{}"), "expires_at": utc(o.expires_at),
+            "created_at": o.created_at.isoformat() if o.created_at else None, "last_modified": utc(o.created_at)}
 
 
-def _checked_metadata(meta: dict[str, str]) -> str | None:
+def checked_metadata(meta: dict[str, str]) -> str | None:
     if len(meta) > 64:
         raise HTTPException(status_code=400, detail="an object has at most 64 metadata entries")
     for k, v in meta.items():
@@ -54,13 +54,13 @@ def _checked_metadata(meta: dict[str, str]) -> str | None:
     return json.dumps({k.lower(): v.strip() for k, v in meta.items()}) if meta else None
 
 
-def _checked_type(value: str) -> str:
+def checked_type(value: str) -> str:
     if not re.fullmatch(r"[\x21-\x7e][\x20-\x7e]{0,255}", value):
         raise HTTPException(status_code=400, detail="content type: use printable ASCII (at most 256 characters)")
     return value
 
 
-def _future(t: datetime) -> datetime:
+def future(t: datetime) -> datetime:
     t = (t.astimezone(timezone.utc) if t.tzinfo else t).replace(tzinfo=None)
     if t <= now():
         raise HTTPException(status_code=400, detail="the expiry must be in the future")
@@ -73,7 +73,7 @@ def _expiry(request: Request) -> datetime | None:
     if at is None and after is None:
         return None
     try:
-        return _future(now() + timedelta(seconds=int(after)) if after is not None else datetime.fromtimestamp(int(at), timezone.utc))
+        return future(now() + timedelta(seconds=int(after)) if after is not None else datetime.fromtimestamp(int(at), timezone.utc))
     except (ValueError, OverflowError, OSError):
         raise HTTPException(status_code=400, detail="X-Delete-After and X-Delete-At take a number of seconds")
 
@@ -127,9 +127,22 @@ def _found(db: Session, b: Bucket, key: str) -> ObjectMeta:
     return obj
 
 
-def _open(db: Session, b: Bucket, obj: ObjectMeta, *part):
+def _found_version(db: Session, name: str, key: str, version_id: str, current: dict | None) -> tuple[Bucket, ObjectMeta | ObjectVersion]:
+    """An old version is for the project of the bucket only, also when the bucket is public: what was deleted must not stay readable."""
+    if not current:
+        raise HTTPException(status_code=401, detail="authentication required: old versions are not public")
+    b = own_bucket(db, name, current)
+    for action in ("object-store:object:get", "object-store:version:get"):
+        policy.check(action, current)
+    row = storage.find_version(db, b, version_id, key)
+    if not row or getattr(row, "is_marker", False):
+        raise HTTPException(status_code=404, detail="version not found" if not row else "this version says that the object was deleted")
+    return b, row
+
+
+def _open(db: Session, b: Bucket, obj: ObjectMeta | ObjectVersion, *part):
     try:
-        return storage.driver_for(db, b).open_object(b.backend, obj.backend_key or obj.key, *part)
+        return storage.open_content(db, b, obj, *part)
     except FileNotFoundError:
         storage.log.error("the backend has no content for object %s of bucket %s", obj.id, b.id)
         raise HTTPException(status_code=404, detail=NOT_FOUND)
@@ -138,16 +151,20 @@ def _open(db: Session, b: Bucket, obj: ObjectMeta, *part):
 
 
 @router.api_route(OBJECT, methods=["GET", "HEAD"])
-def get_object(name: str, key: str, request: Request, db: DB, current: OptionalAuth = None):
-    b = readable_bucket(db, name, current, "object-store:object:get")
-    obj = _found(db, b, key)
+def get_object(name: str, key: str, request: Request, db: DB, current: OptionalAuth = None, version_id: str | None = None):
+    if version_id:
+        b, obj = _found_version(db, name, key, version_id, current)
+    else:
+        b = readable_bucket(db, name, current, "object-store:object:get")
+        obj = _found(db, b, key)
+    expires_at = getattr(obj, "expires_at", None)   # an old version has none
     headers = {**AS_DATA, "Accept-Ranges": "bytes", "Cache-Control": "no-cache",
                "Content-Type": obj.content_type,   # not as media_type: that adds a charset to text
-               "Last-Modified": format_datetime(obj.created_at.replace(tzinfo=timezone.utc), usegmt=True)}
+               "Last-Modified": format_datetime(obj.created_at.replace(tzinfo=timezone.utc), usegmt=True), "X-Object-Version-Id": obj.version}
     if obj.etag:
         headers["ETag"] = f'"{obj.etag}"'
-    if obj.expires_at:
-        headers["X-Delete-At"] = str(int(obj.expires_at.replace(tzinfo=timezone.utc).timestamp()))
+    if expires_at:
+        headers["X-Delete-At"] = str(int(expires_at.replace(tzinfo=timezone.utc).timestamp()))
     headers |= {f"X-Object-Meta-{k}": v for k, v in json.loads(obj.meta_json or "{}").items()}
 
     if request.headers.get("if-match") and not _names(request.headers["if-match"], obj.etag):
@@ -169,7 +186,7 @@ def get_object(name: str, key: str, request: Request, db: DB, current: OptionalA
 
 # ── writing ──────────────────────────────────────────────────────────────────
 
-class _RequestBody:
+class RequestBody:
     """The body of a request as a file for a worker thread; the event loop fetches the pieces."""
 
     def __init__(self, request: Request):
@@ -207,25 +224,43 @@ class _Chunks:
         return out
 
 
-def _copy_source(db: Session, value: str, current: dict) -> tuple[Bucket, ObjectMeta]:
-    name, _, key = unquote(value).lstrip("/").partition("/")
+def _copy_source(db: Session, value: str, current: dict) -> tuple[Bucket, ObjectMeta | ObjectVersion]:
+    path, _, query = value.partition("?")   # a "?" of the key itself is quoted
+    name, _, key = unquote(path).lstrip("/").partition("/")
     if not key:
-        raise HTTPException(status_code=400, detail="X-Copy-From is <bucket>/<key>")
-    b = readable_bucket(db, name, current, "object-store:object:get")
-    return b, _found(db, b, key)
+        raise HTTPException(status_code=400, detail="X-Copy-From is <bucket>/<key>, URL-quoted, and may end in ?version_id=<id>")
+    if query:
+        if not query.startswith("version_id="):
+            raise HTTPException(status_code=400, detail="X-Copy-From: only version_id may follow the '?'")
+        b, obj = _found_version(db, name, key, unquote(query.removeprefix("version_id=")), current)
+    else:
+        b = readable_bucket(db, name, current, "object-store:object:get")
+        obj = _found(db, b, key)
+    if obj.size > storage.MAX_OBJECT:
+        raise HTTPException(status_code=413, detail="only an object of at most 5 GiB can be copied")
+    return b, obj
+
+
+def checked_key(key: str) -> str:
+    if not 0 < len(key.encode()) <= 1024 or "\0" in key:
+        raise HTTPException(status_code=400, detail="a key has 1 to 1024 bytes and no NUL")
+    return key
+
+
+def refuse_too_large(request: Request) -> None:
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > storage.MAX_OBJECT:
+        raise HTTPException(status_code=413, detail=storage.TOO_LARGE)
 
 
 @router.put(OBJECT)
 async def put_object(name: str, key: str, request: Request, current: Caller("object-store:object:put"), db: DB):
     """The body is the content (or, from older clients, a form with a `file`); X-Copy-From takes the content of another object."""
-    if not 0 < len(key.encode()) <= 1024 or "\0" in key:
-        raise HTTPException(status_code=400, detail="a key has 1 to 1024 bytes and no NUL")
-    declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > storage.MAX_OBJECT:
-        raise HTTPException(status_code=413, detail=storage.TOO_LARGE)
+    checked_key(key)
+    refuse_too_large(request)
     only_new = request.headers.get("if-none-match", "").strip() == "*"
     meta = {k[len(META):]: v for k, v in request.headers.items() if k.startswith(META)}
-    attrs = {"content_type": request.headers.get("content-type"), "meta_json": _checked_metadata(meta), "expires_at": _expiry(request), "only_new": only_new}
+    attrs = {"content_type": request.headers.get("content-type"), "meta_json": checked_metadata(meta), "expires_at": _expiry(request), "only_new": only_new}
 
     def prepare() -> Bucket:
         b = own_bucket(db, name, current)
@@ -233,7 +268,7 @@ async def put_object(name: str, key: str, request: Request, current: Caller("obj
         return b
 
     def store(b: Bucket, body) -> dict:
-        attrs["content_type"] = _checked_type(attrs["content_type"] or "application/octet-stream")
+        attrs["content_type"] = checked_type(attrs["content_type"] or "application/octet-stream")
         return object_out(storage.store_object(db, b, key, body, **attrs))
 
     def copy(b: Bucket, value: str) -> dict:
@@ -252,7 +287,7 @@ async def put_object(name: str, key: str, request: Request, current: Caller("obj
                 raise HTTPException(status_code=422, detail="the form has no file")
             attrs["content_type"] = file.content_type
             return await run_in_threadpool(store, b, file.file)
-    return await run_in_threadpool(store, b, _RequestBody(request))
+    return await run_in_threadpool(store, b, RequestBody(request))
 
 
 @router.patch(OBJECT)
@@ -262,20 +297,27 @@ def update_object(name: str, key: str, payload: ObjectUpdateIn, current: Caller(
         raise HTTPException(status_code=404, detail="bucket not found")
     obj = _found(db, b, key)
     if payload.metadata is not None:
-        obj.meta_json = _checked_metadata(payload.metadata)
+        obj.meta_json = checked_metadata(payload.metadata)
     if payload.content_type is not None:
-        obj.content_type = _checked_type(payload.content_type)
+        obj.content_type = checked_type(payload.content_type)
     if "expires_at" in payload.model_fields_set:
-        obj.expires_at = _future(payload.expires_at) if payload.expires_at else None
+        obj.expires_at = future(payload.expires_at) if payload.expires_at else None
     db.commit()
     return object_out(obj)
 
 
 @router.delete(OBJECT)
-def delete_object(name: str, key: str, current: Caller("object-store:object:delete"), db: DB):
-    b = storage.lock_bucket(db, own_bucket(db, name, current).id)
-    obj = storage.find_object(db, b, key) if b else None
-    if obj:
-        storage.remove_object(db, b, obj)
-        db.commit()
-    return {"status": "deleted", "bucket": name, "key": key}
+def delete_object(name: str, key: str, current: Caller("object-store:object:delete"), db: DB, version_id: str | None = None):
+    """Without a version the object, which a bucket with versioning keeps as an old version; with one that version, for good."""
+    if version_id:
+        policy.check("object-store:version:delete", current)
+    b, marker = storage.lock_bucket(db, own_bucket(db, name, current).id), None
+    if version_id:
+        row = storage.find_version(db, b, version_id, key) if b else None
+        if not row:
+            raise HTTPException(status_code=404, detail="version not found")
+        storage.remove_version(db, b, row)
+    elif b and (obj := storage.find_object(db, b, key)):
+        marker = storage.remove_object(db, b, obj)
+    db.commit()
+    return {"status": "deleted", "bucket": name, "key": key, "version_id": version_id, "delete_marker": marker}
