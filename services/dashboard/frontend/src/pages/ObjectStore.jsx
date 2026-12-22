@@ -88,7 +88,7 @@ export default function ObjectStorePage() {
         <Header
           variant="h1"
           counter={counterText(buckets.length, selected.length)}
-          description="S3 / Swift compatible object storage for unstructured data and backups"
+          description="Buckets of files: private to the project, or readable by everybody"
           actions={
             <SpaceBetween direction="horizontal" size="xs">
               <Button iconName="refresh" onClick={load} ariaLabel="Refresh object store" />
