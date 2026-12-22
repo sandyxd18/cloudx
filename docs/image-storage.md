@@ -75,3 +75,16 @@ Deleting the volume the image came from leaves the image usable, since it has it
 
 Sharing an encrypted image (public, or with a member project) lets the other project make volumes of it, and so read its data: the key travels with the image, as in Cinder.
 
+## What an image file may be
+
+An image must be one whole file. A file that takes its data from another one is refused, at upload (`400`), at import, and again on
+the node that makes a volume or a server disk from it: a qcow2 with a backing file or an external data file, and a VMDK that names
+its extents (`monolithicFlat`, `twoGbMaxExtent...`; `monolithicSparse` and `streamOptimized` are fine). Make one file of it first:
+`qemu-img convert -O qcow2 disk.vmdk disk.qcow2`.
+
+## Importing from a URL
+
+`POST /v2/tasks` downloads an image from an `http` or `https` URL. image-worker only contacts public addresses, checks every
+redirect the same way (at most 5), and gives a download 6 hours. To import from a mirror inside your network, list its network in
+`outbound_allowed_networks` in `cloudx.conf` on the node of image-worker and restart it. The reason for a failure is in the
+`message` of the task.

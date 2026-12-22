@@ -112,7 +112,7 @@ cloudx billing summary [project_id]
 
 - The **subscription secret** only appears in the reply to `POST /events/subscriptions`. GET/list only return `has_secret` (bool).
 - A **delivery** has `status` (`pending` / `success` / `failed`), `response_code`, `attempts` (alias `attempt_count`), `event_type`, `payload`, `next_retry_at`, `last_error`.
-- **SSRF guard**: the URL must be `http(s)` and its host must resolve to a public address. Loopback, private, link-local, reserved, multicast and unspecified addresses are rejected (422). Turn the guard off for a lab only with `EVENT_ALLOW_PRIVATE_WEBHOOKS=true`.
+- **SSRF guard**: the URL must be `http(s)` and its host must resolve to public addresses only. Loopback, private, link-local, shared (100.64.0.0/10), reserved, multicast and unspecified addresses are rejected (422), also when they are written inside an IPv6 address. event-worker checks again at every delivery, connects to the address it checked, and does not follow redirects: a redirect counts as a failed delivery, so subscribe the final URL. To allow endpoints on networks of your own, list them in `outbound_allowed_networks` (cloudx.conf). `EVENT_ALLOW_PRIVATE_WEBHOOKS=true` turns the guard off (lab only); set it for event-api and event-worker.
 
 CLI:
 ```bash
@@ -129,7 +129,8 @@ cloudx event delivery-retry <id>
 | Variable | Service | Notes |
 |----------|---------|-------|
 | `CORS_ORIGINS` | telemetry-api, event-api | Comma-separated list of origins (default `http://localhost`); `*` is ignored. billing-api currently still allows all origins. |
-| `EVENT_ALLOW_PRIVATE_WEBHOOKS` | event-api | `true` turns off the SSRF guard (lab only). |
+| `EVENT_ALLOW_PRIVATE_WEBHOOKS` | event-api, event-worker | `true` turns off the SSRF guard (lab only). |
+| `OUTBOUND_ALLOWED_NETWORKS` | event-api, event-worker, image-worker | Networks that are not public but that addresses given by users may lead to (CIDRs, separated by commas). Default: none. |
 | `RABBITMQ_URL` | event-api | Broker for the event consumer. |
 | `TELEMETRY_RETENTION_DAYS` | telemetry-worker | Metric retention (default 7); the worker calls `DELETE /telemetry/metrics/cleanup?days=...`. |
 | `METRICS_RETENTION_DAYS` | telemetry-api | Default retention of the cleanup endpoint when `days` is not given (default 7). |
