@@ -12,16 +12,14 @@ files of deleted images.
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 from datetime import datetime, timedelta
 
 import requests
 
-from shared import image_signature, image_trust
+from shared import disk_image, image_signature, image_trust
 from shared.internal import internal_headers
-from shared.proc import output
 
 from . import encrypted_images, luks
 from .drivers import ceph, lvm, nfs
@@ -73,10 +71,7 @@ def gone(image_id: str, url: str) -> bool:
 def inspect(path: str) -> dict:
     """`qemu-img info` of an image file. An image that takes data from another file is refused: converting it would copy
     that file (any file of this node) into the volume."""
-    info = json.loads(output(["qemu-img", "info", "--output=json", path], timeout=120))
-    if info.get("backing-filename") or (info.get("format-specific", {}).get("data") or {}).get("data-file"):
-        raise RuntimeError("the image takes its data from another file; upload it as one file")
-    return info
+    return disk_image.check(path)
 
 
 def virtual_size(path: str) -> int:

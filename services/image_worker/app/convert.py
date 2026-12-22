@@ -20,7 +20,7 @@ from pathlib import Path
 
 import requests
 
-from shared import catalog
+from shared import catalog, disk_image
 from shared.internal import internal_headers
 from shared.proc import output, run
 
@@ -75,9 +75,7 @@ def _info(path: Path) -> dict:
 def _source_format(path: Path) -> str:
     """The format qemu-img finds in the file (not the one the record names). A file that takes data from another file
     is refused: converting it would copy that file (any file of this node) into the image."""
-    info = _info(path)
-    if info.get("backing-filename") or (info.get("format-specific", {}).get("data") or {}).get("data-file"):
-        raise RuntimeError("the image takes its data from another file; upload it as one file")
+    info = disk_image.check(path, INFO_TIMEOUT)
     if info.get("format") == "luks":
         raise RuntimeError("the image is a LUKS container: an encrypted image cannot be converted")
     return info["format"]

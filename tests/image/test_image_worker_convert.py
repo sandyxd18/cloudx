@@ -66,6 +66,7 @@ def w(monkeypatch, tmp_path):
     monkeypatch.setattr(convert.requests, "post", post)
     monkeypatch.setattr(convert, "run", run)
     monkeypatch.setattr(convert, "output", output)
+    monkeypatch.setattr(convert.disk_image, "output", output)
     return state
 
 
@@ -124,6 +125,7 @@ def test_vhd_is_qemu_imgs_vpc(w):
 
 
 def test_the_source_format_is_what_qemu_img_finds_not_what_the_record_says(w):
+    w["extra_info"] = {"format-specific": {"type": "vmdk", "data": {"create-type": "monolithicSparse"}}}
     w["source_format"] = "vmdk"
 
     convert.handle_convert_image({"image_id": "img-1", "disk_format": "raw"})
