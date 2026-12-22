@@ -10,7 +10,7 @@ import Input from '@cloudscape-design/components/input'
 import Modal from '@cloudscape-design/components/modal'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Table from '@cloudscape-design/components/table'
-import { api } from '../api.js'
+import { api, objectPath } from '../api.js'
 import { useToast } from '../context.jsx'
 import { PageLoading, TableEmpty } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
@@ -90,8 +90,7 @@ export default function BucketDetailPage() {
   if (loading && !bucket) return <PageLoading text="Loading bucket details" />
   if (!bucket) return <Box variant="h2">Bucket not found</Box>
 
-  const endpointUrl = bucket.endpoint_url
-    || `http://${window.location.hostname}:8080/storage/${bucket.name}/`
+  const endpointUrl = bucket.endpoint_url || `${window.location.origin}/storage/${bucket.name}/`
 
   return (
     <ContentLayout
@@ -161,7 +160,7 @@ export default function BucketDetailPage() {
             { id: 'key', header: 'Object Key / Name', cell: item => item.key || item.name, isRowHeader: true },
             { id: 'size', header: 'Size (bytes)', cell: item => item.size_bytes || item.size || 0 },
             { id: 'type', header: 'Content Type', cell: item => item.content_type || 'application/octet-stream' },
-            { id: 'modified', header: 'Last Modified', cell: item => item.last_modified || '-' },
+            { id: 'modified', header: 'Last Modified', cell: item => (item.last_modified ? new Date(item.last_modified).toLocaleString() : '-') },
             {
               id: 'actions',
               header: 'Actions',
@@ -170,7 +169,7 @@ export default function BucketDetailPage() {
                   <Button
                     variant="link"
                     iconName="external"
-                    href={`/storage/${name}/${item.key || item.name}`}
+                    href={`/storage/${name}/${objectPath(item.key || item.name)}`}
                     target="_blank"
                   >
                     View / Download

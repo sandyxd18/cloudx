@@ -63,7 +63,7 @@ export default function ObjectStorePage() {
     let lastError = null
     for (const b of selected) {
       try {
-        await api.deleteBucket(b.name)
+        await api.deleteBucket(b.name, (b.object_count ?? 0) > 0)   // the dialog asked for its objects
         deletedCount++
       } catch (e) {
         lastError = e

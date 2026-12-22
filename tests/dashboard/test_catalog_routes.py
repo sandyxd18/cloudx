@@ -1,5 +1,6 @@
 import importlib
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from shared import catalog
@@ -64,18 +65,11 @@ def test_storage_gateway_uses_the_object_store_catalog_entry(dashboard, monkeypa
     monkeypatch.setattr(catalog, "url", lambda service, interface="internal": f"http://catalog-{service}:8005")
     seen = []
 
-    class Http:
-        async def get(self, url, headers=None):
-            seen.append(url)
+    def answer(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, stream=httpx.ByteStream(b""))
 
-            class Resp:
-                content = b""
-                status_code = 200
-                headers = {}
-
-            return Resp()
-
-    monkeypatch.setattr(dashboard, "_http_client", Http())
+    monkeypatch.setattr(dashboard, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
     TestClient(dashboard.app).get("/storage/b1/")
     assert seen == ["http://catalog-object-store:8005/buckets/b1/objects"]
 

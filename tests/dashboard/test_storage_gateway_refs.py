@@ -1,6 +1,7 @@
 """The storage gateway sends the bucket and the object key to object-store as path segments, never as URL syntax."""
 import importlib
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from shared import catalog
@@ -13,18 +14,11 @@ def gateway(monkeypatch):
     monkeypatch.setattr(catalog, "url", lambda service, interface="internal": "http://store:8005")
     seen = []
 
-    class Http:
-        async def get(self, url, headers=None):
-            seen.append(url)
+    def answer(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, stream=httpx.ByteStream(b""))
 
-            class Resp:
-                content = b""
-                status_code = 200
-                headers = {}
-
-            return Resp()
-
-    monkeypatch.setattr(dashboard, "_http_client", Http())
+    monkeypatch.setattr(dashboard, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
     return type("G", (), {"client": TestClient(dashboard.app), "seen": seen})
 
 

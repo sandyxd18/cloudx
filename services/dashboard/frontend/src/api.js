@@ -2,6 +2,9 @@
 
 const BASE = '/api'
 
+// An object key in a URL: its slashes stay, everything else that means something in a URL is quoted
+export const objectPath = (key) => key.split('/').map(encodeURIComponent).join('/')
+
 // FastAPI answers a refused field with a list of {loc, msg}, everything else with a text
 function errorText(detail) {
   if (!Array.isArray(detail)) return typeof detail === 'object' ? JSON.stringify(detail) : detail
@@ -366,14 +369,10 @@ export const api = {
   getBucket: (name) => request('GET', `/object-store/buckets/${name}`),
   createBucket: (b) => request('POST', '/object-store/buckets', b),
   updateBucket: (name, b) => request('PATCH', `/object-store/buckets/${name}`, b),
-  deleteBucket: (name) => request('DELETE', `/object-store/buckets/${name}`),
+  deleteBucket: (name, force = false) => request('DELETE', `/object-store/buckets/${name}${force ? '?force=true' : ''}`),
   getBucketObjects: (name) => request('GET', `/object-store/buckets/${name}/objects`),
-  uploadObject: (name, key, file) => {
-    const form = new FormData()
-    form.append('file', file)
-    return request('PUT', `/object-store/buckets/${name}/objects/${key}`, form, {}, true)
-  },
-  deleteObject: (name, key) => request('DELETE', `/object-store/buckets/${name}/objects/${key}`),
+  uploadObject: (name, key, file) => request('PUT', `/object-store/buckets/${name}/objects/${objectPath(key)}`, file, {}, true),
+  deleteObject: (name, key) => request('DELETE', `/object-store/buckets/${name}/objects/${objectPath(key)}`),
   getBucketTypes: () => request('GET', '/object-store/admin/bucket-types'),
   createBucketType: (b) => request('POST', '/object-store/admin/bucket-types', b),
   deleteBucketType: (ref) => request('DELETE', `/object-store/admin/bucket-types/${ref}`),
