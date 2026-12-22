@@ -4,6 +4,13 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.29 (2026-12-22)
+
+Adds `anti_spoofing = enforce | audit | off` (default `off`: nothing changes until it is set) so that a guest can only send with its own MAC, fixed IPs and allowed address pairs, and `cloudx-manage networking spoof-audit` to see what `enforce` would drop. No schema change; see `docs/releases/v1.0.29.md` and `docs/anti-spoofing.md`.
+
+### Added
+- OVN `port_security` for server ports (`enforce`), a logging-only mode (`audit`) and the command above. `networking-api` applies the mode at start-up and every five minutes.
+
 ## 1.0.28 (2026-12-21)
 
 A security release: keypairs had no owner, a floating IP could be put on another project's server, any
