@@ -13,11 +13,12 @@ import Table from '@cloudscape-design/components/table'
 import Tabs from '@cloudscape-design/components/tabs'
 import TextFilter from '@cloudscape-design/components/text-filter'
 import Textarea from '@cloudscape-design/components/textarea'
-import CopyToClipboard from '@cloudscape-design/components/copy-to-clipboard'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { TableEmpty, TableNoMatch, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
+import KeyManagerDetail from '../components/KeyManagerDetail.jsx'
+import { CONTAINER_ROLES, containerRefs, expirationIso, orderBody, parseMetadata } from '../utils/secrets.js'
 
 const SECRET_TYPE_OPTIONS = [
   { value: 'passphrase', label: 'Passphrase' },
@@ -25,6 +26,9 @@ const SECRET_TYPE_OPTIONS = [
   { value: 'certificate', label: 'Certificate / Public Key' },
   { value: 'opaque', label: 'Opaque Data' },
 ]
+
+const KEY_BITS = [128, 192, 256].map(n => ({ value: String(n), label: `AES-${n}` }))
+const RSA_BITS = [2048, 3072, 4096].map(n => ({ value: String(n), label: `RSA-${n}` }))
 
 const CONTAINER_TYPE_OPTIONS = [
   { value: 'generic', label: 'Generic Container' },
@@ -48,10 +52,17 @@ export default function SecretsPage() {
     payload: '',
     algorithm: 'aes',
     bit_length: '256',
+    expiration: '',
+    metadata: '',
   })
   const [creatingSecret, setCreatingSecret] = useState(false)
   const [secretError, setSecretError] = useState('')
   const [viewSecret, setViewSecret] = useState(null)
+  const [viewContainer, setViewContainer] = useState(null)
+  const [showOrder, setShowOrder] = useState(false)
+  const [orderForm, setOrderForm] = useState({ kind: 'key', name: '', bits: '256', passphrase: '' })
+  const [ordering, setOrdering] = useState(false)
+  const [orderError, setOrderError] = useState('')
   const [deleteSecretModal, setDeleteSecretModal] = useState(false)
   const [deletingSecret, setDeletingSecret] = useState(false)
 
@@ -65,6 +76,7 @@ export default function SecretsPage() {
     name: '',
     container_type: CONTAINER_TYPE_OPTIONS[0],
     selectedSecrets: [],
+    picks: {},
   })
   const [creatingContainer, setCreatingContainer] = useState(false)
   const [containerError, setContainerError] = useState('')
@@ -93,18 +105,22 @@ export default function SecretsPage() {
   }, [loadSecrets, loadContainers])
 
   const handleCreateSecret = async () => {
-    if (!secretForm.name.trim() || !secretForm.payload.trim()) {
-      setSecretError('Secret name and payload are required.')
+    if (!secretForm.name.trim()) {
+      setSecretError('Secret name is required.')
       return
     }
     setCreatingSecret(true); setSecretError('')
     try {
+      const metadata = parseMetadata(secretForm.metadata)
+      const expiration = expirationIso(secretForm.expiration)
       await api.createSecret({
         name: secretForm.name.trim(),
         secret_type: secretForm.secret_type.value,
-        payload: secretForm.payload.trim(),
+        payload: secretForm.payload.trim() || undefined,   // none: the payload can be given later
         algorithm: secretForm.algorithm.trim() || undefined,
         bit_length: parseInt(secretForm.bit_length, 10) || undefined,
+        expiration,
+        metadata: Object.keys(metadata).length ? metadata : undefined,
       })
       toast('Secret created in Key Manager vault', 'success')
       setShowCreateSecret(false)
@@ -114,12 +130,31 @@ export default function SecretsPage() {
         payload: '',
         algorithm: 'aes',
         bit_length: '256',
+        expiration: '',
+        metadata: '',
       })
       loadSecrets()
     } catch (e) {
       setSecretError(e.message)
     } finally {
       setCreatingSecret(false)
+    }
+  }
+
+  const handleOrder = async () => {
+    setOrdering(true); setOrderError('')
+    try {
+      const body = orderBody(orderForm.kind, orderForm)
+      await api.createOrder(body)
+      toast(orderForm.kind === 'key' ? 'Key generated' : 'RSA key pair generated: see the container', 'success')
+      setShowOrder(false)
+      setOrderForm({ kind: 'key', name: '', bits: '256', passphrase: '' })
+      loadSecrets()
+      loadContainers()
+    } catch (e) {
+      setOrderError(e.message)
+    } finally {
+      setOrdering(false)
     }
   }
 
@@ -130,7 +165,10 @@ export default function SecretsPage() {
     }
     setCreatingContainer(true); setContainerError('')
     try {
-      const refs = containerForm.selectedSecrets.map(s => s.value)
+      const type = containerForm.container_type.value
+      const refs = containerRefs(type, CONTAINER_ROLES[type]
+        ? Object.fromEntries(Object.entries(containerForm.picks).map(([role, option]) => [role, option?.value]))
+        : containerForm.selectedSecrets.map(s => s.value))
       await api.createSecretContainer({
         name: containerForm.name.trim(),
         container_type: containerForm.container_type.value,
@@ -142,6 +180,7 @@ export default function SecretsPage() {
         name: '',
         container_type: CONTAINER_TYPE_OPTIONS[0],
         selectedSecrets: [],
+        picks: {},
       })
       loadContainers()
     } catch (e) {
@@ -223,6 +262,7 @@ export default function SecretsPage() {
                         <Button disabled={!selectedSecrets.length} onClick={() => setDeleteSecretModal(true)}>
                           Delete
                         </Button>
+                        <Button onClick={() => setShowOrder(true)}>Generate key</Button>
                         <Button variant="primary" onClick={() => setShowCreateSecret(true)}>
                           Store secret
                         </Button>
@@ -237,13 +277,14 @@ export default function SecretsPage() {
                   { id: 'type', header: 'Type', cell: item => item.secret_type?.toUpperCase() || 'OPAQUE' },
                   { id: 'algorithm', header: 'Algorithm', cell: item => item.algorithm || '—' },
                   { id: 'bit_length', header: 'Bit Length', cell: item => item.bit_length || '—' },
+                  { id: 'expiration', header: 'Expires', cell: item => item.expiration || '—' },
                   { id: 'created_at', header: 'Created', cell: item => item.created_at || '—' },
                   {
                     id: 'actions',
                     header: 'Actions',
                     cell: item => (
                       <Button variant="inline-link" onClick={() => setViewSecret(item)}>
-                        View secret
+                        Details
                       </Button>
                     ),
                   },
@@ -303,6 +344,15 @@ export default function SecretsPage() {
                   { id: 'type', header: 'Type', cell: item => item.container_type?.toUpperCase() || 'GENERIC' },
                   { id: 'secrets', header: 'Associated Secrets', cell: item => (item.secret_refs?.length || 0) + ' secret(s)' },
                   { id: 'created_at', header: 'Created', cell: item => item.created_at || '—' },
+                  {
+                    id: 'actions',
+                    header: 'Actions',
+                    cell: item => (
+                      <Button variant="inline-link" onClick={() => setViewContainer(item)}>
+                        Details
+                      </Button>
+                    ),
+                  },
                 ]}
                 items={filteredContainers}
                 loading={loadingContainers}
@@ -361,7 +411,7 @@ export default function SecretsPage() {
                 options={SECRET_TYPE_OPTIONS}
               />
             </FormField>
-            <FormField label="Payload / Secret Value">
+            <FormField label="Payload / Secret Value" description="Leave it empty to give the payload later">
               <Textarea
                 value={secretForm.payload}
                 onChange={({ detail }) => setSecretForm(f => ({ ...f, payload: detail.value }))}
@@ -383,43 +433,76 @@ export default function SecretsPage() {
                 />
               </FormField>
             </SpaceBetween>
+            <FormField label="Expires (Optional)" description="After this time the secret is gone for users; services still read keys they use.">
+              <input
+                type="datetime-local"
+                value={secretForm.expiration}
+                onChange={e => setSecretForm(f => ({ ...f, expiration: e.target.value }))}
+              />
+            </FormField>
+            <FormField label="Metadata (Optional)" description="KEY=VALUE, one per line">
+              <Textarea
+                value={secretForm.metadata}
+                onChange={({ detail }) => setSecretForm(f => ({ ...f, metadata: detail.value }))}
+                rows={2}
+              />
+            </FormField>
           </SpaceBetween>
         </Modal>
       )}
 
-      {/* Modal: View Secret Payload */}
-      {viewSecret && (
+      {/* Modal: generate a key or a key pair (an order) */}
+      {showOrder && (
         <Modal
           visible
-          onDismiss={() => setViewSecret(null)}
-          header={`Secret: ${viewSecret.name}`}
+          onDismiss={() => setShowOrder(false)}
+          header="Generate a key"
           footer={
             <Box float="right">
-              <Button onClick={() => setViewSecret(null)}>Close</Button>
+              <SpaceBetween direction="horizontal" size="xs">
+                <Button onClick={() => setShowOrder(false)}>Cancel</Button>
+                <Button variant="primary" loading={ordering} onClick={handleOrder}>Generate</Button>
+              </SpaceBetween>
             </Box>
           }
         >
           <SpaceBetween size="m">
-            <div>
-              <Box variant="awsui-key-label">Secret Type</Box>
-              <Box>{viewSecret.secret_type}</Box>
-            </div>
-            <div>
-              <Box variant="awsui-key-label">Payload</Box>
-              <SpaceBetween direction="horizontal" size="xs">
-                <Textarea value={viewSecret.payload || '—'} readOnly rows={4} />
-                {viewSecret.payload && (
-                  <CopyToClipboard
-                    textToCopy={viewSecret.payload}
-                    copyButtonAriaLabel="Copy secret payload"
-                    copySuccessText="Payload copied"
-                    copyErrorText="Failed to copy"
-                  />
-                )}
-              </SpaceBetween>
-            </div>
+            {orderError && <Box color="text-status-error">{orderError}</Box>}
+            <FormField label="What to generate">
+              <Select
+                selectedOption={orderForm.kind === 'key'
+                  ? { value: 'key', label: 'Symmetric key (AES)' } : { value: 'asymmetric', label: 'RSA key pair' }}
+                onChange={({ detail }) => setOrderForm(f => ({
+                  ...f, kind: detail.selectedOption.value, bits: detail.selectedOption.value === 'key' ? '256' : '2048' }))}
+                options={[{ value: 'key', label: 'Symmetric key (AES)' }, { value: 'asymmetric', label: 'RSA key pair' }]}
+              />
+            </FormField>
+            <FormField label="Name" description={orderForm.kind === 'key' ? undefined : 'Makes NAME-public and NAME-private secrets and an RSA container'}>
+              <Input value={orderForm.name} onChange={({ detail }) => setOrderForm(f => ({ ...f, name: detail.value }))} autoFocus />
+            </FormField>
+            <FormField label="Size">
+              <Select
+                selectedOption={(orderForm.kind === 'key' ? KEY_BITS : RSA_BITS).find(o => o.value === orderForm.bits)}
+                onChange={({ detail }) => setOrderForm(f => ({ ...f, bits: detail.selectedOption.value }))}
+                options={orderForm.kind === 'key' ? KEY_BITS : RSA_BITS}
+              />
+            </FormField>
+            {orderForm.kind === 'asymmetric' && (
+              <FormField label="Pass phrase (Optional)" description="Encrypts the private key; it is stored as a secret too">
+                <Input type="password" value={orderForm.passphrase}
+                  onChange={({ detail }) => setOrderForm(f => ({ ...f, passphrase: detail.value }))} />
+              </FormField>
+            )}
           </SpaceBetween>
         </Modal>
+      )}
+
+      {/* Details of a secret or a container */}
+      {viewSecret && (
+        <KeyManagerDetail kind="secret" item={viewSecret} onClose={() => setViewSecret(null)} onChanged={loadSecrets} />
+      )}
+      {viewContainer && (
+        <KeyManagerDetail kind="container" item={viewContainer} onClose={() => setViewContainer(null)} onChanged={loadContainers} />
       )}
 
       {/* Modal: Create Container */}
@@ -452,18 +535,34 @@ export default function SecretsPage() {
             <FormField label="Container Type">
               <Select
                 selectedOption={containerForm.container_type}
-                onChange={({ detail }) => setContainerForm(f => ({ ...f, container_type: detail.selectedOption }))}
+                onChange={({ detail }) => setContainerForm(f => ({ ...f, container_type: detail.selectedOption, picks: {} }))}
                 options={CONTAINER_TYPE_OPTIONS}
               />
             </FormField>
-            <FormField label="Select Secrets to Group">
-              <Multiselect
-                selectedOptions={containerForm.selectedSecrets}
-                onChange={({ detail }) => setContainerForm(f => ({ ...f, selectedSecrets: detail.selectedOptions }))}
-                options={secrets.map(s => ({ value: s.id, label: s.name, description: s.secret_type }))}
-                placeholder="Choose secrets"
-              />
-            </FormField>
+            {CONTAINER_ROLES[containerForm.container_type.value] ? (
+              [...CONTAINER_ROLES[containerForm.container_type.value].required, ...CONTAINER_ROLES[containerForm.container_type.value].optional].map(role => {
+                const required = CONTAINER_ROLES[containerForm.container_type.value].required.includes(role)
+                return (
+                  <FormField key={role} label={`${role}${required ? '' : ' (Optional)'}`}>
+                    <Select
+                      selectedOption={containerForm.picks[role] || null}
+                      onChange={({ detail }) => setContainerForm(f => ({ ...f, picks: { ...f.picks, [role]: detail.selectedOption } }))}
+                      options={secrets.map(s => ({ value: s.id, label: s.name, description: s.secret_type }))}
+                      placeholder="Choose a secret"
+                    />
+                  </FormField>
+                )
+              })
+            ) : (
+              <FormField label="Select Secrets to Group">
+                <Multiselect
+                  selectedOptions={containerForm.selectedSecrets}
+                  onChange={({ detail }) => setContainerForm(f => ({ ...f, selectedSecrets: detail.selectedOptions }))}
+                  options={secrets.map(s => ({ value: s.id, label: s.name, description: s.secret_type }))}
+                  placeholder="Choose secrets"
+                />
+              </FormField>
+            )}
           </SpaceBetween>
         </Modal>
       )}
