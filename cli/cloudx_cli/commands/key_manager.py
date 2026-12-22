@@ -126,9 +126,10 @@ def secret_payload(ctx, secret_id, out):
 
 @secret.command("delete")
 @click.argument("secret_id")
+@click.option("--force", is_flag=True, help="Delete it although something uses it (admin only)")
 @click.pass_context
-def secret_delete(ctx, secret_id):
-    _api("delete", _url(f"/secrets/{secret_id}"), ctx.obj["profile"])
+def secret_delete(ctx, secret_id, force):
+    _api("delete", _url(f"/secrets/{secret_id}"), ctx.obj["profile"], params={"force": "true"} if force else None)
     click.echo(f"✓ Secret {secret_id} deleted")
 
 
@@ -263,7 +264,86 @@ def secret_container_show(ctx, container_id):
 
 @secret_container.command("delete")
 @click.argument("container_id")
+@click.option("--force", is_flag=True, help="Delete it although something uses it (admin only)")
 @click.pass_context
-def secret_container_delete(ctx, container_id):
-    _api("delete", _url(f"/containers/{container_id}"), ctx.obj["profile"])
+def secret_container_delete(ctx, container_id, force):
+    _api("delete", _url(f"/containers/{container_id}"), ctx.obj["profile"], params={"force": "true"} if force else None)
     click.echo(f"✓ Secret container {container_id} deleted")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# ACL AND CONSUMERS (the same commands under `secret` and `secret-container`)
+# ═══════════════════════════════════════════════════════════════════════════════
+def _add_acl_and_consumers(group: click.Group, plural: str, noun: str) -> None:
+    @group.group("acl", help=f"Who may read the {noun}: by default the whole project")
+    def acl():
+        pass
+
+    @acl.command("show")
+    @click.argument("entity_id")
+    @click.pass_context
+    def acl_show(ctx, entity_id):
+        _output(_api("get", _url(f"/{plural}/{entity_id}/acl"), ctx.obj["profile"]), ctx.obj["fmt"])
+
+    @acl.command("set")
+    @click.argument("entity_id")
+    @click.option("--user", "users", multiple=True, help="A user id that may read it, from any project; repeatable")
+    @click.option("--project-access/--no-project-access", default=True, show_default=True,
+                  help="Whether every member of the project reads it; off keeps it to the creator, admins and the listed users")
+    @click.pass_context
+    def acl_set(ctx, entity_id, users, project_access):
+        """Replace the ACL: what you leave out goes back to the default"""
+        body = {"read": {"users": list(users), "project-access": project_access}}
+        _output(_api("put", _url(f"/{plural}/{entity_id}/acl"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+    @acl.command("delete")
+    @click.argument("entity_id")
+    @click.pass_context
+    def acl_delete(ctx, entity_id):
+        _api("delete", _url(f"/{plural}/{entity_id}/acl"), ctx.obj["profile"])
+        click.echo(f"✓ ACL of {entity_id} removed: the whole project reads it again")
+
+    @group.group("consumer", help=f"Resources that use the {noun}; it cannot be deleted while there is one")
+    def consumer():
+        pass
+
+    use_options = [
+        click.argument("entity_id"),
+        click.option("--service", required=True, help="for example block-store"),
+        click.option("--resource-type", required=True, help="for example volume"),
+        click.option("--resource-id", required=True),
+    ]
+
+    def with_use(func):
+        for option in reversed(use_options):
+            func = option(func)
+        return func
+
+    @consumer.command("list")
+    @click.argument("entity_id")
+    @click.pass_context
+    def consumer_list(ctx, entity_id):
+        data = _api("get", _url(f"/{plural}/{entity_id}/consumers"), ctx.obj["profile"])
+        _output(data, ctx.obj["fmt"], ["id", "service", "resource_type", "resource_id", "resource_url"])
+
+    @consumer.command("add")
+    @with_use
+    @click.option("--resource-url")
+    @click.pass_context
+    def consumer_add(ctx, entity_id, service, resource_type, resource_id, resource_url):
+        body = {"service": service, "resource_type": resource_type, "resource_id": resource_id}
+        if resource_url:
+            body["resource_url"] = resource_url
+        _output(_api("post", _url(f"/{plural}/{entity_id}/consumers"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+    @consumer.command("remove")
+    @with_use
+    @click.pass_context
+    def consumer_remove(ctx, entity_id, service, resource_type, resource_id):
+        body = {"service": service, "resource_type": resource_type, "resource_id": resource_id}
+        _api("delete", _url(f"/{plural}/{entity_id}/consumers"), ctx.obj["profile"], json=body)
+        click.echo(f"✓ Consumer {service}/{resource_type}/{resource_id} removed from {entity_id}")
+
+
+_add_acl_and_consumers(secret, "secrets", "secret")
+_add_acl_and_consumers(secret_container, "containers", "container")
