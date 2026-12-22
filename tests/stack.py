@@ -26,6 +26,8 @@ class ServiceStack:
 
 def fresh_service(svc: str, monkeypatch, tmp_path) -> ServiceStack:
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / (svc + '.sqlite')}")
+    if svc == "networking":
+        monkeypatch.setenv("ANTI_SPOOFING", "off")   # the unset default (audit) makes more OVN calls; tests/networking/test_port_security.py sets its own
     pkg = f"services.{svc}.app"
     for name in [n for n in sys.modules if n.startswith(pkg + ".")]:
         del sys.modules[name]

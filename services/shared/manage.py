@@ -175,7 +175,14 @@ def main(argv: list[str] | None = None) -> int:
     ha_render_cmd.add_argument("--out", required=True, help="a new directory for the files")
     ha_render_cmd.add_argument("--force", action="store_true", help="write into a directory that is not empty")
 
+    net = groups.add_parser("networking", help="networking commands").add_subparsers(dest="action", required=True)
+    spoof = net.add_parser("spoof-audit", help="packets that anti_spoofing = audit logged on this node (docs/anti-spoofing.md)")
+    spoof.add_argument("--file", help="ovn-controller's log (default: /var/log/ovn/ovn-controller.log)")
+    spoof.add_argument("--json", action="store_true", help="print JSON instead of a table")
+
     args = ap.parse_args(argv)
+    if args.group == "networking":
+        return run_spoof_audit(args)
     if args.group == "ha":
         return run_ha(args)
     if args.group == "tls":
@@ -204,6 +211,22 @@ def main(argv: list[str] | None = None) -> int:
         print(policy.defaults_yaml(), end="")
         return 0
     return 2
+
+
+def run_spoof_audit(args) -> int:
+    import json
+
+    from . import spoof_audit
+    path = args.file or spoof_audit.DEFAULT_LOG
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            rows = spoof_audit.summarize(handle)
+    except OSError as exc:
+        print(f"cloudx-manage networking spoof-audit: cannot read {path}: {exc.strerror or exc}. "
+              "The log is on the node that hosts the guest: run it on the compute node, as root (or give --file).", file=sys.stderr)
+        return 1
+    print(json.dumps(rows, indent=2) if args.json else spoof_audit.render(rows))
+    return 0
 
 
 def run_fernet(args) -> int:
