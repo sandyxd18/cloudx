@@ -46,7 +46,7 @@ const cases = [
   [() => api.deleteSecretContainer('c1', true), 'DELETE', '/api/key-manager/containers/c1?force=true'],
   [() => api.deleteBucket('b'), 'DELETE', '/api/object-store/buckets/b'],
   [() => api.deleteBucket('b', true), 'DELETE', '/api/object-store/buckets/b?force=true'],
-  [() => api.uploadObject('b', 'a/b c#1.txt', 'data'), 'PUT', '/api/object-store/buckets/b/objects/a/b%20c%231.txt'],
+  [() => api.uploadObject('b', 'a/b c#1.txt', '"data"'), 'PUT', '/api/object-store/buckets/b/objects/a/b%20c%231.txt'],
   [() => api.deleteObject('b', 'x?y'), 'DELETE', '/api/object-store/buckets/b/objects/x%3Fy'],
 ]
 

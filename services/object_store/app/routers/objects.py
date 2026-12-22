@@ -142,6 +142,7 @@ def get_object(name: str, key: str, request: Request, db: DB, current: OptionalA
     b = readable_bucket(db, name, current, "object-store:object:get")
     obj = _found(db, b, key)
     headers = {**AS_DATA, "Accept-Ranges": "bytes", "Cache-Control": "no-cache",
+               "Content-Type": obj.content_type,   # not as media_type: that adds a charset to text
                "Last-Modified": format_datetime(obj.created_at.replace(tzinfo=timezone.utc), usegmt=True)}
     if obj.etag:
         headers["ETag"] = f'"{obj.etag}"'
@@ -160,11 +161,10 @@ def get_object(name: str, key: str, request: Request, db: DB, current: OptionalA
         size, status, part = span[1] - span[0] + 1, 206, span
     headers["Content-Length"] = str(size)
     if request.method == "HEAD":
-        return Response(status_code=200, headers=headers, media_type=obj.content_type)
+        return Response(status_code=200, headers=headers)
     content = _open(db, b, obj, *part)
-    media_type = obj.content_type
     db.close()   # a slow reader does not hold a database connection
-    return StreamingResponse(content, status_code=status, headers=headers, media_type=media_type)
+    return StreamingResponse(content, status_code=status, headers=headers)
 
 
 # ── writing ──────────────────────────────────────────────────────────────────

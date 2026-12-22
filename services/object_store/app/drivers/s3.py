@@ -13,19 +13,19 @@ from botocore.exceptions import ClientError
 
 from .base import CHUNK, ObjectStoreDriver
 
-PART_SIZE = 16 * CHUNK   # an upload holds one part in memory; 5 GiB is 320 parts, S3 allows 10000
+PART_SIZE = 8 * CHUNK   # an upload holds one part in memory; 5 GiB is 640 parts, S3 allows 10000
 
 
 def _code(exc: ClientError) -> str | None:
     return exc.response.get("Error", {}).get("Code")
 
 
-def _part(body: BinaryIO) -> bytes:
+def _part(body: BinaryIO) -> bytearray:
     """The next PART_SIZE bytes of `body`, less only at its end."""
     out = bytearray()
     while len(out) < PART_SIZE and (chunk := body.read(PART_SIZE - len(out))):
         out += chunk
-    return bytes(out)
+    return out
 
 
 class S3Driver(ObjectStoreDriver):

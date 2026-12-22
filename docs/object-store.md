@@ -84,7 +84,7 @@ An upload that dies with its process is found the same way, after 24 hours.
 
 ## Upgrading from 1.0
 
-- Run `cloudx-manage db sync object-store` on the first controller right after its packages are installed, then upgrade the other
+- Run `cloudx-manage db sync object_store` on the first controller right after its packages are installed, then upgrade the other
   controllers without delay: an object stored by a new controller is not found by one that still runs 1.0.
 - If a bucket had two rows for one key (two uploads at once in 1.0), the newest stays. Sizes and counts of buckets are recalculated; 1.0
   counted a replaced object twice.

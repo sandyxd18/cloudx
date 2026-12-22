@@ -157,6 +157,13 @@ def test_head_says_what_get_would(b):
     assert b.client.head(f"{URL}/nothing").status_code == 404
 
 
+@pytest.mark.parametrize("value", ["text/plain", "text/html; charset=iso-8859-1"])
+def test_the_type_is_sent_as_it_was_given(b, value):   # no charset is added to it
+    put(b, "k", b"v", Content_Type=value)
+    for r in (b.client.get(f"{URL}/k"), b.client.head(f"{URL}/k"), b.client.get(f"{URL}/k", headers={"Range": "bytes=0-0"})):
+        assert r.headers.get_list("content-type") == [value]
+
+
 # ── listing ──────────────────────────────────────────────────────────────────
 
 def listed(s, **params):
