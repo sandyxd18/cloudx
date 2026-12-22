@@ -26,6 +26,7 @@ def _download(monkeypatch):
         return Resp()
 
     monkeypatch.setattr(worker.requests, "get", get)
+    monkeypatch.setattr(worker.disk_image, "check", lambda path, **kw: {"format": "raw"})   # not a real image, and CI has no qemu-img
     path, image = worker.download_image("img", "http://img-host:8002")
     import os
     os.unlink(path)
