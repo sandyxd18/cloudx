@@ -93,6 +93,7 @@ _NEW_ADMIN_ACTIONS = (
     "networking:subnet-pool:delete",
     # object-store
     "object-store:bucket-type:create",
+    "object-store:bucket-type:update",
     "object-store:bucket-type:delete",
     # telemetry
     "telemetry:metric:create",
@@ -203,6 +204,17 @@ _PROJECT_USER_ACTIONS = (
     "key-manager:consumer:create",
     "key-manager:consumer:list",
     "key-manager:consumer:delete",
+    # object-store
+    "object-store:bucket:create",
+    "object-store:bucket:list",
+    "object-store:bucket:show",
+    "object-store:bucket:update",
+    "object-store:bucket:delete",
+    "object-store:object:list",
+    "object-store:object:get",
+    "object-store:object:put",
+    "object-store:object:update",
+    "object-store:object:delete",
 )
 
 # Read-only: no caller can add or change an action at runtime.

@@ -17,7 +17,7 @@ def test_names_cannot_escape_the_root(drv):
         with pytest.raises(PathEscape):
             d.put_object(bucket, key, io.BytesIO(b"x"))
         with pytest.raises(PathEscape):
-            d.get_object(bucket, key)
+            d.open_object(bucket, key)
     with pytest.raises(PathEscape):
         d.delete_bucket("..")
     with pytest.raises(PathEscape):
@@ -29,4 +29,4 @@ def test_normal_nested_keys_work(drv):
     d, _ = drv
     d.create_bucket("b1")
     d.put_object("b1", "a/b/c.txt", io.BytesIO(b"hi"))
-    assert d.get_object("b1", "a/b/c.txt") == b"hi"
+    assert b"".join(d.open_object("b1", "a/b/c.txt")) == b"hi"

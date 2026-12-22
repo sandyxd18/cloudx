@@ -27,7 +27,7 @@ NEW_ACTIONS = {
     "placement:allocation-candidate:list", "placement:scheduler:select", "placement:reshaper:reshape",
     "billing:rating-sheet:create", "billing:rating-sheet:update", "billing:usage-record:create",
     "networking:qos-policy:delete", "networking:subnet-pool:delete",
-    "object-store:bucket-type:create", "object-store:bucket-type:delete",
+    "object-store:bucket-type:create", "object-store:bucket-type:update", "object-store:bucket-type:delete",
     "telemetry:metric:create", "telemetry:alarm:evaluate",
     "ha:host:reset",
     "key-manager:secret:force-delete", "key-manager:container:force-delete",
@@ -37,13 +37,13 @@ ADMIN = {"role": "admin"}
 MEMBER = {"role": "member"}
 
 
-def test_the_table_has_177_actions_57_admin_only_and_90_for_project_users():
-    assert len(NEW_ACTIONS) == 57
-    assert len(policy.DEFAULT_RULES) == 177
+def test_the_table_has_188_actions_58_admin_only_and_100_for_project_users():
+    assert len(NEW_ACTIONS) == 58
+    assert len(policy.DEFAULT_RULES) == 188
     for action in NEW_ACTIONS:
         assert policy.DEFAULT_RULES[action] == "role:admin", action
     users = {a for a, rule in policy.DEFAULT_RULES.items() if rule == "@"}
-    assert len(users) == 90 and not any(a.startswith("identity:") for a in users)
+    assert len(users) == 100 and not any(a.startswith("identity:") for a in users)
     new = set(policy.DEFAULT_RULES) - {a for a in policy.DEFAULT_RULES if a.startswith("identity:")} - users
     assert new == NEW_ACTIONS
     assert len([a for a in policy.DEFAULT_RULES if a.startswith("identity:")]) == 30

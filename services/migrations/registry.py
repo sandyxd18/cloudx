@@ -26,7 +26,7 @@ SERVICES = {
     "messaging":     ("messaging-api",     ["DATABASE_URL"],                                  "cloudx",               "services.messaging.app.main"),
     "reservation":   ("reservation-api",   ["DATABASE_URL"],                                  "cloudx",               "services.reservation.app.main"),
     "networking":    ("networking-api",    ["DATABASE_URL"],                                  "cloudx",               "services.networking.app.models"),
-    "object_store":  ("object-store-api",  ["DATABASE_URL"],                                  "cloudx",               "services.object_store.app.main"),
+    "object_store":  ("object-store-api",  ["DATABASE_URL"],                                  "cloudx",               "services.object_store.app.models"),
     "orchestration": ("orchestration-api", ["ORCHESTRATION_DATABASE_URL", "DATABASE_URL"],    "cloudx_orchestration", "services.orchestration.app.main"),
     "placement":     ("placement-api",     ["DATABASE_URL"],                                  "cloudx",               "services.placement.app.main"),
     "telemetry":     ("telemetry-api",     ["DATABASE_URL"],                                  "cloudx",               "services.telemetry.app.main"),

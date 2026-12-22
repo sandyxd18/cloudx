@@ -1,28 +1,37 @@
-"""The 2 admin-only bucket-type routes of object-store are gated by the central policy; the reads are not."""
-import importlib
-
+"""Every route of object-store that needs a login is gated by the central policy, but for the reads of bucket types."""
 import pytest
 from fastapi.testclient import TestClient
 
-from shared.auth_middleware import require_auth
+from shared.auth_middleware import optional_auth, require_auth
 from tests.gates import assert_gated, route_actions
+from tests.stack import fresh_service
 
 EXPECTED = {
     ("POST", "/admin/bucket-types"): "object-store:bucket-type:create",
+    ("PATCH", "/admin/bucket-types/{ref}"): "object-store:bucket-type:update",
     ("DELETE", "/admin/bucket-types/{ref}"): "object-store:bucket-type:delete",
 }
 ROUTES = [(method, path, action) for (method, path), action in EXPECTED.items()]
-BUCKET_TYPE = {"name": "fs", "driver": "filesystem", "config": {"root": "/tmp/unused"}}
+MEMBERS = {
+    ("POST", "/buckets"): "object-store:bucket:create",
+    ("GET", "/buckets"): "object-store:bucket:list",
+    ("GET", "/buckets/{name}"): "object-store:bucket:show",
+    ("PATCH", "/buckets/{name}"): "object-store:bucket:update",
+    ("DELETE", "/buckets/{name}"): "object-store:bucket:delete",
+    ("PUT", "/buckets/{name}/objects/{key:path}"): "object-store:object:put",
+    ("PATCH", "/buckets/{name}/objects/{key:path}"): "object-store:object:update",
+    ("DELETE", "/buckets/{name}/objects/{key:path}"): "object-store:object:delete",
+}
+BUCKET_TYPE = {"name": "fs", "driver": "filesystem", "config": {"root": "/tmp/cloudx-test-unused"}}
 
 
 @pytest.fixture
 def store(monkeypatch, tmp_path, pfile):
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'object-store.sqlite'}")
-    import services.object_store.app.main as m
-    m = importlib.reload(m)
-    m.Base.metadata.create_all(bind=m.engine)
+    m = fresh_service("object_store", monkeypatch, tmp_path)
+    monkeypatch.setattr(m.dns_names, "register", lambda *a, **k: None)
     m.who = {"sub": "u", "role": "admin", "project_id": "p1", "domain_admin": False}
-    m.app.dependency_overrides[require_auth] = lambda: m.who
+    m.app = m.main.app
+    m.app.dependency_overrides[require_auth] = m.app.dependency_overrides[optional_auth] = lambda: m.who
     m.client = TestClient(m.app, raise_server_exceptions=False)
     return m
 
@@ -30,7 +39,7 @@ def store(monkeypatch, tmp_path, pfile):
 def test_each_gated_route_has_its_action(store):
     found = {key: action for key, action in route_actions(store.app).items() if action.startswith("object-store:")}
 
-    assert found == EXPECTED
+    assert found == {**EXPECTED, **MEMBERS}
 
 
 def test_member_domain_admin_and_reader_are_refused_and_admin_is_not(store):
@@ -61,3 +70,16 @@ def test_a_policy_file_can_close_bucket_type_create_for_admins(store, pfile):
     r = store.client.post("/admin/bucket-types", json={**BUCKET_TYPE, "name": "fs2"})
     assert r.status_code == 403
     assert r.json() == {"detail": "Policy does not allow object-store:bucket-type:create"}
+
+
+def test_reading_objects_follows_the_policy_but_a_public_bucket_stays_public(store, pfile, tmp_path):
+    store.client.post("/admin/bucket-types", json={**BUCKET_TYPE, "config": {"root": str(tmp_path / "o")}})
+    store.who["role"] = "member"
+    for name, visibility in (("mine", "private"), ("open", "public-read")):
+        store.client.post("/buckets", json={"name": name, "visibility": visibility})
+        assert store.client.put(f"/buckets/{name}/objects/k", content=b"x").status_code == 200
+    pfile.write('"object-store:object:get": "!"\n"object-store:object:list": "!"\n')
+
+    for path in ("objects/k", "objects"):
+        assert store.client.get(f"/buckets/mine/{path}").status_code == 403
+        assert store.client.get(f"/buckets/open/{path}").status_code == 200
