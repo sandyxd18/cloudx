@@ -56,6 +56,8 @@ class ProjectQuota(Base):
     max_recordsets: Mapped[int] = mapped_column(Integer, default=200, server_default="200")
     max_buckets: Mapped[int] = mapped_column(Integer, default=100, server_default="100")
     max_object_gb: Mapped[int] = mapped_column(Integer, default=500, server_default="500")
+    max_queues: Mapped[int] = mapped_column(Integer, default=100, server_default="100")
+    max_message_mb: Mapped[int] = mapped_column(Integer, default=1024, server_default="1024")
     updated_at:    Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -173,6 +175,8 @@ class DomainQuota(Base):
     max_recordsets: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_buckets: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_object_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_queues: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_message_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

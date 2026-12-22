@@ -47,6 +47,7 @@ def test_object_store_quota_fields_roundtrip(auth):  # noqa: F811
     sys_h = _tok(auth, username="sys", password="a")
     q = auth.client.get("/internal/projects/p1/quota").json()
     assert (q["max_buckets"], q["max_object_gb"]) == (100, 500)
+    assert (q["max_queues"], q["max_message_mb"]) == (100, 1024)
     assert auth.client.put("/projects/p1/quota", json={"max_buckets": 0}, headers=sys_h).json()["max_buckets"] == 0
     assert auth.client.put("/v3/domains/d1/quota", json={"max_object_gb": 9}, headers=sys_h).json()["max_object_gb"] == 9
     assert auth.client.get("/projects/p1/quota", headers=sys_h).json()["domain"]["caps"]["max_object_gb"] == 9

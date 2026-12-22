@@ -794,7 +794,7 @@ The linked page for each says what is and is not covered.
 | **Masakari** | `ha-api`, `ha-watchdog` | Heartbeat host monitor, evacuate and a self-fencing watchdog; protects servers with LVM volumes (iSCSI ACL revoked), Ceph volumes (the old client is blocklisted; new images carry `exclusive-lock`) and NFS volumes (no fence at the NFS server: the qcow2 image lock and the watchdog stop an old guest), alone or mixed; a protected server that is `SHUTOFF` stays `SHUTOFF`; a server in live migration is skipped; no IPMI/STONITH, ha-api is a single point of failure unless you run the second instance, not 1:1; see docs/ha.md | |
 | **Trove** | `database-api` | PostgreSQL and MariaDB on a VM or container, crash-consistent volume backup and restore; no guest agent, replication or PITR, not 1:1; see docs/database.md | |
 | **Blazar** | `reservation-api` | Time-boxed flavor leases admitted against Placement VCPU / RAM; a ledger only, not enforced against compute, not 1:1; see docs/reservation.md | |
-| **Zaqar** | `messaging-api` | Queues with post, claim and delete (at-least-once) in PostgreSQL; no topics, subscriptions or webhooks, not 1:1; see docs/messaging.md | |
+| **Zaqar** | `messaging-api` | Queues with settings, delayed messages, dead-letter queues, claims, quotas and policy (at-least-once) in PostgreSQL; no topics, subscriptions or webhooks, not 1:1; see docs/messaging.md | |
 
 ### Not Implemented
 
