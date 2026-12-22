@@ -4,243 +4,69 @@ import Box from '@cloudscape-design/components/box'
 import Button from '@cloudscape-design/components/button'
 import Container from '@cloudscape-design/components/container'
 import ContentLayout from '@cloudscape-design/components/content-layout'
-import FormField from '@cloudscape-design/components/form-field'
 import Header from '@cloudscape-design/components/header'
-import Input from '@cloudscape-design/components/input'
-import Modal from '@cloudscape-design/components/modal'
+import KeyValuePairs from '@cloudscape-design/components/key-value-pairs'
 import SpaceBetween from '@cloudscape-design/components/space-between'
-import Table from '@cloudscape-design/components/table'
-import { api, objectPath } from '../api.js'
+import Tabs from '@cloudscape-design/components/tabs'
+import { api } from '../api.js'
 import { useToast } from '../context.jsx'
-import { PageLoading, TableEmpty } from '../components/common.jsx'
-import DeleteModal from '../components/DeleteModal.jsx'
+import { PageLoading } from '../components/common.jsx'
+import ObjectsTab from '../components/bucket/ObjectsTab.jsx'
+import SettingsTab from '../components/bucket/SettingsTab.jsx'
+import SharingTab from '../components/bucket/SharingTab.jsx'
+import VersionsTab from '../components/bucket/VersionsTab.jsx'
+import { sizeText } from '../utils/objects.js'
+
+const ofLimit = (used, limit) => (limit === null || limit === undefined ? used : `${used} of ${limit}`)
+
+function overview(b) {
+  if (b.access) {   // shared by another project: this is all it shows of itself
+    return [{ label: 'Owner project', value: b.project_id }, { label: 'You may', value: b.access.join(' and ') }, { label: 'Endpoint URL', value: b.endpoint_url || '-' }]
+  }
+  return [
+    { label: 'Visibility', value: b.visibility },
+    { label: 'Bucket type', value: b.bucket_type?.name || '-' },
+    { label: 'Versioning', value: b.versioning },
+    { label: 'Objects', value: ofLimit(b.object_count, b.max_objects) },
+    { label: 'Size', value: ofLimit(sizeText(b.size_bytes + b.other_bytes), b.max_bytes === null ? null : sizeText(b.max_bytes)) },
+    { label: 'Of that in old versions and unfinished uploads', value: sizeText(b.other_bytes) },
+    { label: 'Id', value: b.id },
+    { label: 'Endpoint URL', value: b.endpoint_url || '-' },
+  ]
+}
 
 export default function BucketDetailPage() {
-  const { name } = useParams()
+  const { name } = useParams()   // of a shared bucket: its id
   const toast = useToast()
   const [bucket, setBucket] = useState(null)
-  const [objects, setObjects] = useState([])
-  const [bucketTypeName, setBucketTypeName] = useState('default')
   const [loading, setLoading] = useState(true)
-  const [showUploadModal, setShowUploadModal] = useState(false)
-  const [fileToUpload, setFileToUpload] = useState(null)
-  const [uploadKey, setUploadKey] = useState('')
-  const [uploading, setUploading] = useState(false)
-  const [uploadError, setUploadError] = useState('')
-  const [deleteObjTarget, setDeleteObjTarget] = useState(null)
-  const [deleting, setDeleting] = useState(false)
+  const [tab, setTab] = useState('objects')
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const [b, o, t] = await Promise.all([
-        api.getBucket(name),
-        api.getBucketObjects(name),
-        api.getBucketTypes().catch(() => ({ bucket_types: [] })),
-      ])
-      setBucket(b)
-      setObjects(o?.objects || o?.items || [])
-
-      const typesList = t?.bucket_types || []
-      const foundType = typesList.find(item => item.id === b.bucket_type_id)
-      setBucketTypeName(b.bucket_type?.name || foundType?.name || b.bucket_type_id || 'default')
-    } catch (e) {
-      toast(e.message, 'error')
-    } finally {
-      setLoading(false)
-    }
-  }, [name, toast])
-
+  const load = useCallback(() => api.getBucket(encodeURIComponent(name)).then(setBucket).catch(e => toast(e.message, 'error')).finally(() => setLoading(false)), [name, toast])
   useEffect(() => { load() }, [load])
 
-  const handleUpload = async () => {
-    if (!fileToUpload) { setUploadError('Please select a file to upload.'); return }
-    const key = uploadKey.trim() || fileToUpload.name
-    setUploading(true)
-    setUploadError('')
-    try {
-      await api.uploadObject(name, key, fileToUpload)
-      toast(`Object "${key}" uploaded successfully`, 'success')
-      setShowUploadModal(false)
-      setFileToUpload(null)
-      setUploadKey('')
-      load()
-    } catch (e) {
-      setUploadError(e.message)
-    } finally {
-      setUploading(false)
-    }
-  }
-
-  const handleDeleteObject = async () => {
-    if (!deleteObjTarget) return
-    setDeleting(true)
-    try {
-      await api.deleteObject(name, deleteObjTarget.key || deleteObjTarget.name)
-      toast(`Object "${deleteObjTarget.key || deleteObjTarget.name}" deleted`, 'success')
-      setDeleteObjTarget(null)
-      load()
-    } catch (e) {
-      toast(e.message, 'error')
-    } finally {
-      setDeleting(false)
-    }
-  }
-
-  if (loading && !bucket) return <PageLoading text="Loading bucket details" />
+  if (loading) return <PageLoading text="Loading bucket" />
   if (!bucket) return <Box variant="h2">Bucket not found</Box>
 
-  const endpointUrl = bucket.endpoint_url || `${window.location.origin}/storage/${bucket.name}/`
+  const own = !bucket.access
+  const canWrite = own || bucket.access.includes('write')
+  const canRead = own || bucket.access.includes('read')
+  const tabs = [
+    canRead && { id: 'objects', label: 'Objects', content: <ObjectsTab bucket={bucket} own={own} canWrite={canWrite} onChange={load} /> },
+    own && bucket.versioning !== 'off' && { id: 'versions', label: 'Versions', content: <VersionsTab bucket={bucket} onChange={load} /> },
+    own && { id: 'sharing', label: 'Access', content: <SharingTab bucket={bucket} onChange={load} /> },
+    own && { id: 'settings', label: 'Settings', content: <SettingsTab bucket={bucket} onChange={load} /> },
+  ].filter(Boolean)
 
   return (
-    <ContentLayout
-      header={
-        <Header
-          variant="h1"
-          actions={
-            <SpaceBetween direction="horizontal" size="xs">
-              <Button iconName="refresh" onClick={load} ariaLabel="Refresh bucket" />
-              <Button variant="primary" onClick={() => setShowUploadModal(true)}>
-                Upload object
-              </Button>
-            </SpaceBetween>
-          }
-        >
-          Bucket: {bucket.name}
-        </Header>
-      }
-    >
+    <ContentLayout header={<Header variant="h1" actions={<Button iconName="refresh" onClick={load} ariaLabel="Refresh bucket" />}>{bucket.name}</Header>}>
       <SpaceBetween size="l">
-        <Container header={<Header variant="h2">Bucket Overview</Header>}>
-          <SpaceBetween size="m">
-            <SpaceBetween size="m" direction="horizontal">
-              <Box>
-                <Box variant="awsui-key-label">Name</Box>
-                <Box fontWeight="bold">{bucket.name}</Box>
-              </Box>
-              <Box>
-                <Box variant="awsui-key-label">Visibility</Box>
-                <Box>{bucket.visibility || 'private'}</Box>
-              </Box>
-              <Box>
-                <Box variant="awsui-key-label">Bucket Type</Box>
-                <Box>{bucketTypeName}</Box>
-              </Box>
-              <Box>
-                <Box variant="awsui-key-label">Total Objects</Box>
-                <Box>{bucket.object_count ?? objects.length}</Box>
-              </Box>
-              <Box>
-                <Box variant="awsui-key-label">Total Size</Box>
-                <Box>{bucket.size_bytes ?? 0} bytes</Box>
-              </Box>
-            </SpaceBetween>
-            <Box>
-              <Box variant="awsui-key-label">Endpoint URL</Box>
-              <SpaceBetween direction="horizontal" size="xs">
-                <Box fontWeight="bold">{endpointUrl}</Box>
-                <Button
-                  variant="inline-icon"
-                  iconName="copy"
-                  onClick={() => {
-                    navigator.clipboard.writeText(endpointUrl)
-                    toast('Endpoint URL copied to clipboard', 'success')
-                  }}
-                  ariaLabel="Copy endpoint URL"
-                />
-              </SpaceBetween>
-            </Box>
-          </SpaceBetween>
+        <Container header={<Header variant="h2">Overview</Header>}>
+          <KeyValuePairs columns={4} items={overview(bucket)} />
         </Container>
-
-        <Table
-          variant="full-page"
-          stickyHeader
-          columnDefinitions={[
-            { id: 'key', header: 'Object Key / Name', cell: item => item.key || item.name, isRowHeader: true },
-            { id: 'size', header: 'Size (bytes)', cell: item => item.size_bytes || item.size || 0 },
-            { id: 'type', header: 'Content Type', cell: item => item.content_type || 'application/octet-stream' },
-            { id: 'modified', header: 'Last Modified', cell: item => (item.last_modified ? new Date(item.last_modified).toLocaleString() : '-') },
-            {
-              id: 'actions',
-              header: 'Actions',
-              cell: item => (
-                <SpaceBetween direction="horizontal" size="xs">
-                  <Button
-                    variant="link"
-                    iconName="external"
-                    href={`/storage/${name}/${objectPath(item.key || item.name)}`}
-                    target="_blank"
-                  >
-                    View / Download
-                  </Button>
-                  <Button
-                    variant="icon"
-                    iconName="remove"
-                    onClick={() => setDeleteObjTarget(item)}
-                    ariaLabel="Delete object"
-                  />
-                </SpaceBetween>
-              ),
-            },
-          ]}
-          items={objects}
-          loading={loading}
-          loadingText="Loading bucket objects"
-          empty={<TableEmpty title="No objects in bucket" subtitle="Upload objects to store binary files." />}
-          header={<Header variant="h2" counter={`(${objects.length})`}>Objects</Header>}
-        />
+        {tabs.length ? <Tabs tabs={tabs} activeTabId={tab} onChange={({ detail }) => setTab(detail.activeTabId)} />
+          : <Box>This bucket is shared with you for writing only: upload with the CLI or the API, by the id of the bucket.</Box>}
       </SpaceBetween>
-
-      {showUploadModal && (
-        <Modal
-          visible
-          onDismiss={() => setShowUploadModal(false)}
-          header={`Upload object to ${bucket.name}`}
-          footer={
-            <Box float="right">
-              <SpaceBetween direction="horizontal" size="xs">
-                <Button onClick={() => setShowUploadModal(false)} disabled={uploading}>Cancel</Button>
-                <Button variant="primary" loading={uploading} onClick={handleUpload}>Upload</Button>
-              </SpaceBetween>
-            </Box>
-          }
-        >
-          <SpaceBetween size="m">
-            {uploadError && <Box color="text-status-error">{uploadError}</Box>}
-            <FormField label="File" description="Select file from your local machine.">
-              <input
-                type="file"
-                onChange={e => {
-                  const f = e.target.files?.[0]
-                  if (f) {
-                    setFileToUpload(f)
-                    if (!uploadKey) setUploadKey(f.name)
-                  }
-                }}
-              />
-            </FormField>
-            <FormField label="Object Key" description="Key/Path inside bucket (defaults to file name).">
-              <Input
-                value={uploadKey}
-                onChange={({ detail }) => setUploadKey(detail.value)}
-                placeholder="folder/filename.ext"
-              />
-            </FormField>
-          </SpaceBetween>
-        </Modal>
-      )}
-
-      {deleteObjTarget && (
-        <DeleteModal
-          visible
-          itemName={deleteObjTarget.key || deleteObjTarget.name}
-          title="Delete Object"
-          loading={deleting}
-          onDismiss={() => setDeleteObjTarget(null)}
-          onConfirm={handleDeleteObject}
-        />
-      )}
     </ContentLayout>
   )
 }

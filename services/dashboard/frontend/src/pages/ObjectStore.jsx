@@ -8,11 +8,13 @@ import Header from '@cloudscape-design/components/header'
 import Link from '@cloudscape-design/components/link'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Table from '@cloudscape-design/components/table'
-import Tabs from '@cloudscape-design/components/tabs'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
+import { sizeText } from '../utils/objects.js'
 import { PageLoading, TableEmpty, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
+
+const holds = (b) => b.object_count > 0 || b.other_bytes > 0
 
 export default function ObjectStorePage() {
   const navigate = useNavigate()
@@ -20,7 +22,8 @@ export default function ObjectStorePage() {
   const [loading, setLoading] = useState(true)
   const [buckets, setBuckets] = useState([])
   const [types, setTypes] = useState([])
-  const [activeTab, setActiveTab] = useState('buckets')
+  const [shared, setShared] = useState([])
+  const [usage, setUsage] = useState(null)
   const [selected, setSelected] = useState([])
   const [deleteModal, setDeleteModal] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -28,12 +31,16 @@ export default function ObjectStorePage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [b, t] = await Promise.allSettled([
+      const [b, t, s, u] = await Promise.allSettled([
         api.getBuckets(),
         api.getBucketTypes(),
+        api.getSharedBuckets(),
+        api.getObjectUsage(),
       ])
       setBuckets(b.status === 'fulfilled' ? (b.value.buckets || []) : [])
       setTypes(t.status === 'fulfilled' ? (t.value.bucket_types || []) : [])
+      setShared(s.status === 'fulfilled' ? s.value.buckets : [])
+      setUsage(u.status === 'fulfilled' ? u.value : null)   // a domain token has none
     } catch (e) {
       toast(e.message, 'error')
     } finally {
@@ -48,7 +55,7 @@ export default function ObjectStorePage() {
   const toggleVisibility = async (b) => {
     const next = b.visibility === 'public-read' ? 'private' : 'public-read'
     try {
-      await api.updateBucket(b.name, { visibility: next })
+      await api.updateBucket(b.id, { visibility: next })
       toast(`Visibility set to ${next}`, 'success')
       load()
     } catch (e) {
@@ -63,7 +70,7 @@ export default function ObjectStorePage() {
     let lastError = null
     for (const b of selected) {
       try {
-        await api.deleteBucket(b.name, (b.object_count ?? 0) > 0)   // the dialog asked for its objects
+        await api.deleteBucket(b.id, holds(b))   // the dialog asked for its objects
         deletedCount++
       } catch (e) {
         lastError = e
@@ -88,7 +95,7 @@ export default function ObjectStorePage() {
         <Header
           variant="h1"
           counter={counterText(buckets.length, selected.length)}
-          description="Buckets of files: private to the project, or readable by everybody"
+          description={usage ? `The project uses ${sizeText(usage.bytes)}${usage.max_bytes === null ? '' : ` of ${sizeText(usage.max_bytes)}`} in ${usage.buckets}${usage.max_buckets === null ? '' : ` of ${usage.max_buckets}`} buckets` : 'Buckets of files: private to the project, or readable by everybody'}
           actions={
             <SpaceBetween direction="horizontal" size="xs">
               <Button iconName="refresh" onClick={load} ariaLabel="Refresh object store" />
@@ -115,9 +122,8 @@ export default function ObjectStorePage() {
         </Header>
       }
     >
+      <SpaceBetween size="l">
       <Table
-        variant="full-page"
-        stickyHeader
         selectionType="multi"
         selectedItems={selected}
         onSelectionChange={({ detail }) => setSelected(detail.selectedItems)}
@@ -140,23 +146,47 @@ export default function ObjectStorePage() {
           },
           { id: 'visibility', header: 'Visibility', cell: item => item.visibility },
           { id: 'objects', header: 'Objects', cell: item => item.object_count ?? 0 },
-          { id: 'size', header: 'Size (bytes)', cell: item => item.size_bytes ?? 0 },
+          { id: 'versioning', header: 'Versioning', cell: item => item.versioning },
+          { id: 'size', header: 'Size', cell: item => sizeText(item.size_bytes + item.other_bytes) },
           { id: 'status', header: 'Status', cell: item => item.status || 'active' },
         ]}
         items={buckets}
         loading={loading}
         loadingText="Loading buckets"
-        empty={<TableEmpty title="No buckets" subtitle="Create a bucket to get started." />}
+        empty={<TableEmpty title="No buckets" description="Create a bucket to get started." />}
         header={<Header variant="h2">Buckets</Header>}
       />
+      {shared.length > 0 && (
+        <Table
+          trackBy="id"
+          columnDefinitions={[
+            {
+              id: 'name',
+              header: 'Name',
+              isRowHeader: true,
+              cell: item => (
+                <Link href={`/object-store/buckets/${item.id}`} onFollow={(e) => { e.preventDefault(); navigate(`/object-store/buckets/${item.id}`) }}>
+                  {item.name}
+                </Link>
+              ),
+            },
+            { id: 'project', header: 'Owner project', cell: item => item.project_id },
+            { id: 'access', header: 'You may', cell: item => item.access.join(' and ') },
+            { id: 'id', header: 'Id', cell: item => item.id },
+          ]}
+          items={shared}
+          header={<Header variant="h2" counter={`(${shared.length})`} description="Buckets of other projects">Shared with me</Header>}
+        />
+      )}
+      </SpaceBetween>
       {deleteModal && (
         <DeleteModal
           visible
           itemCount={selected.length}
           itemName={selected.length === 1 ? selected[0].name : undefined}
           title="Delete Bucket"
-          requireCheckbox={selected.some(b => (b.object_count ?? 0) > 0)}
-          checkboxLabel="I understand that selected bucket(s) contain objects and deleting will permanently delete all objects stored inside."
+          requireCheckbox={selected.some(holds)}
+          checkboxLabel="Delete all objects, old versions and unfinished uploads in them too, for good."
           loading={deleting}
           onDismiss={() => setDeleteModal(false)}
           onConfirm={deleteSelected}

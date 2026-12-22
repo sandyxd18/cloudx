@@ -151,6 +151,7 @@ const CRUMBS = {
   '/volume-types/create': [{ text: 'Administration', href: '/admin' }, { text: 'Volume types', href: '/volume-types' }, { text: 'Create volume type', href: '/volume-types/create' }],
   '/bucket-types':        [{ text: 'Administration', href: '/admin' }, { text: 'Bucket types', href: '/bucket-types' }],
   '/object-store':     [{ text: 'Storage', href: '/volumes' }, { text: 'Object Store', href: '/object-store' }],
+  '/object-store/create': [{ text: 'Storage', href: '/volumes' }, { text: 'Object Store', href: '/object-store' }, { text: 'Create bucket', href: '/object-store/create' }],
   '/containers':       [{ text: 'Containers', href: '/containers' }],
   '/queues':           [{ text: 'Compute', href: '/servers' }, { text: 'Queues', href: '/queues' }],
   '/reservations':     [{ text: 'Compute', href: '/servers' }, { text: 'Reservations', href: '/reservations' }],
@@ -221,9 +222,10 @@ function buildCrumbs(pathname) {
   if (CRUMBS[pathname]) return [base, ...CRUMBS[pathname]]
 
   // Detail routes: /servers/:id, /volumes/:id, /networks/:id, /console/:id
-  const [, section, id] = pathname.split('/')
+  const [, section, sub, last] = pathname.split('/')
+  const id = section === 'object-store' ? last : sub   // /object-store/buckets/:name
   const parentKey = `/${section}`
-  const short = id ? `${id.slice(0, 8)}…` : ''
+  const short = !id || id.length <= 12 ? id || '' : `${id.slice(0, 8)}…`
   if (section === 'console') {
     return [base, { text: 'Compute', href: '/servers' }, { text: 'Instances', href: '/servers' }, { text: `Console ${short}`, href: pathname }]
   }

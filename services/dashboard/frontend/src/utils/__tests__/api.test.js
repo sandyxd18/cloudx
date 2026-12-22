@@ -47,6 +47,16 @@ const cases = [
   [() => api.deleteBucket('b'), 'DELETE', '/api/object-store/buckets/b'],
   [() => api.deleteBucket('b', true), 'DELETE', '/api/object-store/buckets/b?force=true'],
   [() => api.uploadObject('b', 'a/b c#1.txt', '"data"'), 'PUT', '/api/object-store/buckets/b/objects/a/b%20c%231.txt'],
+  [() => api.getBucketObjects('b', { prefix: 'a/', delimiter: '/', marker: '' }), 'GET', '/api/object-store/buckets/b/objects?prefix=a%2F&delimiter=%2F'],
+  [() => api.getBucketVersions('b', { limit: 100 }), 'GET', '/api/object-store/buckets/b/versions?limit=100'],
+  [() => api.restoreVersion('b', 'v'), 'POST', '/api/object-store/buckets/b/versions/v/restore'],
+  [() => api.setBucketAcl('b', {}), 'PUT', '/api/object-store/buckets/b/acl'],
+  [() => api.setBucketLifecycle('b', []), 'PUT', '/api/object-store/buckets/b/lifecycle'],
+  [() => api.createSignedUrl('b', {}), 'POST', '/api/object-store/buckets/b/signed-urls'],
+  [() => api.cancelSignedUrls('b'), 'DELETE', '/api/object-store/buckets/b/signed-urls'],
+  [() => api.uploadPart('b', 'u', 2, '"x"'), 'PUT', '/api/object-store/buckets/b/uploads/u/parts/2'],
+  [() => api.updateBucketType('t', {}), 'PATCH', '/api/object-store/admin/bucket-types/t'],
+  [() => api.deleteObject('b', 'k', 'v1'), 'DELETE', '/api/object-store/buckets/b/objects/k?version_id=v1'],
   [() => api.deleteObject('b', 'x?y'), 'DELETE', '/api/object-store/buckets/b/objects/x%3Fy'],
 ]
 
