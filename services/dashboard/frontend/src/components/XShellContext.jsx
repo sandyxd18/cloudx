@@ -2,8 +2,10 @@
  * XShellContext.jsx — global dockable panel state for XShell (terminal) and
  * XIDE (code-server). One shared bottom panel surfaces either mode; switching
  * mode preserves the live WebSocket session so terminals don't restart.
+ * Both are for system admins, and only when the operator turned them on: `modes` are those that the server offers.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { useAuth } from '../context.jsx'
 
 const XShellCtx = createContext(null)
 
@@ -18,7 +20,9 @@ const MAX_HEIGHT     = 0.85 // fraction of viewport height
 const MIN_VISIBLE    = 350  // auto-expand to default if stored value below this
 
 export function XShellProvider({ children }) {
-  const [open, setOpenState]               = useState(() => localStorage.getItem(STORAGE_KEY_OPEN) === '1')
+  const { user } = useAuth()
+  const modes = useMemo(() => ['xshell', 'xide'].filter(m => user?.[m]), [user])
+  const [wanted, setOpenState]             = useState(() => localStorage.getItem(STORAGE_KEY_OPEN) === '1')
   const [height, setHeightState]           = useState(() => {
     const stored = Number(localStorage.getItem(STORAGE_KEY_HEIGHT))
     if (Number.isFinite(stored) && stored >= MIN_HEIGHT) {
@@ -26,7 +30,9 @@ export function XShellProvider({ children }) {
     }
     return DEFAULT_HEIGHT
   })
-  const [mode, setModeState]               = useState(() => localStorage.getItem(STORAGE_KEY_MODE) || 'xshell')
+  const [lastMode, setModeState]           = useState(() => localStorage.getItem(STORAGE_KEY_MODE) || 'xshell')
+  const open = wanted && modes.length > 0
+  const mode = modes.includes(lastMode) ? lastMode : modes[0]
 
   const setOpen = useCallback((v) => {
     setOpenState(v)
@@ -62,9 +68,9 @@ export function XShellProvider({ children }) {
   const value = useMemo(() => ({
     open, setOpen,
     height, setHeight,
-    mode, setMode,
+    mode, setMode, modes,
     minHeight: MIN_HEIGHT,
-  }), [open, height, mode, setOpen, setHeight, setMode])
+  }), [open, height, mode, modes, setOpen, setHeight, setMode])
 
   return <XShellCtx.Provider value={value}>{children}</XShellCtx.Provider>
 }

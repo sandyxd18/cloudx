@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import pty
+import re
 import shutil
 import struct
 import termios
@@ -160,11 +161,15 @@ def _foreign_page(ws: WebSocket) -> bool:
         return True
 
 
-async def _feed_projects(ws: WebSocket) -> list[str] | None:
-    """The projects this browser's login may see now (None = all). PermissionError: it is not logged in, or no longer."""
-    session_id = ws.cookies.get(SESSION_COOKIE_NAME)
+async def _session_data(session_id: str | None) -> dict:
+    """A dashboard session as it is in memcached now, not the copy that this process may still hold after a logout."""
     raw = await asyncio.to_thread(_memcached.get, f"session:{session_id}") if session_id and _memcached else None
-    token = json.loads(raw).get("token") if raw else None
+    return json.loads(raw) if raw else {}
+
+
+async def _session_claims(session_id: str | None) -> dict:
+    """The claims of the login behind a dashboard session, as auth-api sees it now. PermissionError: there is none, or no longer."""
+    token = (await _session_data(session_id)).get("token")
     if not token:
         raise PermissionError("no session")
     answer = await _http_client.get(f"{AUTH_API_URL}/auth/tokens/validate", headers={"authorization": f"Bearer {token}"})
@@ -175,6 +180,12 @@ async def _feed_projects(ws: WebSocket) -> list[str] | None:
     claims = answer.json()
     if claims.get("mfa_enrolment"):
         raise PermissionError("the login is not complete")
+    return claims
+
+
+async def _feed_projects(ws: WebSocket) -> list[str] | None:
+    """The projects this browser's login may see now (None = all)."""
+    claims = await _session_claims(ws.cookies.get(SESSION_COOKIE_NAME))
     return await asyncio.to_thread(domain.visible_projects, claims)   # may ask auth-api for the projects of a domain
 
 
@@ -204,10 +215,75 @@ async def ws_events(ws: WebSocket):
         _ws_clients.pop(ws, None)
 
 
+# ── XShell and XIDE: who may ──────────────────────────────────────────────────
+# Both give a shell on this machine (docs/dashboard-shells.md), so the operator has to turn them on, and they are for system
+# admins only.
+
+def _enabled(setting: str) -> bool:
+    return os.getenv(setting, "").strip().lower() == "true"
+
+
+async def _shell_user(setting: str, session_id: str | None) -> dict:
+    """The claims of a system admin who may use what `setting` turns on; HTTPException for everyone else."""
+    if not _enabled(setting):
+        raise HTTPException(status_code=404, detail=f"not enabled on this cloud ({setting.lower()})")
+    try:
+        claims = await _session_claims(session_id)
+    except PermissionError:
+        raise HTTPException(status_code=401, detail="Not authenticated") from None
+    except Exception as exc:
+        log.warning("the login cannot be checked: %s", exc)
+        raise HTTPException(status_code=502, detail="auth-api unreachable") from None
+    if claims.get("role") != "admin" or claims.get("scope_type") == "domain":
+        raise HTTPException(status_code=403, detail="for system admins only")
+    return claims
+
+
+async def _shell_user_ws(setting: str, ws: WebSocket) -> dict | None:
+    """The same for a WebSocket: None after closing it. 4401: log in first; 4403: not for this user or page; 1013: try later."""
+    if _foreign_page(ws):
+        code = 4403
+    else:
+        try:
+            return await _shell_user(setting, ws.cookies.get(SESSION_COOKIE_NAME))
+        except HTTPException as exc:
+            code = {401: 4401, 502: 1013}.get(exc.status_code, 4403)
+    await ws.accept()
+    await ws.close(code=code)
+    return None
+
+
+async def _until_refused(setting: str, session_id: str | None) -> int:
+    """Looks at the login again and again; the close code once it is gone. An outage of auth-api does not end a shell."""
+    while True:
+        await asyncio.sleep(FEED_RECHECK)
+        try:
+            await _shell_user(setting, session_id)
+        except HTTPException as exc:
+            if exc.status_code < 500:
+                return 4401 if exc.status_code == 401 else 4403
+
+
+async def _while_allowed(setting: str, ws: WebSocket, *work) -> None:
+    """Runs `work` until one of it is done or the login is gone; the latter closes the WebSocket."""
+    watch = asyncio.create_task(_until_refused(setting, ws.cookies.get(SESSION_COOKIE_NAME)))
+    tasks = [watch, *(asyncio.create_task(w) for w in work)]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        if watch.done():
+            await ws.close(code=watch.result())
+    finally:
+        for t in tasks:
+            t.cancel()
+
+
 # ── XShell: WebSocket → PTY gateway ────────────────────────────────────────────
-# Spawns a bash shell with the `cloudx` CLI pre-configured for the dashboard
-# session's user/project, then pipes terminal bytes over the WebSocket. Pure
-# stdlib (pty/termios/fcntl) — no extra dependencies.
+# Spawns bash with the `cloudx` CLI pre-configured for the session's user and project, and pipes terminal bytes over the
+# WebSocket. Pure stdlib (pty/termios/fcntl), no extra dependencies.
+
+# What bash gets from the environment of this process. The rest holds the keys of the cloud (cloudx.conf).
+SHELL_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
+
 
 def _set_winsize(master_fd: int, cols: int, rows: int) -> None:
     try:
@@ -218,37 +294,21 @@ def _set_winsize(master_fd: int, cols: int, rows: int) -> None:
 
 @app.websocket("/ws/xshell")
 async def ws_xshell(ws: WebSocket):
-    """XShell terminal: authenticate via the dashboard session cookie, spawn bash."""
+    """XShell terminal: bash on this controller, for system admins, when xshell_enabled = true."""
+    claims = await _shell_user_ws("XSHELL_ENABLED", ws)
+    if claims is None:
+        return
+    session = await _session_data(ws.cookies.get(SESSION_COOKIE_NAME))
     await ws.accept()
-    if _foreign_page(ws):
-        return await ws.close(code=4403)
-
-    session_id = ws.cookies.get(SESSION_COOKIE_NAME)
-    if not session_id or not _memcached:
-        await ws.send_text("\r\n✗ Not authenticated. Re-open the dashboard session.\r\n")
-        await ws.close(code=4401)
-        return
-
-    raw = _memcached.get(f"session:{session_id}")
-    if not raw:
-        await ws.send_text("\r\n✗ Session expired — sign in again.\r\n")
-        await ws.close(code=4401)
-        return
-
-    session = json.loads(raw.decode("utf-8"))
     user = session.get("user") or {}
     project = session.get("project") or {}
     token = session.get("token") or ""
 
     username = user.get("username", "user")
+    who = f"{claims.get('username')} ({claims.get('sub')}) from {ws.client.host if ws.client else '?'}"
     project_name = project.get("name") or user.get("project_id", "")
     env_map = {
-        "CLOUDX_AUTH_URL":       "http://127.0.0.1:8005",
-        "CLOUDX_COMPUTE_URL":    "http://127.0.0.1:8003",
-        "CLOUDX_NETWORK_URL":    "http://127.0.0.1:8001",
-        "CLOUDX_IMAGE_URL":      "http://127.0.0.1:8002",
-        "CLOUDX_VOLUME_URL":     "http://127.0.0.1:8004",
-        "CLOUDX_PLACEMENT_URL":  "http://127.0.0.1:8006",
+        "CLOUDX_AUTH_URL":       AUTH_API_URL,   # the CLI finds the other services through the catalog
         "CLOUDX_TOKEN":          token,
         "CLOUDX_USER":           username,
         "CLOUDX_PROJECT":        project_name,
@@ -262,7 +322,7 @@ async def ws_xshell(ws: WebSocket):
     master_fd, slave_fd = pty.openpty()
     os.set_blocking(master_fd, False)
 
-    env = os.environ.copy()
+    env = {k: os.environ[k] for k in SHELL_ENV if k in os.environ}
     env.update(env_map)
     env["HOME"] = os.getenv("HOME", "/root")
 
@@ -322,8 +382,9 @@ async def ws_xshell(ws: WebSocket):
         f"  Ctrl+D to exit.\r\n\r\n"
     )
     await ws.send_text(banner)
+    log.warning("XShell opened by %s", who)
 
-    try:
+    async def _keys():
         while True:
             try:
                 msg = await ws.receive_text()
@@ -342,6 +403,9 @@ async def ws_xshell(ws: WebSocket):
                 os.write(master_fd, msg.encode())
             except OSError:
                 break
+
+    try:
+        await _while_allowed("XSHELL_ENABLED", ws, _keys())
     finally:
         try:
             loop.remove_reader(master_fd)
@@ -359,7 +423,7 @@ async def ws_xshell(ws: WebSocket):
             await asyncio.wait_for(proc.wait(), timeout=2.0)
         except asyncio.TimeoutError:
             pass
-        log.info("XShell session ended for %s", username)
+        log.warning("XShell of %s ended", who)
 
 
 # ── Lifecycle ─────────────────────────────────────────────────────────────────
@@ -681,6 +745,11 @@ async def session_logout(request: Request, response: Response):
     return {"message": "ok"}
 
 
+def _shells_for(role: str | None) -> dict:
+    """Which of the two the pages offer; whether the user gets them is decided when they are opened."""
+    return {name: role == "admin" and _enabled(f"{name.upper()}_ENABLED") for name in ("xshell", "xide")}
+
+
 @app.get("/api/auth/session/me")
 async def session_me(request: Request):
     session_id = request.cookies.get(SESSION_COOKIE_NAME)
@@ -706,6 +775,7 @@ async def session_me(request: Request):
                         "project_id": val.get("project_id", ""),
                         "project_name": val.get("project_name", ""),
                         "mfa_enrolment": bool(val.get("mfa_enrolment")),
+                        **_shells_for(val.get("role")),
                     }
             except Exception as exc:
                 log.warning("Token validation failed in session_me: %s", exc)
@@ -725,6 +795,7 @@ async def session_me(request: Request):
         "project_id": project.get("id") or user.get("project_id", ""),
         "project_name": project.get("name", ""),
         "mfa_enrolment": bool(data.get("mfa_enrolment")),
+        **_shells_for(user.get("role")),
     }
 
 # ── XIDE workspace management ─────────────────────────────────────────────────
@@ -735,10 +806,18 @@ XIDE_ROOT = Path(os.getenv("XIDE_WORKSPACE_ROOT", "/var/lib/xide-workspaces"))
 XIDE_META_FILE = XIDE_ROOT / ".cloudx-xide-workspaces.json"
 
 
-def _xide_guard(request: Request) -> dict | None:
-    """Verify the dashboard session cookie and return session data or None."""
-    session_id = request.cookies.get(SESSION_COOKIE_NAME)
-    return _get_session(session_id)
+async def _xide_user(request: Request) -> str:
+    """The name of the system admin behind the request; HTTPException for everyone else."""
+    return (await _shell_user("XIDE_ENABLED", request.cookies.get(SESSION_COOKIE_NAME))).get("username") or ""
+
+
+def _xide_dir(owner: str, name: str) -> Path | None:
+    """The directory of a workspace, or None when the two names lead anywhere else than XIDE_ROOT/<owner>/<name>."""
+    if not all(isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9 ._@+-]{0,63}", n) for n in (owner, name)):
+        return None
+    root = XIDE_ROOT.resolve()
+    path = root / owner / name
+    return path if path.resolve() == path else None   # a link in the way: code-server can write there
 
 
 def _xide_load_meta() -> list[dict]:
@@ -763,12 +842,8 @@ def _xide_ensure_dir() -> None:
 
 @app.get("/api/xide/workspaces")
 async def xide_list_workspaces(request: Request):
-    """List all XIDE workspaces. Session auth required."""
-    session = _xide_guard(request)
-    if not session:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    user = session.get("user") or {}
-    username = user.get("username", "")
+    """The XIDE workspaces of the caller."""
+    username = await _xide_user(request)
     all_meta = _xide_load_meta()
     items = [w for w in all_meta if w.get("owner") == username]
     return {"items": items}
@@ -777,10 +852,7 @@ async def xide_list_workspaces(request: Request):
 @app.post("/api/xide/workspaces")
 async def xide_create_workspace(request: Request):
     """Create a new XIDE workspace under /home/coder/<username>/<workspace-name>."""
-    session = _xide_guard(request)
-    if not session:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
+    username = await _xide_user(request)
     body = await request.json()
     name = (body.get("name") or "").strip()
     if not name:
@@ -789,16 +861,14 @@ async def xide_create_workspace(request: Request):
     profile = (body.get("profile") or "default").strip()
     auto_stop = (body.get("auto_stop") or "1h").strip()
 
-    user = session.get("user") or {}
-    username = user.get("username", "user")
-    owner_dir = XIDE_ROOT / username
-    ws_dir = owner_dir / name
+    ws_dir = _xide_dir(username, name)
+    if ws_dir is None:
+        raise HTTPException(status_code=400, detail="Workspace name: 1 to 64 letters, digits, spaces and . _ @ + -, not starting with a dot, a dash or a space")
 
     all_meta = _xide_load_meta()
     if any(w.get("owner") == username and w.get("name") == name for w in all_meta):
         raise HTTPException(status_code=409, detail=f"Workspace '{name}' already exists")
 
-    owner_dir.mkdir(parents=True, exist_ok=True)
     ws_dir.mkdir(parents=True, exist_ok=True)
 
     ws_id = str(uuid.uuid4())[:12]
@@ -821,19 +891,16 @@ async def xide_create_workspace(request: Request):
 @app.delete("/api/xide/workspaces/{ws_id}")
 async def xide_delete_workspace(ws_id: str, request: Request):
     """Delete an XIDE workspace including its directory on disk."""
-    session = _xide_guard(request)
-    if not session:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
-    user = session.get("user") or {}
-    username = user.get("username", "")
+    username = await _xide_user(request)
     all_meta = _xide_load_meta()
     entry = next((w for w in all_meta if w.get("id") == ws_id and w.get("owner") == username), None)
     if not entry:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
-    ws_path = Path(entry.get("path", ""))
-    if ws_path.exists():
+    ws_path = _xide_dir(username, entry.get("name"))   # not the stored path: older versions took any
+    if ws_path is None:
+        log.warning("workspace %s has a directory outside %s, which is left alone", ws_id, XIDE_ROOT)
+    else:
         shutil.rmtree(ws_path, ignore_errors=True)
 
     all_meta = [w for w in all_meta if w.get("id") != ws_id]
@@ -849,10 +916,8 @@ XIDE_PROXY_PREFIX = "/xide-proxy"
 
 
 async def _xide_http_proxy(request: Request) -> Response:
-    """Forward HTTP requests to code-server, guarded by dashboard session auth."""
-    session = _xide_guard(request)
-    if session is None:
-        return Response(content="Not authenticated", status_code=401)
+    """Forward HTTP requests to code-server, for system admins."""
+    await _xide_user(request)
 
     full_path = request.url.path
     rel_path = full_path[len(XIDE_PROXY_PREFIX):] if full_path.startswith(XIDE_PROXY_PREFIX) else full_path
@@ -912,21 +977,7 @@ async def ws_xide_proxy(ws: WebSocket, path: str = ""):
     Bridges the browser WebSocket through FastAPI → upstream code-server.
     Supports sub-paths (e.g. /socket) and forwards subprotocols + cookies.
     """
-    if _foreign_page(ws):
-        await ws.accept()
-        return await ws.close(code=4403)
-    session_id = ws.cookies.get(SESSION_COOKIE_NAME)
-    if not session_id or not _memcached:
-        await ws.accept()
-        await ws.send_text("\r\n\x1b[31m✗ Not authenticated\x1b[0m\r\n")
-        await ws.close(code=4401)
-        return
-
-    raw = _memcached.get(f"session:{session_id}")
-    if not raw:
-        await ws.accept()
-        await ws.send_text("\r\n\x1b[31m✗ Session expired — sign in again\x1b[0m\r\n")
-        await ws.close(code=4401)
+    if await _shell_user_ws("XIDE_ENABLED", ws) is None:
         return
 
     # Accept with the same subprotocol(s) the browser requested
@@ -936,28 +987,18 @@ async def ws_xide_proxy(ws: WebSocket, path: str = ""):
     # Build upstream URL preserving sub-path and query string
     upstream_url = f"{XIDE_WS_BACKEND}/{path}"
     if ws.url.query:
-        upstream_url = f"{upstream_url}?{ws.url.query.decode()}"
-
-    # Forward cookie so upstream code-server recognises the session
-    extra_headers = {}
-    cookie = ws.headers.get("cookie")
-    if cookie:
-        extra_headers["Cookie"] = cookie
+        upstream_url = f"{upstream_url}?{ws.url.query}"
 
     try:
         async with websockets.connect(
             upstream_url,
-            subprotocols=subprotocols,
-            extra_headers=extra_headers,
-        ) as upstream:
+            subprotocols=subprotocols or None,
+        ) as upstream:   # without the cookies: code-server has its own login, and the session of the user is not its business
             async def client_to_upstream():
                 try:
                     while True:
                         data = await ws.receive()
-                        if "text" in data:
-                            await upstream.send(data["text"])
-                        elif "bytes" in data:
-                            await upstream.send(data["bytes"])
+                        await upstream.send(data["text"] if data.get("text") is not None else data["bytes"])
                 except Exception:  # best-effort: either side closing the websocket ends the proxy
                     pass
 
@@ -971,15 +1012,7 @@ async def ws_xide_proxy(ws: WebSocket, path: str = ""):
                 except Exception:  # best-effort: either side closing the websocket ends the proxy
                     pass
 
-            client_task = asyncio.create_task(client_to_upstream())
-            upstream_task = asyncio.create_task(upstream_to_client())
-
-            done, _ = await asyncio.wait(
-                [client_task, upstream_task],
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            for t in [client_task, upstream_task]:
-                t.cancel()
+            await _while_allowed("XIDE_ENABLED", ws, client_to_upstream(), upstream_to_client())
     except Exception:  # best-effort: either side closing the websocket ends the proxy
         pass
 
