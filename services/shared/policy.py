@@ -223,6 +223,22 @@ _PROJECT_USER_ACTIONS = (
     "object-store:version:get",
     "object-store:version:restore",
     "object-store:version:delete",
+    # messaging
+    "messaging:queue:create",
+    "messaging:queue:list",
+    "messaging:queue:show",
+    "messaging:queue:update",
+    "messaging:queue:delete",
+    "messaging:message:post",
+    "messaging:message:list",
+    "messaging:message:show",
+    "messaging:message:delete",
+    "messaging:message:pop",
+    "messaging:message:purge",
+    "messaging:claim:create",
+    "messaging:claim:show",
+    "messaging:claim:renew",
+    "messaging:claim:release",
 )
 
 # Read-only: no caller can add or change an action at runtime.
