@@ -1,76 +1,45 @@
 /**
- * useEventStream — React hook for live WebSocket events from cloudx.
+ * useEventStream: what happens in the user's project, as it happens (WebSocket /ws/events).
  *
- * Connects to ws://host:port/ws/events and dispatches events.
- * Auto-reconnects on disconnection with exponential backoff.
+ *   const { lastEvent } = useEventStream()
+ *   useEffect(() => { if (lastEvent?.type?.startsWith('server.')) load() }, [lastEvent, load])
  *
- * Usage:
- *   const { lastEvent, connected } = useEventStream();
- *
- *   useEffect(() => {
- *     if (lastEvent?.type === 'server.update') {
- *       refreshServerList();
- *     }
- *   }, [lastEvent]);
+ * Reconnects with a growing delay, except when the dashboard says that there is no login (4401) or that this page is not
+ * its own (4403). Switching the project opens a new connection.
  */
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect } from 'react'
+import { useAuth } from '../context.jsx'
 
-const WS_URL = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws/events`;
+const WS_URL = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws/events`
+const FINAL = [4401, 4403]
 
 export default function useEventStream() {
-  const [lastEvent, setLastEvent] = useState(null);
-  const [connected, setConnected] = useState(false);
-  const wsRef = useRef(null);
-  const reconnectTimer = useRef(null);
-  const backoff = useRef(1000); // start with 1s
-
-  const connect = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) return;
-
-    try {
-      const ws = new WebSocket(WS_URL);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        setConnected(true);
-        backoff.current = 1000; // reset backoff on successful connect
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          setLastEvent(data);
-        } catch {
-          // ignore non-JSON messages
-        }
-      };
-
-      ws.onclose = () => {
-        setConnected(false);
-        // Reconnect with exponential backoff (max 30s)
-        const delay = Math.min(backoff.current, 30000);
-        backoff.current = delay * 1.5;
-        reconnectTimer.current = setTimeout(connect, delay);
-      };
-
-      ws.onerror = () => {
-        ws.close();
-      };
-    } catch {
-      // WebSocket constructor failed — retry
-      const delay = Math.min(backoff.current, 30000);
-      backoff.current = delay * 1.5;
-      reconnectTimer.current = setTimeout(connect, delay);
-    }
-  }, []);
+  const [lastEvent, setLastEvent] = useState(null)
+  const [connected, setConnected] = useState(false)
+  const { user } = useAuth()
+  const project = user?.project_id
 
   useEffect(() => {
-    connect();
-    return () => {
-      if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
-      if (wsRef.current) wsRef.current.close();
-    };
-  }, [connect]);
+    let ws, timer, delay = 1000, stopped = false
 
-  return { lastEvent, connected };
+    const connect = () => {
+      ws = new WebSocket(WS_URL)
+      ws.onopen = () => setConnected(true)
+      ws.onmessage = (event) => {
+        delay = 1000
+        try { setLastEvent(JSON.parse(event.data)) } catch { /* not an event */ }
+      }
+      ws.onclose = ({ code }) => {
+        if (stopped) return
+        setConnected(false)
+        if (FINAL.includes(code)) return
+        timer = setTimeout(connect, delay)
+        delay = Math.min(delay * 1.5, 30000)
+      }
+    }
+    connect()
+    return () => { stopped = true; clearTimeout(timer); ws.close() }
+  }, [project])
+
+  return { lastEvent, connected }
 }
