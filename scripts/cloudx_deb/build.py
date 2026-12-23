@@ -326,6 +326,22 @@ def _stage_unit(staging: Path, version: str, u: Unit, bundled: list[Unit]) -> No
         _write(staging / "DEBIAN" / name, text, 0o755)
 
 
+def _stage_retired(staging: Path, version: str, u: Unit) -> None:
+    """An empty package, so that an upgrade stops the service of an older version. preinst: the unit file is still there."""
+    _write(staging / "DEBIAN/control", control_file(u.package, version, ["init-system-helpers"], f"CloudX {u.name} (empty: no longer needed)"))
+    _write(staging / "DEBIAN/preinst", _script(f"""if [ "$1" = upgrade ] && [ -d /run/systemd/system ]; then
+    systemctl disable --now '{u.unit_file}' >/dev/null 2>&1 || true
+fi
+"""), 0o755)
+    _write(staging / "DEBIAN/postinst", _script(f"""if [ "$1" = configure ]; then
+    deb-systemd-helper purge '{u.unit_file}' >/dev/null || true
+    if [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload >/dev/null || true
+    fi
+fi
+"""), 0o755)
+
+
 def _normalize_modes(staging: Path) -> None:
     for path in [staging, *staging.rglob("*")]:
         if path.is_symlink():
@@ -389,6 +405,10 @@ def build_all(out_dir: Path, version: str, *, with_venv: bool = True, only: list
             _stage_meta(staging, deb_version, name, packaged)
         else:
             u = next(u for u in packaged if u.name == name)
+            if u.kind == "retired":
+                _stage_retired(staging, deb_version, u)
+                built.append(_dpkg_deb(staging, out_dir))
+                continue
             _stage_unit(staging, deb_version, u, [b for b in units if b.bundle_with == name])
         built.append(_dpkg_deb(staging, out_dir))
     return built

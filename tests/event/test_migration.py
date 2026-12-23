@@ -4,6 +4,7 @@ from pathlib import Path
 
 from sqlalchemy import create_engine, inspect, text
 
+from services.event.app.models import Base
 from shared.migrate import upgrade
 
 ROOT = Path(__file__).resolve().parents[2] / "services"
@@ -35,11 +36,11 @@ def test_old_events_get_their_resource_and_source(tmp_path):
         c.execute(text(OLD), {"t": "volume.update", "r": "volume", "i": "v1", "p": "{}"})   # an event-api of 1.0 during the upgrade
 
 
-def test_the_newest_schema_has_the_tables_of_the_models(ev, tmp_path):
+def test_the_newest_schema_has_the_tables_of_the_models(tmp_path):
     url = f"sqlite:///{tmp_path / 'n.sqlite'}"
     upgrade("event", url, ROOT)
     insp = inspect(create_engine(url))
-    for name, table in ev.m.Base.metadata.tables.items():
+    for name, table in Base.metadata.tables.items():
         assert {(c["name"], c["nullable"]) for c in insp.get_columns(name)} == {(c.name, c.nullable) for c in table.columns}, name
         assert {(tuple(c.name for c in i.columns), bool(i.unique)) for i in table.indexes} <= {
             (tuple(i["column_names"]), bool(i["unique"])) for i in insp.get_indexes(name)}, name

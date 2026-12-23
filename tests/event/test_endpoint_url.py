@@ -19,5 +19,5 @@ def test_accepted(monkeypatch):
     assert made("https://8.8.8.8/hook") == "https://8.8.8.8/hook"
     monkeypatch.setenv("OUTBOUND_ALLOWED_NETWORKS", "10.0.0.0/8")
     assert made("http://10.0.0.1/") == "http://10.0.0.1/"
-    monkeypatch.setattr(api, "ALLOW_PRIVATE", True)
+    monkeypatch.setattr(api.webhooks, "ALLOW_PRIVATE", True)
     assert made("http://127.0.0.1/") == "http://127.0.0.1/"

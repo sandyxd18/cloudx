@@ -145,10 +145,8 @@ catalog = "event"
 roles = ["controller"]
 
 [[unit]]
-name = "event-worker"
-kind = "daemon"
-dir = "event_worker"
-roles = ["controller"]
+name = "event-worker"   # event-api sends the webhooks since 2.0
+kind = "retired"
 
 [[unit]]
 name = "file-store-api"

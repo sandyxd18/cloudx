@@ -19,7 +19,7 @@ def _by_name(units):
 
 
 def test_every_systemd_unit_has_one_manifest_entry(units):
-    from_manifest = sorted(u.unit_file for u in units)
+    from_manifest = sorted(u.unit_file for u in units if u.kind != "retired")
     on_disk = sorted(p.name for p in SYSTEMD.glob("*.service"))
     assert from_manifest == on_disk
 
@@ -113,7 +113,7 @@ def _role(units, role):
 def test_roles(units):
     apis = {u.name for u in units if u.name.endswith("-api")} | {"dashboard"}
     assert _role(units, "controller") == apis | {
-        "conductor", "reaper", "image-worker", "billing-worker", "event-worker",
+        "conductor", "reaper", "image-worker", "billing-worker",
         "orchestration-worker", "k8s-engine-worker", "dns-worker",
     }
     assert _role(units, "storage") == {"block-store-worker"}

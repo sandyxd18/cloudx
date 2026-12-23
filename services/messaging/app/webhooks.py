@@ -10,12 +10,12 @@ import random
 import threading
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from shared import outbound
+from shared import webhooks
+from shared.webhooks import LEASE, PER_PROJECT, PER_SUBSCRIPTION, SLOTS, WAITS, post
 from sqlalchemy import delete, exists, func, select, text
 from sqlalchemy.orm import Session
 
@@ -25,13 +25,7 @@ from .models import Delivery, Message, Queue, Subscription, Topic, new_id, now
 
 log = logging.getLogger("messaging-webhooks")
 
-WAITS = (10, 60, 300, 1800)   # seconds between the attempts, so there are five
 RETRY_FULL = 1800             # when the dead-letter queue has no room
-TIMEOUT, DEADLINE = 10, 20    # of one request
-LEASE = 90                    # longer than a request can take, with a slow DNS
-PER_SUBSCRIPTION, PER_PROJECT = 2, 8   # requests at the same time, of all controllers together: a slow endpoint holds up neither the project nor others
-SLOTS = 16                    # requests at the same time of one process
-POLL = 2                      # seconds: what another process published is found this fast
 MAX_WAITING = 10000           # of one subscription
 KEEP = {"delivered": 100, "failed": 1000}   # of one subscription, and not longer than KEEP_FOR
 KEEP_FOR = timedelta(days=7)
@@ -125,22 +119,9 @@ def send(job: Job) -> tuple[int | None, str | None]:
                       "body": job.body}).encode()
     at = str(int(time.time()))
     signature = hmac.new(job.secret.encode(), at.encode() + b"." + raw, hashlib.sha256).hexdigest()
-    headers = {"Content-Type": "application/json", "User-Agent": "CloudX-Messaging/1.0", "X-CloudX-Message-Id": job.message_id, "X-CloudX-Timestamp": at,
+    headers = {"User-Agent": "CloudX-Messaging/1.0", "X-CloudX-Message-Id": job.message_id, "X-CloudX-Timestamp": at,
                "X-CloudX-Signature": f"sha256={signature}"}
-    try:
-        with outbound.send("POST", job.url, headers=headers, data=raw, timeout=TIMEOUT, deadline=DEADLINE) as r:
-            if 200 <= r.status_code < 300:
-                return r.status_code, None
-            return r.status_code, f"HTTP {r.status_code}" + (", and redirects are not followed" if r.status_code in outbound.REDIRECTS else "")
-    except outbound.Refused as exc:
-        return None, str(exc)[:255]
-    except TimeoutError:
-        return None, "No answer in time"
-    except OSError:
-        return None, "Connection failed"
-    except Exception:
-        log.exception("delivery %s could not be made", job.delivery_id)
-        return None, "The request could not be made"
+    return post(job.url, headers, raw)
 
 
 def finish(job: Job, status: int | None, error: str | None) -> None:
@@ -185,38 +166,7 @@ def run_once() -> int:
 
 def start():
     """Start sending; the answer is a function that ends it."""
-    stop = threading.Event()
-    pool = ThreadPoolExecutor(SLOTS, thread_name_prefix="webhook")
-    running: set = set()
-
-    def done(future) -> None:
-        running.discard(future)
-        WAKE.set()
-
-    def loop() -> None:
-        while not stop.is_set():
-            WAKE.clear()   # before looking: what comes from now on wakes the next round
-            try:
-                jobs = pick(SLOTS - len(running))
-            except Exception:   # a database that is away: try again at the next turn
-                log.exception("looking for deliveries failed")
-                jobs = []
-                stop.wait(POLL)
-            for job in jobs:
-                future = pool.submit(deliver, job)
-                running.add(future)
-                future.add_done_callback(done)
-            if not jobs:
-                WAKE.wait(POLL)
-
-    def end() -> None:
-        stop.set()
-        WAKE.set()
-        thread.join()
-        pool.shutdown()
-    thread = threading.Thread(target=loop, daemon=True, name="messaging-webhooks")
-    thread.start()
-    return end
+    return webhooks.start("messaging-webhooks", pick, deliver, WAKE)
 
 
 def forget(db: Session) -> None:

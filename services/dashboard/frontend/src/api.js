@@ -603,10 +603,11 @@ export const api = {
   downloadInvoicePdf: (id) => request('POST', `/billing/invoices/${id}/pdf`),
 
   // Audit Event Logs & Subscriptions
-  getEventLogs: (params = {}) => request('GET', `/event/events/logs${qs(typeof params === 'number' ? { limit: params } : params)}`),
+  getEventLogs: (params = {}) => request('GET', `/event/events/logs${qs(params)}`),
   getEventTypes: () => request('GET', '/event/events/types'),
   getEventSubscriptions: (params = {}) => request('GET', `/event/events/subscriptions${qs(params)}`),
   createEventSubscription: (b) => request('POST', '/event/events/subscriptions', b),
+  updateEventSubscription: (id, b) => request('PATCH', `/event/events/subscriptions/${id}`, b),
   deleteEventSubscription: (id) => request('DELETE', `/event/events/subscriptions/${id}`),
   getEventDeliveries: (params = {}) => request('GET', `/event/events/deliveries${qs(params)}`),
   retryEventDelivery: (id) => request('POST', `/event/events/deliveries/${id}/retry`),

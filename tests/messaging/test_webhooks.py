@@ -6,6 +6,8 @@ import time
 
 import pytest
 
+from shared import webhooks
+
 
 @pytest.fixture
 def sub(mq, hook):
@@ -162,7 +164,7 @@ def test_one_attempt_at_a_time_and_a_dead_sender_is_replaced(mq, hook, sub):
     assert deliveries(mq, sub)[0]["attempts"] == 0
     w.finish(again, 200, None)
     assert deliveries(mq, sub)[0]["state"] == "delivered"
-    assert w.LEASE > w.DEADLINE + 10
+    assert w.LEASE > webhooks.DEADLINE + 10
 
 
 def test_senders_are_shared_between_subscriptions_and_projects(mq, hook):
@@ -183,13 +185,14 @@ def test_senders_are_shared_between_subscriptions_and_projects(mq, hook):
 
 
 def test_one_job_that_breaks_does_not_stop_the_others(mq, hook, sub, monkeypatch):
-    real = mq.m.webhooks.outbound.send
+    from shared import outbound
+    real = outbound.send
 
     def once(method, url, **kw):
         if json.loads(kw["data"])["body"] == "bad":
             raise RuntimeError("boom")
         return real(method, url, **kw)
-    monkeypatch.setattr(mq.m.webhooks.outbound, "send", once)
+    monkeypatch.setattr(outbound, "send", once)
     mq.publish("bad", "good")
     hook.run()
     assert hook.bodies() == ["good"]

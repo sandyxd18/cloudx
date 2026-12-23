@@ -5,7 +5,7 @@ import Input from '@cloudscape-design/components/input'
 import Link from '@cloudscape-design/components/link'
 import { api } from '../api.js'
 import { fmtDate } from '../components/common.jsx'
-import ActionModal from '../components/messaging/ActionModal.jsx'
+import ActionModal from '../components/ActionModal.jsx'
 import ListPage from '../components/messaging/ListPage.jsx'
 
 function CreateTopic({ onDismiss, onDone }) {
