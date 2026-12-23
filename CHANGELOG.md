@@ -4,6 +4,17 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.33 (2026-12-23)
+
+For clouds with more than 200 servers: volumes that a running server uses could be marked as available, and then be deleted or attached
+elsewhere. Upgrade before anybody deletes or attaches volumes, and check your volumes as in `docs/releases/v1.0.33.md`. No schema change.
+
+### Fixed
+- block-store-api took the volumes of all but the 200 oldest servers for orphans, whenever somebody listed volumes, and marked them available.
+- billing-worker and telemetry-worker saw only the 200 oldest servers, and dns-worker the 1000 oldest: the others were not billed, had no
+  metrics and no DNS name.
+- `cloudx server list` and the dashboard show all servers of a user, not the 200 oldest.
+
 ## 1.0.32 (2026-12-23)
 
 An urgent security release: every user who could log in to the dashboard could get a root shell on the controller. Upgrade the dashboard at

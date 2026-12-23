@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 import requests
-from shared import catalog, dns_names
+from shared import catalog, dns_names, servers
 from shared.dns_render import hostmaster_from_email, render_named_conf, render_zone
 from shared.internal import internal_headers
 from shared.proc import run
@@ -150,7 +150,7 @@ def collect_want(unavailable: set | None = None) -> list[dict]:
         if lb.get("vip_floating_ip"):
             want.append({"owner": f"load_balancer:{lb['id']}", "project_id": lb["project_id"], "scope": "public", "type": "A",
                          "fqdn": dns_names.lb_fqdn(lb["name"], lb["id"], base), "records": [lb["vip_floating_ip"]]})
-    for s in _get(compute, "/servers?limit=1000"):
+    for s in servers.all_servers(compute, timeout=20):
         if s.get("ip_address") and s.get("status") != "DELETED":
             pname = names.get(s["project_id"], s["project_id"])
             want.append({"owner": f"server:{s['id']}", "project_id": s["project_id"], "scope": "internal", "type": "A",
