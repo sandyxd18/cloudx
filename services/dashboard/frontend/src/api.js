@@ -66,6 +66,18 @@ const qs = (p) => {
   return e.length ? '?' + new URLSearchParams(e).toString() : ''
 }
 
+const PAGE = 200
+
+/** Every item of a list that the API gives page by page. */
+export async function allPages(get) {
+  const items = []
+  for (;;) {
+    const page = (await get(items.at(-1)?.id)).items
+    items.push(...page)
+    if (page.length < PAGE) return { items }
+  }
+}
+
 export const api = {
   // Auth
   login: async (body) => {
@@ -129,7 +141,7 @@ export const api = {
   loginWithAppCredential: (b) => request('POST', '/auth/tokens/application-credential', b),
 
   // Compute — Servers
-  getServers: () => request('GET', '/compute/servers'),
+  getServers: () => allPages(marker => request('GET', `/compute/servers${qs({ limit: PAGE, marker })}`)),
   createServer: (b) => request('POST', '/compute/servers', b),
   getServer: (id) => request('GET', `/compute/servers/${id}`),
   deleteServer: (id) => request('DELETE', `/compute/servers/${id}`),

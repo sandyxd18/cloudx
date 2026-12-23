@@ -33,6 +33,8 @@ def _requests(monkeypatch, body=None):
     seen = []
     monkeypatch.setattr(w.requests, "request", lambda method, url, **kw: seen.append((method, url)) or SimpleNamespace(
         status_code=200, json=lambda: body if body is not None else [], text=""))
+    monkeypatch.setattr(w.servers.requests, "get", lambda url, **kw: seen.append(("GET", url)) or SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: {"servers": []}))
     return seen
 
 
@@ -42,7 +44,7 @@ def test_listings_go_to_the_catalog_hosts(monkeypatch):
     for fetch in (w._get_active_servers, w._get_volumes, w._get_floating_ips, w._get_load_balancers):
         assert fetch() == []
     assert [url for _, url in seen] == [
-        "http://c:8000/servers?all_tenants=true", "http://v:8000/volumes?all_tenants=true",
+        "http://c:8000/internal/servers", "http://v:8000/volumes?all_tenants=true",
         "http://n:8000/floating-ips?all_tenants=true", "http://l:8008/load-balancers?all_tenants=true"]
 
 
@@ -51,7 +53,7 @@ def test_env_override_still_wins(monkeypatch):
     monkeypatch.setattr(catalog, "_catalog", lambda service: pytest.fail("the override must not consult the catalog"))
     seen = _requests(monkeypatch)
     assert w._get_active_servers() == []
-    assert seen == [("GET", "http://override-host:1/servers?all_tenants=true")]
+    assert seen == [("GET", "http://override-host:1/internal/servers")]
 
 
 def test_unresolvable_listing_is_none_so_the_snapshot_is_kept(monkeypatch, caplog):

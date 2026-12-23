@@ -71,11 +71,19 @@ def server_create(ctx, name, image, flavor, networks, key_name, security_groups,
         _output(data, ctx.obj["fmt"])
 
 
+PAGE = 200
+
+
 @server.command("list")
 @click.pass_context
 def server_list(ctx):
-    data = _api("get", f"{DEFAULT_URLS['compute']}/servers", ctx.obj["profile"])
-    _output(data.get("items", data), ctx.obj["fmt"],
+    """List servers"""
+    items, page = [], None
+    while page is None or len(page) == PAGE:   # the API gives them page by page
+        params = {"limit": PAGE, **({"marker": items[-1]["id"]} if items else {})}
+        page = _api("get", f"{DEFAULT_URLS['compute']}/servers", ctx.obj["profile"], params=params)["items"]
+        items += page
+    _output(items, ctx.obj["fmt"],
             ["id", "name", "status", "flavor", "ip_address", "floating_ip"])
 
 

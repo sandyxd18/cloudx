@@ -132,6 +132,7 @@ def internal_finish_action(server_id: str, payload: dict, db: DB):
 
 @router.get("/internal/servers", dependencies=[InternalAuth])
 def internal_list_servers(db: DB):
+    """Every server that is not deleted, for services that need them all (shared/servers.py)."""
     rows = db.scalars(select(Server).where(Server.status != "DELETED")).all()
     # The newest open move action of each server (ascending order: the last one wins), named only when it is a
     # live_migrate. A worker that restarts frees a MIGRATING server only then: a cold migrate is MIGRATING too and is
@@ -149,6 +150,8 @@ def internal_list_servers(db: DB):
         return ids + [p.strip() for p in (server.extra_port_ids or "").split(",") if p.strip() and p.strip() not in ids]
 
     return {"servers": [{"id": s.id, "host": s.host, "libvirt_domain_name": s.libvirt_domain_name, "status": s.status,
+                         "name": s.name, "project_id": s.project_id, "created_at": s.created_at, "ip_address": s.ip_address,
+                         "vcpus": s.vcpus, "ram_mb": s.ram_mb,
                          "live_migrate_action_id": live_action(s.id), "port_ids": port_ids(s)} for s in rows]}
 
 

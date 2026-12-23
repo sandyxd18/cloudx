@@ -33,7 +33,7 @@ def _http(m, monkeypatch):
     def get(url, **kw):
         seen.append(url)
         body = {"projects": {}} if url.endswith("/internal/projects") else (
-            {"records": {}} if url.endswith("/internal/records") else [])
+            {"records": {}} if url.endswith("/internal/records") else {"servers": []} if url.endswith("/internal/servers") else [])
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: body)
 
     monkeypatch.setattr(m.requests, "get", get)
@@ -46,7 +46,7 @@ def test_collect_want_asks_the_catalog_but_keeps_auth_on_its_own_setting(monkeyp
     seen = _http(m, monkeypatch)
     assert m.collect_want() == []
     assert seen == ["http://auth.test:8005/internal/projects", "http://n:8001/floating-ips", "http://n:8001/ports",
-                    "http://l:8008/load-balancers", "http://c:8003/servers?limit=1000"]
+                    "http://l:8008/load-balancers", "http://c:8003/internal/servers"]
 
 
 def test_collect_want_resolves_every_peer_before_the_first_request(monkeypatch):
@@ -78,7 +78,7 @@ def _fips_and_servers(m, monkeypatch, lb_error):
             raise lb_error
         body = {"projects": {"p1": "demo"}} if url.endswith("/internal/projects") else (
             [{"id": "f1", "floating_ip_address": "192.168.15.100", "project_id": "p1"}] if url.endswith("/floating-ips") else
-            [{"id": "s1", "name": "vm", "project_id": "p1", "ip_address": "10.10.0.2", "status": "ACTIVE"}])
+            [] if url.endswith("/ports") else {"servers": [{"id": "s1", "name": "vm", "project_id": "p1", "ip_address": "10.10.0.2", "status": "ACTIVE"}]})
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: body)
 
     monkeypatch.setattr(m.requests, "get", get)
