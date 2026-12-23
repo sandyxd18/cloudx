@@ -322,24 +322,52 @@ def event_subscription(ctx):
     """Manage webhook subscriptions"""
 
 
+TYPES_HELP = "Event type, the start of one followed by * such as 'volume.*', or '*'. Repeatable."
+
+
 @event_subscription.command("create")
 @click.argument("name")
 @click.option("--endpoint-url", required=True)
-@click.option("--event-type", "event_types", multiple=True, required=True)
-@click.option("--secret")
+@click.option("--event-type", "event_types", multiple=True, required=True, help=TYPES_HELP)
+@click.option("--secret", help="Signs the requests. Without it CloudX makes one and shows it once.")
+@click.option("--all-projects", is_flag=True, help="Events of the whole cloud (system admins)")
 @click.pass_context
-def event_subscription_create(ctx, name, endpoint_url, event_types, secret):
+def event_subscription_create(ctx, name, endpoint_url, event_types, secret, all_projects):
+    """Send events to a URL"""
     payload = {"name": name, "endpoint_url": endpoint_url, "event_types": list(event_types)}
     if secret: payload["secret"] = secret
+    if all_projects: payload["all_projects"] = True
     data = _api("post", f"{DEFAULT_URLS['event']}/events/subscriptions", ctx.obj["profile"], json=payload)
     _output(data, ctx.obj["fmt"])
+
+
+@event_subscription.command("set")
+@click.argument("sub_id")
+@click.option("--name")
+@click.option("--endpoint-url")
+@click.option("--event-type", "event_types", multiple=True, help=TYPES_HELP + " Replaces all of them.")
+@click.option("--secret", help="A secret of your own")
+@click.option("--new-secret", is_flag=True, help="Make a new secret and show it once")
+@click.option("--enable/--disable", "is_active", default=None, help="Turned off, new events are not kept for it")
+@click.pass_context
+def event_subscription_set(ctx, sub_id, name, endpoint_url, event_types, secret, new_secret, is_active):
+    """Change a webhook subscription"""
+    if secret and new_secret:
+        raise click.UsageError("--secret and --new-secret exclude each other")
+    body = {k: v for k, v in {"name": name, "endpoint_url": endpoint_url, "event_types": list(event_types) or None, "secret": secret,
+                              "is_active": is_active}.items() if v is not None}
+    if new_secret:
+        body["secret"] = None
+    if not body:
+        raise click.UsageError("nothing to change")
+    _output(_api("patch", f"{DEFAULT_URLS['event']}/events/subscriptions/{sub_id}", ctx.obj["profile"], json=body), ctx.obj["fmt"])
 
 
 @event_subscription.command("list")
 @click.pass_context
 def event_subscription_list(ctx):
     data = _api("get", f"{DEFAULT_URLS['event']}/events/subscriptions", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"], ["id", "name", "endpoint_url", "event_types", "is_active"])
+    _output(data, ctx.obj["fmt"], ["id", "name", "endpoint_url", "event_types", "is_active", "all_projects"])
 
 
 @event_subscription.command("show")
@@ -359,10 +387,15 @@ def event_subscription_delete(ctx, sub_id):
 
 
 @event.command("delivery-list")
+@click.option("--subscription", "subscription_id", type=int)
+@click.option("--status", type=click.Choice(["pending", "success", "failed"]))
+@click.option("--marker", type=int, help="Id of the last delivery of the page before")
+@click.option("--limit", type=int, default=50, show_default=True)
 @click.pass_context
-def event_delivery_list(ctx):
-    data = _api("get", f"{DEFAULT_URLS['event']}/events/deliveries", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"], ["id", "subscription_id", "event_id", "status", "response_code", "attempts", "created_at"])
+def event_delivery_list(ctx, **filters):
+    """What came of the events sent to webhooks, the newest first (kept for 7 days)"""
+    data = _api("get", f"{DEFAULT_URLS['event']}/events/deliveries", ctx.obj["profile"], params={k: v for k, v in filters.items() if v})
+    _output(data, ctx.obj["fmt"], ["id", "subscription_id", "event_type", "status", "response_code", "attempts", "last_error", "created_at"])
 
 
 @event.command("delivery-retry")

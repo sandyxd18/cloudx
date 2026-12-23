@@ -90,6 +90,15 @@ def test_one_package_per_api_and_daemon_plus_common_db_meta_and_cli(debs):
     assert set(debs) == expected
 
 
+def test_a_retired_service_is_an_empty_package_that_stops_the_old_one(debs, tmp_path):
+    deb = debs["cloudx-event-worker"]
+    assert [f for f in contents(deb) if not f.endswith("/") and "/usr/share/doc/" not in f] == []
+    dpkg_deb("--control", str(deb), str(tmp_path / "c"))
+    assert "disable --now 'cloudx-event-worker.service'" in (tmp_path / "c/preinst").read_text()
+    assert "Depends: init-system-helpers\n" in (tmp_path / "c/control").read_text()      # not tied to a version of the others
+    assert "event-worker" not in dpkg_deb("--field", str(debs["cloudx-controller"]), "Depends")
+
+
 def test_only_builds_the_named_packages(tmp_path):
     built = build_all(tmp_path / "out", VERSION, with_venv=False, only=["db", "image-api"], work_dir=tmp_path / "w")
     assert sorted(p.name for p in built) == [f"cloudx-db_{DEB_VERSION}_amd64.deb",

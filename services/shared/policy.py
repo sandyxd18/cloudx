@@ -258,6 +258,7 @@ _PROJECT_USER_ACTIONS = (
     "event:subscription:create",
     "event:subscription:list",
     "event:subscription:show",
+    "event:subscription:update",
     "event:subscription:delete",
     "event:delivery:list",
     "event:delivery:retry",

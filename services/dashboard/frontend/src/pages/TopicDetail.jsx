@@ -1,16 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import Alert from '@cloudscape-design/components/alert'
 import Box from '@cloudscape-design/components/box'
 import Button from '@cloudscape-design/components/button'
 import Container from '@cloudscape-design/components/container'
 import ContentLayout from '@cloudscape-design/components/content-layout'
-import CopyToClipboard from '@cloudscape-design/components/copy-to-clipboard'
 import FormField from '@cloudscape-design/components/form-field'
 import Header from '@cloudscape-design/components/header'
 import Input from '@cloudscape-design/components/input'
 import KeyValuePairs from '@cloudscape-design/components/key-value-pairs'
-import Modal from '@cloudscape-design/components/modal'
 import SegmentedControl from '@cloudscape-design/components/segmented-control'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Table from '@cloudscape-design/components/table'
@@ -19,7 +16,8 @@ import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { PageLoading, TableEmpty, fmtDate } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
-import ActionModal from '../components/messaging/ActionModal.jsx'
+import SecretModal from '../components/SecretModal.jsx'
+import ActionModal from '../components/ActionModal.jsx'
 import Deliveries from '../components/messaging/Deliveries.jsx'
 import { QueueSelect } from '../components/messaging/QueueFields.jsx'
 import { bodyOf } from '../utils/messages.js'
@@ -74,18 +72,6 @@ function SubscribeModal({ topic, onDismiss, onDone }) {
       )}
       <FormField label="Ends after (seconds)" description="Empty: it does not end."><Input type="number" inputMode="numeric" value={ttl} onChange={({ detail }) => setTtl(detail.value)} controlId="subscribe-ttl" /></FormField>
     </ActionModal>
-  )
-}
-
-function SecretModal({ secret, onDismiss }) {
-  return (
-    <Modal visible onDismiss={onDismiss} header="Secret of the webhook" footer={<Box float="right"><Button variant="primary" onClick={onDismiss} data-testid="secret-done">Done</Button></Box>}>
-      <SpaceBetween size="m">
-        <Alert type="warning" statusIconAriaLabel="Warning">Copy it now: it will not be shown again.</Alert>
-        <CopyToClipboard variant="inline" textToCopy={secret} copyButtonAriaLabel="Copy secret" copySuccessText="Copied" copyErrorText="Could not copy" />
-        <Box variant="p">Every request is signed with it. The endpoint checks the header X-CloudX-Signature to know that the message comes from this topic.</Box>
-      </SpaceBetween>
-    </Modal>
   )
 }
 

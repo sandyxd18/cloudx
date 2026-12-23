@@ -10,28 +10,49 @@ This document describes the three CloudX observability services: **Telemetry** (
 | `telemetry-worker` | - | - | Collects libvirt metrics on the compute node, sends them to `telemetry-api` (in batches), and triggers retention cleanup. |
 | `billing-api` | 8011 | `cloudx_billing` | Rating sheets, usage records, invoices, PDF/HTML. |
 | `billing-worker` | - | - | Fetches resource data from the other APIs, computes usage per interval, and posts it to `/billing/usage-records/batch`. |
-| `event-api` | 8012 | `cloudx_events` | RabbitMQ consumer, event log, webhook subscriptions, delivery queue. |
-| `event-worker` | - | - | Sends webhooks (HMAC when there is a secret), retries with backoff. |
+| `event-api` | 8012 | `cloudx_events` | Event log, webhook subscriptions, and the threads that send the webhooks. |
 
 ## Event architecture
 
 ```
-other service ──publish──> RabbitMQ (fanout) ──> event-api (EventConsumer)
-                                                   │ store EventLog
-                                                   │ create WebhookDelivery (pending)
-                                                   │   for matching project subscriptions
-                                                   ▼
-                                  event-worker ──> GET deliveries?status=pending
-                                                   ──> POST to endpoint_url
-                                                   ──> PATCH /events/deliveries/{id}
+other service ──publish──> RabbitMQ (fanout) ──> queue cloudx.event-store ──> event-api (one of its processes)
+                                    │                                           │ stores the event
+                                    ▼                                           │ and a delivery per webhook that wants it
+                               dashboards (live feed)                           ▼
+                                                                 sender threads of event-api ──> POST to endpoint_url
 ```
 
 - All `event-api` processes read the one durable queue `cloudx.event-store`, so each event is stored once. It is taken off the queue after it is stored: events wait there while no `event-api` runs or the database is away (up to 100,000, then the oldest go). Each event has an id, so one that is delivered twice is stored once.
 - An event belongs to the owner of the resource (`project_id`); the user who acted is in `user_id` and `actor_project_id`. Events of the services themselves (a worker reports a status) have no user. An event without a project is seen by system admins only and produces no webhook delivery.
 - Events are kept for 90 days (`event_retention_days` in `event-api.conf`, 0 = for ever). Set it before the upgrade if you want to keep older ones: the first cleaning runs a minute after event-api starts.
 - Users send events of their own with `POST /events/emit`. They are marked `source: user`, cannot have the name of an event that CloudX sends (422), and are limited to 64 KiB each (413) and 1000 per hour and project (429). Billing reads `source: system` only.
-- A delivery is only created for active subscriptions in the same project whose `event_types` contain that event type or `*`.
-- The worker uses admin endpoints (`PATCH /events/deliveries/{id}`, `GET /events/internal/subscriptions/{id}`) to update status and read the secret.
+- `cloudx-event-worker` of 1.0 is gone; its package is empty and stops the old service.
+
+### Webhooks
+
+A subscription sends the events of its project to a URL. `event_types` holds names (`volume.delete.end`), starts of names (`volume.*`) or `*`; an event is matched when it is stored. A project can have 50 subscriptions. A **system admin** can make one with `all_projects: true`: it gets the events of every project and those without a project, and only system admins see it.
+
+```http
+POST /in HTTP/1.1
+Content-Type: application/json
+X-CloudX-Event-ID: 4711
+X-CloudX-Event-Type: volume.attach
+X-CloudX-Signature: sha256=5b0c...
+
+{"event_id":"4711","event_type":"volume.attach","log_id":90210,"occurred_at":"2026-12-23T05:00:21.186743+00:00","payload":{"project_id":"...","server_id":"...","volume_id":"..."},"project_id":"...","resource_id":"...","resource_type":"volume","timestamp":"2026-12-23T05:00:22.004113+00:00"}
+```
+
+- `event_id` is the same at every attempt: use it to drop doubles. An event arrives **at least once**, and not always in order; `occurred_at` is the time of the event, `timestamp` that of the request. `log_id` is the id in the event log.
+- The signature is HMAC-SHA256 with the secret over the body as it was sent. Check it over the raw body, and refuse requests with an old `timestamp`:
+
+  ```python
+  expected = "sha256=" + hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
+  ok = hmac.compare_digest(expected, headers["X-CloudX-Signature"])
+  ```
+- CloudX makes the secret when you give none, and shows it once. `PATCH` with `"secret": null` makes a new one. A subscription of 1.0 without a secret goes on unsigned until you do that.
+- Any `2xx` answer within 10 seconds is a success. Otherwise it is sent again after 10 s, 1 min, 5 min and 30 min; then the delivery is `failed` and can be sent again with `retry`. Redirects are not followed: subscribe the final URL.
+- At most 2 requests at a time go to one subscription and 8 to those of one project, so a slow endpoint holds up nobody else.
+- A subscription that is turned off keeps what waits, but new events are not added. Deliveries are kept for 7 days.
 
 ### Live feed of the dashboard
 
@@ -46,7 +67,7 @@ All services read `project_id` and `role` from the token.
 - **Admin only**:
   - Telemetry: `POST /telemetry/metrics`, `POST /telemetry/metrics/batch`, `DELETE /telemetry/metrics/cleanup`.
   - Billing: `POST/PATCH /billing/rating-sheets`, `POST /billing/usage-records`, `POST /billing/usage-records/batch`, `POST /billing/cleanup`.
-  - Event: `PATCH /events/deliveries/{id}`, `GET /events/internal/subscriptions/{id}`.
+  - Event: subscriptions with `all_projects`.
 - `/health`, `/events/types` and `/metrics` (telemetry) do not need a token.
 
 ## 1. Telemetry API (port 8010)
@@ -110,16 +131,14 @@ cloudx billing summary [project_id]
 | `GET /events/types` | The events that CloudX sends, with the type of resource they are about (no token). |
 | `GET /events/logs` | Newest first. Filters: `event_type` (repeat it or separate with commas; `volume.*` is every type that starts so), `resource_type`, `resource_id`, `project_id`, `user_id`, `source` (`system`, `user`), `since`, `until`. Pages: `limit` and `marker` (id of the last event of the page before; it does not shift when events arrive) or `offset`. |
 | `GET /events/logs/{id}` | One event. `payload` is a JSON object. |
-| `POST /events/subscriptions` | The project comes from the token. The URL is checked by the SSRF guard. |
-| `GET /events/subscriptions[/{id}]`, `DELETE /events/subscriptions/{id}` | Only the caller's own project's subscriptions (admin: all). |
-| `GET /events/internal/subscriptions/{id}` (admin) | Includes `secret`; used by event-worker. |
-| `GET /events/deliveries` | Filters `subscription_id`, `status`. With `status=pending`, only those whose `next_retry_at` is empty or already past. |
-| `PATCH /events/deliveries/{id}` (admin) | Change `status`, `response_code`, `attempts`, `next_retry_at`, `last_error`. |
-| `POST /events/deliveries/{id}/retry` | Reset: `status=pending`, `attempts=0`, `next_retry_at=null`. |
+| `POST /events/subscriptions` | `name`, `endpoint_url`, `event_types` (list), optional `secret`, `is_active`, `all_projects`. The project comes from the token. |
+| `GET /events/subscriptions[/{id}]` | Without the secret (`has_secret`). The list has those of the project of the token, for a system admin also those of the whole cloud; `project_id` asks for another project. |
+| `PATCH /events/subscriptions/{id}` | Change `name`, `endpoint_url`, `event_types`, `is_active` or `secret`. |
+| `DELETE /events/subscriptions/{id}` | With its deliveries. |
+| `GET /events/deliveries` | Newest first. Filters `subscription_id`, `status` (`pending`, `success`, `failed`); pages with `limit` and `marker`. |
+| `POST /events/deliveries/{id}/retry` | Send it again now, with five new attempts. 409 while it is being sent. |
 
-- The **subscription secret** only appears in the reply to `POST /events/subscriptions`. GET/list only return `has_secret` (bool).
-- A **delivery** has `status` (`pending` / `success` / `failed`), `response_code`, `attempts` (alias `attempt_count`), `event_type`, `payload`, `next_retry_at`, `last_error`.
-- **SSRF guard**: the URL must be `http(s)` and its host must resolve to public addresses only. Loopback, private, link-local, shared (100.64.0.0/10), reserved, multicast and unspecified addresses are rejected (422), also when they are written inside an IPv6 address. event-worker checks again at every delivery, connects to the address it checked, and does not follow redirects: a redirect counts as a failed delivery, so subscribe the final URL. To allow endpoints on networks of your own, list them in `outbound_allowed_networks` (cloudx.conf). `EVENT_ALLOW_PRIVATE_WEBHOOKS=true` turns the guard off (lab only); set it for event-api and event-worker.
+- **SSRF guard**: the URL must be `http(s)` and its host must resolve to public addresses only. Loopback, private, link-local, shared (100.64.0.0/10), reserved, multicast and unspecified addresses are rejected (422), also when they are written inside an IPv6 address. The address is checked again at every delivery, and the request goes to the address that was checked. To allow endpoints on networks of your own, list them in `outbound_allowed_networks` (cloudx.conf). `EVENT_ALLOW_PRIVATE_WEBHOOKS=true` turns the guard off (lab only).
 
 ### Event types
 
@@ -160,9 +179,11 @@ cloudx event type-list
 cloudx event log-list --type 'volume.*' --since 2026-12-01T00:00:00Z
 cloudx event log-list --resource-type server --resource-id <id>
 cloudx event log-show <id>
-cloudx event subscription create "notifier" --endpoint-url https://example.com/hook --event-type compute.instance.create.end --secret xxx
+cloudx event subscription create "notifier" --endpoint-url https://example.com/hook --event-type 'compute.instance.*'
+cloudx event subscription set <id> --disable
+cloudx event subscription set <id> --new-secret
 cloudx event subscription list
-cloudx event delivery-list
+cloudx event delivery-list --status failed
 cloudx event delivery-retry <id>
 ```
 
@@ -171,8 +192,8 @@ cloudx event delivery-retry <id>
 | Variable | Service | Notes |
 |----------|---------|-------|
 | `CORS_ORIGINS` | telemetry-api, event-api | Comma-separated list of origins (default `http://localhost`); `*` is ignored. billing-api currently still allows all origins. |
-| `EVENT_ALLOW_PRIVATE_WEBHOOKS` | event-api, event-worker | `true` turns off the SSRF guard (lab only). |
-| `OUTBOUND_ALLOWED_NETWORKS` | event-api, event-worker, image-worker | Networks that are not public but that addresses given by users may lead to (CIDRs, separated by commas). Default: none. |
+| `EVENT_ALLOW_PRIVATE_WEBHOOKS` | event-api | `true` turns off the SSRF guard (lab only). |
+| `OUTBOUND_ALLOWED_NETWORKS` | event-api, messaging-api, image-worker | Networks that are not public but that addresses given by users may lead to (CIDRs, separated by commas). Default: none. |
 | `RABBITMQ_URL` | event-api | Broker for the event consumer. |
 | `EVENT_RETENTION_DAYS` | event-api | Days that events are kept (default 90, 0 = for ever). |
 | `TELEMETRY_RETENTION_DAYS` | telemetry-worker | Metric retention (default 7); the worker calls `DELETE /telemetry/metrics/cleanup?days=...`. |
@@ -184,13 +205,12 @@ cloudx event delivery-retry <id>
 | Unit | Host |
 |------|------|
 | `cloudx-billing-worker` | controller |
-| `cloudx-event-worker` | controller |
 | `cloudx-telemetry-worker` | compute node |
 
 ```bash
-sudo systemctl enable --now cloudx-billing-worker cloudx-event-worker     # controller
+sudo systemctl enable --now cloudx-billing-worker                         # controller
 sudo systemctl enable --now cloudx-telemetry-worker                       # compute
-journalctl -u cloudx-event-worker -f
+journalctl -u cloudx-event-api -f                                         # events and webhooks
 ```
 
 ## Known limitations

@@ -229,5 +229,5 @@ def test_wrapper_rejects_plain_units(by_name):
 
 
 def test_every_wrapper_compiles(by_name):
-    for u in (u for u in by_name.values() if u.kind != "unit"):
+    for u in (u for u in by_name.values() if u.kind not in ("unit", "retired")):
         compile(render_wrapper(u), u.name, "exec")

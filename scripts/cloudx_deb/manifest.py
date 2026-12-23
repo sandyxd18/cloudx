@@ -5,7 +5,7 @@ from pathlib import Path
 
 DEFAULT_MANIFEST = Path(__file__).resolve().parents[2] / "packaging" / "manifest.toml"
 
-KINDS = ("api", "daemon", "unit")
+KINDS = ("api", "daemon", "unit", "retired")   # retired: an empty package that takes the service of an older version away
 FRONTENDS = ("nginx", "direct")
 ROLES = ("controller", "compute", "storage")
 FIELDS = {"name", "kind", "dir", "port", "workers", "frontend", "streaming", "catalog",
@@ -59,7 +59,7 @@ def _unit(raw: dict) -> Unit:
     bad_roles = set(roles) - set(ROLES)
     if bad_roles:
         raise ManifestError(f"{name}: unknown roles {sorted(bad_roles)}")
-    required = {"api": ("dir", "port", "workers", "frontend", "user"), "daemon": ("dir",), "unit": ()}[kind]
+    required = {"api": ("dir", "port", "workers", "frontend", "user"), "daemon": ("dir",), "unit": (), "retired": ()}[kind]
     for key in required:
         if raw.get(key) is None:
             raise ManifestError(f"{name}: kind {kind} requires {key}")

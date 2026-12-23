@@ -8,7 +8,7 @@ Important: the upgrade runbook in section 7 was tested on all six lab nodes: inf
 
 ## 1. What is in the packages
 
-`make deb` produces 47 packages in `dist/deb/`. The package version is the content of `VERSION` plus `-1` (for example `0.8.6-1`).
+`make deb` produces 47 packages in `dist/deb/`. The package version is the content of `VERSION` plus `-1` (for example `0.8.6-1`). One of them, `cloudx-event-worker`, is empty: event-api does its work since 2.0, and installing it over the old one stops the old service. Leave it out on a new node.
 
 | Package | Contents |
 |---|---|
@@ -24,7 +24,7 @@ The two BIND units (`cloudx-named-auth`, `cloudx-named-resolver`) ship inside `c
 
 | Meta package | Services |
 |---|---|
-| `cloudx-controller` | `auth-api`, `billing-api`, `billing-worker`, `block-store-api`, `compute-api`, `conductor`, `container-api`, `dashboard`, `database-api`, `dns-api`, `event-api`, `event-worker`, `file-store-api`, `ha-api`, `image-api`, `image-worker`, `k8s-engine-api`, `k8s-engine-worker`, `key-manager-api`, `load-balancer-api`, `messaging-api`, `metadata-api`, `networking-api`, `object-store-api`, `orchestration-api`, `orchestration-worker`, `placement-api`, `reaper`, `reservation-api`, `telemetry-api`, plus `cloudx-db`. `cloudx-dns-worker` is only a `Recommends` (see section 8) |
+| `cloudx-controller` | `auth-api`, `billing-api`, `billing-worker`, `block-store-api`, `compute-api`, `conductor`, `container-api`, `dashboard`, `database-api`, `dns-api`, `event-api`, `file-store-api`, `ha-api`, `image-api`, `image-worker`, `k8s-engine-api`, `k8s-engine-worker`, `key-manager-api`, `load-balancer-api`, `messaging-api`, `metadata-api`, `networking-api`, `object-store-api`, `orchestration-api`, `orchestration-worker`, `placement-api`, `reaper`, `reservation-api`, `telemetry-api`, plus `cloudx-db`. `cloudx-dns-worker` is only a `Recommends` (see section 8) |
 | `cloudx-compute` | `bgp-worker`, `compute-worker`, `ha-watchdog`, `lb-worker`, `metadata-proxy`, `telemetry-worker`, `vpn-worker`, plus `cloudx-setup-compute` and `cloudx-setup-ceph-secret` in `/usr/sbin` |
 | `cloudx-storage` | `block-store-worker`, plus `cloudx-setup-storage` in `/usr/sbin` |
 

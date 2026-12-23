@@ -1,21 +1,15 @@
+"""event-api: the event log of the cloud, and the webhooks that get its events.
+
+The services put their events on the bus (shared/rpc.py, shared/events.py). The processes of event-api take them from one shared queue and
+store each once; webhooks.py sends them on. Users can add events of their own.
+"""
 from __future__ import annotations
-import os
-from shared.domain import owns, visible_projects
-from shared.db import get_db_url
-from shared.config import load_service_config
-load_service_config("event-api")
-
-"""
-cloudx Event & Webhook API — Central Event Bus & Notification Engine
-===================================================================
-
-Service Phase 5.3: menangkap event audit/system dan mengirim webhook.
-"""
-
 
 import json
 import logging
+import os
 import re
+import secrets
 import threading
 import time
 import uuid
@@ -26,103 +20,23 @@ from urllib.parse import urlparse
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import (
-    Boolean, DateTime, ForeignKey, Index, Integer, String, Text,
-    and_, create_engine, delete, func, or_, select, text
-)
-from sqlalchemy.exc import DataError, DBAPIError, IntegrityError, TimeoutError as PoolTimeout
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
-
 from shared import events, outbound, policy
-from shared.auth_middleware import OptionalAuth, require_admin_or_internal, require_user_or_internal
-from shared.schema import require_schema
-
-from shared.request_id_middleware import RequestIDMiddleware
+from shared.auth_middleware import OptionalAuth, require_user_or_internal
 from shared.cors import cors_origins
+from shared.domain import owns, sees_all, visible_projects
+from shared.request_id_middleware import RequestIDMiddleware
+from shared.schema import require_schema
+from sqlalchemy import and_, delete, func, or_, select, text, true
+from sqlalchemy.exc import DataError, DBAPIError, IntegrityError, TimeoutError as PoolTimeout
+from sqlalchemy.orm import Session
 
+from . import webhooks
+from .db import DB, SessionLocal, engine
+from .models import EventLog, WebhookDelivery, WebhookSubscription, value_of
+
+logging.basicConfig(level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
+                    format="%(asctime)s [%(name)s] %(levelname)s  %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 log = logging.getLogger("event-api")
-
-DATABASE_URL = get_db_url("cloudx_events", "EVENT_DATABASE_URL")
-
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
-
-
-class Base(DeclarativeBase):
-    pass
-
-
-class WebhookSubscription(Base):
-    __tablename__ = "event_webhook_subscriptions"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    project_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    name: Mapped[str] = mapped_column(String(128), nullable=False)
-    endpoint_url: Mapped[str] = mapped_column(String(512), nullable=False)
-    event_types: Mapped[str] = mapped_column(String(512), nullable=False)  # comma separated or json
-    secret: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-
-    deliveries: Mapped[list["WebhookDelivery"]] = relationship("WebhookDelivery", back_populates="subscription", cascade="all, delete-orphan")
-
-
-class EventLog(Base):
-    __tablename__ = "event_logs"
-    __table_args__ = (Index("ix_event_logs_project_timestamp", "project_id", "timestamp"),
-                      Index("uq_event_logs_event_uid", "event_uid", unique=True))
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    resource_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    resource_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    payload: Mapped[str | None] = mapped_column(Text, nullable=True)   # JSON; before 2.0 a user event could hold any text
-    event_uid: Mapped[str | None] = mapped_column(String(36), nullable=True)   # of the message; rows of 1.0 have none
-    actor_project_id: Mapped[str | None] = mapped_column(String(64), nullable=True)   # of the token of user_id; project_id is the owner
-    source: Mapped[str] = mapped_column(String(8), nullable=False, default="system", server_default="system")   # system, user
-    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
-
-
-class WebhookDelivery(Base):
-    __tablename__ = "event_webhook_deliveries"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    subscription_id: Mapped[int] = mapped_column(Integer, ForeignKey("event_webhook_subscriptions.id"), nullable=False)
-    event_id: Mapped[int] = mapped_column(Integer, ForeignKey("event_logs.id"), nullable=False)
-    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending, success, failed
-    response_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    attempts: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-    subscription: Mapped["WebhookSubscription"] = relationship("WebhookSubscription", back_populates="deliveries")
-    event: Mapped["EventLog"] = relationship("EventLog", lazy="joined")
-
-    @property
-    def event_type(self) -> str:
-        return self.event.event_type
-
-    @property
-    def payload(self) -> str | None:
-        return self.event.payload
-
-    @property
-    def attempt_count(self) -> int:
-        return self.attempts
-
-
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-DB = Annotated[Session, Depends(get_db)]
 
 
 def init_db():
@@ -135,8 +49,7 @@ app = FastAPI(
     version="5.3.0",
 )
 
-if RequestIDMiddleware:
-    app.add_middleware(RequestIDMiddleware)
+app.add_middleware(RequestIDMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
@@ -153,7 +66,7 @@ LOCK = 724013           # advisory lock: one process sweeps at a time
 EMIT_PER_HOUR = 1000    # events that the users of one project may send
 EMIT_BYTES = 65536      # size of the payload of one of them
 
-ALLOW_PRIVATE = os.getenv("EVENT_ALLOW_PRIVATE_WEBHOOKS", "").lower() == "true"
+MAX_SUBSCRIPTIONS = 50  # of one project
 
 
 def _is_admin(user: dict) -> bool:
@@ -161,30 +74,23 @@ def _is_admin(user: dict) -> bool:
 
 
 def _check_url(url: str) -> None:
-    """The worker checks the address again at every delivery; here the caller learns about it at once."""
+    """The sender checks the address again every time; here the caller learns about it at once."""
     parts = urlparse(url)
     if not parts.hostname:
         raise ValueError("URL has no host")
     try:
-        outbound.addresses(parts.hostname, parts.port or 443, ALLOW_PRIVATE)
+        outbound.addresses(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), webhooks.ALLOW_PRIVATE)
     except outbound.Refused as exc:
         raise ValueError(str(exc)) from None
 
 
 def persist_event(db: Session, **fields) -> EventLog:
     entry = EventLog(**fields)
-    event_type, project_id = entry.event_type, entry.project_id
     db.add(entry)
     db.flush()
-    if project_id:
-        subs = db.execute(select(WebhookSubscription).where(
-            WebhookSubscription.is_active == True, WebhookSubscription.project_id == project_id,
-        )).scalars().all()
-        for sub in subs:
-            types = [t.strip() for t in sub.event_types.split(",")]
-            if "*" in types or event_type in types:
-                db.add(WebhookDelivery(subscription_id=sub.id, event_id=entry.id, status="pending"))
+    webhooks.enqueue(db, entry)
     db.commit()
+    webhooks.WAKE.set()
     db.refresh(entry)
     return entry
 
@@ -214,6 +120,9 @@ def _on_bus_event(msg, body: bytes = b"") -> None:
                           project_id=p.get("project_id"), user_id=p.get("user_id"), actor_project_id=p.get("actor_project_id"),
                           payload=json.dumps(p, default=str), event_uid=str(uid), timestamp=_when(msg.get("timestamp")))
     except IntegrityError:
+        with SessionLocal() as db:
+            if db.scalar(select(EventLog.id).where(EventLog.event_uid == str(uid))) is None:
+                raise
         log.info("event %s was delivered again, it is stored already", uid)
     except PoolTimeout:
         raise
@@ -237,15 +146,14 @@ def _drop_old(db: Session) -> int:
 
 
 def sweep_once() -> None:
-    if RETENTION_DAYS <= 0:
-        return
     with engine.connect() as lock:
         if engine.dialect.name == "postgresql" and not lock.scalar(text("SELECT pg_try_advisory_lock(:k)"), {"k": LOCK}):
             return   # another worker or controller is at it
         lock.commit()
         try:
             with SessionLocal() as db:
-                if dropped := _drop_old(db):
+                webhooks.forget(db)
+                if RETENTION_DAYS > 0 and (dropped := _drop_old(db)):
                     log.info("removed %d events older than %d days", dropped, RETENTION_DAYS)
         finally:
             if engine.dialect.name == "postgresql":
@@ -263,8 +171,12 @@ def _sweep_loop() -> None:
         time.sleep(SWEEP_INTERVAL)
 
 
+_stop_webhooks = None
+
+
 @app.on_event("startup")
 def on_startup():
+    global _stop_webhooks
     init_db()
     try:
         from shared.rpc import EVENT_STORE_QUEUE, EventConsumer
@@ -273,17 +185,44 @@ def on_startup():
         log.exception("event consumer not started")
     if SWEEP_INTERVAL > 0:
         threading.Thread(target=_sweep_loop, daemon=True, name="event-sweeper").start()
+    _stop_webhooks = webhooks.start()
     log.info("Event API started")
+
+
+@app.on_event("shutdown")
+def on_shutdown():
+    if _stop_webhooks:   # lets the requests that are on their way finish
+        _stop_webhooks()
 
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
 
-class WebhookSubscriptionIn(BaseModel):
-    name: str
-    endpoint_url: str
-    event_types: list[str]
-    secret: str | None = None
+def _type_names(names: list[str]) -> list[str]:
+    """Each once: volume.delete.end, volume.* and *."""
+    for n in names:
+        if not re.fullmatch(r"(?=.)[A-Za-z0-9_.:-]{0,64}\*?", n):
+            raise ValueError(f"'{n[:80]}' is not the name of an event, or the start of one followed by *")
+    return list(dict.fromkeys(names))
+
+
+class WebhookSubscriptionFields(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    endpoint_url: str = Field(max_length=512)
+    event_types: list[str] = Field(min_length=1, max_length=100)
+    secret: str | None = Field(None, min_length=1, max_length=128)   # none: event-api makes one
     is_active: bool = True
+
+    @field_validator("name", "secret", "endpoint_url")
+    @classmethod
+    def no_nul(cls, v):
+        if v and "\x00" in v:
+            raise ValueError("a NUL character is not allowed")
+        return v
+
+    @field_validator("event_types")
+    @classmethod
+    def validate_types(cls, v: list[str]) -> list[str]:
+        return _type_names(v)
 
     @field_validator("endpoint_url")
     @classmethod
@@ -294,38 +233,36 @@ class WebhookSubscriptionIn(BaseModel):
         return v
 
 
+class WebhookSubscriptionIn(WebhookSubscriptionFields):
+    all_projects: bool = False   # events of the whole cloud, for system admins
+
+
+class WebhookSubscriptionPatch(WebhookSubscriptionFields):
+    """Only what is given changes. `secret: null` makes a new secret, which the answer shows."""
+    name: str = Field("", min_length=1, max_length=128)
+    endpoint_url: str = Field("", max_length=512)
+    event_types: list[str] = Field([], min_length=1, max_length=100)
+
+
 class WebhookSubscriptionOut(BaseModel):
     id: int
-    project_id: str
+    project_id: str | None
+    all_projects: bool
     name: str
     endpoint_url: str
-    event_types: str
+    event_types: list[str]
     has_secret: bool
     is_active: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
-
 
 class WebhookSubscriptionCreated(WebhookSubscriptionOut):
-    secret: str | None
+    secret: str | None = None   # only when it was just made
 
 
-def _sub_out(sub: WebhookSubscription, model=WebhookSubscriptionOut):
-    d = {k: getattr(sub, k) for k in ("id", "project_id", "name", "endpoint_url", "event_types", "is_active", "created_at")}
-    d["has_secret"] = bool(sub.secret)
-    if model is WebhookSubscriptionCreated:
-        d["secret"] = sub.secret
-    return model(**d)
-
-
-class DeliveryPatch(BaseModel):
-    status: str | None = None
-    response_code: int | None = None
-    attempts: int | None = None
-    next_retry_at: datetime | None = None
-    last_error: str | None = None
+def _sub_out(sub: WebhookSubscription) -> dict:
+    d = {k: getattr(sub, k) for k in ("id", "all_projects", "name", "endpoint_url", "is_active", "created_at")}
+    return {**d, "project_id": sub.project_id or None, "event_types": sub.types, "has_secret": bool(sub.secret)}
 
 
 class EventEmitIn(BaseModel):
@@ -369,28 +306,23 @@ class EventLogOut(BaseModel):
     @field_validator("payload", mode="before")
     @classmethod
     def parsed(cls, v):
-        try:
-            return json.loads(v) if isinstance(v, str) else v
-        except ValueError:   # text of a user event of 1.0
-            return v
+        return value_of(v)
 
 
 class WebhookDeliveryOut(BaseModel):
     id: int
     subscription_id: int
-    event_id: int
+    event_id: int            # in the event log
+    event_type: str
+    resource_type: str
+    resource_id: str | None
+    payload: Any
     status: str
     response_code: int | None
     attempts: int
-    attempt_count: int
-    event_type: str
-    payload: str | None
     next_retry_at: datetime | None
     last_error: str | None
     created_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 # ── API Endpoints ─────────────────────────────────────────────────────────────
@@ -400,7 +332,6 @@ def _gate(action: str, authenticate=None):
 
 
 Emitter = _gate("event:log:emit")
-AdminOrInternal = Annotated[dict, Depends(require_admin_or_internal)]
 
 
 @app.post("/events/emit", response_model=EventLogOut, status_code=status.HTTP_201_CREATED)
@@ -444,8 +375,10 @@ def _own_events(user: dict):
 def _types(values: list[str]):
     """volume.delete.end, volume.* and *, repeated or separated by commas."""
     names = [n.strip() for v in values for n in v.split(",") if n.strip()]
-    if bad := [n for n in names if not re.fullmatch(r"[A-Za-z0-9_.:-]*\*?", n)]:
-        raise HTTPException(status_code=422, detail=f"event_type '{bad[0]}': a name, or the start of one followed by *")
+    try:
+        _type_names(names)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"event_type: {exc}") from None
     return or_(*(EventLog.event_type.startswith(n[:-1], autoescape=True) if n.endswith("*") else EventLog.event_type == n for n in names)) if names else None
 
 
@@ -496,40 +429,50 @@ def get_event_log(user: _gate("event:log:show", require_user_or_internal), event
     return entry
 
 
-def _own_sub(user: dict, db: Session, sub_id: int) -> WebhookSubscription:
-    sub = db.get(WebhookSubscription, sub_id)
-    if not sub or (not owns(user, sub.project_id)):
+# ── Webhooks ──────────────────────────────────────────────────────────────────
+
+def _visible_subs(user: dict):
+    """The condition for the subscriptions that the caller may see. Those of the whole cloud are for system admins."""
+    ids = visible_projects(user)
+    return true() if ids is None else and_(WebhookSubscription.project_id.in_(ids), WebhookSubscription.all_projects.is_(False))
+
+
+def _own_sub(user: dict, db: Session, sub_id: int, lock: bool = False) -> WebhookSubscription:
+    q = select(WebhookSubscription).where(WebhookSubscription.id == sub_id, _visible_subs(user))
+    sub = db.scalar(q.with_for_update() if lock else q)
+    if not sub:
         raise HTTPException(status_code=404, detail="Subscription not found")
     return sub
 
 
 @app.post("/events/subscriptions", response_model=WebhookSubscriptionCreated, status_code=status.HTTP_201_CREATED)
 def create_subscription(user: _gate("event:subscription:create"), data: WebhookSubscriptionIn, db: DB):
-    pid = user.get("project_id")
-    if not pid:
+    """The answer is the only one that has the secret."""
+    if data.all_projects and not sees_all(user):
+        raise HTTPException(status_code=403, detail="all_projects is for system admins")
+    pid = user.get("project_id") or ""
+    if not pid and not data.all_projects:
         raise HTTPException(status_code=400, detail="token has no project_id")
-    event_types_str = ",".join(data.event_types)
-    sub = WebhookSubscription(
-        project_id=pid,
-        name=data.name,
-        endpoint_url=data.endpoint_url,
-        event_types=event_types_str,
-        secret=data.secret,
-        is_active=data.is_active,
-    )
+    if db.scalar(select(func.count()).select_from(WebhookSubscription).where(WebhookSubscription.project_id == pid)) >= MAX_SUBSCRIPTIONS:
+        raise HTTPException(status_code=413, detail=f"a project can have {MAX_SUBSCRIPTIONS} subscriptions")
+    sub = WebhookSubscription(project_id=pid, all_projects=data.all_projects, name=data.name, endpoint_url=data.endpoint_url,
+                              event_types=",".join(data.event_types), secret=data.secret or secrets.token_urlsafe(32), is_active=data.is_active)
     db.add(sub)
     db.commit()
     db.refresh(sub)
-    return _sub_out(sub, WebhookSubscriptionCreated)
+    return {**_sub_out(sub), "secret": sub.secret}
 
 
 @app.get("/events/subscriptions", response_model=list[WebhookSubscriptionOut])
 def list_subscriptions(user: _gate("event:subscription:list"), db: DB, project_id: str | None = None,
                        limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0)):
-    pid = project_id if _is_admin(user) and project_id else user.get("project_id")
-    q = select(WebhookSubscription).where(WebhookSubscription.project_id == pid)
-    q = q.order_by(WebhookSubscription.id).limit(limit).offset(offset)
-    return [_sub_out(s) for s in db.execute(q).scalars().all()]
+    """Those of the project of the token, and for a system admin those of the whole cloud; or those of `project_id`."""
+    q, pid = select(WebhookSubscription).where(_visible_subs(user)), user.get("project_id")
+    if project_id:
+        q = q.where(WebhookSubscription.project_id == project_id)
+    elif pid:
+        q = q.where(or_(WebhookSubscription.project_id == pid, WebhookSubscription.all_projects.is_(True)))
+    return [_sub_out(s) for s in db.scalars(q.order_by(WebhookSubscription.id).limit(limit).offset(offset))]
 
 
 @app.get("/events/subscriptions/{sub_id}", response_model=WebhookSubscriptionOut)
@@ -537,64 +480,69 @@ def get_subscription(user: _gate("event:subscription:show"), sub_id: int, db: DB
     return _sub_out(_own_sub(user, db, sub_id))
 
 
-@app.get("/events/internal/subscriptions/{sub_id}", response_model=WebhookSubscriptionCreated)
-def internal_get_subscription(user: AdminOrInternal, sub_id: int, db: DB):
-    return _sub_out(_own_sub(user, db, sub_id), WebhookSubscriptionCreated)
+@app.patch("/events/subscriptions/{sub_id}", response_model=WebhookSubscriptionCreated)
+def update_subscription(user: _gate("event:subscription:update"), sub_id: int, data: WebhookSubscriptionPatch, db: DB):
+    sub, given, made = _own_sub(user, db, sub_id, lock=True), data.model_dump(exclude_unset=True), None
+    if "event_types" in given:
+        given["event_types"] = ",".join(given["event_types"])
+    if "secret" in given and given["secret"] is None:
+        made = given["secret"] = secrets.token_urlsafe(32)
+    for k, v in given.items():
+        setattr(sub, k, v)
+    db.commit()
+    db.refresh(sub)
+    webhooks.WAKE.set()
+    return {**_sub_out(sub), "secret": made}
 
 
 @app.delete("/events/subscriptions/{sub_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_subscription(user: _gate("event:subscription:delete"), sub_id: int, db: DB):
-    db.delete(_own_sub(user, db, sub_id))
+    sub = _own_sub(user, db, sub_id, lock=True)   # an event that comes now waits, and then finds it gone
+    db.execute(delete(WebhookDelivery).where(WebhookDelivery.subscription_id == sub.id).execution_options(synchronize_session=False))
+    db.delete(sub)
     db.commit()
-    return None
 
 
-def _own_delivery(user: dict, db: Session, delivery_id: int) -> WebhookDelivery:
-    d = db.get(WebhookDelivery, delivery_id)
-    if not d or (not owns(user, d.subscription.project_id)):
-        raise HTTPException(status_code=404, detail="Delivery not found")
-    return d
+def _deliveries(user: dict):
+    return (select(WebhookDelivery, EventLog).join(EventLog, EventLog.id == WebhookDelivery.event_id)
+            .join(WebhookSubscription, WebhookSubscription.id == WebhookDelivery.subscription_id).where(_visible_subs(user)))
+
+
+def _delivery_out(d: WebhookDelivery, e: EventLog) -> dict:
+    out = {k: getattr(d, k) for k in ("id", "subscription_id", "event_id", "status", "response_code", "attempts", "last_error", "created_at")}
+    return {**out, "next_retry_at": None if d.holder else d.next_retry_at, "event_type": e.event_type, "resource_type": e.resource_type,
+            "resource_id": e.resource_id, "payload": value_of(e.payload)}
 
 
 @app.get("/events/deliveries", response_model=list[WebhookDeliveryOut])
-def list_deliveries(user: _gate("event:delivery:list", require_user_or_internal), db: DB, subscription_id: int | None = None, status: str | None = None,
+def list_deliveries(user: _gate("event:delivery:list", require_user_or_internal), db: DB, subscription_id: int | None = None,
+                    status: Literal["pending", "success", "failed"] | None = None, marker: int | None = None,
                     limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0)):
-    q = select(WebhookDelivery)
-    if (ids := visible_projects(user)) is not None:
-        q = q.join(WebhookSubscription, WebhookDelivery.subscription_id == WebhookSubscription.id).where(
-            WebhookSubscription.project_id.in_(ids))
-    if subscription_id:
-        q = q.where(WebhookDelivery.subscription_id == subscription_id)
-    if status:
-        q = q.where(WebhookDelivery.status == status)
-        if status == "pending":
-            q = q.where(or_(WebhookDelivery.next_retry_at.is_(None),
-                            WebhookDelivery.next_retry_at <= datetime.now(timezone.utc)))
-    q = q.order_by(WebhookDelivery.created_at.desc(), WebhookDelivery.id.desc()).limit(limit).offset(offset)
-    return db.execute(q).scalars().unique().all()
-
-
-@app.patch("/events/deliveries/{delivery_id}", response_model=WebhookDeliveryOut)
-def patch_delivery(user: AdminOrInternal, delivery_id: int, data: DeliveryPatch, db: DB):
-    d = _own_delivery(user, db, delivery_id)
-    if data.status is not None and data.status not in ("pending", "success", "failed"):
-        raise HTTPException(status_code=422, detail="status must be pending, success or failed")
-    for k in data.model_fields_set:
-        setattr(d, k, getattr(data, k))
-    db.commit()
-    db.refresh(d)
-    return d
+    """Newest first. `marker` is the id of the last delivery of the page before."""
+    if status == "pending" and user.get("sub") == "internal":
+        return []   # event-worker of 1.0, which may still run during an upgrade: it would send what this service sends
+    q = _deliveries(user)
+    for column, value in ((WebhookDelivery.subscription_id, subscription_id), (WebhookDelivery.status, status)):
+        if value is not None:
+            q = q.where(column == value)
+    if marker is not None:
+        q = q.where(WebhookDelivery.id < marker)
+    return [_delivery_out(d, e) for d, e in db.execute(q.order_by(WebhookDelivery.id.desc()).limit(limit).offset(offset))]
 
 
 @app.post("/events/deliveries/{delivery_id}/retry", response_model=WebhookDeliveryOut)
 def retry_delivery(user: _gate("event:delivery:retry"), delivery_id: int, db: DB):
-    d = _own_delivery(user, db, delivery_id)
-    d.status = "pending"
-    d.attempts = 0
-    d.next_retry_at = None
+    """Send it again now, with five new attempts."""
+    found = db.execute(_deliveries(user).where(WebhookDelivery.id == delivery_id).with_for_update(of=WebhookDelivery)).first()
+    if not found:
+        raise HTTPException(status_code=404, detail="Delivery not found")
+    d, e = found
+    if db.scalar(select(WebhookDelivery.id).where(WebhookDelivery.id == d.id, webhooks.held(webhooks.now()))):
+        raise HTTPException(status_code=409, detail="It is being sent right now")
+    d.status, d.attempts, d.next_retry_at, d.holder = "pending", 0, None, None
     db.commit()
-    db.refresh(d)
-    return d
+    webhooks.WAKE.set()
+    return _delivery_out(d, e)
 
 
 try:

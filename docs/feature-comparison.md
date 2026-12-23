@@ -786,7 +786,7 @@ The linked page for each says what is and is not covered.
 | **Octavia** | `load-balancer-api`, `lb-worker` | Load balancers, listeners, pools, members, health monitors, L7 policies and rules, certificates; HAProxy for L7 and OVN for L4 | Not 1:1 with Octavia's API |
 | **Ceilometer / Aodh** | `telemetry-api`, `telemetry-worker` | Per-VM metrics from libvirt, alarms, rollups, retention; docs/telemetry-billing-events.md | Not 1:1 |
 | **CloudKitty** | `billing-api`, `billing-worker` | Rating sheets, usage records, invoices (PDF/HTML); docs/telemetry-billing-events.md | Not 1:1 |
-| **Panko** | `event-api`, `event-worker` | Event log, webhook subscriptions with HMAC and retry; docs/telemetry-billing-events.md | Not 1:1 |
+| **Panko** | `event-api` | Event log with owner, actor, filters and retention; events of users; signed webhooks per project or for the whole cloud; docs/telemetry-billing-events.md | Not 1:1 |
 | **Magnum** | `k8s-engine-api` | K3s clusters in CloudX VMs, not 1:1; see docs/k8s-engine.md | |
 | **Designate** | `dns-api`, `dns-worker` | BIND9 zones, recordsets, secondaries and automatic names, not 1:1; see docs/dns.md | |
 | **Manila** | `file-store-api` | NFSv4 shares via NFS-Ganesha, access rules, extend; no snapshots, quotas or CIFS, not 1:1; see docs/file-store.md | |

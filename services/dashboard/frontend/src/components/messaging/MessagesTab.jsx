@@ -13,7 +13,7 @@ import { api } from '../../api.js'
 import { useToast } from '../../context.jsx'
 import { TableEmpty } from '../common.jsx'
 import DeleteModal from '../DeleteModal.jsx'
-import ActionModal from './ActionModal.jsx'
+import ActionModal from '../ActionModal.jsx'
 import { bodyOf, bodyText, duration, originText } from '../../utils/messages.js'
 
 const STATES = { free: ['pending', 'Waiting'], claimed: ['in-progress', 'Claimed'], delayed: ['stopped', 'Delayed'] }

@@ -47,7 +47,7 @@ The left menu is the same for everyone, except that *Administration* is only sho
 
 **Security**: Key Manager (Vault), the secrets service.
 
-**Observability & Cost**: Telemetry & Metrics, Alarms, Usage & Billing (rating sheets and invoices), and Audit Event Logs.
+**Observability & Cost**: Telemetry & Metrics, Alarms, Usage & Billing (rating sheets and invoices), and Events & Webhooks.
 
 **Administration** (admins only): Projects & users, Roles, Role assignments, Hypervisors (the compute nodes and their capacity), Flavors, Volume types and Bucket types.
 
