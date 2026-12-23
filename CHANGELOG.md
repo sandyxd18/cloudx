@@ -4,6 +4,21 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.35 (2026-12-23)
+
+For clouds that use billing: the monthly invoices were never made, and usage was deleted after 90 days although it was on no invoice. After the
+upgrade the invoices of past months appear. No schema change, see `docs/releases/v1.0.35.md`.
+
+### Fixed
+- billing-worker made no monthly invoices. They are now made for every project that has usage, and months that were missed are made up for.
+- Usage records are deleted in whole months, and only after the invoices of those months were made.
+- An invoice made during its month kept the real one from being made. A month that is not over is now refused (422), and drafts that were made
+  too early are completed.
+- When a service did not answer, the usage of that hour was lost. The worker tries again after a minute and bills the hours that it missed.
+
+### Changed
+- An invoice has one line per resource and rate, not one per hour.
+
 ## 1.0.34 (2026-12-23)
 
 For clouds that use scaling groups: their cooldowns did not hold. No schema change, see `docs/releases/v1.0.34.md`.
