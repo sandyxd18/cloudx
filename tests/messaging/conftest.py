@@ -1,4 +1,8 @@
+import http.server
+import json
+import threading
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,7 +25,7 @@ def mq(monkeypatch, tmp_path):
     monkeypatch.setattr(m.quota.requests, "get", lambda url, **kw: c.asked.append(url) or Answer())
     monkeypatch.setattr(m.quota, "KEPT", 0)
     real, ahead = m.models.now, [0]
-    for module in (m.models, m.store, m.main):
+    for module in (m.models, m.store, m.main, m.topics, m.webhooks):
         monkeypatch.setattr(module, "now", lambda: real() + timedelta(seconds=ahead[0]))
 
     def at(seconds):
@@ -33,6 +37,19 @@ def mq(monkeypatch, tmp_path):
         assert r.status_code == 201, r.text
         return r.json()
     c.queue = queue
+
+    def topic(name="news", **settings):
+        r = c.put(f"/topics/{name}", json=settings)
+        assert r.status_code == 201, r.text
+        return r.json()
+    c.topic = topic
+
+    def subscribe(topic="news", **fields):
+        r = c.post(f"/topics/{topic}/subscriptions", json=fields)
+        assert r.status_code == 201, r.text
+        return r.json()
+    c.subscribe = subscribe
+    c.publish = lambda *bodies, topic="news": c.post(f"/topics/{topic}/messages", json={"messages": [{"body": b} for b in bodies]})
 
     def post(*bodies, q="jobs", **fields):
         return c.post(f"/queues/{q}/messages", json={"messages": [{"body": b, **fields} for b in bodies]})
@@ -53,3 +70,30 @@ def mq(monkeypatch, tmp_path):
             return tuple(real)
     c.counters = counters
     return c
+
+
+@pytest.fixture
+def hook(mq, monkeypatch):
+    """An HTTP server that gets the webhooks. `hook.got` has (path, headers, raw body); `hook.status` is what it answers, or a function."""
+    monkeypatch.setenv("OUTBOUND_ALLOWED_NETWORKS", "127.0.0.0/8")
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            hook.got.append((self.path, self.headers, self.rfile.read(int(self.headers["Content-Length"]))))
+            status = hook.status() if callable(hook.status) else hook.status
+            self.send_response(status)
+            if status == 302:
+                self.send_header("Location", hook.url + "/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a): pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+    hook = SimpleNamespace(got=[], status=200, url=f"http://127.0.0.1:{server.server_port}")
+    hook.run = mq.m.webhooks.run_once
+    hook.bodies = lambda: [json.loads(raw)["body"] for _, _, raw in hook.got]
+    yield hook
+    server.shutdown()
+    server.server_close()

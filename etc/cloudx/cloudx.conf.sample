@@ -46,8 +46,8 @@ anti_spoofing = enforce
 
 # Webhooks and images to import have addresses that users give. CloudX only contacts public addresses for them, and the networks
 # listed here (CIDRs, separated by commas), such as the one of an image mirror of your own. Everything in these networks that
-# answers HTTP can then be asked by any user, so never list the network of the controllers. Read by event-api, event-worker and
-# image-worker.
+# answers HTTP can then be asked by any user, so never list the network of the controllers. Read by event-api, event-worker,
+# messaging-api and image-worker.
 # outbound_allowed_networks = 203.0.113.0/24
 # Other services are found through the catalog served by auth. The keys below are optional overrides that beat the
 # catalog; leave them commented. URLs of services on other nodes go in /etc/cloudx/auth-api/auth-api.conf and are

@@ -169,9 +169,9 @@ def _connect(found: list[str], deadline: _Deadline):
     return create_connection
 
 
-def _once(method: str, url: str, headers: dict | None, json, timeout: float, deadline: _Deadline, allow_private: bool) -> Answer:
+def _once(method: str, url: str, headers: dict | None, json, data: bytes | None, timeout: float, deadline: _Deadline, allow_private: bool) -> Answer:
     try:
-        ready = requests.Request(method, url, headers=headers, json=json).prepare()   # quotes the path, takes a login out of the URL
+        ready = requests.Request(method, url, headers=headers, json=json, data=data).prepare()   # quotes the path, takes a login out of the URL
         parts = urlsplit(ready.url)
         host, port = parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
     except (requests.RequestException, ValueError) as exc:
@@ -195,17 +195,18 @@ def _once(method: str, url: str, headers: dict | None, json, timeout: float, dea
         raise
 
 
-def send(method: str, url: str, *, headers: dict | None = None, json=None, timeout: float = 10, deadline: float | None = None,
-         redirects: int = 0, allow_private: bool = False) -> Answer:
+def send(method: str, url: str, *, headers: dict | None = None, json=None, data: bytes | None = None, timeout: float = 10,
+         deadline: float | None = None, redirects: int = 0, allow_private: bool = False) -> Answer:
     """Make the request. Refused (an OSError) when it may not be made, TimeoutError, or another OSError when it fails.
 
+    `json` is written as JSON, `data` is sent as it is (for a body that is signed).
     `redirects`: how many redirects are followed, for GET; with 0 a redirect is an answer like any other."""
     if redirects and method != "GET":
         raise ValueError("redirects are followed for GET only")
     until, left = _Deadline(deadline), redirects
     try:
         while True:
-            answer = _once(method, url, headers, json, timeout, until, allow_private)
+            answer = _once(method, url, headers, json, data, timeout, until, allow_private)
             where = answer.headers.get("Location")
             if not redirects or answer.status_code not in REDIRECTS or not where:
                 return answer

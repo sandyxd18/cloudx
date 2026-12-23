@@ -239,6 +239,18 @@ _PROJECT_USER_ACTIONS = (
     "messaging:claim:show",
     "messaging:claim:renew",
     "messaging:claim:release",
+    "messaging:topic:create",
+    "messaging:topic:list",
+    "messaging:topic:show",
+    "messaging:topic:update",
+    "messaging:topic:delete",
+    "messaging:topic:publish",
+    "messaging:subscription:create",
+    "messaging:subscription:list",
+    "messaging:subscription:show",
+    "messaging:subscription:update",
+    "messaging:subscription:delete",
+    "messaging:delivery:list",
 )
 
 # Read-only: no caller can add or change an action at runtime.

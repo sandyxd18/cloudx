@@ -25,6 +25,18 @@ ACTIONS = {
     ("GET", "/queues/{ref}/claims/{claim_id}"): "messaging:claim:show",
     ("PATCH", "/queues/{ref}/claims/{claim_id}"): "messaging:claim:renew",
     ("DELETE", "/queues/{ref}/claims/{claim_id}"): "messaging:claim:release",
+    ("PUT", "/topics/{ref}"): "messaging:topic:create",
+    ("GET", "/topics"): "messaging:topic:list",
+    ("GET", "/topics/{ref}"): "messaging:topic:show",
+    ("PATCH", "/topics/{ref}"): "messaging:topic:update",
+    ("DELETE", "/topics/{ref}"): "messaging:topic:delete",
+    ("POST", "/topics/{ref}/messages"): "messaging:topic:publish",
+    ("POST", "/topics/{ref}/subscriptions"): "messaging:subscription:create",
+    ("GET", "/topics/{ref}/subscriptions"): "messaging:subscription:list",
+    ("GET", "/topics/{ref}/subscriptions/{subscription_id}"): "messaging:subscription:show",
+    ("PATCH", "/topics/{ref}/subscriptions/{subscription_id}"): "messaging:subscription:update",
+    ("DELETE", "/topics/{ref}/subscriptions/{subscription_id}"): "messaging:subscription:delete",
+    ("GET", "/topics/{ref}/subscriptions/{subscription_id}/deliveries"): "messaging:delivery:list",
 }
 
 
@@ -102,3 +114,21 @@ def test_a_domain_token_works_in_its_projects(mq, monkeypatch):
 def test_a_token_without_a_project_makes_no_queue(mq, role):
     mq.who = {"project_id": "", "role": role, "scope_type": "system"}
     assert mq.put("/queues/x").status_code == 403
+
+
+def test_topics_of_projects_are_apart(mq):
+    t = mq.topic()
+    theirs = mq.queue("jobs")
+    s = mq.subscribe(queue="jobs")
+    mq.who["project_id"] = "p2"
+    for ref in ("news", t["id"]):
+        for method, path in (("GET", ""), ("PATCH", ""), ("DELETE", ""), ("POST", "/messages"), ("GET", "/subscriptions"), ("POST", "/subscriptions"),
+                             ("GET", f"/subscriptions/{s['id']}"), ("DELETE", f"/subscriptions/{s['id']}"), ("GET", f"/subscriptions/{s['id']}/deliveries")):
+            json = {"messages": [{"body": 1}]} if path == "/messages" else {"queue": "jobs"} if method == "POST" else {"description": "x"}
+            assert mq.request(method, f"/topics/{ref}{path}", json=json).status_code == 404, (method, path)
+    assert mq.get("/topics").json()["items"] == []
+    mq.topic()
+    assert mq.post("/topics/news/subscriptions", json={"queue": theirs["id"]}).status_code == 404
+    mq.who = {"project_id": "p2", "role": "admin"}
+    assert mq.post("/topics/news/subscriptions", json={"queue": theirs["id"]}).status_code == 404    # also not for an admin
+    assert mq.get(f"/topics/{t['id']}").json()["project_id"] == "p1"
