@@ -221,7 +221,7 @@ def billing_invoice_list(ctx, project, status):
 @click.option("--notes")
 @click.pass_context
 def billing_invoice_create(ctx, project_id, year, month, period_start, period_end, notes):
-    """Create an invoice; --year and --month go together (409 if it already exists)."""
+    """Create an invoice of a month that is over; --year and --month go together (409 if it already exists)."""
     if bool(year) != bool(month):
         click.echo("❌ --year and --month must be given together", err=True)
         sys.exit(1)
