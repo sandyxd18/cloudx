@@ -52,6 +52,9 @@ import DnsPage from './pages/Dns.jsx'
 import FileStorePage from './pages/FileStore.jsx'
 import ContainersPage from './pages/Containers.jsx'
 import QueuesPage from './pages/Queues.jsx'
+import QueueDetailPage from './pages/QueueDetail.jsx'
+import TopicsPage from './pages/Topics.jsx'
+import TopicDetailPage from './pages/TopicDetail.jsx'
 import ReservationsPage from './pages/Reservations.jsx'
 import DatabasesPage from './pages/Databases.jsx'
 import HighAvailabilityPage from './pages/HighAvailability.jsx'
@@ -251,6 +254,9 @@ function AppRoutes() {
           <Route path="file-store" element={<FileStorePage />} />
           <Route path="containers" element={<ContainersPage />} />
           <Route path="queues" element={<QueuesPage />} />
+          <Route path="queues/:id" element={<QueueDetailPage />} />
+          <Route path="topics" element={<TopicsPage />} />
+          <Route path="topics/:id" element={<TopicDetailPage />} />
           <Route path="reservations" element={<ReservationsPage />} />
         <Route path="databases" element={<DatabasesPage />} />
         <Route path="ha" element={<HighAvailabilityPage />} />
