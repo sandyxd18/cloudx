@@ -3,7 +3,7 @@ cloudx Dashboard — FastAPI reverse proxy + React static files server.
 
 All /api/* requests are proxied to the appropriate backend service.
 Auth token is passed through from the client's Authorization header.
-WebSocket /ws/events broadcasts live status events from RabbitMQ.
+WebSocket /ws/events passes live status events from RabbitMQ on to the logged-in users of their project.
 """
 from shared.config import load_service_config
 load_service_config("dashboard")
@@ -21,7 +21,7 @@ import termios
 import threading
 import uuid
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 
 import httpx
@@ -34,7 +34,7 @@ from pydantic import BaseModel
 from pymemcache.client.base import PooledClient as MemcacheClient
 
 # Import shared RPC EventConsumer
-from shared import catalog, console_token
+from shared import catalog, console_token, domain
 from shared.refs import path_ref
 from shared.rpc import EventConsumer
 from shared.cors import cors_origins
@@ -116,7 +116,8 @@ _memcached: MemcacheClient | None = None
 
 # ── WebSocket live events ─────────────────────────────────────────────────────
 
-_ws_clients: set[WebSocket] = set()
+FEED_RECHECK = 60   # seconds between two looks at the login of a browser that follows the feed
+_ws_clients: dict[WebSocket, list[str] | None] = {}   # browser -> the projects it may see, None = all
 _event_consumer: EventConsumer | None = None
 _event_loop: asyncio.AbstractEventLoop | None = None
 
@@ -125,36 +126,82 @@ def _on_amqp_event(msg: dict) -> None:
     """Called from EventConsumer background thread when an event arrives."""
     if not _ws_clients or not _event_loop:
         return
-    payload = json.dumps(msg)
     # Schedule broadcast on the main asyncio loop
-    asyncio.run_coroutine_threadsafe(_broadcast(payload), _event_loop)
+    asyncio.run_coroutine_threadsafe(_broadcast(msg), _event_loop)
 
 
-async def _broadcast(payload: str) -> None:
-    """Send event to all connected WebSocket clients."""
-    dead = set()
-    for ws in _ws_clients:
+async def _broadcast(msg: dict) -> None:
+    """Send an event to the browsers that may see its project. One without a project is for those that see all."""
+    payload = msg.get("payload")
+    project = payload.get("project_id") if isinstance(payload, dict) else None
+    text = json.dumps(msg)
+    for ws, projects in list(_ws_clients.items()):
+        if projects is not None and (not project or project not in projects):
+            continue
         try:
-            await ws.send_text(payload)
-        except Exception:  # best-effort: a failed send marks the client as dead; it is dropped below
-            dead.add(ws)
-    _ws_clients.difference_update(dead)
+            await ws.send_text(text)
+        except Exception:  # best-effort: a failed send marks the client as dead
+            _ws_clients.pop(ws, None)
+
+
+def _foreign_page(ws: WebSocket) -> bool:
+    """Whether a page of another site opened this WebSocket: the browser sends the user's cookie along, CORS does not apply.
+
+    Names are compared without the port, as cookies are; a proxy in front that changes the name needs CORS_ORIGINS.
+    """
+    origin = ws.headers.get("origin")
+    if not origin or origin.rstrip("/") in cors_origins():   # no Origin: not a browser
+        return False
+    try:
+        return urlsplit(origin).hostname != urlsplit(f"//{ws.headers.get('host', '')}").hostname
+    except ValueError:
+        return True
+
+
+async def _feed_projects(ws: WebSocket) -> list[str] | None:
+    """The projects this browser's login may see now (None = all). PermissionError: it is not logged in, or no longer."""
+    session_id = ws.cookies.get(SESSION_COOKIE_NAME)
+    raw = await asyncio.to_thread(_memcached.get, f"session:{session_id}") if session_id and _memcached else None
+    token = json.loads(raw).get("token") if raw else None
+    if not token:
+        raise PermissionError("no session")
+    answer = await _http_client.get(f"{AUTH_API_URL}/auth/tokens/validate", headers={"authorization": f"Bearer {token}"})
+    if answer.status_code in (401, 403):
+        raise PermissionError("the token is not valid")
+    if answer.status_code != 200:
+        raise OSError(f"auth-api answered {answer.status_code}")
+    claims = answer.json()
+    if claims.get("mfa_enrolment"):
+        raise PermissionError("the login is not complete")
+    if claims.get("scope_type") == "domain":   # as in the APIs of 1.0
+        raise PermissionError("project-scoped token required")
+    return await asyncio.to_thread(domain.visible_projects, claims)   # may ask auth-api for the projects of a domain
 
 
 @app.websocket("/ws/events")
 async def ws_events(ws: WebSocket):
+    """What happens in the projects of the user. 4401: log in first; 1013: try again later."""
     await ws.accept()
-    _ws_clients.add(ws)
-    log.info("WebSocket client connected (%d total)", len(_ws_clients))
+    if _foreign_page(ws):
+        return await ws.close(code=4403)
     try:
         while True:
-            # Keep connection alive — client sends pings or we just wait
-            await ws.receive_text()
+            _ws_clients[ws] = await _feed_projects(ws)
+            try:
+                async with asyncio.timeout(FEED_RECHECK):
+                    while True:
+                        await ws.receive_text()   # the browser has nothing to say; this notices that it is gone
+            except TimeoutError:
+                pass
     except WebSocketDisconnect:
         pass
+    except PermissionError:
+        await ws.close(code=4401)
+    except Exception as exc:
+        log.warning("live feed closed, the login cannot be checked: %s", exc)
+        await ws.close(code=1013)
     finally:
-        _ws_clients.discard(ws)
-        log.info("WebSocket client disconnected (%d remaining)", len(_ws_clients))
+        _ws_clients.pop(ws, None)
 
 
 # ── XShell: WebSocket → PTY gateway ────────────────────────────────────────────
@@ -173,6 +220,8 @@ def _set_winsize(master_fd: int, cols: int, rows: int) -> None:
 async def ws_xshell(ws: WebSocket):
     """XShell terminal: authenticate via the dashboard session cookie, spawn bash."""
     await ws.accept()
+    if _foreign_page(ws):
+        return await ws.close(code=4403)
 
     session_id = ws.cookies.get(SESSION_COOKIE_NAME)
     if not session_id or not _memcached:
@@ -746,6 +795,9 @@ async def ws_xide_proxy(ws: WebSocket, path: str = ""):
     Bridges the browser WebSocket through FastAPI → upstream code-server.
     Supports sub-paths (e.g. /socket) and forwards subprotocols + cookies.
     """
+    if _foreign_page(ws):
+        await ws.accept()
+        return await ws.close(code=4403)
     session_id = ws.cookies.get(SESSION_COOKIE_NAME)
     if not session_id or not _memcached:
         await ws.accept()
