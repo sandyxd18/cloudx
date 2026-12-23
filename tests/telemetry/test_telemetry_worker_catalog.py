@@ -5,6 +5,14 @@ from services.telemetry_worker.app import main as w
 from shared import catalog
 
 
+def _compute(monkeypatch, items):
+    """compute-api with these servers; returns the URLs it is asked."""
+    seen = []
+    monkeypatch.setattr(w.servers.requests, "get", lambda url, **kw: seen.append(url) or SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: {"servers": items}))
+    return seen
+
+
 def _down(service, interface="internal"):
     raise catalog.CatalogError(f"cannot resolve service '{service}'")
 
@@ -16,20 +24,10 @@ def no_overrides(monkeypatch):
 
 
 def test_instances_come_from_the_compute_host_in_the_catalog(monkeypatch):
-    seen = []
     monkeypatch.setattr(catalog, "url", lambda service, interface="internal": "http://catalog-host:8003/")
-    monkeypatch.setattr(w, "_api", lambda method, url, **kw: seen.append(url) or SimpleNamespace(
-        status_code=200, json=lambda: {"servers": [{"id": "s1", "name": "vm", "project_id": "p"}]}))
+    seen = _compute(monkeypatch, [{"id": "s1", "name": "vm", "project_id": "p"}])
     assert w._get_active_instances() == [{"id": "s1", "name": "vm", "project_id": "p"}]
-    assert seen == ["http://catalog-host:8003/servers?all_tenants=true&status=ACTIVE"]
-
-
-def test_instances_are_read_from_the_items_list_compute_api_really_returns(monkeypatch):
-    # GET /servers answers {"items": [...]}; reading only a "servers" key found no instance and no metric was ever sent
-    monkeypatch.setattr(catalog, "url", lambda service, interface="internal": "http://catalog-host:8003/")
-    monkeypatch.setattr(w, "_api", lambda method, url, **kw: SimpleNamespace(
-        status_code=200, json=lambda: {"items": [{"id": "s1", "name": "vm", "project_id": "p", "status": "ACTIVE"}]}))
-    assert w._get_active_instances() == [{"id": "s1", "name": "vm", "project_id": "p"}]
+    assert seen == ["http://catalog-host:8003/internal/servers"]
 
 
 def test_only_this_nodes_instances_are_sampled_and_the_libvirt_domain_name_is_kept(monkeypatch):
@@ -40,7 +38,7 @@ def test_only_this_nodes_instances_are_sampled_and_the_libvirt_domain_name_is_ke
         {"id": "s1", "name": "vm", "project_id": "p", "host": "infra03", "libvirt_domain_name": "mini-os-vm-s1"},
         {"id": "s2", "name": "other", "project_id": "p", "host": "infra02", "libvirt_domain_name": "mini-os-other-s2"},
     ]
-    monkeypatch.setattr(w, "_api", lambda method, url, **kw: SimpleNamespace(status_code=200, json=lambda: {"items": items}))
+    _compute(monkeypatch, items)
     assert w._get_active_instances() == [{"id": "s1", "name": "vm", "project_id": "p", "domain": "mini-os-vm-s1"}]
 
 
@@ -48,7 +46,7 @@ def test_unconfigured_compute_host_samples_every_instance(monkeypatch):
     monkeypatch.setattr(catalog, "url", lambda service, interface="internal": "http://catalog-host:8003/")
     monkeypatch.setattr(w, "COMPUTE_HOST", "single-node")
     items = [{"id": "s1", "name": "a", "project_id": "p", "host": "node-a"}, {"id": "s2", "name": "b", "project_id": "p", "host": "node-b"}]
-    monkeypatch.setattr(w, "_api", lambda method, url, **kw: SimpleNamespace(status_code=200, json=lambda: {"items": items}))
+    _compute(monkeypatch, items)
     assert [i["id"] for i in w._get_active_instances()] == ["s1", "s2"]
 
 
@@ -79,11 +77,9 @@ def test_domain_is_looked_up_by_its_libvirt_name_first(monkeypatch):
 def test_compute_override_wins_over_a_failing_catalog(monkeypatch):
     monkeypatch.setenv("COMPUTE_API_URL", "http://override-host:1")
     monkeypatch.setattr(catalog, "_catalog", lambda service: pytest.fail("the override must not consult the catalog"))
-    seen = []
-    monkeypatch.setattr(w, "_api", lambda method, url, **kw: seen.append(url) or SimpleNamespace(
-        status_code=200, json=lambda: {"servers": []}))
+    seen = _compute(monkeypatch, [])
     w._get_active_instances()
-    assert seen == ["http://override-host:1/servers?all_tenants=true&status=ACTIVE"]
+    assert seen == ["http://override-host:1/internal/servers"]
 
 
 def test_catalog_failure_falls_back_to_libvirt_like_an_unreachable_compute_api(monkeypatch):

@@ -21,7 +21,7 @@ import time
 import xml.etree.ElementTree as ET
 
 import requests
-from shared import catalog
+from shared import catalog, servers
 from shared.internal import internal_headers
 from shared.proc import run
 
@@ -196,21 +196,14 @@ def _get_active_instances() -> list[dict]:
     
     # Try compute-api first
     try:
-        r = _api("GET", f"{catalog.url('compute').rstrip('/')}/servers?all_tenants=true&status=ACTIVE", timeout=10)
-        if r.status_code in (200, 201):
-            data = r.json()
-            for s in data.get("items", data.get("servers", [])):  # compute-api answers {"items": [...]}
-                if COMPUTE_HOST != "single-node" and s.get("host") and s["host"] != COMPUTE_HOST:
-                    continue  # another node's worker samples it
-                inst = {
-                    "id": s.get("id", s.get("uuid", "")),
-                    "name": s.get("name", ""),
-                    "project_id": s.get("project_id", s.get("tenant_id", "")),
-                }
-                if s.get("libvirt_domain_name"):  # libvirt calls the domain mini-os-<name>-<id8>, not the server id or name
-                    inst["domain"] = s["libvirt_domain_name"]
-                instances.append(inst)
-            return instances
+        for s in servers.all_servers(catalog.url("compute"), timeout=10):
+            if COMPUTE_HOST != "single-node" and s.get("host") and s["host"] != COMPUTE_HOST:
+                continue  # another node's worker samples it
+            inst = {"id": s["id"], "name": s["name"], "project_id": s["project_id"]}
+            if s.get("libvirt_domain_name"):  # libvirt calls the domain mini-os-<name>-<id8>, not the server id or name
+                inst["domain"] = s["libvirt_domain_name"]
+            instances.append(inst)
+        return instances
     except Exception as e:
         log.debug("Failed to get instances from compute-api: %s", e)
     

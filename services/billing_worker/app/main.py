@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import requests
-from shared import catalog
+from shared import catalog, servers
 from shared.internal import internal_headers
 
 
@@ -90,7 +90,11 @@ def _list(service: str, path: str, key: str) -> list[dict] | None:
 
 
 def _get_active_servers() -> list[dict] | None:
-    return _list("compute", "/servers?all_tenants=true", "servers")
+    try:
+        return servers.all_servers(catalog.url("compute"))
+    except Exception as e:
+        log.error("Failed to get servers: %s", e)
+        return None
 
 
 def _get_volumes() -> list[dict] | None:
