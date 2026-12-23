@@ -121,6 +121,11 @@ class TestBillingAPI:
         r = requests.post(f"{BILLING_URL}/billing/invoices?project_id={test_project_id}&year=2025&month=13", headers=auth_headers, timeout=10)
         assert r.status_code == 422
 
+    def test_the_running_month_has_no_invoice_yet(self, auth_headers, test_project_id):
+        now = datetime.now(timezone.utc)
+        r = requests.post(f"{BILLING_URL}/billing/invoices?project_id={test_project_id}&year={now.year}&month={now.month}", headers=auth_headers, timeout=10)
+        assert r.status_code == 422
+
     def test_list_invoices(self, auth_headers, test_project_id):
         r = requests.get(f"{BILLING_URL}/billing/invoices?project_id={test_project_id}", headers=auth_headers, timeout=10)
         assert r.status_code == 200

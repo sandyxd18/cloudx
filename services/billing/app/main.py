@@ -26,7 +26,7 @@ from jinja2 import Template
 from pydantic import BaseModel
 from sqlalchemy import (
     Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text,
-    create_engine, delete, select, text
+    create_engine, delete, func, select, text
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
@@ -104,7 +104,7 @@ class Invoice(Base):
         onupdate=lambda: datetime.now(timezone.utc),
     )
 
-    items: Mapped[list["InvoiceItem"]] = relationship("InvoiceItem", back_populates="invoice", cascade="all, delete-orphan")
+    items: Mapped[list["InvoiceItem"]] = relationship("InvoiceItem", back_populates="invoice", cascade="all, delete-orphan", order_by="InvoiceItem.id")
 
 
 class InvoiceItem(Base):
@@ -340,10 +340,84 @@ def _month_range(year: int, month: int) -> tuple[datetime, datetime]:
     end = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=timezone.utc)
     return start, end
 
+
+
+def _this_month() -> datetime:
+    return datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _finished_month(year: int, month: int) -> tuple[datetime, datetime]:
+    start, end = _month_range(year, month)
+    if end > datetime.now(timezone.utc):
+        raise HTTPException(status_code=422, detail=f"{year}-{month:02d} is not over yet; the summary shows the costs until now")
+    return start, end
+
+
+def _lock_invoices(db: Session) -> None:
+    """One invoice at a time until the commit: the number comes after the highest one, and a period has one invoice."""
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(724017)"))
+
+
 def _next_invoice_number(db: Session) -> str:
-    today = datetime.now(timezone.utc).strftime("%Y%m%d")
-    count = db.execute(select(Invoice).where(Invoice.invoice_number.like(f"INV-{today}-%"))).scalars().all()
-    return f"INV-{today}-{len(count) + 1:04d}"
+    prefix = f"INV-{datetime.now(timezone.utc):%Y%m%d}-"
+    last = db.scalar(select(Invoice.invoice_number).where(Invoice.invoice_number.like(f"{prefix}%"))
+                     .order_by(func.length(Invoice.invoice_number).desc(), Invoice.invoice_number.desc()).limit(1))
+    return f"{prefix}{int(last[len(prefix):]) + 1 if last else 1:04d}"
+
+
+def _write_invoice(db: Session, pid: str, pids: list[str], start: datetime, end: datetime, notes: str | None = None) -> tuple[Invoice, bool] | None:
+    """The invoice of the usage that starts in [start, end), and whether it is new. None: there is one already and
+    it is right. A draft is written again under its number when there is more usage than it has: it was made before
+    the period was over, or usage came late. Less usage is no reason, old records are cleaned up. The caller commits."""
+    _lock_invoices(db)
+    u = UsageRecord
+    lines = db.execute(
+        select(u.resource_type, u.resource_id, u.unit, u.rate_per_unit, func.sum(u.quantity).label("quantity"), func.sum(u.total_cost).label("total"),
+               func.min(u.period_start).label("first"), func.max(u.period_end).label("last"))
+        .where(u.project_id.in_(pids), u.period_start >= start, u.period_start < end)
+        .group_by(u.resource_type, u.resource_id, u.unit, u.rate_per_unit)
+        .order_by(u.resource_type, u.resource_id, func.min(u.period_start))
+    ).all()
+    subtotal = sum((line.total for line in lines), Decimal("0.00"))
+    inv = db.scalar(select(Invoice).where(Invoice.project_id == pid, Invoice.period_start == start, Invoice.period_end == end).limit(1))
+    new = inv is None
+    if new:
+        inv = Invoice(invoice_number=_next_invoice_number(db), project_id=pid, period_start=start, period_end=end,
+                      tax_rate=Decimal("0.11"), status="draft", notes=notes)
+        db.add(inv)
+    elif inv.status != "draft" or subtotal <= inv.subtotal:
+        return None
+    inv.subtotal, inv.tax_amount = subtotal, subtotal * inv.tax_rate
+    inv.total = inv.subtotal + inv.tax_amount
+    inv.items = [InvoiceItem(
+        resource_type=line.resource_type, resource_id=line.resource_id, quantity=line.quantity, unit=line.unit,
+        rate_per_unit=line.rate_per_unit, total=line.total, description=f"Usage {line.resource_type} ({line.first} - {line.last})",
+    ) for line in lines]
+    return inv, new
+
+
+def _invoice_finished_months(db: Session, end: datetime) -> dict:
+    """Every project that has usage in a month before `end` gets its invoice, or a complete one. The usage says which
+    projects there are: auth-api no longer knows the deleted ones."""
+    done = {"created": 0, "updated": 0}
+    first = db.scalar(select(func.min(UsageRecord.period_start)))
+    if first is None:
+        return done
+    start, stop = _month_range(first.year, first.month)
+    while stop <= end:
+        projects = db.execute(select(UsageRecord.project_id, func.sum(UsageRecord.total_cost)).where(
+            UsageRecord.period_start >= start, UsageRecord.period_start < stop).group_by(UsageRecord.project_id).order_by(UsageRecord.project_id)).all()
+        made = dict(db.execute(select(Invoice.project_id, Invoice.subtotal).where(Invoice.period_start == start, Invoice.period_end == stop)).all())
+        for pid, cost in projects:
+            if pid in made and cost <= made[pid]:
+                continue
+            written = _write_invoice(db, pid, [pid], start, stop)
+            db.commit()   # one by one: a run that is cut off goes on from here
+            if written:
+                done["created" if written[1] else "updated"] += 1
+        start, stop = _month_range(stop.year, stop.month)
+    return done
 
 
 # ── Rating Sheets ─────────────────────────────────────────────────────────────
@@ -455,8 +529,11 @@ def create_usage_records_batch(user: AdminOrInternal, items: list[UsageBatchItem
 
 @app.post("/billing/cleanup")
 def cleanup_usage_records(user: AdminOrInternal, db: DB, days: int = Query(365, ge=1)):
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    res = db.execute(delete(UsageRecord).where(UsageRecord.period_end < cutoff))
+    """Whole months only, and first the invoices of those months are made: usage goes when it is on one."""
+    old = datetime.now(timezone.utc) - timedelta(days=days)
+    cutoff = old.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    _invoice_finished_months(db, cutoff)
+    res = db.execute(delete(UsageRecord).where(UsageRecord.period_start < cutoff))
     db.commit()
     return {"deleted": res.rowcount}
 
@@ -511,78 +588,31 @@ def create_invoice(
     pid = f"domain:{domain_id}" if domain_id else _scope(user, project_id) or user.get("project_id") or "admin"
     now = datetime.now(timezone.utc)
     if year and month:
-        p_start, p_end = _month_range(year, month)
+        p_start, p_end = _finished_month(year, month)
     else:
         p_start = period_start or (now - timedelta(days=30))
         p_end = period_end or now
 
-    if db.execute(select(Invoice.id).where(
-        Invoice.project_id == pid, Invoice.period_start == p_start, Invoice.period_end == p_end
-    ).limit(1)).first():
+    written = _write_invoice(db, pid, [pid] if pids is None else pids, p_start, p_end, notes)
+    if not written:
         raise HTTPException(status_code=409, detail="Invoice for this project and period already exists")
-
-    # Aggregate usage for project in period
-    usages = db.execute(
-        select(UsageRecord).where(
-            UsageRecord.project_id.in_(pids) if pids is not None else UsageRecord.project_id == pid,
-            UsageRecord.period_start >= p_start,
-            UsageRecord.period_end <= p_end,
-        )
-    ).scalars().all()
-
-    items = []
-    subtotal = Decimal("0.00")
-    for u in usages:
-        item_total = u.total_cost
-        subtotal += item_total
-        items.append({
-            "resource_type": u.resource_type,
-            "resource_id": u.resource_id,
-            "description": f"Usage {u.resource_type} ({u.period_start} - {u.period_end})",
-            "quantity": float(u.quantity),
-            "unit": u.unit,
-            "rate_per_unit": float(u.rate_per_unit),
-            "total": float(item_total),
-        })
-
-    tax_rate = Decimal("0.11")
-    tax_amount = subtotal * tax_rate
-    total = subtotal + tax_amount
-
-    invoice = Invoice(
-        invoice_number=_next_invoice_number(db),
-        project_id=pid,
-        period_start=p_start,
-        period_end=p_end,
-        subtotal=subtotal,
-        tax_rate=tax_rate,
-        tax_amount=tax_amount,
-        total=total,
-        status="draft",
-        notes=notes,
-    )
-    for it in items:
-        invoice.items.append(InvoiceItem(**it))
-    db.add(invoice)
     db.commit()
-    db.refresh(invoice)
+    db.refresh(written[0])
+    return _detail(written[0])
 
-    return {
-        "id": invoice.id,
-        "invoice_number": invoice.invoice_number,
-        "project_id": invoice.project_id,
-        "period_start": invoice.period_start,
-        "period_end": invoice.period_end,
-        "subtotal": invoice.subtotal,
-        "tax_rate": invoice.tax_rate,
-        "tax_amount": invoice.tax_amount,
-        "total": invoice.total,
-        "status": invoice.status,
-        "notes": invoice.notes,
-        "created_at": invoice.created_at,
-        "updated_at": invoice.updated_at,
-        "items": items,
-    }
+
+@app.post("/billing/invoices/run")
+def make_monthly_invoices(user: AdminOrInternal, db: DB, year: int | None = None, month: int | None = None):
+    """The invoices that are missing of all finished months, until the given one or the last one. Safe to repeat."""
+    if (year is None) != (month is None):
+        raise HTTPException(status_code=422, detail="year and month go together")
+    end = _this_month() if year is None else _finished_month(year, month)[1]
+    return _invoice_finished_months(db, end)
+
+
+def _detail(inv: Invoice) -> dict:
+    out = {c.name: getattr(inv, c.name) for c in Invoice.__table__.columns}
+    return {**out, "items": [{c.name: getattr(i, c.name) for c in InvoiceItem.__table__.columns} for i in inv.items]}
 
 
 @app.get("/billing/invoices", response_model=list[InvoiceOut])
@@ -611,26 +641,7 @@ def _own_invoice(db: Session, user: dict, invoice_id: int) -> Invoice:
 
 @app.get("/billing/invoices/{invoice_id}", response_model=InvoiceDetailOut)
 def get_invoice(user: CurrentUser, invoice_id: int, db: DB):
-    inv = _own_invoice(db, user, invoice_id)
-    if not inv:
-        raise HTTPException(status_code=404, detail="Invoice not found")
-    items = [{c.name: getattr(i, c.name) for c in i.__table__.columns} for i in inv.items]
-    return {
-        "id": inv.id,
-        "invoice_number": inv.invoice_number,
-        "project_id": inv.project_id,
-        "period_start": inv.period_start,
-        "period_end": inv.period_end,
-        "subtotal": inv.subtotal,
-        "tax_rate": inv.tax_rate,
-        "tax_amount": inv.tax_amount,
-        "total": inv.total,
-        "status": inv.status,
-        "notes": inv.notes,
-        "created_at": inv.created_at,
-        "updated_at": inv.updated_at,
-        "items": items,
-    }
+    return _detail(_own_invoice(db, user, invoice_id))
 
 
 @app.post("/billing/invoices/{invoice_id}/pdf")
