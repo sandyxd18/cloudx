@@ -4,6 +4,14 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.34 (2026-12-23)
+
+For clouds that use scaling groups: their cooldowns did not hold. No schema change, see `docs/releases/v1.0.34.md`.
+
+### Fixed
+- A scaling group grew or shrank by a server every 30 seconds until its maximum or minimum, whatever its cooldowns were, because
+  orchestration-worker did not learn when the group was scaled last.
+
 ## 1.0.33 (2026-12-23)
 
 For clouds with more than 200 servers: volumes that a running server uses could be marked as available, and then be deleted or attached
