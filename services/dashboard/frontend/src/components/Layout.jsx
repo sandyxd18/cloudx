@@ -231,7 +231,7 @@ export default function Layout() {
   const { user, logout, projects, switchProject } = useAuth()
   const { isDark, toggleMode } = useTheme()
   const flashItems = useFlashItems()
-  const { open: xshellOpen, setOpen: setXShellOpen } = useXShell()
+  const { open: xshellOpen, setOpen: setXShellOpen, modes: shells } = useXShell()
   const navigate = useNavigate()
   const location = useLocation()
   const [navOpen, setNavOpen] = useState(true)
@@ -240,12 +240,13 @@ export default function Layout() {
   const crumbs = useMemo(() => buildCrumbs(location.pathname), [location.pathname])
 
   const navItems = useMemo(() => {
-    if (user?.role === 'admin') return NAV_ITEMS
+    const items = user?.xide ? NAV_ITEMS : NAV_ITEMS.map(s => s.items ? { ...s, items: s.items.filter(i => i.href !== '/xide') } : s)
+    if (user?.role === 'admin') return items
     // a domain admin gets the identity pages only; the rest of Administration is system-wide
     const idPages = ['/admin', '/role-assignments']
-    return NAV_ITEMS.map(s => s.text !== 'Administration' ? s
+    return items.map(s => s.text !== 'Administration' ? s
       : user?.domain_admin ? { ...s, items: s.items.filter(i => idPages.includes(i.href)) } : null).filter(Boolean)
-  }, [user?.role, user?.domain_admin])
+  }, [user?.role, user?.domain_admin, user?.xide])
 
   // Highlight the deepest matching nav link.
   const activeHref = useMemo(() => {
@@ -286,15 +287,15 @@ export default function Layout() {
         }
       },
     },
-    // XShell / XIDE docked panel toggle — the AWS CloudShell terminal icon.
-    {
+    // XShell / XIDE docked panel toggle, for those who may use one of them.
+    ...(shells.length ? [{
       type: 'button',
       iconSvg: <Terminal size={16} />,
       text: xshellOpen ? 'XShell' : 'XShell',
       ariaLabel: xshellOpen ? 'Close XShell' : 'Open XShell',
       title: xshellOpen ? 'Close XShell' : 'Open XShell',
       onClick: () => setXShellOpen(!xshellOpen),
-    },
+    }] : []),
     // Dark / light visual mode toggle.
     {
       type: 'button',
@@ -360,7 +361,7 @@ export default function Layout() {
                   navigate(target.href)
                 }
               }}
-              options={SEARCH_TARGETS.map(t => ({ value: t.value }))}
+              options={SEARCH_TARGETS.filter(t => user?.xide || t.href !== '/xide').map(t => ({ value: t.value }))}
               enteredTextLabel={v => `Search for "${v}"`}
               ariaLabel="Search CloudX services"
               placeholder="Search services"
