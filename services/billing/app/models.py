@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, text
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 BIG = BigInteger().with_variant(Integer, "sqlite")
@@ -22,11 +22,22 @@ class Base(DeclarativeBase):
     pass
 
 
+class Settings(Base):
+    """Of the whole cloud, one row. Each invoice has a copy of its time."""
+    __tablename__ = "billing_settings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    tax_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4), nullable=False)
+
+
 class RatingSheet(Base):
-    """The price of a type as it is now; Rate has since when."""
+    """What has a price: a type, or a type for one project or one volume type. The prices are in Rate; rate_per_unit and
+    is_active here are what was last set."""
     __tablename__ = "billing_rating_sheets"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     resource_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    project_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    volume_type: Mapped[str | None] = mapped_column(String(255), nullable=True)
     unit: Mapped[str] = mapped_column(String(32), nullable=False)
     rate_per_unit: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), default="IDR")
@@ -36,13 +47,15 @@ class RatingSheet(Base):
 
 
 class Rate(Base):
-    """What a rating sheet said from `valid_from` until its next row. Rows are only added: the usage of before keeps its price."""
+    """The price of a rating sheet from `valid_from` until its next row. `tiers` come before rate_per_unit: [{"up_to", "rate"}],
+    "up_to" as the average amount of a project over the month."""
     __tablename__ = "billing_rates"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     sheet_id: Mapped[int] = mapped_column(Integer, ForeignKey("billing_rating_sheets.id", ondelete="CASCADE"), nullable=False, index=True)
     valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     rate_per_unit: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    tiers: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
 
 class Segment(Base):
@@ -61,6 +74,7 @@ class Segment(Base):
     resource_type: Mapped[str] = mapped_column(String(32), nullable=False)
     resource_id: Mapped[str] = mapped_column(String(64), nullable=False)
     resource_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    volume_type: Mapped[str | None] = mapped_column(String(255), nullable=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(20, 4), nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -100,7 +114,11 @@ class Invoice(Base):
     tax_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4), default=Decimal("0.11"))
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(15, 4), default=Decimal("0.00"))
     total: Mapped[Decimal] = mapped_column(Numeric(15, 4), default=Decimal("0.00"))
-    status: Mapped[str] = mapped_column(String(16), default="draft")
+    currency: Mapped[str] = mapped_column(String(3), default="IDR", server_default="IDR", nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="draft")   # -> issued -> paid; void from each of them
+    issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)

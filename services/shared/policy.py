@@ -87,7 +87,13 @@ _NEW_ADMIN_ACTIONS = (
     # billing
     "billing:rating-sheet:create",
     "billing:rating-sheet:update",
+    "billing:rate:delete",
+    "billing:settings:update",
     "billing:usage-record:create",
+    "billing:invoice:create",
+    "billing:invoice:issue",
+    "billing:invoice:pay",
+    "billing:invoice:void",
     # networking
     "networking:qos-policy:delete",
     "networking:subnet-pool:delete",

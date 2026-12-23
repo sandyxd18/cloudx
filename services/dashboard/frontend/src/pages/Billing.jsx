@@ -19,6 +19,14 @@ import { ResourceStatus, TableEmpty, TableNoMatch, counterText } from '../compon
 const PAGE_SIZE = 25
 const money = (n, cur = 'IDR') =>
   `${cur} ${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+const amount = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 4 })
+const priceScope = (p) => [p.project_id && `Project ${p.project_id}`, p.volume_type && `Volume type ${p.volume_type}`].filter(Boolean).join(', ') || 'Everyone'
+// ["First 100: IDR 0.00 / gb-hour", "Then: IDR 25.00 / gb-hour"]; tiers count the average amount over the month
+const priceSteps = (p) => {
+  const each = (rate) => `${money(rate, p.currency)} / ${p.unit || 'hour'}`
+  const tiers = p.tiers || []
+  return [...tiers.map((t, i) => `${i ? 'Up to' : 'First'} ${amount(t.up_to)}: ${each(t.rate)}`), tiers.length ? `Then: ${each(p.rate_per_unit)}` : each(p.rate_per_unit)]
+}
 const day = (d) => (d ? String(d).slice(0, 10) : '—')
 
 function saveBlob(name, blob) {
@@ -224,7 +232,7 @@ export default function BillingPage() {
                     { id: 't', header: 'Resource type', cell: i => <Box fontWeight="bold">{i.resource_type}</Box> },
                     { id: 'id', header: 'Resource', cell: i => i.resource_name || i.resource_id || '—' },
                     { id: 'q', header: 'Quantity', cell: i => `${Number(i.quantity || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${i.unit || ''}` },
-                    { id: 'c', header: 'Cost', cell: i => i.rate_per_unit === null ? 'No price' : money(i.total_cost) },
+                    { id: 'c', header: 'Cost', cell: i => i.rate_per_unit === null ? 'No price' : money(i.total_cost, summary?.currency) },
                     { id: 'p', header: 'Period', cell: i => `${day(i.period_start)} to ${day(i.period_end)}` },
                   ]}
                   items={usage.items}
@@ -245,7 +253,8 @@ export default function BillingPage() {
                   header={<Header variant="h2" counter={counterText(ratingSheets.length)} actions={<Button iconName="refresh" onClick={loadRates} ariaLabel="Refresh rating sheets" />}>Resource pricing rules</Header>}
                   columnDefinitions={[
                     { id: 'service', header: 'Resource', cell: i => <Box fontWeight="bold">{i.resource_type}</Box> },
-                    { id: 'rate', header: 'Rate', cell: i => `${money(i.rate_per_unit, i.currency)} / ${i.unit || 'hour'}` },
+                    { id: 'scope', header: 'For', cell: i => priceScope(i) },
+                    { id: 'rate', header: 'Rate', cell: i => priceSteps(i).map(s => <div key={s}>{s}</div>) },
                     ...(isAdmin ? [{ id: 'active', header: 'Charged', cell: i => i.is_active ? 'Yes' : 'No, only measured' }] : []),
                     { id: 'description', header: 'Description', cell: i => i.description || '-' },
                   ]}
@@ -295,8 +304,8 @@ export default function BillingPage() {
       >
         <SpaceBetween size="m">
           <FormField label="Project ID" description="Leave empty for your own project"><Input value={form.project_id} onChange={({ detail: d }) => setForm(f => ({ ...f, project_id: d.value }))} /></FormField>
-          <FormField label="Year" description="Optional, e.g. 2026"><Input type="number" value={form.year} onChange={({ detail: d }) => setForm(f => ({ ...f, year: d.value }))} /></FormField>
-          <FormField label="Month" description="Optional, 1-12; a month that is over"><Input type="number" value={form.month} onChange={({ detail: d }) => setForm(f => ({ ...f, month: d.value }))} /></FormField>
+          <FormField label="Year" description="Leave year and month empty for the last month"><Input type="number" value={form.year} onChange={({ detail: d }) => setForm(f => ({ ...f, year: d.value }))} /></FormField>
+          <FormField label="Month" description="1-12, a month that is over"><Input type="number" value={form.month} onChange={({ detail: d }) => setForm(f => ({ ...f, month: d.value }))} /></FormField>
         </SpaceBetween>
       </Modal>
     </ContentLayout>

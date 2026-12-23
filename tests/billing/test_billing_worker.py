@@ -81,13 +81,13 @@ def cloud(monkeypatch):
 
 
 def test_a_round_sends_every_kind_as_it_is(cloud):
-    cloud.lists = {"servers": [ITEM], "volumes?all_tenants=true": {"items": [{"id": "v", "os-vol-tenant-attr:tenant_id": "p2", "name": "", "status": "in-use", "size_gb": 5, "created_at": None}]},
+    cloud.lists = {"servers": [ITEM], "volumes?all_tenants=true": {"items": [{"id": "v", "os-vol-tenant-attr:tenant_id": "p2", "name": "", "status": "in-use", "size_gb": 5, "type": "ssd", "created_at": None}]},
                    "load-balancers?all_tenants=true": {"load_balancers": [{"id": "l", "project_id": "p", "name": "lb", "provisioning_status": "ACTIVE", "lb_type": "ALB"}]}}
     before = datetime.now(timezone.utc)
     assert w.collect_once() == dict.fromkeys(w.KINDS, True)
     assert set(cloud.posted) == set(w.KINDS)
     assert cloud.posted["server"]["resources"] == [{"id": "x", "project_id": "p", "name": "n", "created_at": "2026-12-01T00:00:00", "usage": {"vcpu": 1, "ram": 1}}]
-    assert cloud.posted["volume"]["resources"] == [{"id": "v", "project_id": "p2", "name": None, "created_at": None, "usage": {"volume": 5}}]
+    assert cloud.posted["volume"]["resources"] == [{"id": "v", "project_id": "p2", "name": None, "created_at": None, "usage": {"volume": 5}, "volume_type": "ssd"}]
     assert cloud.posted["load_balancer"]["resources"][0]["usage"] == {"load_balancer_alb": 1}
     assert before <= datetime.fromisoformat(cloud.posted["server"]["taken_at"]) <= datetime.now(timezone.utc)
 

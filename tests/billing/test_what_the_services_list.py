@@ -35,6 +35,7 @@ def test_block_storage(env, billed):  # noqa: F811
     with env.svc.SessionLocal() as db:
         db.add(env.svc.VolumeBackup(id="b1", name="b", volume_id="v1", size_gb=2, status="available", project_id="p1")); db.commit()
     volumes, snapshots, backups = billed(env.client, "volume", "snapshot", "backup", guarded=False)
+    assert w._resource(w._listing(w.KINDS["volume"])[0], w.KINDS["volume"].usage)["volume_type"] == "lvm"
     assert volumes == [("v1", "p1", {"volume": 2})] and backups == [("b1", "p1", {"backup": 2})]
     assert sorted(snapshots) == [("s-gone", None, {"snapshot": 2}), ("s1", "p1", {"snapshot": 2})]
     assert env.client.get("/internal/snapshots").status_code in (401, 403) and env.client.get("/internal/backups").status_code in (401, 403)
