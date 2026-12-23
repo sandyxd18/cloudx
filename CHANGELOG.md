@@ -4,6 +4,18 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.32 (2026-12-23)
+
+An urgent security release: every user who could log in to the dashboard could get a root shell on the controller. Upgrade the dashboard at
+once, or stop it until you can. No schema change; XShell and XIDE are off after the upgrade, see `docs/releases/v1.0.32.md`.
+
+### Security
+- XShell gave every user root on the controller that serves the dashboard, with the keys of the cloud in its environment. XShell and XIDE are
+  now off unless the operator turns them on (`xshell_enabled`, `xide_enabled`), and for system admins only.
+- The name of an XIDE workspace could be any path, so every user could have the dashboard delete any directory of the controller, as root.
+- The live event feed of the dashboard (`/ws/events`) needed no login and carried the events of every project. It now checks the login and
+  sends a user only the events of the own project.
+
 ## 1.0.31 (2026-12-22)
 
 A security release: an uploaded image could bring a file of the compute or storage node with it, and image imports and webhooks could be
