@@ -18,7 +18,7 @@ ssh -L 8080:127.0.0.1:8080 <controller>
 ## The top bar
 
 - **Project switcher**: the projects your user belongs to.
-- **XShell**: a terminal panel inside the console.
+- **XShell**: a terminal panel inside the console. Only shown to admins, and only when the operator turned it on ([../dashboard-shells.md](../dashboard-shells.md)).
 - **Light / Dark**: the theme.
 - **User menu** (your name): *API access & endpoints*, *Access keys* (the credentials for the CLI), *Role management*, and *Sign out*.
 
@@ -37,7 +37,7 @@ The left menu is the same for everyone, except that *Administration* is only sho
 | Scaling groups | Auto-scaling groups ([autoscaling.md](autoscaling.md)) |
 | Stacks | Orchestration templates |
 | Queues, Reservations | The messaging and reservation services ([../messaging.md](../messaging.md), [../reservation.md](../reservation.md)) |
-| XIDE | A list of XIDE workspaces (created and deleted from the page); this tour does not go further into it |
+| XIDE | A list of XIDE workspaces (created and deleted from the page). Shown under the same conditions as XShell; this tour does not go further into it |
 
 **Containers**: Containers ([../container.md](../container.md)), Databases ([../database.md](../database.md)), High availability ([../ha.md](../ha.md)), Kubernetes Engine ([kubernetes.md](kubernetes.md)).
 

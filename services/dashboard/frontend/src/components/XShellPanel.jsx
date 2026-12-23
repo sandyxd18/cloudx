@@ -7,7 +7,7 @@ import SpaceBetween from '@cloudscape-design/components/space-between'
 import { useXShell } from './XShellContext.jsx'
 
 export default function XShellPanel() {
-  const { open, setOpen, height, setHeight, mode, setMode } = useXShell()
+  const { open, setOpen, height, setHeight, mode, setMode, modes } = useXShell()
 
   const terminalEl = useRef(null)
   const termRef = useRef(null)
@@ -222,20 +222,24 @@ export default function XShellPanel() {
         <SpaceBetween direction="horizontal" size="m" alignItems="center">
           <span style={{ color: '#7aa2f7', fontWeight: 600, fontSize: 13 }}>☁</span>
           <div style={{ display: 'flex', gap: 6 }}>
-            <Button
-              variant={mode === 'xshell' ? 'primary' : 'normal'}
-              onClick={() => setMode('xshell')}
-              data-testid="xshell-switch-terminal"
-            >
-              Terminal
-            </Button>
-            <Button
-              variant={mode === 'xide' ? 'primary' : 'normal'}
-              onClick={() => setMode('xide')}
-              data-testid="xshell-switch-ide"
-            >
-              IDE
-            </Button>
+            {modes.includes('xshell') && (
+              <Button
+                variant={mode === 'xshell' ? 'primary' : 'normal'}
+                onClick={() => setMode('xshell')}
+                data-testid="xshell-switch-terminal"
+              >
+                Terminal
+              </Button>
+            )}
+            {modes.includes('xide') && (
+              <Button
+                variant={mode === 'xide' ? 'primary' : 'normal'}
+                onClick={() => setMode('xide')}
+                data-testid="xshell-switch-ide"
+              >
+                IDE
+              </Button>
+            )}
           </div>
         </SpaceBetween>
 

@@ -55,5 +55,5 @@ Kept as history. New installs use the packages above.
 instances), `messaging.md` (queues)
 
 ## Observability and orchestration
-`telemetry-billing-events.md` (telemetry, billing, events), `orchestration-vpc-bgp.md` (multi-node scheduling,
+`telemetry-billing-events.md` (telemetry, billing, events), `dashboard-shells.md` (XShell and XIDE: off by default, admins only), `orchestration-vpc-bgp.md` (multi-node scheduling,
 auto-scaling, VPC peering and BGP)
