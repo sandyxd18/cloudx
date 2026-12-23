@@ -97,13 +97,11 @@ def test_an_answer_that_is_not_the_list_frees_nothing(answer, monkeypatch, tmp_p
 
 def test_every_server_is_billed(compute):
     from services.billing_worker.app import main as w
-    got = w._get_active_servers()
-    assert len(got) == MANY
-    end = START + timedelta(days=1)
-    records = w._aggregate_server_usage(got, end - timedelta(hours=1), end)
-    assert len(records) == 2 * MANY and {r["project_id"] for r in records} == {"p1"}
-    last = [r for r in records if r["resource_id"] == "s1004"]
-    assert {(r["resource_type"], r["quantity"], r["resource_name"]) for r in last} == {("vcpu", "2.0000", "n1004"), ("ram", "2.0000", "n1004")}
+    kind = w.KINDS["server"]
+    got = [w._resource(s, kind.usage) for s in w._listing(kind)]
+    assert len(got) == MANY and {r["project_id"] for r in got} == {"p1"}
+    last = next(r for r in got if r["id"] == "s1004")
+    assert last["usage"] == {"vcpu": 2, "ram": 2} and last["name"] == "n1004" and last["created_at"]
 
 
 def test_every_server_of_the_node_is_sampled(compute, monkeypatch):
@@ -121,7 +119,8 @@ def test_a_compute_api_of_before_changes_nothing(monkeypatch, tmp_path):
     monkeypatch.setattr(requests, "get", lambda url, **kw: SimpleNamespace(
         status_code=200, raise_for_status=lambda: None, json=lambda: {"servers": [{"id": "s1", "host": "h", "status": "ACTIVE"}]}
         if url.endswith("/internal/servers") else {"projects": {}} if url.endswith("/internal/projects") else {"items": []}))
-    assert billing._get_active_servers() is None
+    with pytest.raises(ValueError, match="older"):
+        billing._listing(billing.KINDS["server"])
     with pytest.raises(ValueError, match="older"):
         dns.collect_want()
 

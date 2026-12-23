@@ -10,7 +10,7 @@ DEFAULT_URL = "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/{db}"
 
 SERVICES = {
     "auth":          ("auth-api",          ["DATABASE_URL"],                                  "cloudx",               "services.auth.app.models"),
-    "billing":       ("billing-api",       ["BILLING_DATABASE_URL", "DATABASE_URL"],          "cloudx_billing",       "services.billing.app.main"),
+    "billing":       ("billing-api",       ["BILLING_DATABASE_URL", "DATABASE_URL"],          "cloudx_billing",       "services.billing.app.models"),
     "block_store":   ("block-store-api",   ["DATABASE_URL"],                                  "cloudx",               "services.block_store.app.models"),
     "compute":       ("compute-api",       ["DATABASE_URL"],                                  "cloudx",               "services.compute.app.models"),
     "dns":           ("dns-api",           ["DATABASE_URL"],                                  "cloudx",               "services.dns.app.main"),

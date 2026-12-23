@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
 from shared import catalog, dns_names, domain_scope, policy
+from shared.auth_middleware import InternalAuth
 from sqlalchemy import delete, func, select
 
 from .. import quota, signing
@@ -114,6 +115,13 @@ def list_buckets(current: Caller("object-store:bucket:list"), db: DB, shared: bo
     if shared:
         return {"buckets": [_shared_out(*row) for row in shared_buckets(db, current)]}
     return {"buckets": [bucket_out(b) for b in buckets_of(db, current)]}
+
+
+@router.get("/internal/buckets", dependencies=[InternalAuth])
+def internal_buckets(db: DB):
+    """Every bucket with the bytes that count for its quota, for billing."""
+    return {"items": [{"id": b.id, "name": b.name, "project_id": b.project_id, "bytes": b.size_bytes + b.other_bytes, "status": b.status,
+                       "created_at": b.created_at} for b in db.scalars(select(Bucket))]}
 
 
 @router.get("/usage")

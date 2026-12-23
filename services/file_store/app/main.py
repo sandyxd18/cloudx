@@ -257,6 +257,12 @@ def create_share(body: ShareIn, current: CurrentUser, db: DB):
 def list_shares(current: CurrentUser, db: DB):
     return {"items": [_share_out(db, s) for s in _list(db, Share, current)]}
 
+@app.get("/internal/shares", dependencies=[InternalAuth])
+def internal_shares(db: DB):
+    """Every share, for billing."""
+    return {"items": [{"id": s.id, "name": s.name, "project_id": s.project_id, "size_gb": s.size_gb, "status": s.status, "created_at": s.created_at}
+                      for s in db.scalars(select(Share))]}
+
 @app.get("/shares/{sid}")
 def get_share(sid: str, current: CurrentUser, db: DB):
     return _share_out(db, _get(db, Share, sid, current))

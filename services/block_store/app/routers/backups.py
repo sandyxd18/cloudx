@@ -1,7 +1,7 @@
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from shared import policy
-from shared.auth_middleware import CurrentUser
+from shared.auth_middleware import CurrentUser, InternalAuth
 from sqlalchemy import select
 
 from .. import clients, keys
@@ -69,6 +69,13 @@ def list_backups(current: CurrentUser, db: DB):
     if current.get("role") != "admin":
         q = q.where(VolumeBackup.project_id == current.get("project_id"))
     return {"items": [_backup_to_dict(b) for b in db.scalars(q.order_by(VolumeBackup.created_at.desc())).all()]}
+
+
+@router.get("/internal/backups", dependencies=[InternalAuth])
+def internal_backups(db: DB):
+    """Every backup, for billing."""
+    return {"items": [{"id": b.id, "name": b.name, "project_id": b.project_id, "size_gb": b.size_gb, "status": b.status, "created_at": b.created_at}
+                      for b in db.scalars(select(VolumeBackup))]}
 
 
 @router.get("/backups/{backup_id}")

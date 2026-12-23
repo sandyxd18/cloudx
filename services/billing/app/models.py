@@ -1,0 +1,123 @@
+"""The tables of billing-api."""
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+BIG = BigInteger().with_variant(Integer, "sqlite")
+ALWAYS = datetime(1970, 1, 1, tzinfo=timezone.utc)   # a rate that was there before rates had a history
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def utc(v: datetime) -> datetime:
+    """SQLite gives times without a zone."""
+    return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class RatingSheet(Base):
+    """The price of a type as it is now; Rate has since when."""
+    __tablename__ = "billing_rating_sheets"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    resource_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    unit: Mapped[str] = mapped_column(String(32), nullable=False)
+    rate_per_unit: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="IDR")
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Rate(Base):
+    """What a rating sheet said from `valid_from` until its next row. Rows are only added: the usage of before keeps its price."""
+    __tablename__ = "billing_rates"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sheet_id: Mapped[int] = mapped_column(Integer, ForeignKey("billing_rating_sheets.id", ondelete="CASCADE"), nullable=False, index=True)
+    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    rate_per_unit: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class Segment(Base):
+    """A resource used `amount` of a type (2 vCPUs, 40 GB) from `started_at` until `ended_at`. While that is null it still
+    does, as far as the last collection of its kind knows. A change of the amount or the project ends it and begins another."""
+    __tablename__ = "billing_segments"
+    __table_args__ = (
+        Index("uq_billing_segments_open", "resource_type", "resource_id", unique=True,
+              postgresql_where=text("ended_at IS NULL"), sqlite_where=text("ended_at IS NULL")),
+        Index("ix_billing_segments_project", "project_id", "started_at"),
+        Index("ix_billing_segments_ended", "ended_at"),
+    )
+    id: Mapped[int] = mapped_column(BIG, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    resource_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(20, 4), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Collection(Base):
+    """When all resources of a kind were last seen."""
+    __tablename__ = "billing_collections"
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class UsageRecord(Base):
+    """Usage with a price of its own: what an admin adds, and what billing-worker of 1.0 recorded each hour."""
+    __tablename__ = "billing_usage_records"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    resource_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    resource_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
+    unit: Mapped[str] = mapped_column(String(32), nullable=False)
+    rate_per_unit: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
+    total_cost: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Invoice(Base):
+    __tablename__ = "billing_invoices"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    invoice_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    subtotal: Mapped[Decimal] = mapped_column(Numeric(15, 4), default=Decimal("0.00"))
+    tax_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4), default=Decimal("0.11"))
+    tax_amount: Mapped[Decimal] = mapped_column(Numeric(15, 4), default=Decimal("0.00"))
+    total: Mapped[Decimal] = mapped_column(Numeric(15, 4), default=Decimal("0.00"))
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+    items: Mapped[list["InvoiceItem"]] = relationship("InvoiceItem", back_populates="invoice", cascade="all, delete-orphan", order_by="InvoiceItem.id")
+
+
+class InvoiceItem(Base):
+    __tablename__ = "billing_invoice_items"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    invoice_id: Mapped[int] = mapped_column(Integer, ForeignKey("billing_invoices.id"), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    resource_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
+    unit: Mapped[str] = mapped_column(String(32), nullable=False)
+    rate_per_unit: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
+    total: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
+
+    invoice: Mapped["Invoice"] = relationship("Invoice", back_populates="items")

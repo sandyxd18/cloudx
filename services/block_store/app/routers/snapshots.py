@@ -1,11 +1,11 @@
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from shared import policy
-from shared.auth_middleware import CurrentUser, require_user_or_internal
+from shared.auth_middleware import CurrentUser, InternalAuth, require_user_or_internal
 from sqlalchemy import select
 
 from ..db import DB
-from ..lookups import can_access, require_snapshot, require_volume
+from ..lookups import can_access, require_snapshot, require_volume, snapshot_project
 from ..models import GroupSnapshot, Snapshot, Volume
 from ..schemas import ImageUploadIn, SnapshotIn
 from ..serializers import snapshot_to_os_dict
@@ -46,6 +46,13 @@ def list_snapshots(current: CurrentUser, db: DB):
     admin = current.get("role") == "admin"
     return {"items": [snapshot_to_os_dict(s) for s in db.scalars(select(Snapshot).order_by(Snapshot.created_at)).all()
                       if (s.volume_id in owner or admin) and can_access(owner.get(s.volume_id), current)]}
+
+
+@router.get("/internal/snapshots", dependencies=[InternalAuth])
+def internal_snapshots(db: DB):
+    """Every snapshot, for billing."""
+    return {"items": [{"id": s.id, "name": s.name, "project_id": snapshot_project(db, s), "size_gb": s.size_gb, "status": s.status, "created_at": s.created_at}
+                      for s in db.scalars(select(Snapshot))]}
 
 
 @router.get("/snapshots/{ref}")

@@ -72,15 +72,15 @@ export default function BillingPage() {
   const [busy, setBusy] = useState(false)
 
   const invoices = usePaged(api.getInvoices, [])
-  const usage = usePaged(api.getUsageRecords, [])
+  const usage = usePaged(api.getUsage, [])
 
   const loadRates = useCallback(() => {
     setLoadingRates(true)
-    api.getRatingSheets({ limit: 200 })
+    api.getRatingSheets({ limit: 200, active_only: !isAdmin })
       .then(r => setRatingSheets(Array.isArray(r) ? r : []))
       .catch(e => toast(e.message, 'error'))
       .finally(() => setLoadingRates(false))
-  }, [toast])
+  }, [toast, isAdmin])
 
   const loadSummary = useCallback(() => {
     api.getBillingSummary().then(setSummary).catch(e => toast(`Summary: ${e.message}`, 'error'))
@@ -151,7 +151,7 @@ export default function BillingPage() {
             <Box color="text-status-inactive">On this page</Box>
           </Container>
           <Container header={<Header variant="h3">Pricing rules</Header>}>
-            <Box fontSize="display-l" fontWeight="bold">{ratingSheets.length}</Box>
+            <Box fontSize="display-l" fontWeight="bold">{ratingSheets.filter(r => r.is_active).length}</Box>
             <Box color="text-status-inactive">Active rating rules</Box>
           </Container>
         </div>
@@ -214,24 +214,24 @@ export default function BillingPage() {
             },
             {
               id: 'usage',
-              label: 'Usage records',
+              label: 'Usage',
               content: (
                 <Table
                   variant="full-page"
                   stickyHeader
-                  header={<Header variant="h2" counter={counterText(usage.items.length)} actions={<Button iconName="refresh" onClick={usage.load} ariaLabel="Refresh usage" />}>Metered usage</Header>}
+                  header={<Header variant="h2" counter={counterText(usage.items.length)} actions={<Button iconName="refresh" onClick={usage.load} ariaLabel="Refresh usage" />} description="What each resource used this month">Metered usage</Header>}
                   columnDefinitions={[
                     { id: 't', header: 'Resource type', cell: i => <Box fontWeight="bold">{i.resource_type}</Box> },
                     { id: 'id', header: 'Resource', cell: i => i.resource_name || i.resource_id || '—' },
                     { id: 'q', header: 'Quantity', cell: i => `${Number(i.quantity || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${i.unit || ''}` },
-                    { id: 'c', header: 'Cost', cell: i => money(i.total_cost) },
-                    { id: 'p', header: 'Period', cell: i => `${day(i.period_start)} → ${day(i.period_end)}` },
+                    { id: 'c', header: 'Cost', cell: i => i.rate_per_unit === null ? 'No price' : money(i.total_cost) },
+                    { id: 'p', header: 'Period', cell: i => `${day(i.period_start)} to ${day(i.period_end)}` },
                   ]}
                   items={usage.items}
                   loading={usage.loading}
-                  loadingText="Loading usage records"
+                  loadingText="Loading usage"
                   pagination={usage.pagination}
-                  empty={<TableEmpty title="No usage recorded" subtitle="The billing worker records usage hourly for running resources." />}
+                  empty={<TableEmpty title="No usage recorded" subtitle="Usage appears a few minutes after a resource is created." />}
                 />
               ),
             },
@@ -246,6 +246,7 @@ export default function BillingPage() {
                   columnDefinitions={[
                     { id: 'service', header: 'Resource', cell: i => <Box fontWeight="bold">{i.resource_type}</Box> },
                     { id: 'rate', header: 'Rate', cell: i => `${money(i.rate_per_unit, i.currency)} / ${i.unit || 'hour'}` },
+                    ...(isAdmin ? [{ id: 'active', header: 'Charged', cell: i => i.is_active ? 'Yes' : 'No, only measured' }] : []),
                     { id: 'description', header: 'Description', cell: i => i.description || '-' },
                   ]}
                   items={ratingSheets}
