@@ -2,17 +2,16 @@
 import secrets
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query
-from shared import outbound
 from shared.domain import visible_projects
+from shared.webhooks import check_url
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import quota, store, webhooks
-from .access import Caller, own_project, project_of
+from .access import Caller, Service, own_project, project_of
 from .db import DB
 from .models import Delivery, Message, Queue, Subscription, Topic, new_id, now
 from .schemas import MAX_BODY, PublishIn, SubscriptionIn, SubscriptionPatch, TopicIn, stored_size
@@ -110,7 +109,7 @@ def list_topics(current: Caller("topic:list"), db: DB):
 
 
 @router.get("/topics/{ref}")
-def show_topic(ref: str, current: Caller("topic:show"), db: DB):
+def show_topic(ref: str, current: Service("topic:show"), db: DB):
     return _views(db, [_find(db, ref, current)])[0]
 
 
@@ -136,7 +135,7 @@ def delete_topic(ref: str, current: Caller("topic:delete"), db: DB):
 # ── publishing ───────────────────────────────────────────────────────────────
 
 @router.post("/topics/{ref}/messages", status_code=201)
-def publish(ref: str, data: PublishIn, current: Caller("topic:publish"), db: DB):
+def publish(ref: str, data: PublishIn, current: Service("topic:publish"), db: DB):
     """Every queue gets all the messages, or nothing is published. A webhook gets them later; when too many wait there, they fail at once."""
     sizes = [stored_size(m.body) for m in data.messages]
     if max(sizes) > MAX_BODY:
@@ -190,13 +189,9 @@ def _subscription(db: Session, topic: Topic, subscription_id: str, lock: bool = 
 
 
 def _check_url(url: str) -> None:
-    """The sender checks the address again every time; here the caller learns about it at once."""
     try:
-        parts = urlsplit(url)
-        if not parts.hostname:
-            raise ValueError("no host")
-        outbound.addresses(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
-    except (outbound.Refused, ValueError) as exc:
+        check_url(url)
+    except ValueError as exc:
         raise HTTPException(422, f"url: {exc}") from None
 
 

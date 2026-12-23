@@ -132,3 +132,19 @@ def test_topics_of_projects_are_apart(mq):
     mq.who = {"project_id": "p2", "role": "admin"}
     assert mq.post("/topics/news/subscriptions", json={"queue": theirs["id"]}).status_code == 404    # also not for an admin
     assert mq.get(f"/topics/{t['id']}").json()["project_id"] == "p1"
+
+
+def test_a_service_publishes_for_a_project(mq, monkeypatch):
+    from shared.auth_middleware import require_auth
+    from shared.internal import on_behalf_headers
+    monkeypatch.setenv("INTERNAL_TOKEN", "service-token")
+    mq.topic()
+    mq.queue()
+    mq.subscribe(queue="jobs")
+    mq.m.main.app.dependency_overrides.pop(require_auth)
+    alarm = lambda project: on_behalf_headers({"sub": "alarm", "role": "member", "roles": ["member"], "project_id": project, "scope_type": "project"})   # noqa: E731
+    say = lambda headers: mq.post("/topics/news/messages", json={"messages": [{"body": {"state": "alarm"}}]}, headers=headers).status_code   # noqa: E731
+    assert (say(alarm("p1")), say(alarm("p2")), say({})) == (201, 404, 401)
+    assert mq.get("/topics/news", headers=alarm("p1")).json()["name"] == "news" and mq.get("/topics", headers=alarm("p1")).status_code == 401
+    mq.m.main.app.dependency_overrides[require_auth] = lambda: mq.who
+    assert mq.bodies() == [{"state": "alarm"}]

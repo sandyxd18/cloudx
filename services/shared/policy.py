@@ -262,6 +262,13 @@ _PROJECT_USER_ACTIONS = (
     "event:subscription:delete",
     "event:delivery:list",
     "event:delivery:retry",
+    # telemetry
+    "telemetry:metric:list",
+    "telemetry:alarm:create",
+    "telemetry:alarm:list",
+    "telemetry:alarm:show",
+    "telemetry:alarm:update",
+    "telemetry:alarm:delete",
 )
 
 # Read-only: no caller can add or change an action at runtime.

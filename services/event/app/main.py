@@ -15,17 +15,17 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
-from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
-from shared import events, outbound, policy
+from shared import events, policy
 from shared.auth_middleware import OptionalAuth, require_user_or_internal
 from shared.cors import cors_origins
 from shared.domain import owns, sees_all, visible_projects
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
+from shared.webhooks import check_url
 from sqlalchemy import and_, delete, func, or_, select, text, true
 from sqlalchemy.exc import DataError, DBAPIError, IntegrityError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
@@ -71,17 +71,6 @@ MAX_SUBSCRIPTIONS = 50  # of one project
 
 def _is_admin(user: dict) -> bool:
     return user.get("role") == "admin"
-
-
-def _check_url(url: str) -> None:
-    """The sender checks the address again every time; here the caller learns about it at once."""
-    parts = urlparse(url)
-    if not parts.hostname:
-        raise ValueError("URL has no host")
-    try:
-        outbound.addresses(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), webhooks.ALLOW_PRIVATE)
-    except outbound.Refused as exc:
-        raise ValueError(str(exc)) from None
 
 
 def persist_event(db: Session, **fields) -> EventLog:
@@ -227,9 +216,7 @@ class WebhookSubscriptionFields(BaseModel):
     @field_validator("endpoint_url")
     @classmethod
     def validate_url(cls, v: str) -> str:
-        if not v.startswith(("http://", "https://")):
-            raise ValueError("URL must start with http:// or https://")
-        _check_url(v)
+        check_url(v, webhooks.ALLOW_PRIVATE)
         return v
 
 

@@ -1,12 +1,15 @@
-"""What the senders of webhooks have in common (messaging-api for topics, event-api for events): one request, and the threads.
+"""What the senders of webhooks have in common (messaging-api for topics, event-api for events, telemetry-api for alarms): one request, and the threads.
 
 The service keeps the deliveries in its database: `pick(room)` takes some that are due, and `deliver(job)` sends one and stores the result. A
 sender holds a delivery for LEASE seconds. When it gives no result in that time (the controller went down) another takes it again, so an
 endpoint gets everything at least once."""
+import hashlib
+import hmac
 import logging
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 from shared import outbound
 
@@ -18,6 +21,24 @@ LEASE = 90                    # longer than a request can take, with a slow DNS
 PER_SUBSCRIPTION, PER_PROJECT = 2, 8   # requests at the same time, of all controllers together: a slow endpoint holds up neither the project nor others
 SLOTS = 16                    # requests at the same time of one process
 POLL = 2                      # seconds: what another process has to send is found this fast
+
+
+def check_url(url: str, allow_private: bool = False) -> None:
+    """ValueError when nothing would be sent there. The sender checks the address again every time; here the user learns about it at once."""
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("it must start with http:// or https://")
+    parts = urlsplit(url)
+    if not parts.hostname:
+        raise ValueError("it has no host")
+    try:
+        outbound.addresses(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), allow_private)
+    except outbound.Refused as exc:
+        raise ValueError(str(exc)) from None
+
+
+def signature(secret: str, raw: bytes) -> str:
+    """The header X-CloudX-Signature."""
+    return "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
 
 
 def post(url: str, headers: dict, raw: bytes, allow_private: bool = False) -> tuple[int | None, str | None]:

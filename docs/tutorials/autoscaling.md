@@ -148,7 +148,7 @@ cloudx server list | grep asg                 # delete what is left with `cloudx
 
 ## Limits
 
-- Scaling is by average CPU only, and a group changes by one VM at a time.
+- A group changes by one VM at a time. For other metrics, or other limits than the target CPU and half of it, let alarms change the group: create it with `--no-target-cpu` and see [Alarms](../telemetry-billing-events.md#alarms).
 - The worker looks at the latest sample of each VM, so a short spike can trigger a scale-out; use the cooldown to damp it.
 - Group VMs are not attached to a load balancer from the CLI (the API has a pool field; see [../user-guide-cli.md](../user-guide-cli.md) for the load-balancer commands).
 - Lab size: the nodes have 3.7 GB RAM, so the group was kept to two `tiny` VMs.

@@ -20,7 +20,7 @@ def test_an_event_that_is_delivered_again_is_stored_once(ev):
 
 
 def test_a_message_that_is_delivered_again_makes_no_second_webhook_delivery(ev, monkeypatch):
-    monkeypatch.setattr(ev.m, "_check_url", lambda url: url)
+    monkeypatch.setattr(ev.m, "check_url", lambda url, allow: url)
     ev.post("/events/subscriptions", json={"name": "n", "endpoint_url": "https://x.example/", "event_types": ["*"]})
     ev.bus(id="e1")
     ev.bus(id="e1")
@@ -207,7 +207,7 @@ def test_every_route_has_an_action(ev):
 
 
 def test_old_events_go_with_their_deliveries(ev, monkeypatch):
-    monkeypatch.setattr(ev.m, "_check_url", lambda url: url)
+    monkeypatch.setattr(ev.m, "check_url", lambda url, allow: url)
     ev.post("/events/subscriptions", json={"name": "n", "endpoint_url": "https://x.example/", "event_types": ["*"]})
     for days in (200, 91, 89, 0):
         ev.bus(at=ev.ago(days=days), n=days)

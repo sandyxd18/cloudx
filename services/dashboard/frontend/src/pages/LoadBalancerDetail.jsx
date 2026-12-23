@@ -5,12 +5,14 @@ import Button from '@cloudscape-design/components/button'
 import ColumnLayout from '@cloudscape-design/components/column-layout'
 import Container from '@cloudscape-design/components/container'
 import ContentLayout from '@cloudscape-design/components/content-layout'
+import ExpandableSection from '@cloudscape-design/components/expandable-section'
 import Header from '@cloudscape-design/components/header'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import StatusIndicator from '@cloudscape-design/components/status-indicator'
 import Table from '@cloudscape-design/components/table'
 import { api } from '../api.js'
 import { PageLoading, TableEmpty } from '../components/common.jsx'
+import ResourceMetrics from '../components/telemetry/ResourceMetrics.jsx'
 import L7Policies from '../components/L7Policies.jsx'
 
 const STATUS_MAP = {
@@ -25,6 +27,7 @@ function Val({ label, children }) {
 export default function LoadBalancerDetailPage() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const [monitoring, setMonitoring] = useState(false)
   const [loading, setLoading] = useState(true)
   const [lb, setLb] = useState(null)
   const [listeners, setListeners] = useState([])
@@ -143,6 +146,9 @@ export default function LoadBalancerDetailPage() {
             </Container>
           )
         })}
+        <ExpandableSection variant="container" headerText="Monitoring" expanded={monitoring} onChange={({ detail }) => setMonitoring(detail.expanded)}>
+          {monitoring && <ResourceMetrics type="load_balancer" id={lb.id} />}
+        </ExpandableSection>
       </SpaceBetween>
     </ContentLayout>
   )

@@ -1,6 +1,4 @@
 """Sends events to the webhooks that subscribed to them. Threads of the API do it, on every controller (see shared/webhooks.py)."""
-import hashlib
-import hmac
 import json
 import logging
 import os
@@ -11,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from shared import webhooks
-from shared.webhooks import LEASE, PER_PROJECT, PER_SUBSCRIPTION, SLOTS, WAITS, post
+from shared.webhooks import LEASE, PER_PROJECT, PER_SUBSCRIPTION, SLOTS, WAITS, post, signature
 from sqlalchemy import and_, delete, exists, func, or_, select, text
 from sqlalchemy.orm import Session
 
@@ -109,7 +107,7 @@ def send(job: Job) -> tuple[int | None, str | None]:
     raw = body_of(job)
     headers = {"User-Agent": "CloudX-Event/2.0", "X-CloudX-Event-ID": str(job.delivery_id), "X-CloudX-Event-Type": job.event["event_type"]}
     if job.secret:   # a subscription of 1.0 may have none
-        headers["X-CloudX-Signature"] = "sha256=" + hmac.new(job.secret.encode(), raw, hashlib.sha256).hexdigest()
+        headers["X-CloudX-Signature"] = signature(job.secret, raw)
     return post(job.url, headers, raw, ALLOW_PRIVATE)
 
 

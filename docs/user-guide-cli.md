@@ -250,6 +250,7 @@ cloudx ha hosts                                             # ha.md
 ```bash
 cloudx telemetry stats
 cloudx alarm list
+cloudx alarm create busy --metric cpu_percent --target each --comparison '>' --threshold 90 --action alarm=webhook:https://example.org/hook
 cloudx billing summary
 cloudx event log-list --type compute.instance.create.end             # the audit trail
 cloudx service list                                        # CloudX systemd units on this host

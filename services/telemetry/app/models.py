@@ -16,6 +16,10 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -94,26 +98,34 @@ class TelemetryMetricType(Base):
 # ── Alarms ────────────────────────────────────────────────────────────────────
 
 class TelemetryAlarm(Base):
-    """Threshold alarm: avg(metric) over the last `period` seconds <comparison> threshold -> state `alarm`."""
+    """In state `alarm` when `statistic`(metric_type) <comparison> threshold holds in each of the last `evaluation_periods` periods; or, with
+    `combine`, when all (and) or one (or) of the alarms in `members` are."""
     __tablename__ = "telemetry_alarms"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     project_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
-    metric_type: Mapped[str] = mapped_column(String(32), nullable=False)
-    instance_id: Mapped[str | None] = mapped_column(String(64), nullable=True)  # None = every instance of the project
-    comparison: Mapped[str] = mapped_column(String(2), nullable=False)
-    threshold: Mapped[float] = mapped_column(Float, nullable=False)
-    period: Mapped[int] = mapped_column(Integer, nullable=False)
+    target: Mapped[str] = mapped_column(String(16), nullable=False, default="project", server_default="project")   # project, each, group; see target_of()
+    instance_id: Mapped[str | None] = mapped_column(String(64), nullable=True)   # the resource, of whatever type
+    group_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    metric_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    comparison: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    period: Mapped[int | None] = mapped_column(Integer, nullable=True)
     evaluation_periods: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     statistic: Mapped[str] = mapped_column(String(16), nullable=False, default="avg")
-    breach_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    combine: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    members: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    breach_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)   # of 1.0
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     state: Mapped[str] = mapped_column(String(24), nullable=False, default="insufficient_data")
     state_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     state_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    resources: Mapped[list | None] = mapped_column(JSON, nullable=True)   # of target `each`: which are in alarm
+    evaluated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now)
 
-    history: Mapped[list[TelemetryAlarmHistory]] = relationship("TelemetryAlarmHistory", cascade="all, delete-orphan")
+    actions: Mapped[list[AlarmAction]] = relationship("AlarmAction", order_by="AlarmAction.position", viewonly=True)
 
 
 class TelemetryAlarmHistory(Base):
@@ -125,3 +137,38 @@ class TelemetryAlarmHistory(Base):
     reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     value: Mapped[float | None] = mapped_column(Float, nullable=True)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now, index=True)
+
+
+class AlarmAction(Base):
+    __tablename__ = "telemetry_alarm_actions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    alarm_id: Mapped[str] = mapped_column(String(36), ForeignKey("telemetry_alarms.id", ondelete="CASCADE"), nullable=False, index=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    on_state: Mapped[str] = mapped_column(String(24), nullable=False)
+    type: Mapped[str] = mapped_column(String(16), nullable=False)   # webhook, topic, scaling_group
+    url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    secret: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    topic: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    topic_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    group_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    change: Mapped[str | None] = mapped_column(String(8), nullable=True)   # add, remove
+    repeat: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AlarmDelivery(Base):
+    """An action that is to do, or was done."""
+    __tablename__ = "telemetry_alarm_deliveries"
+    __table_args__ = (Index("ix_telemetry_alarm_deliveries_due", "status", "next_retry_at"),)
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    action_id: Mapped[str] = mapped_column(String(36), ForeignKey("telemetry_alarm_actions.id", ondelete="CASCADE"), nullable=False, index=True)
+    alarm_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    body: Mapped[dict] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)   # pending, success, failed, skipped
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    response_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    holder: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now, index=True)

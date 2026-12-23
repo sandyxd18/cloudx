@@ -12,6 +12,7 @@ import Link from '@cloudscape-design/components/link'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Table from '@cloudscape-design/components/table'
 import Tabs from '@cloudscape-design/components/tabs'
+import ResourceMetrics from '../components/telemetry/ResourceMetrics.jsx'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { ResourceStatus, BoolStatus, PageLoading, TableEmpty, fmtDate, fmtBytes, shortId } from '../components/common.jsx'
@@ -212,6 +213,7 @@ export default function VolumeDetail() {
                 </SpaceBetween>
               ),
             },
+            { id: 'monitoring', label: 'Monitoring', content: <ResourceMetrics type="volume" id={volume.id} /> },
             {
               id: 'snapshots',
               label: `Snapshots (${snapshots.length})`,

@@ -36,13 +36,14 @@ def scaling_group_show(ctx, group_id):
 @click.option("--subnet", "subnet_id")
 @click.option("--min-instances", type=int, default=1)
 @click.option("--max-instances", type=int, default=5)
-@click.option("--target-cpu", "target_cpu_percent", type=float, default=70.0)
+@click.option("--target-cpu", "target_cpu_percent", type=int, default=70, show_default=True)
+@click.option("--no-target-cpu", is_flag=True, help="Only alarms and scale-out/scale-in change it")
 @click.option("--cooldown", "cooldown_seconds", type=int, default=300)
 @click.option("--scale-in-cooldown", "scale_in_cooldown_seconds", type=int, default=600)
 @click.option("--description", default=None)
 @click.pass_context
 def scaling_group_create(ctx, name, image_id, flavor_id, network_id, subnet_id, min_instances,
-                         max_instances, target_cpu_percent, cooldown_seconds, scale_in_cooldown_seconds, description):
+                         max_instances, target_cpu_percent, no_target_cpu, cooldown_seconds, scale_in_cooldown_seconds, description):
     payload = {
         "name": name,
         "image_id": image_id,
@@ -50,7 +51,7 @@ def scaling_group_create(ctx, name, image_id, flavor_id, network_id, subnet_id, 
         "network_id": network_id,
         "min_instances": min_instances,
         "max_instances": max_instances,
-        "target_cpu_percent": target_cpu_percent,
+        "target_cpu_percent": None if no_target_cpu else target_cpu_percent,
         "cooldown_seconds": cooldown_seconds,
         "scale_in_cooldown_seconds": scale_in_cooldown_seconds,
     }
@@ -64,15 +65,19 @@ def scaling_group_create(ctx, name, image_id, flavor_id, network_id, subnet_id, 
 @click.argument("group_id")
 @click.option("--min-instances", type=int, default=None)
 @click.option("--max-instances", type=int, default=None)
-@click.option("--target-cpu", "target_cpu_percent", type=float, default=None)
+@click.option("--target-cpu", "target_cpu_percent", type=int, default=None)
+@click.option("--no-target-cpu", is_flag=True, help="Only alarms and scale-out/scale-in change it")
 @click.option("--cooldown", "cooldown_seconds", type=int, default=None)
+@click.option("--scale-in-cooldown", "scale_in_cooldown_seconds", type=int, default=None)
 @click.pass_context
-def scaling_group_update(ctx, group_id, min_instances, max_instances, target_cpu_percent, cooldown_seconds):
+def scaling_group_update(ctx, group_id, min_instances, max_instances, target_cpu_percent, no_target_cpu, cooldown_seconds, scale_in_cooldown_seconds):
     payload = {}
     if min_instances is not None:      payload["min_instances"] = min_instances
     if max_instances is not None:      payload["max_instances"] = max_instances
     if target_cpu_percent is not None: payload["target_cpu_percent"] = target_cpu_percent
+    if no_target_cpu:                  payload["target_cpu_percent"] = None
     if cooldown_seconds is not None:   payload["cooldown_seconds"] = cooldown_seconds
+    if scale_in_cooldown_seconds is not None: payload["scale_in_cooldown_seconds"] = scale_in_cooldown_seconds
     if not payload:
         click.echo("Nothing to update.")
         return

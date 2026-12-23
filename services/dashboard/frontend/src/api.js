@@ -602,6 +602,7 @@ export const api = {
   getTelemetryMetrics: (params = {}) => request('GET', `/telemetry/metrics${qs(params)}`),
   getTelemetryStats: (params = {}) => request('GET', `/telemetry/stats${qs(params)}`),
   getTelemetrySeries: (params = {}) => request('GET', `/telemetry/series${qs(params)}`),
+  getMetricTypes: () => request('GET', '/telemetry/metric-types'),
   getInstanceStats: (instanceId, params = {}) => request('GET', `/telemetry/instances/${instanceId}/stats${qs(params)}`),
 
   // Billing & Invoices
@@ -639,6 +640,8 @@ export const api = {
   // Telemetry - Alarms
   getAlarms: () => request('GET', '/telemetry/alarms'),
   getAlarmHistory: (id) => request('GET', `/telemetry/alarms/${id}/history`),
+  getAlarmDeliveries: (id) => request('GET', `/telemetry/alarms/${id}/deliveries`),
+  updateAlarm: (id, b) => request('PATCH', `/telemetry/alarms/${id}`, b),
   createAlarm: (b) => request('POST', '/telemetry/alarms', b),
   deleteAlarm: (id) => request('DELETE', `/telemetry/alarms/${id}`),
 
