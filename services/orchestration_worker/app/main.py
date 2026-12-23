@@ -297,6 +297,14 @@ def _record_history(
         log.debug("Failed to record history: %s", e)
 
 
+def _seconds_since(t: str | None, now: datetime) -> float:
+    """Since a time of orchestration-api, which is UTC when it names no zone; for ever when there is none."""
+    if not t:
+        return float("inf")
+    last = datetime.fromisoformat(t.replace("Z", "+00:00"))
+    return (now - (last if last.tzinfo else last.replace(tzinfo=timezone.utc))).total_seconds()
+
+
 def _check_group(group: dict):
     """Evaluate and execute scaling for a single group."""
     group_id = group["id"]
@@ -321,11 +329,9 @@ def _check_group(group: dict):
     
     # Scale-out check
     if avg_cpu > group["target_cpu_percent"]:
-        if last_scale_out:
-            last = datetime.fromisoformat(last_scale_out.replace("Z", "+00:00"))
-            if (now - last).total_seconds() < group["cooldown_seconds"]:
-                log.debug("Scale-out cooldown active for group %s", group_id)
-                return
+        if _seconds_since(last_scale_out, now) < group["cooldown_seconds"]:
+            log.debug("Scale-out cooldown active for group %s", group_id)
+            return
         
         if instance_count >= group["max_instances"]:
             log.info("Group %s already at max instances (%d)", group_id, group["max_instances"])
@@ -364,11 +370,9 @@ def _check_group(group: dict):
     # Scale-in check (CPU below 50% of target)
     scale_in_threshold = group["target_cpu_percent"] * 0.5
     if avg_cpu < scale_in_threshold and instance_count > group["min_instances"]:
-        if last_scale_in:
-            last = datetime.fromisoformat(last_scale_in.replace("Z", "+00:00"))
-            if (now - last).total_seconds() < group["scale_in_cooldown_seconds"]:
-                log.debug("Scale-in cooldown active for group %s", group_id)
-                return
+        if _seconds_since(last_scale_in, now) < group["scale_in_cooldown_seconds"]:
+            log.debug("Scale-in cooldown active for group %s", group_id)
+            return
         
         # Scale in by 1, remove newest instance
         new_count = max(instance_count - 1, group["min_instances"])

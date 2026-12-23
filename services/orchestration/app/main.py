@@ -204,6 +204,8 @@ class ScalingGroupOut(BaseModel):
     target_cpu_percent: int
     cooldown_seconds: int
     scale_in_cooldown_seconds: int
+    last_scale_out_at: datetime | None   # orchestration-worker needs both for the cooldowns
+    last_scale_in_at: datetime | None
     launch_template_id: str
     image_id: str
     flavor_id: str
