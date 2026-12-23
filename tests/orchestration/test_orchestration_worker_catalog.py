@@ -35,6 +35,7 @@ def test_calls_go_to_the_catalog_hosts(monkeypatch):
     assert seen[0] == "http://o:8013/scaling-groups?active_only=true"
     assert seen[1] == "http://c:8000/servers/s1"
     assert seen[2].startswith("http://t:8010/telemetry/metrics?instance_id=s1")
+    assert "&since=20" in seen[2] and "%2B00%3A00" in seen[2]   # the last five minutes: an old value says nothing about now
 
 
 def test_env_override_still_wins(monkeypatch):

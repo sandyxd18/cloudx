@@ -13,7 +13,9 @@ from shared.config import load_service_config
 
 load_service_config("lb-worker")
 
+import csv
 import hashlib
+import io
 import logging
 import os
 import socket
@@ -25,6 +27,7 @@ from shared import catalog
 from shared.haproxy_cfg import render
 from shared.internal import internal_headers
 from shared.proc import run
+from shared.samples import Rates, Samples
 
 log = logging.getLogger("lb-worker")
 HOST = os.getenv("NODE_NAME") or os.getenv("COMPUTE_HOST", "")
@@ -34,6 +37,9 @@ WARN_REPEAT_SECONDS = 300   # a tick that keeps failing is logged again this oft
 
 _applied: dict[str, str] = {}   # lb id -> sha of the config haproxy is running
 _reported: dict[str, str] = {}  # member id -> last status sent
+SAMPLE_INTERVAL = int(os.getenv("SAMPLE_INTERVAL", "30"))   # seconds between two samples for telemetry-api
+_measured = float("-inf")
+rates, samples = Rates(), Samples()
 
 
 def sh(*cmd: str, ok: bool = False) -> str:
@@ -132,8 +138,8 @@ def remove_lb(lb_id: str) -> None:
     log.info("lb %s: removed", lb_id)
 
 
-def member_status(lb_id: str) -> dict[str, str]:
-    """member id -> ONLINE|OFFLINE from haproxy's stats socket."""
+def read_stats(lb_id: str) -> list[dict]:
+    """The rows of haproxy's `show stat`: one of each frontend, backend and server."""
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(5)
     try:
@@ -144,18 +150,33 @@ def member_status(lb_id: str) -> dict[str, str]:
             buf += chunk
     finally:
         s.close()
-    lines = buf.decode().splitlines()
-    head = lines[0].lstrip("# ").split(",")
+    return list(csv.DictReader(io.StringIO(buf.decode().removeprefix("# "))))
+
+
+def member_status(rows: list[dict]) -> dict[str, str]:
+    """member id -> ONLINE|OFFLINE from haproxy's own health checks."""
     out = {}
-    for ln in lines[1:]:
-        f = ln.split(",")
-        if len(f) > head.index("status") and f[1].startswith("m_"):
-            st = f[head.index("status")]
-            if st.startswith("UP") or st == "no check":
-                out[f[1][2:]] = "ONLINE"
-            elif st.startswith("DOWN"):
-                out[f[1][2:]] = "OFFLINE"
+    for r in rows:
+        if r["svname"].startswith("m_"):
+            if r["status"].startswith("UP") or r["status"] == "no check":
+                out[r["svname"][2:]] = "ONLINE"
+            elif r["status"].startswith("DOWN"):
+                out[r["svname"][2:]] = "OFFLINE"
     return out
+
+
+def measure(lb: dict, rows: list[dict], at: float) -> None:
+    """A sample of an ALB. The counters start again when haproxy loads a new configuration."""
+    fronts = [r for r in rows if r["svname"] == "FRONTEND" and r["pxname"].startswith("fe_")]
+    members = member_status(rows)
+
+    def total(column: str) -> int:
+        return sum(int(r.get(column) or 0) for r in fronts)
+    metrics = {"lb_connections": total("scur"), "lb_members_total": len(members), "lb_members_healthy": sum(s == "ONLINE" for s in members.values())}
+    for metric, column in (("lb_requests", "req_tot"), ("lb_bytes_in", "bin"), ("lb_bytes_out", "bout"), ("lb_errors_5xx", "hrsp_5xx")):
+        if (rate := rates.rate((lb["id"], metric), total(column), at)) is not None:
+            metrics[metric] = rate
+    samples.add("load_balancer", lb["id"], lb["project_id"], metrics, HOST)
 
 
 def tick() -> None:
@@ -190,14 +211,23 @@ def tick() -> None:
         if lb_id not in want and lb_id[:8] not in want_prefixes:
             remove_lb(lb_id)
 
-    changed = {}
-    for lb_id in want:
+    global _measured
+    changed, at = {}, time.monotonic()
+    due = at - _measured >= SAMPLE_INTERVAL
+    for lb_id, x in want.items():
         try:
-            for mid, st in member_status(lb_id).items():
-                if _reported.get(mid) != st:
-                    changed[mid] = st
+            rows = read_stats(lb_id)
         except OSError:
             continue  # haproxy not up yet
+        for mid, st in member_status(rows).items():
+            if _reported.get(mid) != st:
+                changed[mid] = st
+        if due:
+            measure(x["lb"], rows, at)
+    if due:
+        _measured = at
+        rates.forget(at - 10 * SAMPLE_INTERVAL)
+        samples.flush()
     if changed:
         requests.post(f"{api}/internal/lb-agent/{HOST}/members", json={"statuses": changed},
                       headers=internal_headers(), timeout=10).raise_for_status()

@@ -1,11 +1,10 @@
 """The 2 admin-only routes of telemetry are gated by the central policy; the bulk routes are not."""
-import importlib
-
 import pytest
 from fastapi.testclient import TestClient
 
 from shared.auth_middleware import require_auth
 from tests.gates import assert_gated, route_actions
+from tests.stack import fresh_service
 
 EXPECTED = {
     ("POST", "/telemetry/metrics"): "telemetry:metric:create",
@@ -21,11 +20,7 @@ INTERNAL = {"X-Internal-Token": "service-token"}
 def telemetry(monkeypatch, tmp_path, pfile):
     monkeypatch.setenv("REVOCATION_CHECK", "false")
     monkeypatch.setenv("INTERNAL_TOKEN", "service-token")
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/t.db")
-    import services.telemetry.app.main as m
-
-    m = importlib.reload(m)
-    m.Base.metadata.create_all(m.engine)
+    m = fresh_service("telemetry", monkeypatch, tmp_path).main
     m.client = TestClient(m.app, raise_server_exceptions=False)
     who = {"sub": "u", "role": "admin", "project_id": "p1", "domain_admin": False}
     m.app.dependency_overrides[require_auth] = lambda: who

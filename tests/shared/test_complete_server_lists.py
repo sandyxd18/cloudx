@@ -109,8 +109,8 @@ def test_every_server_is_billed(compute):
 def test_every_server_of_the_node_is_sampled(compute, monkeypatch):
     from services.telemetry_worker.app import main as w
     monkeypatch.setattr(w, "COMPUTE_HOST", "node1")
-    got = w._get_active_instances()
-    assert len(got) == MANY and got[-1] == {"id": "s1004", "name": "n1004", "project_id": "p1", "domain": "d1004"}
+    got = w._my_servers()
+    assert len(got) == MANY and (got["d1004"]["id"], got["d1004"]["project_id"]) == ("s1004", "p1")
 
 
 def test_a_compute_api_of_before_changes_nothing(monkeypatch, tmp_path):

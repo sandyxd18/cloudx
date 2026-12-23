@@ -17,24 +17,45 @@ def telemetry(ctx):
     """Observability metrics & Prometheus export"""
 
 
+def _which(command):
+    """The options that choose resources."""
+    for option in (click.option("--resource-type", type=click.Choice(["server", "volume", "load_balancer"])),
+                   click.option("--resource", "--instance", "resource_id", help="Id of a server, volume or load balancer"),
+                   click.option("--project", "project_id", help="Project id (admins)")):
+        command = option(command)
+    return command
+
+
+def _telemetry(ctx, path, **params):
+    return _api("get", f"{DEFAULT_URLS['telemetry']}/telemetry/{path}", ctx.obj["profile"], params={k: v for k, v in params.items() if v is not None})
+
+
 @telemetry.command("metric-type-list")
 @click.pass_context
 def telemetry_metric_type_list(ctx):
-    data = _api("get", f"{DEFAULT_URLS['telemetry']}/telemetry/metric-types", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"], ["name", "unit", "description", "default_enabled"])
+    """What is measured"""
+    _output(_telemetry(ctx, "metric-types"), ctx.obj["fmt"], ["name", "resource_type", "unit", "description"])
 
 
 @telemetry.command("metric-list")
 @click.option("--type", "metric_type")
-@click.option("--instance", "instance_id")
-@click.option("--limit", type=int, default=50)
+@_which
+@click.option("--limit", type=int, default=50, show_default=True)
 @click.pass_context
-def telemetry_metric_list(ctx, metric_type, instance_id, limit):
-    params = f"?limit={limit}"
-    if metric_type:  params += f"&metric_type={metric_type}"
-    if instance_id:  params += f"&instance_id={instance_id}"
-    data = _api("get", f"{DEFAULT_URLS['telemetry']}/telemetry/metrics{params}", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"], ["id", "instance_id", "metric_type", "value", "unit", "timestamp"])
+def telemetry_metric_list(ctx, **filters):
+    """Single values, the newest first"""
+    _output(_telemetry(ctx, "metrics", **filters), ctx.obj["fmt"], ["timestamp", "resource_type", "resource_id", "metric_type", "value", "unit"])
+
+
+@telemetry.command("series")
+@click.argument("metric_type")
+@_which
+@click.option("--hours", type=int, default=1, show_default=True)
+@click.option("--granularity", type=click.Choice(["auto", "raw", "minute", "hour", "day"]), default="auto", show_default=True)
+@click.pass_context
+def telemetry_series(ctx, metric_type, **filters):
+    """One metric over time; without --resource over all of them"""
+    _output(_telemetry(ctx, "series", metric_type=metric_type, **filters), ctx.obj["fmt"], ["timestamp", "avg", "min", "max", "count"])
 
 
 @telemetry.command("metric-create")
@@ -53,10 +74,13 @@ def telemetry_metric_create(ctx, instance_id, metric_type, value, unit, host):
 
 
 @telemetry.command("stats")
+@click.option("--type", "metric_type")
+@_which
+@click.option("--hours", type=int, default=1, show_default=True)
 @click.pass_context
-def telemetry_stats(ctx):
-    data = _api("get", f"{DEFAULT_URLS['telemetry']}/telemetry/stats", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"])
+def telemetry_stats(ctx, **filters):
+    """Average, minimum, maximum and newest value of each metric"""
+    _output(_telemetry(ctx, "stats", **filters), ctx.obj["fmt"], ["metric_type", "resource_type", "resource_id", "unit", "count", "avg", "min", "max", "last"])
 
 
 @telemetry.command("server-stats")

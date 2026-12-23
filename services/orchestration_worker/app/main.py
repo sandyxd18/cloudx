@@ -19,6 +19,7 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 import requests
 from shared import catalog
@@ -142,7 +143,7 @@ def _get_instance_avg_cpu(server_ids: list[str]) -> float | None:
     for server_id in server_ids:
         try:
             r = requests.get(
-                f"{telemetry}/telemetry/metrics?instance_id={server_id}&metric_type=cpu_percent&from_time={from_time}&limit=10",
+                f"{telemetry}/telemetry/metrics?instance_id={server_id}&metric_type=cpu_percent&since={quote(from_time)}&limit=1",
                 headers=_api_headers(),
                 timeout=10,
             )

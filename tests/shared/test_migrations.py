@@ -128,7 +128,7 @@ def test_image_legacy_database_is_brought_up_to_date(tmp_path):
     assert scalar(url, "SELECT visibility FROM image_images WHERE id = 'i1'") == "private"
     assert scalar(url, "SELECT storage_backend FROM image_images WHERE id = 'i1'") == "file"
 
-@pytest.mark.parametrize("svc, table", [("billing", "billing_rating_sheets"), ("telemetry", "telemetry_metric_types")])
+@pytest.mark.parametrize("svc, table", [("billing", "billing_rating_sheets")])
 def test_default_data_seeding_is_idempotent(svc, table, tmp_path, monkeypatch):
     import sys
 

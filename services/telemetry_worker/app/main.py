@@ -1,371 +1,197 @@
+"""telemetry-worker: measures the servers of its compute node, and the volumes that they use.
+
+Every SAMPLE_INTERVAL seconds it asks libvirt for the statistics of all running domains, turns the counters into rates per second and
+gives them to telemetry-api (shared/samples.py keeps them for a while when it does not answer). The metrics are in shared/meters.py.
+"""
 from __future__ import annotations
+
 from shared.config import load_service_config
+
 load_service_config("telemetry-worker")
-"""
-cloudx Telemetry Worker — Metrics Collector
-============================================
-
-Background worker service (Phase 5.1) that:
-  • Collects VM metrics from libvirt (virsh domstats)
-  • Collects network metrics from OVN
-  • Mengirim data ke telemetry-api via REST API
-
-Tables:
-  telemetry_metrics — time-series metrics
-"""
-
 
 import logging
 import os
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import NamedTuple
 
 import requests
 from shared import catalog, servers
 from shared.internal import internal_headers
 from shared.proc import run
-
-
-log = logging.getLogger("telemetry-worker")
-
-# ── Config ────────────────────────────────────────────────────────────────────
-AUTH_API_URL = os.getenv("AUTH_API_URL", "http://auth-api:8000").rstrip("/")
-COMPUTE_HOST = os.getenv("COMPUTE_HOST", "single-node")
-
-RETENTION_DAYS = int(os.getenv("TELEMETRY_RETENTION_DAYS", "7"))
-SAMPLE_INTERVAL = int(os.getenv("SAMPLE_INTERVAL", "30"))  # seconds
-LIBVIRT_URI = os.getenv("LIBVIRT_URI", "qemu:///system")
-
-logging.basicConfig(
-    level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
-    format="%(asctime)s [%(name)s] %(levelname)s  %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
-
-def _api(method: str, url: str, **kw):
-    headers = {**kw.pop("headers", {}), "Content-Type": "application/json", **internal_headers()}
-    return requests.request(method, url, headers=headers, **kw)
-
-
-# ── Rate math (pure) ──────────────────────────────────────────────────────────
-
-def cpu_percent(prev_ns: int, cur_ns: int, dt_s: float, vcpus: int) -> float:
-    """CPU % of all vCPUs over the interval, clamped to 0-100."""
-    if dt_s <= 0 or vcpus <= 0:
-        return 0.0
-    return min(100.0, max(0.0, (cur_ns - prev_ns) / (dt_s * 1e9 * vcpus) * 100))
-
-
-def counter_rate(prev: float, cur: float, dt_s: float) -> float:
-    """Per-second rate of a cumulative counter; a reset (cur < prev) reports 0."""
-    if dt_s <= 0:
-        return 0.0
-    return max(0.0, (cur - prev) / dt_s)
-
-
-# instance_id -> {"t": monotonic, "cpu_ns": int, "vcpus": int, <counter>: value}
-_prev: dict[str, dict] = {}
-
-_COUNTERS = ("disk_read_bytes", "disk_write_bytes", "disk_read_iops", "disk_write_iops",
-             "net_rx_bytes", "net_tx_bytes", "net_rx_packets", "net_tx_packets")
-
-
-def _apply_rates(instance_id: str, raw: dict, stats: dict) -> None:
-    """Turn raw cumulative counters in `raw` into rates in `stats`; first sample only stores."""
-    now = time.monotonic()
-    cur = {"t": now, "cpu_ns": raw.get("cpu_ns"), "vcpus": raw.get("vcpus", 1)}
-    cur.update({k: raw[k] for k in _COUNTERS if k in raw})
-    prev = _prev.get(instance_id)
-    _prev[instance_id] = cur
-    if not prev:
-        return
-    dt = now - prev["t"]
-    if cur["cpu_ns"] is not None and prev.get("cpu_ns") is not None:
-        stats["cpu_percent"] = cpu_percent(prev["cpu_ns"], cur["cpu_ns"], dt, cur["vcpus"])
-    for k in _COUNTERS:
-        if k in cur and k in prev:
-            stats[k] = counter_rate(prev[k], cur[k], dt)
-
-
-# ── Libvirt helpers ───────────────────────────────────────────────────────────
+from shared.samples import Rates, Samples
 
 try:
     import libvirt
-    HAS_LIBVIRT = True
 except ImportError:
-    HAS_LIBVIRT = False
-    log.warning("libvirt-python not available, using fallback shell commands")
+    libvirt = None   # virsh gives the same statistics
+
+log = logging.getLogger("telemetry-worker")
+
+COMPUTE_HOST = os.getenv("COMPUTE_HOST", "single-node")
+SAMPLE_INTERVAL = int(os.getenv("SAMPLE_INTERVAL", "30"))  # seconds
+LIBVIRT_URI = os.getenv("LIBVIRT_URI", "qemu:///system")
+GUEST_STATS_AGE = 300   # seconds: older statistics of a guest's memory say nothing about now
+
+rates = Rates()
+samples = Samples()
+_servers: list[dict] = []        # the last answers, for the time that compute-api or block-store-api is away
+_volumes: list[dict] = []
 
 
-def _get_libvirt_conn():
-    if HAS_LIBVIRT:
-        try:
-            return libvirt.open(LIBVIRT_URI)
-        except Exception as e:
-            log.error("Failed to connect to libvirt: %s", e)
-            return None
-    return None
+# ── What libvirt says ─────────────────────────────────────────────────────────
+
+class Domain(NamedTuple):
+    name: str
+    stats: dict          # as `virsh domstats` names them: {"cpu.time": 1, "block.0.name": "sda", ...}
+    xml: str
+    ask_guest: object    # call it to let the guest report its memory every SAMPLE_INTERVAL seconds
 
 
-def _get_instance_stats_libvirt(dom, instance_id: str = "") -> dict:
-    """Extract stats from a libvirt domain (cumulative counters converted to rates)."""
-    stats: dict = {}
-    raw: dict = {}
-    try:
-        cpu_stats = dom.getCPUStats(True)
-        if cpu_stats:
-            raw["cpu_ns"] = cpu_stats[0].get("cpu_time", 0)
-            raw["vcpus"] = dom.info()[3]
-    except Exception as e:
-        log.debug("CPU stats error: %s", e)
-    
-    try:
-        # Memory stats
-        mem_stats = dom.memoryStats()
-        if mem_stats:
-            stats["memory_used_mb"] = mem_stats.get("rss", 0) / 1024  # KB to MB
-            stats["memory_total_mb"] = mem_stats.get("actual", mem_stats.get("usable", 0)) / 1024
-    except Exception as e:
-        log.debug("Memory stats error: %s", e)
-    
-    try:
-        tree = ET.fromstring(dom.XMLDesc())
-    except Exception as e:
-        log.debug("XMLDesc error: %s", e)
-        tree = None
-
-    if tree is not None:
-        for disk in tree.findall(".//disk"):
-            target = disk.find("target")
-            dev = target.get("dev", "") if target is not None else ""
-            if not dev:
-                continue
-            try:
-                bs = dom.blockStats(dev)  # (rd_req, rd_bytes, wr_req, wr_bytes, errs)
-                raw.update(disk_read_iops=bs[0], disk_read_bytes=bs[1],
-                           disk_write_iops=bs[2], disk_write_bytes=bs[3])
-                break
-            except Exception as exc:
-                log.debug("disk stats unavailable for %s: %s", dev, exc)
-
-        for iface in tree.findall(".//interface"):
-            target = iface.find("target")
-            dev = target.get("dev", "") if target is not None else ""
-            if not dev:
-                continue
-            try:
-                ifs = dom.interfaceStats(dev)  # (rx_bytes, rx_packets, rx_errs, rx_drop, tx_bytes, tx_packets, ...)
-                raw.update(net_rx_bytes=ifs[0], net_rx_packets=ifs[1],
-                           net_tx_bytes=ifs[4], net_tx_packets=ifs[5])
-                break
-            except Exception as exc:
-                log.debug("interface stats unavailable for %s: %s", dev, exc)
-
-    _apply_rates(instance_id, raw, stats)
-    return stats
+def _virsh(*args: str) -> str:
+    return run(["virsh", "-c", LIBVIRT_URI, *args], check=False, timeout=30).stdout
 
 
-def _get_instance_stats_shell(instance_name: str, instance_id: str = "") -> dict:
-    """Fallback: get stats using virsh shell commands."""
-    stats: dict = {}
-    raw: dict = {}
-    try:
-        result = run(["virsh", "-c", LIBVIRT_URI, "domstats", instance_name], check=False, timeout=10)
-        if result.returncode == 0:
-            for line in result.stdout.split("\n"):
-                line = line.strip()
-                if line.startswith("cpu.time="):
-                    raw["cpu_ns"] = int(line.split("=")[1])
-                elif line.startswith("vcpu.current="):
-                    raw["vcpus"] = int(line.split("=")[1])
-                elif line.startswith("balloon.rss="):
-                    stats["memory_used_mb"] = int(line.split("=")[1]) / 1024
-                elif line.startswith("balloon.current="):
-                    stats["memory_total_mb"] = int(line.split("=")[1]) / 1024
-    except Exception as e:
-        log.debug("Shell domstats error: %s", e)
-    _apply_rates(instance_id or instance_name, raw, stats)
-    return stats
-
-
-# ── Instance discovery ────────────────────────────────────────────────────────
-
-def _get_active_instances() -> list[dict]:
-    """Get list of active instances from compute-api or libvirt directly."""
-    instances = []
-    
-    # Try compute-api first
-    try:
-        for s in servers.all_servers(catalog.url("compute"), timeout=10):
-            if COMPUTE_HOST != "single-node" and s.get("host") and s["host"] != COMPUTE_HOST:
-                continue  # another node's worker samples it
-            inst = {"id": s["id"], "name": s["name"], "project_id": s["project_id"]}
-            if s.get("libvirt_domain_name"):  # libvirt calls the domain mini-os-<name>-<id8>, not the server id or name
-                inst["domain"] = s["libvirt_domain_name"]
-            instances.append(inst)
-        return instances
-    except Exception as e:
-        log.debug("Failed to get instances from compute-api: %s", e)
-    
-    # Fallback: query libvirt directly
-    conn = _get_libvirt_conn()
-    if conn:
-        try:
-            for dom_id in conn.listDomainsID():
-                dom = conn.lookupByID(dom_id)
-                name = dom.name()
-                # Extract UUID from name or domain
-                uuid_str = dom.UUIDString()
-                instances.append({
-                    "id": uuid_str,
-                    "name": name,
-                    "project_id": None,
-                })
-        except Exception as e:
-            log.error("Libvirt enumeration error: %s", e)
-        finally:
-            conn.close()
-    
-    return instances
-
-
-# ── Metrics sender ────────────────────────────────────────────────────────────
-
-def _send_metrics_batch(metrics: list[dict], base: str) -> bool:
-    """Send metrics batch to telemetry-api."""
-    if not metrics:
-        return True
-    
-    try:
-        payload = []
-        for m in metrics:
-            payload.append({
-                "instance_id": m["instance_id"],
-                "project_id": m.get("project_id"),
-                "metric_type": m["metric_type"],
-                "value": m["value"],
-                "unit": m.get("unit"),
-                "host": COMPUTE_HOST,
-            })
-        
-        r = _api("POST", f"{base}/telemetry/metrics/batch", json=payload, timeout=30)
-        if r.status_code in (200, 201):
-            log.debug("Sent %d metrics", len(metrics))
-            return True
-        else:
-            log.warning("Failed to send metrics: %s %s", r.status_code, r.text)
-            return False
-    except Exception as e:
-        log.error("Error sending metrics: %s", e)
-        return False
-
-
-# ── Main collection loop ──────────────────────────────────────────────────────
-
-def collect_and_send():
-    """Collect metrics from all active instances and send to telemetry-api."""
-    instances = _get_active_instances()
-    if not instances:
-        log.debug("No active instances found")
-        return
-    try:
-        base = catalog.url("telemetry").rstrip("/")
-    except catalog.CatalogError as e:
-        log.error("Error sending metrics: %s", e)
-        return
-
-    live = {i["id"] for i in instances}
-    for k in [k for k in _prev if k not in live]:
-        del _prev[k]
-
-    all_metrics = []
-    conn = _get_libvirt_conn()
-    
-    for inst in instances:
-        instance_id = inst["id"]
-        instance_name = inst.get("name", instance_id)
-        
+def parse_domstats(text: str) -> Iterator[tuple[str, dict]]:
+    """The output of `virsh domstats`: (domain, statistics)."""
+    for block in text.split("Domain: ")[1:]:
+        name, *lines = block.splitlines()
         stats = {}
-        if conn:
-            try:
-                # The libvirt domain name from the server record, else the server UUID, else its name
-                dom = None
-                for lookup, key in ((conn.lookupByName, inst.get("domain")), (conn.lookupByUUIDString, instance_id),
-                                    (conn.lookupByName, instance_name)):
-                    if not key:
-                        continue
-                    try:
-                        dom = lookup(key)
-                        break
-                    except Exception:  # best-effort: try the next key; the instance may not be on this host
-                        continue
-                
-                if dom:
-                    stats = _get_instance_stats_libvirt(dom, instance_id)
-            except Exception as e:
-                log.debug("Error getting stats for %s: %s", instance_id, e)
-        
-        if not stats:
-            # Fallback to shell
-            stats = _get_instance_stats_shell(inst.get("domain") or instance_name, instance_id)
-        
-        # Build metric records
-        for metric_type, value in stats.items():
-            if value is not None and isinstance(value, (int, float)):
-                unit = None
-                if "_mb" in metric_type:
-                    unit = "MB"
-                elif "_bytes" in metric_type:
-                    unit = "B/s"
-                elif "_iops" in metric_type:
-                    unit = "iops"
-                elif "_percent" in metric_type:
-                    unit = "%"
-                elif "_packets" in metric_type:
-                    unit = "pps"
-                
-                all_metrics.append({
-                    "instance_id": instance_id,
-                    "project_id": inst.get("project_id"),
-                    "metric_type": metric_type,
-                    "value": float(value),
-                    "unit": unit,
-                })
-    
-    if conn:
-        conn.close()
-    
-    # Send in batches of 100
-    batch_size = 100
-    for i in range(0, len(all_metrics), batch_size):
-        batch = all_metrics[i:i + batch_size]
-        _send_metrics_batch(batch, base)
+        for key, sep, value in (line.strip().partition("=") for line in lines):
+            if sep:
+                stats[key] = int(value) if value.lstrip("-").isdigit() else value
+        yield name.strip().strip("'"), stats
 
 
-def _cleanup_old_metrics() -> None:
+@contextmanager
+def domains():
+    """The running domains of this node."""
+    if libvirt is None:
+        yield [Domain(name, stats, _virsh("dumpxml", name), lambda name=name: _virsh("dommemstat", name, "--period", str(SAMPLE_INTERVAL), "--live"))
+               for name, stats in parse_domstats(_virsh("domstats", "--list-active"))]
+        return
+    conn = libvirt.open(LIBVIRT_URI)
     try:
-        r = _api("DELETE", f"{catalog.url('telemetry').rstrip('/')}/telemetry/metrics/cleanup?days={RETENTION_DAYS}", timeout=60)
-        if r.status_code >= 300:
-            log.warning("Metrics cleanup failed: %s %s", r.status_code, r.text)
-    except Exception as e:
-        log.warning("Metrics cleanup error: %s", e)
+        yield [Domain(dom.name(), stats, dom.XMLDesc(), lambda dom=dom: dom.setMemoryStatsPeriod(SAMPLE_INTERVAL, libvirt.VIR_DOMAIN_AFFECT_LIVE))
+               for dom, stats in conn.getAllDomainStats(0, libvirt.VIR_CONNECT_GET_ALL_DOMAINS_STATS_ACTIVE)]
+    finally:
+        conn.close()
 
 
-def main_loop():
-    """Main worker loop."""
+# ── Measuring ─────────────────────────────────────────────────────────────────
+
+def disks_of(xml: str) -> set[str]:
+    """The devices that hold data: sda, but not a CD-ROM or the cloud-init seed."""
+    return {t.get("dev") for d in ET.fromstring(xml).findall("./devices/disk") if d.get("device", "disk") == "disk" and (t := d.find("target")) is not None}
+
+
+def _devices(stats: dict, kind: str) -> Iterator[tuple[str, dict]]:
+    for i in range(int(stats.get(f"{kind}.count", 0))):
+        prefix = f"{kind}.{i}."
+        yield str(stats.get(prefix + "name", i)), {k[len(prefix):]: v for k, v in stats.items() if k.startswith(prefix)}
+
+
+def _rates(key: tuple, values: dict, names: dict, now: float) -> dict | None:
+    """{metric: rate} of a device, or None when it is new here."""
+    got = {metric: rates.rate((*key, metric), values.get(counter, 0), now) for metric, counter in names.items()}
+    return None if None in got.values() else got
+
+
+def _sum(parts: list[dict]) -> dict:
+    return {k: sum(p[k] for p in parts) for k in (parts[0] if parts else ())}
+
+
+DISK = {"read_bytes": "rd.bytes", "write_bytes": "wr.bytes", "read_iops": "rd.reqs", "write_iops": "wr.reqs"}
+NET = {"net_rx_bytes": "rx.bytes", "net_tx_bytes": "tx.bytes", "net_rx_packets": "rx.pkts", "net_tx_packets": "tx.pkts"}
+
+
+def memory(stats: dict, wall: float) -> dict:
+    """In MB. libvirt counts in KiB. What the guest uses is only known when it reported lately."""
+    out = {"memory_total_mb": stats["balloon.current"] / 1024} if "balloon.current" in stats else {}
+    if "balloon.rss" in stats:
+        out["memory_host_mb"] = stats["balloon.rss"] / 1024
+    free = stats.get("balloon.usable", stats.get("balloon.unused"))   # usable counts caches as free
+    if free is not None and "balloon.available" in stats and wall - stats.get("balloon.last-update", 0) <= GUEST_STATS_AGE:
+        out["memory_used_mb"] = max(0, stats["balloon.available"] - free) / 1024
+    return out
+
+
+def measure(d: Domain, now: float, wall: float) -> tuple[dict, dict[str, dict]]:
+    """The metrics of a server, and those of each of its disks."""
+    s, out = d.stats, memory(d.stats, wall)
+    if "cpu.time" in s and (busy := rates.rate((d.name, "cpu"), s["cpu.time"], now)) is not None:
+        out["cpu_percent"] = min(100.0, busy / 1e9 / max(1, s.get("vcpu.current", 1)) * 100)
+    data = disks_of(d.xml)
+    disks = {name: got for name, values in _devices(s, "block") if name in data and (got := _rates((d.name, name), values, DISK, now))}
+    nets = [got for name, values in _devices(s, "net") if (got := _rates((d.name, name), values, NET, now))]
+    out.update({f"disk_{k}": v for k, v in _sum(list(disks.values())).items()})
+    out.update(_sum(nets))
+    return out, disks
+
+
+# ── Whose is it ───────────────────────────────────────────────────────────────
+
+def _my_servers() -> dict[str, dict]:
+    """{name of the libvirt domain: server} of this node."""
+    global _servers
+    try:
+        _servers = servers.all_servers(catalog.url("compute"), timeout=10)
+    except Exception as exc:   # go on with the servers that were there
+        log.warning("compute-api gives no list of servers: %s", exc)
+    return {s.get("libvirt_domain_name") or s["name"]: s for s in _servers
+            if COMPUTE_HOST == "single-node" or not s.get("host") or s["host"] == COMPUTE_HOST}
+
+
+def _attached_volumes() -> dict[tuple[str, str], dict]:
+    """{(server id, device): volume}"""
+    global _volumes
+    try:
+        r = requests.get(f"{catalog.url('volume').rstrip('/')}/internal/volumes/attached", headers=internal_headers(), timeout=10)
+        r.raise_for_status()
+        _volumes = r.json()["volumes"]
+    except Exception as exc:
+        log.warning("block-store-api gives no list of attached volumes: %s", exc)
+    return {(v["server_id"], v["device"]): v for v in _volumes}
+
+
+# ── The loop ──────────────────────────────────────────────────────────────────
+
+def collect() -> None:
+    """One sample of every server of CloudX that runs here, and of every volume that it uses."""
+    mine, volumes = _my_servers(), _attached_volumes()
+    with domains() as found:
+        now, wall = time.monotonic(), time.time()
+        for d in found:
+            s = mine.get(d.name)
+            if not s:
+                continue   # not a server of CloudX, or one that compute-api does not know yet
+            try:
+                metrics, disks = measure(d, now, wall)
+                samples.add("server", s["id"], s["project_id"], metrics, COMPUTE_HOST, wall)
+                for device, got in disks.items():
+                    if v := volumes.get((s["id"], device)):
+                        samples.add("volume", v["id"], v["project_id"], {f"volume_{k}": x for k, x in got.items()}, COMPUTE_HOST, wall)
+                if wall - d.stats.get("balloon.last-update", 0) > 2 * SAMPLE_INTERVAL and "balloon.current" in d.stats:
+                    d.ask_guest()   # libvirt forgets it when the server starts again
+            except Exception as exc:   # one server must not stop the others
+                log.warning("server %s could not be measured: %s", s["id"], exc)
+    rates.forget(now - 10 * SAMPLE_INTERVAL)
+
+
+def main_loop() -> None:
+    logging.basicConfig(level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
+                        format="%(asctime)s [%(name)s] %(levelname)s  %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
     log.info("Telemetry Worker started (interval=%ds, host=%s)", SAMPLE_INTERVAL, COMPUTE_HOST)
-
-    last_cleanup = None
     while True:
-        if last_cleanup is None or time.monotonic() - last_cleanup >= 3600:
-            last_cleanup = time.monotonic()
-            _cleanup_old_metrics()
+        started = time.monotonic()
         try:
-            collect_and_send()
-        except Exception as e:
-            log.exception("Error in collection loop: %s", e)
-        
-        time.sleep(SAMPLE_INTERVAL)
+            collect()
+        except Exception as exc:
+            log.warning("measuring failed: %s", exc)
+        samples.flush()
+        time.sleep(max(1.0, SAMPLE_INTERVAL - (time.monotonic() - started)))
 
 
 if __name__ == "__main__":

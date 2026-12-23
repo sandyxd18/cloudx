@@ -1,10 +1,11 @@
 """Bulk metric ingestion and cleanup are for an admin or a service holding the internal token (telemetry-worker)."""
-import importlib
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 from jose import jwt
+
+from tests.stack import fresh_service
 
 BATCH = [{"instance_id": "i1", "project_id": "victim-project", "metric_type": "cpu_percent", "value": 1.0}]
 
@@ -13,12 +14,8 @@ BATCH = [{"instance_id": "i1", "project_id": "victim-project", "metric_type": "c
 def telemetry(monkeypatch, tmp_path):
     monkeypatch.setenv("REVOCATION_CHECK", "false")
     monkeypatch.setenv("INTERNAL_TOKEN", "service-token")
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/t.db")
-    import services.telemetry.app.main as m
-
-    m = importlib.reload(m)
-    m.Base.metadata.create_all(m.engine)
-    m.client = TestClient(m.app)
+    m = fresh_service("telemetry", monkeypatch, tmp_path)
+    m.client = TestClient(m.main.app)
     return m
 
 
@@ -35,14 +32,14 @@ INTERNAL = {"X-Internal-Token": "service-token"}
 
 def add_old_metric(m):
     old = datetime.now(timezone.utc) - timedelta(days=30)
-    with m.SessionLocal() as db:
-        db.add(m.TelemetryMetric(instance_id="i1", project_id="victim-project", metric_type="cpu_percent", value=1.0, timestamp=old))
+    with m.db.SessionLocal() as db:
+        db.add(m.models.Sample(resource_type="server", resource_id="i1", project_id="victim-project", metrics={"cpu_percent": 1.0}, timestamp=old))
         db.commit()
 
 
 def metrics(m):
-    with m.SessionLocal() as db:
-        return db.query(m.TelemetryMetric).count()
+    with m.db.SessionLocal() as db:
+        return db.query(m.models.Sample).count()
 
 
 @pytest.mark.parametrize("who", [token(), token(domain_admin=True)], ids=["member", "domain admin"])
@@ -63,7 +60,7 @@ def test_a_member_cannot_run_the_cleanup(telemetry, who):
     assert metrics(telemetry) == 1
 
 
-@pytest.mark.parametrize("method, path", [("post", "/telemetry/metrics/batch"), ("delete", "/telemetry/metrics/cleanup")])
+@pytest.mark.parametrize("method, path", [("post", "/telemetry/metrics/batch"), ("post", "/telemetry/samples"), ("delete", "/telemetry/metrics/cleanup")])
 def test_no_token_is_401(telemetry, method, path):
     r = telemetry.client.request(method, path, **({"json": BATCH} if method == "post" else {}))
     assert r.status_code == 401
