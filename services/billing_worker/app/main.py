@@ -31,11 +31,11 @@ from shared.internal import internal_headers
 log = logging.getLogger("billing-worker")
 
 # ── Config ────────────────────────────────────────────────────────────────────
-AUTH_API_URL = os.getenv("AUTH_API_URL", "http://auth-api:8000").rstrip("/")
 
 AGGREGATION_INTERVAL = int(os.getenv("AGGREGATION_INTERVAL", "3600"))  # 1 hour
-INVOICE_GENERATION_DAY = int(os.getenv("INVOICE_GENERATION_DAY", "1"))  # Day of month
+INVOICE_GENERATION_DAY = int(os.getenv("INVOICE_GENERATION_DAY", "1"))  # from this day on the last month is invoiced
 CLEANUP_DAYS = int(os.getenv("CLEANUP_DAYS", "90"))
+CATCH_UP = timedelta(days=1)  # how far back the hours are billed that could not be billed in time
 STATE_FILE = os.getenv("BILLING_STATE_FILE", "/var/lib/cloudx-billing/seen.json")
 
 logging.basicConfig(
@@ -192,42 +192,23 @@ def _send_usage_records(records: list[dict]) -> bool:
 
 # ── Invoice generation ────────────────────────────────────────────────────────
 
-def _generate_monthly_invoices():
-    """Generate invoices for previous month on configured day."""
-    now = datetime.now(timezone.utc)
-    if now.day != INVOICE_GENERATION_DAY:
-        return
-
-    prev_year, prev_month = (now.year - 1, 12) if now.month == 1 else (now.year, now.month - 1)
-    log.info("Generating invoices for %d-%02d", prev_year, prev_month)
-
+def _make_invoices() -> bool:
+    """Ask billing-api for the invoices of all finished months that miss one; before INVOICE_GENERATION_DAY not yet
+    those of the last month."""
+    now = datetime.fromtimestamp(time.time(), timezone.utc)
+    months = now.year * 12 + now.month - 1 - (1 if now.day >= INVOICE_GENERATION_DAY else 2)
     try:
-        billing = _billing_api()
-        r = _request("GET", f"{AUTH_API_URL}/auth/projects", timeout=10)
+        r = _request("POST", f"{_billing_api()}/billing/invoices/run", params={"year": months // 12, "month": months % 12 + 1}, timeout=300)
         if r.status_code != 200:
-            log.error("Failed to get projects: %s", r.text)
-            return
-
-        for project in r.json().get("projects", []):
-            project_id = project.get("id")
-            if not project_id:
-                continue
-            try:
-                r = _request(
-                    "POST", f"{billing}/billing/invoices",
-                    params={"project_id": project_id, "year": prev_year, "month": prev_month},
-                    timeout=30,
-                )
-                if r.status_code == 201:
-                    log.info("Generated invoice for project %s", project_id)
-                elif r.status_code == 409:
-                    log.debug("Invoice already exists for project %s", project_id)
-                else:
-                    log.warning("Failed to generate invoice for %s: %s", project_id, r.text)
-            except Exception as e:
-                log.error("Error generating invoice for %s: %s", project_id, e)
+            log.error("Failed to make the invoices: %s %s", r.status_code, r.text)
+            return False
+        done = r.json()
+        if done.get("created") or done.get("updated"):
+            log.info("Invoices: %s created, %s completed", done.get("created"), done.get("updated"))
+        return True
     except Exception as e:
-        log.error("Error in invoice generation: %s", e)
+        log.error("Error making the invoices: %s", e)
+        return False
 
 
 # ── Cleanup ───────────────────────────────────────────────────────────────────
@@ -235,7 +216,7 @@ def _generate_monthly_invoices():
 def _cleanup_old_records():
     """Clean up usage records older than retention period."""
     try:
-        r = _request("POST", f"{_billing_api()}/billing/cleanup?days={CLEANUP_DAYS}", timeout=30)
+        r = _request("POST", f"{_billing_api()}/billing/cleanup?days={CLEANUP_DAYS}", timeout=300)
         if r.status_code in (200, 201):
             log.info("Cleaned up old records: %s", r.json())
     except Exception as e:
@@ -309,51 +290,65 @@ def _with_ghosts(kind: str, listed: list[dict] | None, state: dict, start, end) 
     return listed + ghosts
 
 
-def aggregate_usage():
-    """Bill the last complete interval. Boundaries are floored so a re-run yields identical (deduped) periods."""
+def aggregate_usage() -> bool:
+    """Bill the complete intervals since the last round, for each kind of resource. False: something could not be
+    listed or sent. The state says until when each kind is billed, so the next round makes up for it. Boundaries are
+    floored so a re-run yields identical (deduped) periods."""
     t = int(time.time()) // AGGREGATION_INTERVAL * AGGREGATION_INTERVAL
     end = datetime.fromtimestamp(t, timezone.utc)
-    start = end - timedelta(seconds=AGGREGATION_INTERVAL)
+    step = timedelta(seconds=AGGREGATION_INTERVAL)
 
     state = _load_state()
-    servers = _with_ghosts("servers", _get_active_servers(), state, start, end)
-    volumes = _with_ghosts("volumes", _get_volumes(), state, start, end)
-    fips = _with_ghosts("fips", _get_floating_ips(), state, start, end)
-    lbs = _with_ghosts("lbs", _get_load_balancers(), state, start, end)
-    records = (
-        _aggregate_server_usage(servers, start, end)
-        + _aggregate_volume_usage(volumes, start, end)
-        + _aggregate_floating_ip_usage(fips, start, end)
-        + _aggregate_load_balancer_usage(lbs, start, end)
-    )
-    if _send_usage_records(records):
-        _save_state(state)
+    until = state.setdefault("until", {})
+    records, complete = [], True
+    for kind, fetch, usage in (
+        ("servers", _get_active_servers, _aggregate_server_usage),
+        ("volumes", _get_volumes, _aggregate_volume_usage),
+        ("fips", _get_floating_ips, _aggregate_floating_ip_usage),
+        ("lbs", _get_load_balancers, _aggregate_load_balancer_usage),
+    ):
+        start = max(_dt(until.get(kind)) or end - step, end - max(CATCH_UP, step))
+        if start >= end:
+            continue
+        listed = fetch()
+        if listed is None:
+            complete = False
+            continue
+        resources = _with_ghosts(kind, listed, state, start, end)
+        while start < end:
+            stop = min(start + step, end)
+            records += usage(resources, start, stop)
+            start = stop
+        until[kind] = end.isoformat()
+    if not _send_usage_records(records):
+        return False
+    _save_state(state)
+    return complete
+
 
 def main_loop():
-    """Main worker loop."""
+    """A round right after each interval. One that failed is tried again after a minute, then less and less often."""
     log.info("Billing Worker started (aggregation_interval=%ds, invoice_day=%d)",
              AGGREGATION_INTERVAL, INVOICE_GENERATION_DAY)
 
-    last_invoice_check = 0
-    last_cleanup = 0
-
+    last_cleanup, retry = 0.0, 60
     while True:
+        complete = False
         try:
-            aggregate_usage()
-
-            now = time.time()
-            if now - last_invoice_check > 86400:
-                _generate_monthly_invoices()
-                last_invoice_check = now
-
-            if now - last_cleanup > 86400:
-                _cleanup_old_records()
-                last_cleanup = now
-
+            billed, invoiced = aggregate_usage(), _make_invoices()
+            complete = billed and invoiced
+            if invoiced and time.time() - last_cleanup > 86400:
+                _cleanup_old_records()   # only when billing-api made the invoices: it deletes the usage
+                last_cleanup = time.time()
         except Exception as e:
             log.exception("Error in main loop: %s", e)
 
-        time.sleep(AGGREGATION_INTERVAL)
+        wait = AGGREGATION_INTERVAL - time.time() % AGGREGATION_INTERVAL + 5
+        if complete:
+            retry = 60
+        else:
+            wait, retry = min(wait, retry), min(retry * 2, 900)
+        time.sleep(wait)
 
 
 if __name__ == "__main__":

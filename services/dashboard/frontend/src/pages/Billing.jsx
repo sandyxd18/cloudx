@@ -295,7 +295,7 @@ export default function BillingPage() {
         <SpaceBetween size="m">
           <FormField label="Project ID" description="Leave empty for your own project"><Input value={form.project_id} onChange={({ detail: d }) => setForm(f => ({ ...f, project_id: d.value }))} /></FormField>
           <FormField label="Year" description="Optional, e.g. 2026"><Input type="number" value={form.year} onChange={({ detail: d }) => setForm(f => ({ ...f, year: d.value }))} /></FormField>
-          <FormField label="Month" description="Optional, 1-12"><Input type="number" value={form.month} onChange={({ detail: d }) => setForm(f => ({ ...f, month: d.value }))} /></FormField>
+          <FormField label="Month" description="Optional, 1-12; a month that is over"><Input type="number" value={form.month} onChange={({ detail: d }) => setForm(f => ({ ...f, month: d.value }))} /></FormField>
         </SpaceBetween>
       </Modal>
     </ContentLayout>
