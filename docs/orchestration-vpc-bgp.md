@@ -39,7 +39,7 @@ A VM cluster orchestrator that automatically adds (*scale-out*) or removes (*sca
 
 ### Main API Endpoints
 - `GET /scaling-groups` & `POST /scaling-groups` — Create and list Auto-Scaling Groups.
-- `GET /scaling-groups/{id}` & `PATCH /scaling-groups/{id}` — Details & capacity updates (min_instances, max_instances, target_cpu_percent, cooldown_seconds).
+- `GET /scaling-groups/{id}` & `PATCH /scaling-groups/{id}` — Details & capacity updates (min_instances, max_instances, target_cpu_percent, cooldown_seconds). `target_cpu_percent: null` turns the CPU target off: only alarms ([telemetry-billing-events.md](telemetry-billing-events.md#alarms)) and the two routes below change the group then.
 - `POST /scaling-groups/{id}/scale-out` — Manually trigger a scale-out (add 1 VM instance).
 - `POST /scaling-groups/{id}/scale-in` — Manually trigger a scale-in (terminate 1 VM instance).
 - `GET /scaling-groups/{id}/instances` — List of active VMs that belong to the ASG.

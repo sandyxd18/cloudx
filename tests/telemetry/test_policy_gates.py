@@ -1,4 +1,4 @@
-"""The 2 admin-only routes of telemetry are gated by the central policy; the bulk routes are not."""
+"""The routes of telemetry are gated by the central policy; those of the collectors are not."""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -9,6 +9,16 @@ from tests.stack import fresh_service
 EXPECTED = {
     ("POST", "/telemetry/metrics"): "telemetry:metric:create",
     ("POST", "/telemetry/alarms/evaluate"): "telemetry:alarm:evaluate",
+}
+READ = {("GET", f"/telemetry/{p}"): "telemetry:metric:list" for p in ("metric-types", "samples", "metrics", "stats", "series", "rollups", "instances/{instance_id}/stats")}
+MEMBERS = {
+    ("POST", "/telemetry/alarms"): "telemetry:alarm:create",
+    ("GET", "/telemetry/alarms"): "telemetry:alarm:list",
+    ("GET", "/telemetry/alarms/{alarm_id}"): "telemetry:alarm:show",
+    ("GET", "/telemetry/alarms/{alarm_id}/history"): "telemetry:alarm:show",
+    ("GET", "/telemetry/alarms/{alarm_id}/deliveries"): "telemetry:alarm:show",
+    ("PATCH", "/telemetry/alarms/{alarm_id}"): "telemetry:alarm:update",
+    ("DELETE", "/telemetry/alarms/{alarm_id}"): "telemetry:alarm:delete",
 }
 ROUTES = [(method, path, action) for (method, path), action in EXPECTED.items()]
 METRIC = {"instance_id": "i1", "project_id": "p1", "metric_type": "cpu_percent", "value": 1.0}
@@ -32,7 +42,7 @@ def telemetry(monkeypatch, tmp_path, pfile):
 def test_each_gated_route_has_its_action(telemetry):
     found = {key: action for key, action in route_actions(telemetry.app).items() if action.startswith("telemetry:")}
 
-    assert found == EXPECTED
+    assert found == EXPECTED | READ | MEMBERS
     assert not [path for (_, path) in found if path.endswith(("/batch", "/cleanup"))]
 
 

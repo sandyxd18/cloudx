@@ -10,6 +10,7 @@ import Select from '@cloudscape-design/components/select'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Table from '@cloudscape-design/components/table'
 import TextFilter from '@cloudscape-design/components/text-filter'
+import Toggle from '@cloudscape-design/components/toggle'
 import { imageOptions } from '../utils/images.js'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
@@ -35,6 +36,7 @@ export default function ScalingGroupsPage() {
     network: null,
     min_instances: '1',
     max_instances: '5',
+    cpu_target: true,
     target_cpu_percent: '70',
     cooldown_seconds: '300',
   })
@@ -94,7 +96,7 @@ export default function ScalingGroupsPage() {
         network_id: form.network.value,
         min_instances: parseInt(form.min_instances, 10) || 1,
         max_instances: parseInt(form.max_instances, 10) || 5,
-        target_cpu_percent: parseInt(form.target_cpu_percent, 10) || 70,
+        target_cpu_percent: form.cpu_target ? parseInt(form.target_cpu_percent, 10) || 70 : null,
         cooldown_seconds: parseInt(form.cooldown_seconds, 10) || 300,
         scale_in_cooldown_seconds: 600,
       })
@@ -108,6 +110,7 @@ export default function ScalingGroupsPage() {
         network: null,
         min_instances: '1',
         max_instances: '5',
+        cpu_target: true,
         target_cpu_percent: '70',
         cooldown_seconds: '300',
       })
@@ -221,7 +224,7 @@ export default function ScalingGroupsPage() {
           },
           { id: 'status', header: 'Status', cell: item => <ResourceStatus status={item.status} /> },
           { id: 'min_max', header: 'Capacity (Min / Max)', cell: item => `${item.min_instances} / ${item.max_instances}` },
-          { id: 'target_cpu', header: 'Target CPU', cell: item => `${item.target_cpu_percent}%` },
+          { id: 'target_cpu', header: 'Target CPU', cell: item => (item.target_cpu_percent === null ? 'None (alarms)' : `${item.target_cpu_percent}%`) },
           { id: 'cooldown', header: 'Cooldown', cell: item => `${item.cooldown_seconds}s` },
           {
             id: 'actions',
@@ -334,10 +337,13 @@ export default function ScalingGroupsPage() {
                 />
               </FormField>
             </SpaceBetween>
+            <Toggle checked={form.cpu_target} onChange={({ detail }) => setForm(f => ({ ...f, cpu_target: detail.checked }))} data-testid="asg-cpu-target"
+              description="Off: only alarms and manual scaling change the number of servers.">Keep the average CPU near a target</Toggle>
             <SpaceBetween direction="horizontal" size="m">
               <FormField label="Target CPU (%)">
                 <Input
                   type="number"
+                  disabled={!form.cpu_target}
                   value={form.target_cpu_percent}
                   onChange={({ detail }) => setForm(f => ({ ...f, target_cpu_percent: detail.value }))}
                 />
@@ -385,7 +391,7 @@ export default function ScalingGroupsPage() {
               columnDefinitions={[
                 { id: 'time', header: 'Timestamp', cell: item => item.created_at || '—' },
                 { id: 'action', header: 'Action', cell: item => item.action },
-                { id: 'delta', header: 'Delta', cell: item => (item.delta > 0 ? `+${item.delta}` : item.delta) },
+                { id: 'count', header: 'Servers', cell: item => `${item.instance_count_before} to ${item.instance_count_after}` },
                 { id: 'reason', header: 'Reason', cell: item => item.reason || 'Threshold reached' },
               ]}
               items={history}

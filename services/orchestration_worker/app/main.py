@@ -9,6 +9,7 @@ Background worker service (Phase 6.2) that:
   • Monitors the average CPU of instances in a scaling group
   • Executes scale-out (spawn a VM + register it in the LB pool)
   • Executes scale-in (drain + terminate a VM)
+  • Does what alarms ask for (a scaling request in orchestration-api)
   • Maintains the cooldown hysteresis
 
 Database: cloudx_orchestration
@@ -32,6 +33,7 @@ log = logging.getLogger("orchestration-worker")
 AUTH_API_URL = os.getenv("AUTH_API_URL", "http://auth-api:8000").rstrip("/")
 
 MONITOR_INTERVAL = int(os.getenv("MONITOR_INTERVAL", "30"))  # seconds
+REQUEST_LIVES = 180   # seconds that a request of an alarm is worth, see orchestration-api
 
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
@@ -298,116 +300,79 @@ def _record_history(
         log.debug("Failed to record history: %s", e)
 
 
-def _check_group(group: dict):
-    """Evaluate and execute scaling for a single group."""
+def _seconds_since(t: str | None, now: datetime) -> float:
+    return (now - datetime.fromisoformat(t.replace("Z", "+00:00"))).total_seconds() if t else float("inf")
+
+
+def _scale_out(group: dict, count: int, reason: str, avg_cpu: float | None) -> None:
+    """Start one server, and put it into the pool of the group."""
     group_id = group["id"]
-    instances = _get_group_instances(group_id)
-    active_instances = [i for i in instances if i.get("status") == "active"]
-    instance_count = len(active_instances)
-    
+    if count >= group["max_instances"]:
+        log.info("Group %s already at max instances (%d)", group_id, group["max_instances"])
+        return
+    if not _peers_resolvable(_scaling_peers(group)):
+        return
+    log.info("Scaling out group %s: %d -> %d (%s)", group_id, count, count + 1, reason)
+    server_name = f"{group['name']}-asg-{int(time.time())}-0"
+    server = _spawn_server(group, server_name)
+    if not server:
+        return
+    server_id = server.get("id") or server.get("uuid") or server.get("server", {}).get("id")
+    if server_id and group.get("load_balancer_pool_id"):
+        server_detail = _get_server(server_id)
+        if server_detail:
+            _add_member_to_pool(group["load_balancer_pool_id"], server_detail, group)
+    _record_history(group_id, "scale_out", reason, server_id, avg_cpu, count, count + 1, server_name)
+
+
+def _scale_in(group: dict, active: list[dict], reason: str, avg_cpu: float | None) -> None:
+    """Remove the newest server."""
+    group_id, count = group["id"], len(active)
+    if count <= group["min_instances"]:
+        return
+    if not _peers_resolvable(_scaling_peers(group)):
+        return
+    log.info("Scaling in group %s: %d -> %d (%s)", group_id, count, count - 1, reason)
+    server_id = max(active, key=lambda i: i.get("created_at", ""))["server_id"]
+    if group.get("load_balancer_pool_id"):   # first out of the pool (drain)
+        _remove_member_from_pool(group["load_balancer_pool_id"], server_id, group)
+    if not _terminate_server(server_id, group):   # compute refused or failed: the instance stays and the next cycle tries again
+        return
+    _record_history(group_id, "scale_in", reason, server_id, avg_cpu, count, count - 1)
+
+
+def _check_group(group: dict):
+    """Evaluate and execute scaling for a single group: what an alarm asked for, else what the CPU target needs."""
+    group_id = group["id"]
     now = datetime.now(timezone.utc)
-    
-    # Check cooldowns
-    last_scale_out = group.get("last_scale_out_at")
-    last_scale_in = group.get("last_scale_in_at")
-    
-    # Get average CPU
-    server_ids = [i["server_id"] for i in active_instances]
-    avg_cpu = _get_instance_avg_cpu(server_ids)
-    
-    log.debug("Group %s: %d instances, avg CPU %s", group_id, instance_count, avg_cpu)
-    
+    asked, target = group.get("requested_action"), group.get("target_cpu_percent")
+    asked = asked if asked and _seconds_since(group.get("requested_at"), now) < REQUEST_LIVES else None
+    if not asked and target is None:
+        return
+    active = [i for i in _get_group_instances(group_id) if i.get("status") == "active"]
+
+    if asked:   # orchestration-api checked the cooldown when it took the request
+        reason = group.get("requested_reason") or "An alarm asked for it"
+        if asked == "scale_out":
+            _scale_out(group, len(active), reason, None)
+        else:
+            _scale_in(group, active, reason, None)
+        return
+
+    avg_cpu = _get_instance_avg_cpu([i["server_id"] for i in active])
+    log.debug("Group %s: %d instances, avg CPU %s", group_id, len(active), avg_cpu)
     if avg_cpu is None:
         return
-    
-    # Scale-out check
-    if avg_cpu > group["target_cpu_percent"]:
-        if last_scale_out:
-            last = datetime.fromisoformat(last_scale_out.replace("Z", "+00:00"))
-            if (now - last).total_seconds() < group["cooldown_seconds"]:
-                log.debug("Scale-out cooldown active for group %s", group_id)
-                return
-        
-        if instance_count >= group["max_instances"]:
-            log.info("Group %s already at max instances (%d)", group_id, group["max_instances"])
+    if avg_cpu > target:
+        if _seconds_since(group.get("last_scale_out_at"), now) < group["cooldown_seconds"]:
+            log.debug("Scale-out cooldown active for group %s", group_id)
             return
-        
-        # Scale out by 1 (or more if needed)
-        new_count = min(instance_count + 1, group["max_instances"])
-        to_add = new_count - instance_count
-        
-        if not _peers_resolvable(_scaling_peers(group)):
+        _scale_out(group, len(active), f"High CPU usage: {avg_cpu:.1f}%", avg_cpu)
+    elif avg_cpu < target * 0.5:   # below half of the target
+        if _seconds_since(group.get("last_scale_in_at"), now) < group["scale_in_cooldown_seconds"]:
+            log.debug("Scale-in cooldown active for group %s", group_id)
             return
-
-        log.info("Scaling out group %s: %d -> %d (avg CPU %.1f%%)",
-                 group_id, instance_count, new_count, avg_cpu)
-        
-        for i in range(to_add):
-            server_name = f"{group['name']}-asg-{int(time.time())}-{i}"
-            server = _spawn_server(group, server_name)
-            if server:
-                server_id = server.get("id") or server.get("uuid") or server.get("server", {}).get("id")
-                if server_id and group.get("load_balancer_pool_id"):
-                    server_detail = _get_server(server_id)
-                    if server_detail:
-                        _add_member_to_pool(group["load_balancer_pool_id"], server_detail, group)
-                
-                _record_history(
-                    group_id, "scale_out",
-                    f"High CPU usage: {avg_cpu:.1f}%",
-                    server_id, avg_cpu,
-                    instance_count + i, instance_count + i + 1,
-                    server_name,
-                )
-        
-        return
-    
-    # Scale-in check (CPU below 50% of target)
-    scale_in_threshold = group["target_cpu_percent"] * 0.5
-    if avg_cpu < scale_in_threshold and instance_count > group["min_instances"]:
-        if last_scale_in:
-            last = datetime.fromisoformat(last_scale_in.replace("Z", "+00:00"))
-            if (now - last).total_seconds() < group["scale_in_cooldown_seconds"]:
-                log.debug("Scale-in cooldown active for group %s", group_id)
-                return
-        
-        # Scale in by 1, remove newest instance
-        new_count = max(instance_count - 1, group["min_instances"])
-        to_remove = instance_count - new_count
-        
-        # Sort by created_at descending
-        sorted_instances = sorted(
-            active_instances,
-            key=lambda x: x.get("created_at", ""),
-            reverse=True,
-        )
-        
-        if not _peers_resolvable(_scaling_peers(group)):
-            return
-
-        log.info("Scaling in group %s: %d -> %d (avg CPU %.1f%%)",
-                 group_id, instance_count, new_count, avg_cpu)
-        
-        for i in range(to_remove):
-            if i >= len(sorted_instances):
-                break
-            inst = sorted_instances[i]
-            server_id = inst["server_id"]
-            
-            # Remove from LB pool first (drain)
-            if group.get("load_balancer_pool_id"):
-                _remove_member_from_pool(group["load_balancer_pool_id"], server_id, group)
-            
-            # Terminate server; when compute refused or failed the instance stays and the next cycle tries again
-            if not _terminate_server(server_id, group):
-                continue
-            
-            _record_history(
-                group_id, "scale_in",
-                f"Low CPU usage: {avg_cpu:.1f}%",
-                server_id, avg_cpu,
-                instance_count - i, instance_count - i - 1,
-            )
+        _scale_in(group, active, f"Low CPU usage: {avg_cpu:.1f}%", avg_cpu)
 
 
 def main_loop():

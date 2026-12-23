@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, FiniteFloat, field_validator
 from shared import policy
-from shared.auth_middleware import AdminOrInternal, CurrentUser, UserOrInternal
+from shared.auth_middleware import AdminOrInternal, require_user_or_internal
 from shared.cors import cors_origins
 from shared.domain import visible_projects
 from shared.meters import METERS
@@ -26,8 +26,8 @@ from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 from sqlalchemy import select
 
-from . import alarms, store
-from .db import DB, engine
+from . import actions, alarms, store
+from .db import DB, SessionLocal, engine
 from .models import Sample
 from .store import RAW_HOURS, unit_of
 
@@ -49,18 +49,32 @@ def _sweep_loop() -> None:
     while True:
         try:
             store.sweep_once()
+            with SessionLocal() as db:
+                alarms.forget(db)
+                actions.forget(db)
         except Exception:   # a database that is away: try again at the next turn
             log.exception("sweep failed")
         time.sleep(store.SWEEP_INTERVAL)
 
 
+_stop_actions = None
+
+
 @app.on_event("startup")
 def on_startup():
+    global _stop_actions
     require_schema(engine, "telemetry")
     if store.SWEEP_INTERVAL > 0:
         threading.Thread(target=_sweep_loop, daemon=True, name="telemetry-sweeper").start()
     alarms.start()
+    _stop_actions = actions.start()
     log.info("Telemetry API started")
+
+
+@app.on_event("shutdown")
+def on_shutdown():
+    if _stop_actions:   # lets the requests that are on their way finish
+        _stop_actions()
 
 
 # ── Ingestion ─────────────────────────────────────────────────────────────────
@@ -135,6 +149,9 @@ def create_metrics_batch(user: AdminOrInternal, data: list[MetricIn], db: DB):
 
 # ── Reading ───────────────────────────────────────────────────────────────────
 
+Reader = Annotated[dict, Depends(policy.require("telemetry:metric:list", require_user_or_internal))]
+
+
 class Which:
     """The resources that a request asks for, of those that the caller may see."""
 
@@ -162,12 +179,12 @@ def _metrics_for(which: Which, metric_type: str | None) -> list[str]:
 
 
 @app.get("/telemetry/metric-types")
-def list_metric_types(user: CurrentUser):
+def list_metric_types(user: Reader):
     return [{"name": n, **m._asdict()} for n, m in METERS.items()]
 
 
 @app.get("/telemetry/samples")
-def list_samples(user: UserOrInternal, db: DB, which: Asked, since: datetime | None = None, until: datetime | None = None,
+def list_samples(user: Reader, db: DB, which: Asked, since: datetime | None = None, until: datetime | None = None,
                  limit: Annotated[int, Query(ge=1, le=1000)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     """Newest first."""
     q = select(Sample).where(*(w(Sample) for w in which.where(user)))
@@ -180,7 +197,7 @@ def list_samples(user: UserOrInternal, db: DB, which: Asked, since: datetime | N
 
 
 @app.get("/telemetry/metrics")
-def list_metrics(user: UserOrInternal, db: DB, which: Asked, metric_type: Metric = None, since: datetime | None = None, until: datetime | None = None,
+def list_metrics(user: Reader, db: DB, which: Asked, metric_type: Metric = None, since: datetime | None = None, until: datetime | None = None,
                  limit: Annotated[int, Query(ge=1, le=1000)] = 100, offset: Annotated[int, Query(ge=0, le=10000)] = 0):
     """Single values, newest first. GET /telemetry/samples gives them together."""
     q = select(Sample).where(*(w(Sample) for w in which.where(user)))
@@ -198,7 +215,7 @@ def list_metrics(user: UserOrInternal, db: DB, which: Asked, metric_type: Metric
 
 
 @app.get("/telemetry/stats")
-def get_stats(user: CurrentUser, db: DB, which: Asked, metric_type: Metric = None, hours: Hours = 1):
+def get_stats(user: Reader, db: DB, which: Asked, metric_type: Metric = None, hours: Hours = 1):
     """Average, minimum, maximum and the newest value of each metric of each resource."""
     where, now = which.where(user), _now()
     since = now - timedelta(hours=hours)
@@ -216,7 +233,7 @@ STEPS = {"minute": 60, "hour": 3600, "day": 86400}
 
 
 @app.get("/telemetry/series")
-def get_series(user: CurrentUser, db: DB, which: Asked, metric_type: Annotated[str, Query(pattern=NAME)], hours: Hours = 1,
+def get_series(user: Reader, db: DB, which: Asked, metric_type: Annotated[str, Query(pattern=NAME)], hours: Hours = 1,
                granularity: Literal["auto", "raw", "minute", "hour", "day"] = "auto"):
     """One metric over time. Without a resource: over all resources that the caller may see. `auto` gives at most some 750 points."""
     where, now = which.where(user), _now()
@@ -233,7 +250,7 @@ def get_series(user: CurrentUser, db: DB, which: Asked, metric_type: Annotated[s
 
 
 @app.get("/telemetry/instances/{instance_id}/stats")
-def get_instance_stats(user: CurrentUser, db: DB, instance_id: str, hours: Hours = 24):
+def get_instance_stats(user: Reader, db: DB, instance_id: str, hours: Hours = 24):
     now = _now()
     found = store.by_resource(db, Which(resource_id=instance_id).where(user), METERS, now - timedelta(hours=hours), now, hours > RAW_HOURS)
     if not found:
@@ -242,7 +259,7 @@ def get_instance_stats(user: CurrentUser, db: DB, instance_id: str, hours: Hours
 
 
 @app.get("/telemetry/rollups")
-def list_rollups(user: CurrentUser, db: DB, which: Asked, metric_type: Annotated[str, Query(pattern=NAME)], days: Annotated[int, Query(ge=1, le=3650)] = 30,
+def list_rollups(user: Reader, db: DB, which: Asked, metric_type: Annotated[str, Query(pattern=NAME)], days: Annotated[int, Query(ge=1, le=3650)] = 30,
                  granularity: Literal["hour", "day"] = "hour"):
     now = _now()
     found = store.series(db, which.where(user), metric_type, now - timedelta(days=days), now, STEPS[granularity])

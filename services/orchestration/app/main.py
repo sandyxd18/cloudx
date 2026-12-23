@@ -20,7 +20,7 @@ Database: cloudx_orchestration
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,7 +30,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
-from shared.auth_middleware import CurrentUser, UserOrInternal
+from shared.auth_middleware import AdminOrInternal, CurrentUser, UserOrInternal
 from shared.schema import require_schema
 
 from shared.request_id_middleware import RequestIDMiddleware
@@ -58,7 +58,7 @@ class ScalingGroup(Base):
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
     min_instances: Mapped[int] = mapped_column(Integer, default=1)
     max_instances: Mapped[int] = mapped_column(Integer, default=10)
-    target_cpu_percent: Mapped[int] = mapped_column(Integer, default=70)
+    target_cpu_percent: Mapped[int | None] = mapped_column(Integer, nullable=True)   # None: only alarms and users scale it
     cooldown_seconds: Mapped[int] = mapped_column(Integer, default=300)
     scale_in_cooldown_seconds: Mapped[int] = mapped_column(Integer, default=600)
     launch_template_id: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -71,6 +71,9 @@ class ScalingGroup(Base):
     status: Mapped[str] = mapped_column(String(16), default="active")
     last_scale_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_scale_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    requested_action: Mapped[str | None] = mapped_column(String(16), nullable=True)   # what an alarm asked for; orchestration-worker does it
+    requested_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -159,7 +162,7 @@ class ScalingGroupIn(BaseModel):
     description: str | None = None
     min_instances: int = 1
     max_instances: int = 10
-    target_cpu_percent: int = 70
+    target_cpu_percent: int | None = 70   # null: no CPU target
     cooldown_seconds: int = 300
     scale_in_cooldown_seconds: int = 600
     launch_template_id: str = "default"
@@ -201,9 +204,14 @@ class ScalingGroupOut(BaseModel):
     description: str | None
     min_instances: int
     max_instances: int
-    target_cpu_percent: int
+    target_cpu_percent: int | None
     cooldown_seconds: int
     scale_in_cooldown_seconds: int
+    last_scale_out_at: datetime | None
+    last_scale_in_at: datetime | None
+    requested_action: str | None
+    requested_reason: str | None
+    requested_at: datetime | None
     launch_template_id: str
     image_id: str
     flavor_id: str
@@ -294,7 +302,7 @@ def get_scaling_group(user: CurrentUser, group_id: str, db: DB):
 def update_scaling_group(user: CurrentUser, group_id: str, data: ScalingGroupUpdate, db: DB):
     group = _own_group(db, user, group_id)
     for field, val in data.model_dump(exclude_unset=True).items():
-        if val is not None:
+        if val is not None or field == "target_cpu_percent":
             setattr(group, field, val)
     db.commit()
     db.refresh(group)
@@ -420,9 +428,50 @@ def record_scaling_event(admin: UserOrInternal, group_id: str, data: ScalingEven
         if data.server_id:
             for inst in [i for i in group.instances if i.server_id == data.server_id]:
                 db.delete(inst)
+    if data.action == group.requested_action:
+        group.requested_action = group.requested_reason = group.requested_at = None
     db.add(ScalingHistory(group_id=group.id, **data.model_dump(exclude={"server_name"})))
     db.commit()
     return {"status": "recorded"}
+
+
+class ScaleRequest(BaseModel):
+    project_id: str
+    action: Literal["scale_out", "scale_in"]
+    reason: str = Field(max_length=255)
+
+
+REQUEST_LIVES = 180   # seconds; orchestration-worker looks every 30, and does nothing that is older
+
+
+def _seconds_since(t: datetime | None) -> float:
+    return (datetime.now(timezone.utc) - (t if t.tzinfo else t.replace(tzinfo=timezone.utc))).total_seconds() if t else float("inf")
+
+
+@app.post("/internal/scaling-groups/{group_id}/scale", status_code=status.HTTP_202_ACCEPTED)
+def request_scaling(admin: AdminOrInternal, group_id: str, data: ScaleRequest, db: DB):
+    """An alarm of the project wants one server more or less. 409 when the group does not change now, with the reason."""
+    group = db.scalar(select(ScalingGroup).where(ScalingGroup.id == group_id, ScalingGroup.project_id == data.project_id).with_for_update())
+    if not group:
+        raise HTTPException(status_code=404, detail="Scaling group not found")
+    out, count = data.action == "scale_out", len(group.instances)
+    last, pause = (group.last_scale_out_at, group.cooldown_seconds) if out else (group.last_scale_in_at, group.scale_in_cooldown_seconds)
+    why = None
+    if not group.is_active:
+        why = "The group is not active"
+    elif out and count >= group.max_instances:
+        why = f"The group has {count} servers, its maximum"
+    elif not out and count <= group.min_instances:
+        why = f"The group has {count} servers, its minimum"
+    elif _seconds_since(last) < pause:
+        why = f"The last {data.action.replace('_', '-')} was less than {pause} s ago"
+    elif group.requested_action and _seconds_since(group.requested_at) < REQUEST_LIVES:
+        why = f"A {group.requested_action.replace('_', '-')} is being done already"
+    if why:
+        raise HTTPException(status_code=409, detail=why)
+    group.requested_action, group.requested_reason, group.requested_at = data.action, data.reason, datetime.now(timezone.utc)
+    db.commit()
+    return {"status": "requested"}
 
 
 from . import stacks  # noqa: E402  (stacks imports Base/DB from here, so it must come last)

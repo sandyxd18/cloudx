@@ -133,6 +133,59 @@ cloudx telemetry server-stats <vm_id>
 cloudx telemetry prometheus
 ```
 
+### Alarms
+
+An alarm compares a statistic of a metric with a limit. It is `alarm` when **each** of the last `evaluation_periods` periods breaches the limit, and `ok` again as soon as the last period does not. So "above 80 for 3 periods of 300 seconds" fires after 15 minutes, not before. Without a sample in the last period it is `insufficient_data`.
+
+telemetry-api evaluates the alarms every 30 seconds, on one controller at a time; when that controller goes down, another goes on. An alarm with a period of more than 5 minutes is looked at less often, after a tenth of its period (at most 5 minutes).
+
+| Field | Notes |
+|---|---|
+| `metric_type`, `statistic`, `comparison`, `threshold` | `avg` (default), `min`, `max`, `sum`, `count`; `>`, `>=`, `<`, `<=`. |
+| `period`, `evaluation_periods` | Seconds, 60 to 86400 (default 300); periods in a row (default 1). Together a day at most. |
+| `target` | `project` (default): the statistic over everything in the project. `each`: every server, volume or load balancer by itself; the alarm fires when one of them breaches the limit in all periods, and `resources` says which. `resource` with `resource_id` (or `instance_id`): one of them. `group` with `group_id`: over the servers that a scaling group has now. |
+| `combine`, `alarms` | Instead of a metric: `and` or `or` of 2 to 10 other alarms of the project that are not combined themselves. An alarm that is turned off counts as `insufficient_data`. |
+| `enabled` | An alarm that is off is not evaluated. |
+| `actions` | At most 5, see below. |
+
+With the target `each`, the alarm does not change its state, and does nothing, when a second server gets into trouble while the first still is. Make an alarm per server where that matters.
+
+A change of the rule, or turning the alarm off, sets the state to `insufficient_data` without any action; the next evaluation starts anew.
+
+An action has `on` (`alarm`, `ok` or `insufficient_data`) and `type`:
+
+| `type` | Fields | What happens |
+|---|---|---|
+| `webhook` | `url` | A POST with the change as JSON. Its header `X-CloudX-Signature` is `sha256=` and the HMAC-SHA256 of the body with the `secret` that the answer to the create shows, once. The address must be public or allowed by the operator, as for the webhooks of events. Tried 5 times (after 10 s, 1, 5 and 30 minutes). |
+| `topic` | `topic` | The same JSON is published to a topic of the project ([messaging.md](messaging.md)). Tried as often. |
+| `scaling_group` | `group_id`, `change` (`add` or `remove`), `repeat` (default `true`) | One server more or less. The minimum, the maximum and the cooldown of the group hold. With `repeat` it happens again every period while the state lasts. orchestration-worker does it within 30 seconds. |
+
+An action arrives at least once: a receiver finds doubles by `delivery_id`. In a change, an action that is sent with its `id` keeps its secret.
+
+| Endpoint | Notes |
+|---|---|
+| `POST /telemetry/alarms`, `GET /telemetry/alarms` | At most 100 alarms per project. |
+| `GET`, `PATCH`, `DELETE /telemetry/alarms/{id}` | `PATCH` changes what is given; `actions` replaces all of them. An alarm that a combined one uses cannot be deleted (409). |
+| `GET /telemetry/alarms/{id}/history` | Changes of the state, 30 days. |
+| `GET /telemetry/alarms/{id}/deliveries` | What the actions did, 7 days: `success`, `failed`, `pending`, or `skipped` with the reason (the group is at its maximum, or in its cooldown). |
+| `POST /telemetry/alarms/evaluate` | Evaluate now what is due (admin). |
+
+Every change of a state is also the event `telemetry.alarm.state_changed`. Example: a scaling group that alarms drive in both directions.
+
+```bash
+cloudx scaling-group create web --image ubuntu --flavor small --network app --max-instances 5 --no-target-cpu
+cloudx alarm create web-busy --metric cpu_percent --group <group_id> --comparison '>' --threshold 70 --period 60 --evaluation-periods 3 \
+    --action alarm=scale-out:<group_id> --action alarm=webhook:https://example.org/hook
+cloudx alarm create web-idle --metric cpu_percent --group <group_id> --comparison '<' --threshold 20 --period 300 --action alarm=scale-in:<group_id>
+cloudx alarm create any-server --metric cpu_percent --target each --comparison '>' --threshold 90 --action alarm=topic:ops
+cloudx alarm create both --combine and --alarm <id> --alarm <id>
+cloudx alarm list
+cloudx alarm update <id> --threshold 80
+cloudx alarm disable <id>
+cloudx alarm history <id>
+cloudx alarm delivery-list <id>
+```
+
 ## 2. Billing API (port 8011)
 
 | Endpoint | Notes |
@@ -233,7 +286,9 @@ cloudx event delivery-retry <id>
 |----------|---------|-------|
 | `CORS_ORIGINS` | telemetry-api, event-api | Comma-separated list of origins (default `http://localhost`); `*` is ignored. billing-api currently still allows all origins. |
 | `EVENT_ALLOW_PRIVATE_WEBHOOKS` | event-api | `true` turns off the SSRF guard (lab only). |
-| `OUTBOUND_ALLOWED_NETWORKS` | event-api, messaging-api, image-worker | Networks that are not public but that addresses given by users may lead to (CIDRs, separated by commas). Default: none. |
+| `TELEMETRY_ALLOW_PRIVATE_WEBHOOKS` | telemetry-api | The same for the webhooks of alarms. |
+| `ALARM_INTERVAL` | telemetry-api | Seconds between two evaluations of the alarms (default 30). |
+| `OUTBOUND_ALLOWED_NETWORKS` | event-api, messaging-api, telemetry-api, image-worker | Networks that are not public but that addresses given by users may lead to (CIDRs, separated by commas). Default: none. |
 | `RABBITMQ_URL` | event-api | Broker for the event consumer. |
 | `EVENT_RETENTION_DAYS` | event-api | Days that events are kept (default 90, 0 = for ever). |
 | `METRICS_RETENTION_DAYS`, `ROLLUP_RETENTION_DAYS` | telemetry-api | Days that samples (default 7) and hours (default 365) are kept. |
