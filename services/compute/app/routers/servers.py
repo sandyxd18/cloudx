@@ -6,7 +6,7 @@ from shared import dns_names, policy
 from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal, require_user_or_internal
 from shared.events import about
 from shared.refs import path_ref
-from sqlalchemy import false, or_, select
+from sqlalchemy import and_, false, or_, select
 
 from .. import clients
 from ..config import block_store_api_url, image_api_url, networking_api_url, log
@@ -344,8 +344,8 @@ def list_servers(
     if marker:
         ref = db.get(Server, marker)
         if ref:
-            q = q.where(Server.created_at > ref.created_at)
-    q = q.order_by(Server.created_at).limit(limit)
+            q = q.where(or_(Server.created_at > ref.created_at, and_(Server.created_at == ref.created_at, Server.id > ref.id)))
+    q = q.order_by(Server.created_at, Server.id).limit(limit)
     return {"items": [server_to_dict(s) for s in db.scalars(q).all()]}
 
 

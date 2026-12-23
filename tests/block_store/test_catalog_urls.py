@@ -16,12 +16,20 @@ def _capture_get(monkeypatch):
 
     class Resp:
         status_code = 200
+        def raise_for_status(self): pass
 
         def json(self):
-            return {"items": []}
+            return {"servers": []}
 
     monkeypatch.setattr(requests, "get", lambda url, **kw: seen.append(url) or Resp())
     return seen
+
+
+def _session_with_an_attached_volume(block):
+    db = block.SessionLocal()
+    db.add(block.models.Volume(id="v", name="v", size_gb=1, status="in-use", attached_to_server_id="s"))
+    db.commit()
+    return db
 
 
 def test_compute_url_comes_from_the_catalog(block, monkeypatch):
@@ -29,21 +37,21 @@ def test_compute_url_comes_from_the_catalog(block, monkeypatch):
     asked = []
     monkeypatch.setattr(catalog, "url", lambda service, interface="internal": asked.append(service) or "http://catalog-host:8003")
     seen = _capture_get(monkeypatch)
-    db = block.SessionLocal()
+    db = _session_with_an_attached_volume(block)
     block.service._reconcile_orphan_volumes(db)
     db.close()
     assert asked == ["compute"]
-    assert seen == ["http://catalog-host:8003/servers"]
+    assert seen == ["http://catalog-host:8003/internal/servers"]
 
 
 def test_compute_url_override_still_wins(block, monkeypatch):
     monkeypatch.setenv("COMPUTE_API_URL", "http://override-host:1/")
     monkeypatch.setattr(catalog, "_catalog", lambda service: pytest.fail("the override must not consult the catalog"))
     seen = _capture_get(monkeypatch)
-    db = block.SessionLocal()
+    db = _session_with_an_attached_volume(block)
     block.service._reconcile_orphan_volumes(db)
     db.close()
-    assert seen == ["http://override-host:1/servers"]
+    assert seen == ["http://override-host:1/internal/servers"]
 
 
 def test_catalog_failure_does_not_break_the_orphan_reconcile(block, monkeypatch):
@@ -53,7 +61,7 @@ def test_catalog_failure_does_not_break_the_orphan_reconcile(block, monkeypatch)
         raise catalog.CatalogError(f"cannot resolve service '{service}'")
 
     monkeypatch.setattr(catalog, "url", down)
-    db = block.SessionLocal()
+    db = _session_with_an_attached_volume(block)
     block.service._reconcile_orphan_volumes(db)  # logs a warning, like an unreachable compute-api
     db.close()
 

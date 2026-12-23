@@ -606,7 +606,7 @@ def _fetch_server_group_members(server_group_id: str, project_id: str) -> list[d
     try:
         resp = requests.get(
             f"{catalog.url('compute').rstrip('/')}/servers",
-            params={"server_group_id": server_group_id},
+            params={"server_group_id": server_group_id, "limit": 1000},
             headers=internal_headers(),
             timeout=10,
         )

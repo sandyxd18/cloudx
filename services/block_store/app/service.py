@@ -1,5 +1,6 @@
 import requests
 from fastapi import HTTPException
+from shared import servers
 from shared.auth_middleware import CurrentUser
 from shared.catalog import CatalogError
 from shared.events import about
@@ -283,22 +284,22 @@ def _list_volumes_query(current: CurrentUser, db: DB):
 
 
 def _reconcile_orphan_volumes(db: DB):
-    """Mark volumes as available if their attached server no longer exists."""
-    orphan = (
-        select(Volume)
-        .where(Volume.status == "in-use")
-        .where(Volume.attached_to_server_id.isnot(None))
-    )
+    """Mark volumes as available if their attached server no longer exists.
+
+    The volumes are read before the servers, and only change when they are still with the same server: one that is
+    attached to a new server meanwhile is left alone.
+    """
+    held = db.execute(select(Volume.id, Volume.attached_to_server_id).where(
+        Volume.status == "in-use", Volume.attached_to_server_id.is_not(None))).all()
+    if not held:
+        return
     try:
-        resp = requests.get(f"{compute_api_url()}/servers", headers=internal_headers(), timeout=5)
-        if resp.status_code == 200:
-            servers = resp.json().get("items", [])
-            active_ids = {s.get("id") for s in servers}
-            for vol in db.scalars(orphan).all():
-                if vol.attached_to_server_id not in active_ids:
-                    vol.attached_to_server_id = None
-                    vol.target_device = None
-                    vol.status = "available"
+        existing = {s["id"] for s in servers.all_servers(compute_api_url(), timeout=5)}
+        for volume_id, server_id in held:
+            if server_id not in existing:
+                db.execute(update(Volume).where(Volume.id == volume_id, Volume.status == "in-use", Volume.attached_to_server_id == server_id)
+                           .values(attached_to_server_id=None, target_device=None, status="available"))
+                log.warning("volume %s is available again: its server %s no longer exists", volume_id, server_id)
         db.commit()
     except Exception as exc:
         log.warning("orphan volume reconcile failed: %s", exc)
