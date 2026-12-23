@@ -1,6 +1,6 @@
 from __future__ import annotations
 import os
-from shared.domain import owns, sees_all, visible_projects
+from shared.domain import owns, visible_projects
 from shared.db import get_db_url
 from shared.config import load_service_config
 load_service_config("event-api")
@@ -15,21 +15,26 @@ Service Phase 5.3: menangkap event audit/system dan mengirim webhook.
 
 import json
 import logging
-from datetime import datetime, timezone
-from typing import Annotated
+import re
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import (
-    Boolean, DateTime, ForeignKey, Integer, String, Text,
-    create_engine, or_, select
+    Boolean, DateTime, ForeignKey, Index, Integer, String, Text,
+    and_, create_engine, delete, func, or_, select, text
 )
+from sqlalchemy.exc import DataError, DBAPIError, IntegrityError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
-from shared import outbound
-from shared.auth_middleware import CurrentUser, OptionalAuth, UserOrInternal
+from shared import events, outbound, policy
+from shared.auth_middleware import OptionalAuth, require_admin_or_internal, require_user_or_internal
 from shared.schema import require_schema
 
 from shared.request_id_middleware import RequestIDMiddleware
@@ -64,6 +69,8 @@ class WebhookSubscription(Base):
 
 class EventLog(Base):
     __tablename__ = "event_logs"
+    __table_args__ = (Index("ix_event_logs_project_timestamp", "project_id", "timestamp"),
+                      Index("uq_event_logs_event_uid", "event_uid", unique=True))
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -71,7 +78,10 @@ class EventLog(Base):
     resource_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    payload: Mapped[str | None] = mapped_column(Text, nullable=True)
+    payload: Mapped[str | None] = mapped_column(Text, nullable=True)   # JSON; before 2.0 a user event could hold any text
+    event_uid: Mapped[str | None] = mapped_column(String(36), nullable=True)   # of the message; rows of 1.0 have none
+    actor_project_id: Mapped[str | None] = mapped_column(String(64), nullable=True)   # of the token of user_id; project_id is the owner
+    source: Mapped[str] = mapped_column(String(8), nullable=False, default="system", server_default="system")   # system, user
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
 
 
@@ -136,6 +146,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+RETENTION_DAYS = int(os.getenv("EVENT_RETENTION_DAYS", "90"))   # 0: events are kept for ever
+SWEEP_INTERVAL = float(os.getenv("EVENT_SWEEP_INTERVAL", "3600"))
+BATCH = 1000            # events that one transaction of the sweep removes
+LOCK = 724013           # advisory lock: one process sweeps at a time
+EMIT_PER_HOUR = 1000    # events that the users of one project may send
+EMIT_BYTES = 65536      # size of the payload of one of them
+
 ALLOW_PRIVATE = os.getenv("EVENT_ALLOW_PRIVATE_WEBHOOKS", "").lower() == "true"
 
 
@@ -154,10 +171,9 @@ def _check_url(url: str) -> None:
         raise ValueError(str(exc)) from None
 
 
-def persist_event(db: Session, event_type: str, resource_type: str, resource_id: str | None,
-                  project_id: str | None, user_id: str | None, payload: str | None) -> EventLog:
-    entry = EventLog(event_type=event_type, resource_type=resource_type, resource_id=resource_id,
-                     project_id=project_id, user_id=user_id, payload=payload)
+def persist_event(db: Session, **fields) -> EventLog:
+    entry = EventLog(**fields)
+    event_type, project_id = entry.event_type, entry.project_id
     db.add(entry)
     db.flush()
     if project_id:
@@ -173,29 +189,90 @@ def persist_event(db: Session, event_type: str, resource_type: str, resource_id:
     return entry
 
 
-def _on_bus_event(msg: dict) -> None:
+def _when(value) -> datetime:
+    """The time of a message; now when it has none, or one that is still to come."""
+    now = datetime.now(timezone.utc)
     try:
-        etype = msg.get("type")
-        if not etype:
-            return
-        p = msg.get("payload")
-        p = p if isinstance(p, dict) else {}
-        rid = p.get("server_id") or p.get("volume_id") or p.get("id")
+        return min(datetime.fromtimestamp(float(value), timezone.utc), now)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return now
+
+
+def _on_bus_event(msg, body: bytes = b"") -> None:
+    """Stores one event. An exception means: try it again later; what can never be stored is logged and dropped."""
+    if not isinstance(msg, dict) or not msg.get("type"):
+        log.error("an event without a type is dropped: %.200r", body)
+        return
+    event_type, p = str(msg["type"]), msg.get("payload")
+    p = p if isinstance(p, dict) else {}
+    resource_type, resource_id = events.resource(event_type, p)
+    # a service of 1.0 sends no id: the same bytes are the same event, they hold the time in microseconds
+    uid = msg.get("id") or uuid.uuid5(uuid.NAMESPACE_OID, body.decode("utf-8", "replace")).hex
+    try:
         with SessionLocal() as db:
-            persist_event(db, etype, etype.split(".")[0], str(rid) if rid is not None else None,
-                          p.get("project_id"), p.get("user_id"), json.dumps(p, default=str))
-    except Exception:
-        log.exception("failed to persist bus event")
+            persist_event(db, event_type=event_type, resource_type=resource_type, resource_id=resource_id,
+                          project_id=p.get("project_id"), user_id=p.get("user_id"), actor_project_id=p.get("actor_project_id"),
+                          payload=json.dumps(p, default=str), event_uid=str(uid), timestamp=_when(msg.get("timestamp")))
+    except IntegrityError:
+        log.info("event %s was delivered again, it is stored already", uid)
+    except PoolTimeout:
+        raise
+    except Exception as exc:
+        if isinstance(exc, DBAPIError) and not isinstance(exc, DataError):   # the database is away, full, being upgraded
+            raise
+        log.exception("event %s of type %s cannot be stored and is dropped", uid, event_type)
+
+
+# ── Retention ─────────────────────────────────────────────────────────────────
+
+def _drop_old(db: Session) -> int:
+    """Remove the events older than RETENTION_DAYS, with the webhook deliveries made of them."""
+    cutoff, dropped = datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS), 0
+    while ids := db.scalars(select(EventLog.id).where(EventLog.timestamp < cutoff).order_by(EventLog.timestamp).limit(BATCH)).all():
+        db.execute(delete(WebhookDelivery).where(WebhookDelivery.event_id.in_(ids)))
+        db.execute(delete(EventLog).where(EventLog.id.in_(ids)))
+        db.commit()
+        dropped += len(ids)
+    return dropped
+
+
+def sweep_once() -> None:
+    if RETENTION_DAYS <= 0:
+        return
+    with engine.connect() as lock:
+        if engine.dialect.name == "postgresql" and not lock.scalar(text("SELECT pg_try_advisory_lock(:k)"), {"k": LOCK}):
+            return   # another worker or controller is at it
+        lock.commit()
+        try:
+            with SessionLocal() as db:
+                if dropped := _drop_old(db):
+                    log.info("removed %d events older than %d days", dropped, RETENTION_DAYS)
+        finally:
+            if engine.dialect.name == "postgresql":
+                lock.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK})
+                lock.commit()
+
+
+def _sweep_loop() -> None:
+    time.sleep(min(SWEEP_INTERVAL, 60))
+    while True:
+        try:
+            sweep_once()
+        except Exception:   # a database that is away: try again at the next turn
+            log.exception("sweep failed")
+        time.sleep(SWEEP_INTERVAL)
 
 
 @app.on_event("startup")
 def on_startup():
     init_db()
     try:
-        from shared.rpc import EventConsumer
-        EventConsumer(_on_bus_event, os.getenv("RABBITMQ_URL")).start()  # spawns its own daemon thread
+        from shared.rpc import EVENT_STORE_QUEUE, EventConsumer
+        EventConsumer(_on_bus_event, os.getenv("RABBITMQ_URL"), queue=EVENT_STORE_QUEUE).start()  # spawns its own daemon thread
     except Exception:
         log.exception("event consumer not started")
+    if SWEEP_INTERVAL > 0:
+        threading.Thread(target=_sweep_loop, daemon=True, name="event-sweeper").start()
     log.info("Event API started")
 
 
@@ -252,12 +329,26 @@ class DeliveryPatch(BaseModel):
 
 
 class EventEmitIn(BaseModel):
-    event_type: str
-    resource_type: str = "instance"
-    resource_id: str | None = None
-    project_id: str | None = None
-    user_id: str | None = None
-    payload: dict | str | None = None
+    event_type: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+    resource_type: str = Field("instance", pattern=r"^[A-Za-z0-9_.:-]{1,32}$")
+    resource_id: str | None = Field(None, max_length=64)
+    project_id: str | None = Field(None, max_length=64)
+    user_id: str | None = Field(None, max_length=64)
+    payload: dict | list | str | None = None
+
+    @field_validator("event_type")
+    @classmethod
+    def not_of_a_service(cls, v: str) -> str:
+        if v in events.TYPES:
+            raise ValueError(f"{v} is sent by CloudX itself; use a name of your own")
+        return v
+
+    @field_validator("resource_id", "project_id", "user_id", "payload")
+    @classmethod
+    def no_nul(cls, v):
+        if isinstance(v, str) and "\x00" in v:
+            raise ValueError("a NUL character is not allowed")
+        return v
 
 
 class EventLogOut(BaseModel):
@@ -265,13 +356,23 @@ class EventLogOut(BaseModel):
     event_type: str
     resource_type: str
     resource_id: str | None
-    project_id: str | None
-    user_id: str | None
-    payload: str | None
+    project_id: str | None         # owner of the resource
+    user_id: str | None            # who did it, if a user did
+    actor_project_id: str | None   # the project that user worked in
+    source: str
+    payload: Any
     timestamp: datetime
 
     class Config:
         from_attributes = True
+
+    @field_validator("payload", mode="before")
+    @classmethod
+    def parsed(cls, v):
+        try:
+            return json.loads(v) if isinstance(v, str) else v
+        except ValueError:   # text of a user event of 1.0
+            return v
 
 
 class WebhookDeliveryOut(BaseModel):
@@ -294,67 +395,105 @@ class WebhookDeliveryOut(BaseModel):
 
 # ── API Endpoints ─────────────────────────────────────────────────────────────
 
+def _gate(action: str, authenticate=None):
+    return Annotated[dict, Depends(policy.require(action, authenticate))]
+
+
+Emitter = _gate("event:log:emit")
+AdminOrInternal = Annotated[dict, Depends(require_admin_or_internal)]
+
+
 @app.post("/events/emit", response_model=EventLogOut, status_code=status.HTTP_201_CREATED)
-def emit_event(user: CurrentUser, data: EventEmitIn, db: DB):
-    payload_str = json.dumps(data.payload) if isinstance(data.payload, dict) else data.payload
-    pid = user.get("project_id")
-    if _is_admin(user) and data.project_id:
-        pid = data.project_id
-    uid = user.get("sub") or "system"
-    if _is_admin(user) and data.user_id:
-        uid = data.user_id
-    return persist_event(db, data.event_type, data.resource_type, data.resource_id, pid, uid, payload_str)
+def emit_event(user: Emitter, data: EventEmitIn, db: DB):
+    """An event of a user. It is marked as such (source), and cannot carry the name of an event that CloudX sends."""
+    admin = _is_admin(user)
+    pid = (data.project_id if admin else None) or user.get("project_id")
+    if not pid and not admin:
+        raise HTTPException(status_code=400, detail="token has no project_id")
+    payload = None if data.payload is None else json.dumps(data.payload)
+    if payload and len(payload) > EMIT_BYTES:
+        raise HTTPException(status_code=413, detail=f"the payload is larger than {EMIT_BYTES} bytes")
+    sent = db.scalar(select(func.count()).select_from(EventLog).where(
+        EventLog.project_id == pid, EventLog.source == "user", EventLog.timestamp >= datetime.now(timezone.utc) - timedelta(hours=1)))
+    if sent >= EMIT_PER_HOUR:   # ponytail: requests at the same moment can go a few over, a lock is not worth it
+        raise HTTPException(status_code=429, detail=f"a project may send {EMIT_PER_HOUR} events per hour")
+    return persist_event(db, event_type=data.event_type, resource_type=data.resource_type, resource_id=data.resource_id,
+                         project_id=pid, user_id=(data.user_id if admin else None) or user.get("sub"),
+                         actor_project_id=user.get("project_id"), payload=payload, source="user", event_uid=uuid.uuid4().hex)
 
 
 @app.post("/events/deliver", status_code=status.HTTP_202_ACCEPTED)
-def deliver_event(user: CurrentUser, data: EventEmitIn, db: DB):
+def deliver_event(user: Emitter, data: EventEmitIn, db: DB):
     log_entry = emit_event(user, data, db)
     return {"event_id": log_entry.id, "status": "queued"}
 
 
 @app.get("/events/types")
 def list_event_types(user: OptionalAuth):
-    types = [
-        {"type": "instance.created", "event_type": "instance.created", "description": "Instance creation event"},
-        {"type": "instance.crashed", "event_type": "instance.crashed", "description": "Instance crash event"},
-        {"type": "instance.deleted", "event_type": "instance.deleted", "description": "Instance deletion event"},
-        {"type": "volume.created", "event_type": "volume.created", "description": "Volume creation event"},
-        {"type": "network.floating_ip.assigned", "event_type": "network.floating_ip.assigned", "description": "Floating IP assigned"},
-    ]
-    return {"event_types": types}
+    """The events that CloudX itself sends. Users can send others with /events/emit."""
+    return {"event_types": [{"type": name, "event_type": name, "resource_type": t.resource_type, "description": t.description}
+                            for name, t in events.TYPES.items()]}
+
+
+def _own_events(user: dict):
+    """The condition for the events that the caller may see. Those without a project are for system admins."""
+    ids = visible_projects(user)
+    return EventLog.project_id.in_(ids) if ids is not None else None
+
+
+def _types(values: list[str]):
+    """volume.delete.end, volume.* and *, repeated or separated by commas."""
+    names = [n.strip() for v in values for n in v.split(",") if n.strip()]
+    if bad := [n for n in names if not re.fullmatch(r"[A-Za-z0-9_.:-]*\*?", n)]:
+        raise HTTPException(status_code=422, detail=f"event_type '{bad[0]}': a name, or the start of one followed by *")
+    return or_(*(EventLog.event_type.startswith(n[:-1], autoescape=True) if n.endswith("*") else EventLog.event_type == n for n in names)) if names else None
 
 
 @app.get("/events/logs", response_model=list[EventLogOut])
 def list_event_logs(
-    user: UserOrInternal,
+    user: _gate("event:log:list", require_user_or_internal),
     db: DB,
-    event_type: str | None = None,
+    event_type: Annotated[list[str] | None, Query()] = None,
     resource_type: str | None = None,
     resource_id: str | None = None,
     project_id: str | None = None,
+    user_id: str | None = None,
+    source: Literal["system", "user"] | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
+    marker: int | None = None,
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ):
-    q = select(EventLog)
-    if _is_admin(user) and sees_all(user):   # an admin's domain token sees its domain only
-        if project_id:
-            q = q.where(EventLog.project_id == project_id)
-    elif (ids := visible_projects(user)) is not None:
-        q = q.where(EventLog.project_id.in_(ids))
+    """Newest first. `marker` is the id of the last event of the page before."""
+    q, own = select(EventLog), _own_events(user)
+    if own is not None:
+        q = q.where(own)
+    for column, value in ((EventLog.project_id, project_id), (EventLog.resource_type, resource_type), (EventLog.resource_id, resource_id),
+                          (EventLog.user_id, user_id), (EventLog.source, source)):
+        if value:
+            q = q.where(column == value)
     if since:
         q = q.where(EventLog.timestamp >= since)
     if until:
         q = q.where(EventLog.timestamp <= until)
-    if event_type:
-        q = q.where(EventLog.event_type == event_type)
-    if resource_type:
-        q = q.where(EventLog.resource_type == resource_type)
-    if resource_id:
-        q = q.where(EventLog.resource_id == resource_id)
+    if event_type and (wanted := _types(event_type)) is not None:
+        q = q.where(wanted)
+    if marker is not None:
+        last = db.get(EventLog, marker)
+        if not last or not owns(user, last.project_id):
+            raise HTTPException(status_code=400, detail="marker not found")
+        q = q.where(or_(EventLog.timestamp < last.timestamp, and_(EventLog.timestamp == last.timestamp, EventLog.id < last.id)))
     q = q.order_by(EventLog.timestamp.desc(), EventLog.id.desc()).limit(limit).offset(offset)
     return db.execute(q).scalars().all()
+
+
+@app.get("/events/logs/{event_id}", response_model=EventLogOut)
+def get_event_log(user: _gate("event:log:show", require_user_or_internal), event_id: int, db: DB):
+    entry = db.get(EventLog, event_id)
+    if not entry or not owns(user, entry.project_id):
+        raise HTTPException(status_code=404, detail="Event not found")
+    return entry
 
 
 def _own_sub(user: dict, db: Session, sub_id: int) -> WebhookSubscription:
@@ -365,7 +504,7 @@ def _own_sub(user: dict, db: Session, sub_id: int) -> WebhookSubscription:
 
 
 @app.post("/events/subscriptions", response_model=WebhookSubscriptionCreated, status_code=status.HTTP_201_CREATED)
-def create_subscription(user: CurrentUser, data: WebhookSubscriptionIn, db: DB):
+def create_subscription(user: _gate("event:subscription:create"), data: WebhookSubscriptionIn, db: DB):
     pid = user.get("project_id")
     if not pid:
         raise HTTPException(status_code=400, detail="token has no project_id")
@@ -385,7 +524,7 @@ def create_subscription(user: CurrentUser, data: WebhookSubscriptionIn, db: DB):
 
 
 @app.get("/events/subscriptions", response_model=list[WebhookSubscriptionOut])
-def list_subscriptions(user: CurrentUser, db: DB, project_id: str | None = None,
+def list_subscriptions(user: _gate("event:subscription:list"), db: DB, project_id: str | None = None,
                        limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0)):
     pid = project_id if _is_admin(user) and project_id else user.get("project_id")
     q = select(WebhookSubscription).where(WebhookSubscription.project_id == pid)
@@ -394,17 +533,17 @@ def list_subscriptions(user: CurrentUser, db: DB, project_id: str | None = None,
 
 
 @app.get("/events/subscriptions/{sub_id}", response_model=WebhookSubscriptionOut)
-def get_subscription(user: CurrentUser, sub_id: int, db: DB):
+def get_subscription(user: _gate("event:subscription:show"), sub_id: int, db: DB):
     return _sub_out(_own_sub(user, db, sub_id))
 
 
 @app.get("/events/internal/subscriptions/{sub_id}", response_model=WebhookSubscriptionCreated)
-def internal_get_subscription(user: UserOrInternal, sub_id: int, db: DB):
+def internal_get_subscription(user: AdminOrInternal, sub_id: int, db: DB):
     return _sub_out(_own_sub(user, db, sub_id), WebhookSubscriptionCreated)
 
 
 @app.delete("/events/subscriptions/{sub_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_subscription(user: CurrentUser, sub_id: int, db: DB):
+def delete_subscription(user: _gate("event:subscription:delete"), sub_id: int, db: DB):
     db.delete(_own_sub(user, db, sub_id))
     db.commit()
     return None
@@ -418,7 +557,7 @@ def _own_delivery(user: dict, db: Session, delivery_id: int) -> WebhookDelivery:
 
 
 @app.get("/events/deliveries", response_model=list[WebhookDeliveryOut])
-def list_deliveries(user: UserOrInternal, db: DB, subscription_id: int | None = None, status: str | None = None,
+def list_deliveries(user: _gate("event:delivery:list", require_user_or_internal), db: DB, subscription_id: int | None = None, status: str | None = None,
                     limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0)):
     q = select(WebhookDelivery)
     if (ids := visible_projects(user)) is not None:
@@ -436,7 +575,7 @@ def list_deliveries(user: UserOrInternal, db: DB, subscription_id: int | None = 
 
 
 @app.patch("/events/deliveries/{delivery_id}", response_model=WebhookDeliveryOut)
-def patch_delivery(user: UserOrInternal, delivery_id: int, data: DeliveryPatch, db: DB):
+def patch_delivery(user: AdminOrInternal, delivery_id: int, data: DeliveryPatch, db: DB):
     d = _own_delivery(user, db, delivery_id)
     if data.status is not None and data.status not in ("pending", "success", "failed"):
         raise HTTPException(status_code=422, detail="status must be pending, success or failed")
@@ -448,7 +587,7 @@ def patch_delivery(user: UserOrInternal, delivery_id: int, data: DeliveryPatch, 
 
 
 @app.post("/events/deliveries/{delivery_id}/retry", response_model=WebhookDeliveryOut)
-def retry_delivery(user: CurrentUser, delivery_id: int, db: DB):
+def retry_delivery(user: _gate("event:delivery:retry"), delivery_id: int, db: DB):
     d = _own_delivery(user, db, delivery_id)
     d.status = "pending"
     d.attempts = 0

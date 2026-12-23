@@ -36,6 +36,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 
 
 from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal
+from shared.events import about
 from shared.schema import require_schema
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.catalog_http import install_catalog_error_handler
@@ -876,7 +877,7 @@ def delete_load_balancer(ref: str, current: CurrentUser, db: DB):
     db.commit()
     try:
         from shared.rpc import RPCClient
-        RPCClient().publish_event("load_balancer.delete", {"id": lb.id, "project_id": lb.project_id, "name": lb.name})
+        RPCClient().publish_event("load_balancer.delete", {"id": lb.id, "name": lb.name, **about(lb.project_id, current)})
     except Exception as exc:
         log.warning("Failed to publish load_balancer.delete event: %s", exc)
     return {"status": "deleted", "id": ref}

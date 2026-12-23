@@ -2,6 +2,7 @@ from typing import Annotated
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
+from shared.events import about
 from shared import dns_names
 from shared import policy
 from shared.auth_middleware import UserOrInternal, require_user_or_internal
@@ -12,7 +13,7 @@ from .. import ovn_cli, qos_ovn
 from ..access import own, require_owned, scope
 from ..db import DB
 from ..quota import check_quota
-from ..events import _actor, _publish_net_event
+from ..events import _publish_net_event
 from ..ipam import allocate_floating_ip, check_external_address, find_router_for_fip, resolve_association_port
 from ..models import FloatingIP, Network, Port, QosPolicy, Router
 from ..ovn_cli import nat_rule_args
@@ -89,7 +90,7 @@ def create_floating_ip(payload: FloatingIPIn, current: Annotated[dict, Depends(p
     db.commit()
     db.refresh(fip)
     _publish_net_event("network.floating_ip.create", {
-        "floating_ip_id": fip.id, "floating_ip": floating_ip, **_actor(current)})
+        "floating_ip_id": fip.id, "floating_ip": floating_ip, **about(fip.project_id, current)})
     dns_names.register(f"floating_ip:{fip.id}", fip.project_id, dns_names.fip_fqdn(floating_ip, dns_names.base()), "A", [floating_ip])
     return obj_to_dict(fip)
 
@@ -122,7 +123,7 @@ def associate_floating_ip(ref: str, payload: FloatingIPAssociateIn, current: Ann
     db.refresh(fip)
     _publish_net_event("network.floating_ip.associate", {
         "floating_ip_id": fip.id, "floating_ip": fip.floating_ip, "port_id": port.id,
-        "server_id": fip.server_id, **_actor(current)})
+        "server_id": fip.server_id, **about(fip.project_id, current)})
     return fip_to_os_dict(db, fip, current)
 
 @router.post("/floating-ips/{ref}/disassociate")
@@ -134,7 +135,7 @@ def disassociate_floating_ip(ref: str, current: UserOrInternal, db: DB):
     db.refresh(fip)
     _publish_net_event("network.floating_ip.disassociate", {
         "floating_ip_id": fip.id, "floating_ip": fip.floating_ip,
-        "server_id": old_server_id, **_actor(current)})
+        "server_id": old_server_id, **about(fip.project_id, current)})
     return fip_to_os_dict(db, fip)
 
 @router.delete("/floating-ips/{ref}")
@@ -149,5 +150,5 @@ def delete_floating_ip(ref: str, current: Annotated[dict, Depends(policy.require
     db.commit()
     dns_names.unregister(f"floating_ip:{fip.id}")
     _publish_net_event("network.floating_ip.delete", {
-        "floating_ip_id": fip.id, "floating_ip": fip.floating_ip, **_actor(current)})
+        "floating_ip_id": fip.id, "floating_ip": fip.floating_ip, **about(fip.project_id, current)})
     return {"status": "deleted", "id": fip.id, "name": fip.name}

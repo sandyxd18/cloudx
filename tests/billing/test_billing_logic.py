@@ -97,11 +97,20 @@ def test_lookup_deleted_at_http(w, monkeypatch):
     def fake_req(method, url, params=None, **kw):
         class R:
             status_code = 200
-            def json(self): return [{"event_type": "volume.delete", "timestamp": "2026-10-01T10:10:00+00:00"}]
+            def json(self): return answer
+        asked.append(params)
         return R()
 
+    at, asked = "2026-10-01T10:10:00+00:00", []
     monkeypatch.setattr(w, "_request", fake_req)
-    assert w._lookup_deleted_at("v1") == "2026-10-01T10:10:00+00:00"
+    answer = [{"event_type": "volume.delete.end", "source": "system", "timestamp": at}]
+    assert w._lookup_deleted_at("v1") == at
+    assert asked[0]["source"] == "system" and asked[0]["resource_id"] == "v1"
+    assert set(asked[0]["event_type"]) == {"compute.instance.delete.end", "volume.delete.end", "network.floating_ip.delete", "load_balancer.delete"}
+    # an event-api that knows no filters: neither an event of a user nor the start of a deletion says when it was gone
+    answer = [{"event_type": "volume.delete.end", "source": "user", "timestamp": "x"}, {"event_type": "volume.delete.end", "timestamp": "x"},
+              {"event_type": "compute.instance.delete.start", "source": "system", "timestamp": "x"}]
+    assert w._lookup_deleted_at("v1") is None
 
 
 def test_load_balancer_per_type_rates(w):

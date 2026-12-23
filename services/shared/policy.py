@@ -251,6 +251,16 @@ _PROJECT_USER_ACTIONS = (
     "messaging:subscription:update",
     "messaging:subscription:delete",
     "messaging:delivery:list",
+    # event
+    "event:log:list",
+    "event:log:show",
+    "event:log:emit",
+    "event:subscription:create",
+    "event:subscription:list",
+    "event:subscription:show",
+    "event:subscription:delete",
+    "event:delivery:list",
+    "event:delivery:retry",
 )
 
 # Read-only: no caller can add or change an action at runtime.

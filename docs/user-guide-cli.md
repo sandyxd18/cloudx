@@ -251,7 +251,7 @@ cloudx ha hosts                                             # ha.md
 cloudx telemetry stats
 cloudx alarm list
 cloudx billing summary
-cloudx event log-list --type instance.created             # the audit trail
+cloudx event log-list --type compute.instance.create.end             # the audit trail
 cloudx service list                                        # CloudX systemd units on this host
 cloudx service status compute-api
 cloudx service logs compute-api -f

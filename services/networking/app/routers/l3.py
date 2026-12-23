@@ -3,6 +3,7 @@ import ipaddress
 import json
 
 from fastapi import APIRouter, Depends, HTTPException
+from shared.events import about
 from shared import policy
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
@@ -12,7 +13,7 @@ from ..config import METADATA_LINK_LOCAL, PROVIDER_HOST_IP_RAW, metadata_mode
 from ..access import require_owned, scope
 from ..db import DB
 from ..quota import check_quota
-from ..events import _actor, _publish_net_event
+from ..events import _publish_net_event
 from ..ipam import allocate_external_ip, has_pool, router_external_ip, shared_router_ip, subnet_ip_with_prefix
 from ..models import FloatingIP, Network, QosPolicy, Router, RouterInterface, Subnet, mac, new_id
 from ..ovn_cli import ensure_router_gateway_ovn
@@ -45,7 +46,7 @@ def create_router(payload: RouterIn, current: Annotated[dict, Depends(policy.req
     db.add(router)
     db.commit()
     db.refresh(router)
-    _publish_net_event("network.router.create", {"router_id": router.id, "name": router.name, **_actor(current)})
+    _publish_net_event("network.router.create", {"router_id": router.id, "name": router.name, **about(router.project_id, current)})
     return obj_to_dict(router)
 
 @router.patch("/routers/{ref}")
@@ -107,7 +108,7 @@ def delete_router(ref: str, current: Annotated[dict, Depends(policy.require("net
     # ── 3. Delete router record ───────────────────────────────────────────────
     db.delete(router)
     db.commit()
-    _publish_net_event("network.router.delete", {"router_id": router.id, "name": router.name, **_actor(current)})
+    _publish_net_event("network.router.delete", {"router_id": router.id, "name": router.name, **about(router.project_id, current)})
     return {"status": "deleted", "id": router.id, "name": router.name}
 
 @router.post("/routers/{ref}/gateway")

@@ -286,18 +286,34 @@ def event_emit(ctx, event_type, resource_type, resource_id, payload):
 def event_type_list(ctx):
     data = _api("get", f"{DEFAULT_URLS['event']}/events/types", ctx.obj["profile"])
     items = data.get("event_types", data) if isinstance(data, dict) else data
-    _output(items, ctx.obj["fmt"], ["event_type", "type", "description"])
+    _output(items, ctx.obj["fmt"], ["event_type", "resource_type", "description"])
 
 
 @event.command("log-list")
-@click.option("--type")
-@click.option("--limit", type=int, default=50)
+@click.option("--type", "event_type", multiple=True, help="Event type, or the start of one followed by *, such as 'volume.*'. Repeatable.")
+@click.option("--resource-type")
+@click.option("--resource-id")
+@click.option("--project", "project_id", help="Project id (admins)")
+@click.option("--user", "user_id", help="Id of the user who acted")
+@click.option("--source", type=click.Choice(["system", "user"]), help="system: sent by CloudX; user: sent with 'event emit'")
+@click.option("--since", help="Time, such as 2026-12-01T00:00:00Z")
+@click.option("--until")
+@click.option("--marker", type=int, help="Id of the last event of the page before")
+@click.option("--limit", type=int, default=50, show_default=True)
 @click.pass_context
-def event_log_list(ctx, type, limit):
-    params = f"?limit={limit}"
-    if type: params += f"&event_type={type}"
-    data = _api("get", f"{DEFAULT_URLS['event']}/events/logs{params}", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"], ["id", "event_type", "resource_type", "resource_id", "timestamp"])
+def event_log_list(ctx, event_type, **filters):
+    """List events, the newest first"""
+    params = {k: v for k, v in {"event_type": list(event_type), **filters}.items() if v}
+    data = _api("get", f"{DEFAULT_URLS['event']}/events/logs", ctx.obj["profile"], params=params)
+    _output(data, ctx.obj["fmt"], ["id", "timestamp", "event_type", "resource_type", "resource_id", "user_id"])
+
+
+@event.command("log-show")
+@click.argument("event_id", type=int)
+@click.pass_context
+def event_log_show(ctx, event_id):
+    """Show an event with its payload"""
+    _output(_api("get", f"{DEFAULT_URLS['event']}/events/logs/{event_id}", ctx.obj["profile"]), ctx.obj["fmt"])
 
 
 @event.group("subscription")

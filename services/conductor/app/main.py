@@ -98,6 +98,14 @@ def _publish_volume_event(event_type: str, volume_id: str,
         log.warning("Failed to publish event %s: %s", event_type, exc)
 
 
+def _publish_backup_event(backup_id: str, prev: dict, fields: dict) -> None:
+    payload = {"backup_id": backup_id, **{k: prev[k] for k in ("volume_id", "project_id") if prev.get(k)}, **fields}
+    try:
+        rpc_client.publish_event("backup.update", payload)
+    except Exception as exc:
+        log.warning("Failed to publish event backup.update: %s", exc)
+
+
 def _row(table: str, rid: str, cols: str = "project_id, status") -> dict:
     """Best-effort lookup of a row's columns; never raises."""
     try:
@@ -186,7 +194,8 @@ def handle_update_server(args: dict) -> dict:
     log.info("Updated server %s: %s (rows=%d)", server_id,
              list(safe_fields.keys()), result.rowcount)
 
-    # Publish event
+    if not result.rowcount:   # gone meanwhile: nothing changed, and nobody knows whose it was
+        return {"ok": True, "updated": []}
     _publish_server_event("server.update", server_id, {**_pid(prev), **safe_fields})
     _lifecycle_server(server_id, prev, safe_fields.get("status"),
                       {"error_message": safe_fields["error_message"]} if safe_fields.get("error_message") else None)
@@ -214,6 +223,8 @@ def handle_delete_server_record(args: dict) -> dict:
         db.commit()
 
     log.info("Deleted server record %s (rows=%d)", server_id, result.rowcount)
+    if not result.rowcount:   # deleted before
+        return {"ok": True, "deleted": 0}
     _publish_server_event("server.delete", server_id, _pid(prev))
     if prev and prev.get("status") != "DELETED":  # soft-delete path already emitted delete.end
         _publish_server_event("compute.instance.delete.end", server_id, _pid(prev))
@@ -263,13 +274,15 @@ def handle_mark_server_error(args: dict) -> dict:
 
     prev = _row("compute_servers", server_id)
     with SessionLocal() as db:
-        db.execute(
+        result = db.execute(
             text("UPDATE compute_servers SET status = 'ERROR', error_message = :msg WHERE id = :sid"),
             {"sid": server_id, "msg": error_msg},
         )
         db.commit()
 
-    log.info("Marked server %s as ERROR: %s", server_id, error_msg)
+    log.info("Marked server %s as ERROR: %s (rows=%d)", server_id, error_msg, result.rowcount)
+    if not result.rowcount:
+        return {"ok": True}
     _publish_server_event("server.update", server_id,
                           {**_pid(prev), "status": "ERROR", "error_message": error_msg})
     _lifecycle_server(server_id, prev, "ERROR", {"error_message": error_msg})
@@ -335,6 +348,8 @@ def handle_update_volume(args: dict) -> dict:
         db.commit()
 
     log.info("Updated volume %s: %s (rows=%d)", volume_id, list(safe.keys()), result.rowcount)
+    if not result.rowcount:
+        return {"ok": True, "updated": []}
     _publish_volume_event("volume.update", volume_id, {**_pid(prev), **safe})
     if safe.get("status") == "available" and prev.get("status") == "creating":
         _publish_volume_event("volume.create.end", volume_id, {**_pid(prev), "status": "available"})
@@ -369,6 +384,8 @@ def handle_delete_volume_record(args: dict) -> dict:
         db.commit()
 
     log.info("Deleted volume record %s (rows=%d)", volume_id, result.rowcount)
+    if not result.rowcount:   # deleted before
+        return {"ok": True, "deleted": 0}
     _publish_volume_event("volume.delete", volume_id, _pid(prev))
     _publish_volume_event("volume.delete.end", volume_id, _pid(prev))
     return {"ok": True, "deleted": result.rowcount}
@@ -383,13 +400,15 @@ def handle_mark_volume_error(args: dict) -> dict:
 
     prev = _row("block_store_volumes", volume_id)
     with SessionLocal() as db:
-        db.execute(
+        result = db.execute(
             text("UPDATE block_store_volumes SET status = 'error', error_message = :msg WHERE id = :vid"),
             {"vid": volume_id, "msg": error_msg},
         )
         db.commit()
 
-    log.info("Marked volume %s as error: %s", volume_id, error_msg)
+    log.info("Marked volume %s as error: %s (rows=%d)", volume_id, error_msg, result.rowcount)
+    if not result.rowcount:
+        return {"ok": True}
     _publish_volume_event("volume.update", volume_id, {**_pid(prev), "status": "error", "error_message": error_msg})
     return {"ok": True}
 
@@ -527,12 +546,14 @@ def handle_update_backup(args: dict) -> dict:
         params[f"_{key}"] = value
 
     sql = f"UPDATE block_store_backups SET {', '.join(set_parts)} WHERE id = :_bid"
+    prev = _row("block_store_backups", backup_id, "project_id, volume_id")
     with SessionLocal() as db:
         result = db.execute(text(sql), params)
         db.commit()
 
     log.info("Updated backup %s: %s (rows=%d)", backup_id, list(safe.keys()), result.rowcount)
-    _publish_volume_event("backup.update", backup_id, safe)
+    if result.rowcount:
+        _publish_backup_event(backup_id, prev, safe)
     return {"ok": True, "updated": list(safe.keys())}
 
 
@@ -557,13 +578,16 @@ def handle_mark_backup_error(args: dict) -> dict:
     error_msg = args.get("error_message", "unknown error")
     if not backup_id:
         return {"error": "backup_id required"}
+    prev = _row("block_store_backups", backup_id, "project_id, volume_id")
     with SessionLocal() as db:
-        db.execute(
+        result = db.execute(
             text("UPDATE block_store_backups SET status = 'error', error_message = :msg WHERE id = :bid"),
             {"bid": backup_id, "msg": error_msg},
         )
         db.commit()
-    log.info("Marked backup %s as error: %s", backup_id, error_msg)
+    log.info("Marked backup %s as error: %s (rows=%d)", backup_id, error_msg, result.rowcount)
+    if result.rowcount:
+        _publish_backup_event(backup_id, prev, {"status": "error", "error_message": error_msg})
     return {"ok": True}
 
 

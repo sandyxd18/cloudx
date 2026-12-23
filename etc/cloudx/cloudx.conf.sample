@@ -49,6 +49,10 @@ anti_spoofing = enforce
 # answers HTTP can then be asked by any user, so never list the network of the controllers. Read by event-api, event-worker,
 # messaging-api and image-worker.
 # outbound_allowed_networks = 203.0.113.0/24
+
+# Days that event-api keeps the event log (event-api.conf); 0 keeps it for ever. Webhook deliveries go with their event.
+# event_retention_days = 90
+
 # Other services are found through the catalog served by auth. The keys below are optional overrides that beat the
 # catalog; leave them commented. URLs of services on other nodes go in /etc/cloudx/auth-api/auth-api.conf and are
 # loaded into the catalog by `cloudx-manage catalog sync`.

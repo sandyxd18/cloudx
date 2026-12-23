@@ -246,3 +246,14 @@ def test_deleting_the_port_releases_the_floating_ip(api):
 
     shown = api.client.get("/floating-ips/f-a").json()
     assert api.nat.rows == {} and (shown["port_id"], shown["status"]) == (None, "DOWN")
+
+
+def test_an_event_belongs_to_the_owner_and_names_the_admin_who_acted(api, monkeypatch):
+    sent = []
+    monkeypatch.setattr(api.events, "_rpc", type("Rpc", (), {"publish_event": lambda self, *a: sent.append(a)})())
+    api.who.update(sub="root", project_id="proj-adm", role="admin")
+    for r in (api.client.post("/floating-ips/f-a/associate", json={"port": "p-a-web"}), api.client.post("/floating-ips/f-a/disassociate"),
+              api.client.delete("/floating-ips/f-a"), api.client.delete("/routers/r-a")):
+        assert r.status_code == 200, r.text
+    assert [name.removeprefix("network.") for name, _ in sent] == ["floating_ip.associate", "floating_ip.disassociate", "floating_ip.delete", "router.delete"]
+    assert {(p["project_id"], p["user_id"], p["actor_project_id"]) for _, p in sent} == {("proj-a", "root", "proj-adm")}

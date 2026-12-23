@@ -27,6 +27,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 
 from shared import image_signature, key_client, policy
 from shared.auth_middleware import CurrentUser, InternalAuth, OptionalUserOrInternal, UserOrInternal, require_user_or_internal
+from shared.events import about
 from shared.schema import require_schema
 
 # Import shared modules
@@ -725,7 +726,7 @@ def upload_image(
                 "name":       image.name,
                 "size":       image.size,
                 "status":     "ACTIVE",
-                "project_id": owner,
+                **about(owner, current),
             })
     except Exception as exc:
         log.warning("image upload event not published: %s", exc)
