@@ -137,3 +137,17 @@ def test_image_volume_with_unresolvable_image_service_is_502_and_leaves_no_recor
     assert exc.value.status_code == 502 and "image" in exc.value.detail
     assert block.get_volume(db, "v3") is None
     db.close()
+
+
+def test_which_disk_is_which_volume(block, monkeypatch):
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("INTERNAL_TOKEN", "svc")
+    with block.SessionLocal() as db:
+        db.add_all([block.models.Volume(id="a", name="a", project_id="p", size_gb=1, status="in-use", attached_to_server_id="s", target_device="/dev/sdb"),
+                    block.models.Volume(id="b", name="b", project_id="p", size_gb=1, status="in-use", attached_to_server_id="s"),
+                    block.models.Volume(id="c", name="c", project_id="p", size_gb=1, status="available")])
+        db.commit()
+    client = TestClient(block.app)
+    assert client.get("/internal/volumes/attached").status_code == 401
+    r = client.get("/internal/volumes/attached", headers={"X-Internal-Token": "svc"})
+    assert r.json() == {"volumes": [{"id": "a", "project_id": "p", "server_id": "s", "device": "sdb"}]}

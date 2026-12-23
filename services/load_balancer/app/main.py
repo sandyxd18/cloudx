@@ -37,6 +37,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 
 from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal
 from shared.events import about
+from shared.samples import Samples
 from shared.schema import require_schema
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.catalog_http import install_catalog_error_handler
@@ -422,6 +423,25 @@ def _sync_nlb_status():
         db.commit()
 
 
+_samples = Samples()
+_measured = 0
+
+
+def _measure_nlbs() -> None:
+    """The health of the members of each NLB, every 30 s. OVN counts no traffic. Every process of every controller does it at the same
+    second, and telemetry-api keeps one sample of a resource and time."""
+    global _measured
+    at = int(time.time()) // 30 * 30
+    if at == _measured:
+        return
+    _measured = at
+    with SessionLocal() as db:
+        for lb in db.query(LoadBalancer).filter_by(lb_type="NLB"):
+            states = [m.operating_status for m in db.query(Member).join(Pool, Member.pool_id == Pool.id).filter(Pool.load_balancer_id == lb.id)]
+            _samples.add("load_balancer", lb.id, lb.project_id, {"lb_members_total": len(states), "lb_members_healthy": states.count("ONLINE")}, at=at)
+    _samples.flush()
+
+
 def _get_alive_hosts(db: Session) -> set[str]:
     cutoff = now() - timedelta(seconds=LB_FAILOVER_TIMEOUT)
     agents = db.query(LBAgentHost).filter(LBAgentHost.last_seen >= cutoff).all()
@@ -486,6 +506,7 @@ def _status_loop():
         try:
             _sync_nlb_status()
             _sync_alb_failover()
+            _measure_nlbs()
         except Exception as exc:  # best-effort: status is informational, the loop must survive
             log.debug("status loop failed: %s", exc)
 

@@ -6,8 +6,8 @@ This document describes the three CloudX observability services: **Telemetry** (
 
 | Service | Port | Database | Purpose |
 |---------|------|----------|---------|
-| `telemetry-api` | 8010 | `cloudx` | Stores and serves per-VM metrics, and the Prometheus endpoint `/metrics`. |
-| `telemetry-worker` | - | - | Collects libvirt metrics on the compute node, sends them to `telemetry-api` (in batches), and triggers retention cleanup. |
+| `telemetry-api` | 8010 | `cloudx` | Stores and serves the metrics of servers, volumes and load balancers, the Prometheus endpoint `/metrics`, and alarms. |
+| `telemetry-worker` | - | - | Measures the servers and volumes of its compute node every 30 seconds. |
 | `billing-api` | 8011 | `cloudx_billing` | Rating sheets, usage records, invoices, PDF/HTML. |
 | `billing-worker` | - | - | Fetches resource data from the other APIs, computes usage per interval, and posts it to `/billing/usage-records/batch`. |
 | `event-api` | 8012 | `cloudx_events` | Event log, webhook subscriptions, and the threads that send the webhooks. |
@@ -65,30 +65,70 @@ All services read `project_id` and `role` from the token.
 - **Admin**: may see every project, or filter with `?project_id=`.
 - **Non-admin**: always limited to the token's own project. `?project_id=` is ignored. Objects of another project (invoice, subscription, delivery) give **404**.
 - **Admin only**:
-  - Telemetry: `POST /telemetry/metrics`, `POST /telemetry/metrics/batch`, `DELETE /telemetry/metrics/cleanup`.
+  - Telemetry: `POST /telemetry/samples`, `POST /telemetry/metrics[/batch]`, `DELETE /telemetry/metrics/cleanup`.
   - Billing: `POST/PATCH /billing/rating-sheets`, `POST /billing/usage-records`, `POST /billing/usage-records/batch`, `POST /billing/cleanup`.
   - Event: subscriptions with `all_projects`.
 - `/health`, `/events/types` and `/metrics` (telemetry) do not need a token.
 
 ## 1. Telemetry API (port 8010)
 
+A **sample** is everything that was measured of one resource at one time: `{"resource_type": "server", "resource_id": "...", "project_id": "...", "timestamp": "...", "metrics": {"cpu_percent": 12.5, ...}}`.
+
+- `telemetry-worker` measures the servers of its node and the volumes that they use, `lb-worker` the ALBs on its node, and `load-balancer-api` the health of the members of NLBs. OVN counts no traffic, so there are no other metrics of an NLB.
+- A sample has the time of the measurement. The collectors keep samples for 10 minutes when telemetry-api does not answer, and send them later.
+- Samples are kept for 7 days. Every hour that is over is folded into one row per resource with the average, minimum, maximum and number of samples of each metric; those are kept for a year. Ranges of more than 24 hours are read from the hours. telemetry-api does this by itself every 10 minutes, on one controller at a time.
+- Size: about 1.1 GB for 100 servers and 7 days, and 90 MB per 100 servers and month of hours.
+
+| Metric | Resource | Unit | Meaning |
+|---|---|---|---|
+| `cpu_percent` | server | % | Use of the vCPUs, 100 when all of them are busy |
+| `memory_used_mb` | server | MB | Memory that the guest uses, without its caches (needs the balloon driver in the guest) |
+| `memory_total_mb` | server | MB | Memory that the server has |
+| `memory_host_mb` | server | MB | Memory that the server takes on its node |
+| `disk_read_bytes` | server | B/s | Read from all disks |
+| `disk_write_bytes` | server | B/s | Written to all disks |
+| `disk_read_iops` | server | iops | Read requests to all disks |
+| `disk_write_iops` | server | iops | Write requests to all disks |
+| `net_rx_bytes` | server | B/s | Received on all network interfaces |
+| `net_tx_bytes` | server | B/s | Sent on all network interfaces |
+| `net_rx_packets` | server | pps | Packets received on all network interfaces |
+| `net_tx_packets` | server | pps | Packets sent on all network interfaces |
+| `volume_read_bytes` | volume | B/s | Read from the volume by its server |
+| `volume_write_bytes` | volume | B/s | Written to the volume by its server |
+| `volume_read_iops` | volume | iops | Read requests to the volume |
+| `volume_write_iops` | volume | iops | Write requests to the volume |
+| `lb_connections` | load_balancer | count | Open connections (ALB) |
+| `lb_requests` | load_balancer | req/s | HTTP requests (ALB) |
+| `lb_bytes_in` | load_balancer | B/s | Received from clients (ALB) |
+| `lb_bytes_out` | load_balancer | B/s | Sent to clients (ALB) |
+| `lb_errors_5xx` | load_balancer | req/s | Requests answered with 5xx (ALB) |
+| `lb_members_healthy` | load_balancer | count | Members of its pools that pass their health check |
+| `lb_members_total` | load_balancer | count | Members of its pools |
+
+`memory_used_mb` comes from the guest: it needs the balloon driver, which Linux has. Without it the metric is missing. A volume that is attached to several servers is measured at the first one.
+
 | Endpoint | Notes |
 |----------|-------|
-| `GET /telemetry/metric-types` | List of metric types (`cpu_percent`, `memory_used_mb`, `memory_total_mb`, `disk_read_bytes`, `disk_write_bytes`, `net_rx_bytes`, `net_tx_bytes`). |
-| `POST /telemetry/metrics` | Ingest one point (admin). |
-| `POST /telemetry/metrics/batch` | Ingest many points (admin), replies `{"ingested": n}`. |
-| `GET /telemetry/metrics` | Filters `instance_id`, `project_id` (admin), `metric_type`, `since`, `until`, `limit` (1-1000, default 100), `offset`. Newest first. |
-| `GET /telemetry/stats` | An **array** per `(metric_type, instance_id)`: `unit`, `count`, `avg`, `min`, `max`, `last`, `first_ts`, `last_ts`. Parameters `metric_type`, `instance_id`, `project_id`, `hours` (default 1). |
-| `GET /telemetry/series` | Time series: `metric_type` and `instance_id` are required; `hours`, `granularity` = `raw`/`minute`/`hour`/`day`. Items: `timestamp`, `avg`, `min`, `max`, `count`. |
-| `GET /telemetry/instances/{id}/stats` | Summary per metric type for one VM; 404 when there is no data (or it belongs to another project). |
-| `GET /metrics` | Prometheus format, data of the last 5 minutes. **Open, no authentication.** |
-| `DELETE /telemetry/metrics/cleanup` | Delete metrics older than the retention (admin). |
+| `GET /telemetry/metric-types` | The table above. |
+| `GET /telemetry/samples` | Samples, newest first. `since`, `until`, `limit` (1-1000, default 100), `offset`. |
+| `GET /telemetry/metrics` | The same as single values, with `metric_type` to choose one metric. |
+| `GET /telemetry/stats` | Per metric and resource: `unit`, `count`, `avg`, `min`, `max`, `last`, `last_ts`. `metric_type`, `hours` (default 1, up to a year). |
+| `GET /telemetry/series` | One `metric_type` over time: `timestamp`, `avg`, `min`, `max`, `count`. `hours`; `granularity` `auto` (default), `raw` (needs a resource), `minute`, `hour`, `day`. Without a resource: over all resources. |
+| `GET /telemetry/instances/{id}/stats` | Per metric of one resource; 404 when there is no data (or it belongs to another project). |
+| `GET /telemetry/rollups` | Hours or days of one metric, `days` back. |
+| `GET /metrics` | For Prometheus: the newest value of each metric of each resource in the last 5 minutes, as `cloudx_metric{instance_id, resource_type, project_id, metric_type}`. Needs the metrics token when one is set. |
+| `POST /telemetry/samples` | For the collectors (admin). A sample of the same resource and time is stored once. |
+| `POST /telemetry/metrics`, `POST /telemetry/metrics/batch` | Single values (admin), as telemetry-worker of 1.0 sends them. |
+| `DELETE /telemetry/metrics/cleanup` | Fold and clean now (admin). |
+
+All `GET` routes that read metrics take `resource_id` (or `instance_id`), `resource_type` (`server`, `volume`, `load_balancer`) and `project_id`.
 
 CLI:
 ```bash
 cloudx telemetry metric-type-list
-cloudx telemetry metric-list --instance <vm_id> --type cpu_percent
-cloudx telemetry stats
+cloudx telemetry stats --resource-type volume --hours 24
+cloudx telemetry series cpu_percent --resource <vm_id> --hours 168
+cloudx telemetry metric-list --resource <vm_id> --type cpu_percent
 cloudx telemetry server-stats <vm_id>
 cloudx telemetry prometheus
 ```
@@ -196,8 +236,8 @@ cloudx event delivery-retry <id>
 | `OUTBOUND_ALLOWED_NETWORKS` | event-api, messaging-api, image-worker | Networks that are not public but that addresses given by users may lead to (CIDRs, separated by commas). Default: none. |
 | `RABBITMQ_URL` | event-api | Broker for the event consumer. |
 | `EVENT_RETENTION_DAYS` | event-api | Days that events are kept (default 90, 0 = for ever). |
-| `TELEMETRY_RETENTION_DAYS` | telemetry-worker | Metric retention (default 7); the worker calls `DELETE /telemetry/metrics/cleanup?days=...`. |
-| `METRICS_RETENTION_DAYS` | telemetry-api | Default retention of the cleanup endpoint when `days` is not given (default 7). |
+| `METRICS_RETENTION_DAYS`, `ROLLUP_RETENTION_DAYS` | telemetry-api | Days that samples (default 7) and hours (default 365) are kept. |
+| `SAMPLE_INTERVAL` | telemetry-worker, lb-worker | Seconds between two samples (default 30). |
 | `DATABASE_URL`, `BILLING_DATABASE_URL`, `EVENT_DATABASE_URL` | each API | Database connection. |
 
 ## Worker systemd units
@@ -216,6 +256,5 @@ journalctl -u cloudx-event-api -f                                         # even
 ## Known limitations
 
 - **A resource deleted in the middle of an interval** is billed until its deletion event. When event-api does not answer or has no such event, billing assumes half of the interval. A resource that is made and deleted between two polls is not billed.
-- **Prometheus `/metrics` is open** without a token; restrict it with a firewall/HAProxy.
 - billing-api does not restrict CORS yet (`allow_origins=["*"]`).
 - Not every action has an event: start, stop and reboot of a server only show as `server.update`, and snapshots, security groups, stacks, clusters and databases send none.

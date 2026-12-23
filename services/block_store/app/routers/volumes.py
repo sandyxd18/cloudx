@@ -139,6 +139,14 @@ def refence(payload: dict):
         raise HTTPException(502, f"refence failed: {exc}"[:300])
     return {"result": reply.get("result") or "ok"}
 
+@router.get("/internal/volumes/attached", dependencies=[InternalAuth])
+def internal_attached_volumes(db: DB):
+    """Which disk of which server is which volume, for telemetry-worker."""
+    rows = db.execute(select(Volume.id, Volume.project_id, Volume.attached_to_server_id, Volume.target_device).where(
+        Volume.status == "in-use", Volume.attached_to_server_id.is_not(None), Volume.target_device.is_not(None)))
+    return {"volumes": [{"id": i, "project_id": p, "server_id": s, "device": d.removeprefix("/dev/")} for i, p, s, d in rows]}
+
+
 @router.get("/internal/volumes/{ref}", dependencies=[InternalAuth])
 def get_volume_internal(ref: str, db: DB):
     """No-auth endpoint for internal services (e.g. compute-worker) to poll volume status."""

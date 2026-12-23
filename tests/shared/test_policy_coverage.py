@@ -16,7 +16,7 @@ INLINE_ACTIONS = {"block-store:volume:force-delete", "block-store:volume:reset-s
                   "object-store:version:get", "object-store:version:delete"}   # GET and DELETE of an object with a version_id
 
 # services whose app is one main.py; they are imported anew so that every require() runs again
-SINGLE_MODULE_SERVICES = ("placement", "billing", "telemetry", "ha", "image", "event")
+SINGLE_MODULE_SERVICES = ("placement", "billing", "ha", "image", "event")
 
 
 def _import_every_service(monkeypatch, tmp_path):
@@ -27,7 +27,7 @@ def _import_every_service(monkeypatch, tmp_path):
     monkeypatch.setenv("REVOCATION_CHECK", "false")
     monkeypatch.setenv("INTERNAL_TOKEN", "service-token")
     monkeypatch.setenv("KEY_MANAGER_MASTER_KEY", "master-key-for-the-coverage-test")
-    for name in ("auth", "compute", "block_store", "networking", "key_manager", "object_store", "messaging"):
+    for name in ("auth", "compute", "block_store", "networking", "key_manager", "object_store", "messaging", "telemetry"):
         fresh_service(name, monkeypatch, tmp_path)
     for name in SINGLE_MODULE_SERVICES:
         monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / (name + '.sqlite')}")
