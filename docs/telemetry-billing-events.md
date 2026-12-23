@@ -80,11 +80,23 @@ cloudx telemetry prometheus
 | `POST /billing/usage-records` (admin) | One usage record with an explicit rate. |
 | `POST /billing/usage-records/batch` (admin) | Many records; the rate comes from the active rating sheet. Replies `{"created": n, "skipped": [{"index", "reason"}]}`; reasons are `no active rating sheet` or `duplicate` (key: project, resource_type, resource_id, period_start, period_end). |
 | `GET /billing/usage-records` | Filters `project_id`, `resource_type`, `period_start`, `period_end`, `limit`, `offset`. |
-| `POST /billing/cleanup?days=365` (admin) | Delete usage records whose `period_end` is older than `days`. Replies `{"deleted": n}`. |
-| `POST /billing/invoices` | **Query** parameters: `project_id`, `year` + `month` (UTC calendar month), or `period_start`/`period_end`, `notes`. A duplicate invoice (same project + period) gives **409**. A month outside 1-12 gives 422. Tax 11%, status `draft`. |
+| `POST /billing/cleanup?days=365` (admin) | Delete the usage records of the months that ended more than `days` ago, after making the invoices that those months miss. Replies `{"deleted": n}`. |
+| `POST /billing/invoices` | **Query** parameters: `project_id`, `year` + `month` (UTC calendar month), or `period_start`/`period_end`, `notes`. A month that is not over yet gives 422, and so does one outside 1-12. A second invoice (same project + period) gives **409**, unless the first is a draft that misses usage: that one is completed. One line per resource and rate. Tax 11%, status `draft`. |
+| `POST /billing/invoices/run` (admin) | Make the invoices that finished months miss, for every project that has usage, until `year` + `month` or the last month. Replies `{"created": n, "updated": n}`; safe to repeat. billing-worker calls it. |
 | `GET /billing/invoices`, `GET /billing/invoices/{id}` | List and detail (detail includes `items`). |
 | `POST /billing/invoices/{id}/pdf` | Base64 PDF when WeasyPrint is installed, HTML otherwise. |
 | `GET /billing/summary[/{project_id}]` | Totals per resource kind, `total_cost`, and `by_resource` (`resource_type`, `quantity`, `cost`). |
+
+### How the monthly invoices are made
+
+billing-worker records the usage right after each hour and then asks billing-api for the invoices of all finished months that have none. A
+month that was missed, because the worker was down or because an older version made no invoices, is made up for in the next hour. The projects
+come from the usage itself, so a project that was deleted during the month gets its last invoice too. Usage that arrives late is added to the
+draft. An invoice whose status is not `draft` is never changed.
+
+When a service does not answer, the worker tries again after one minute, then less and less often (at most 15 minutes apart), and bills the
+hours that it missed, up to one day back. For those hours it knows when a resource was made and deleted, but not whether a server was stopped or
+resized in between: it takes the state of now.
 
 CLI:
 ```bash
@@ -132,12 +144,14 @@ cloudx event delivery-retry <id>
 
 | Variable | Service | Notes |
 |----------|---------|-------|
-| `CORS_ORIGINS` | telemetry-api, event-api | Comma-separated list of origins (default `http://localhost`); `*` is ignored. billing-api currently still allows all origins. |
+| `CORS_ORIGINS` | telemetry-api, event-api, billing-api | Comma-separated list of origins (default `http://localhost`); `*` is ignored. |
 | `EVENT_ALLOW_PRIVATE_WEBHOOKS` | event-api, event-worker | `true` turns off the SSRF guard (lab only). |
 | `OUTBOUND_ALLOWED_NETWORKS` | event-api, event-worker, image-worker | Networks that are not public but that addresses given by users may lead to (CIDRs, separated by commas). Default: none. |
 | `RABBITMQ_URL` | event-api | Broker for the event consumer. |
 | `TELEMETRY_RETENTION_DAYS` | telemetry-worker | Metric retention (default 7); the worker calls `DELETE /telemetry/metrics/cleanup?days=...`. |
 | `METRICS_RETENTION_DAYS` | telemetry-api | Default retention of the cleanup endpoint when `days` is not given (default 7). |
+| `INVOICE_GENERATION_DAY` | billing-worker | From this day of the month on the last month is invoiced (default 1). |
+| `CLEANUP_DAYS` | billing-worker | Days that usage records are kept, in whole months (default 90). |
 | `DATABASE_URL`, `BILLING_DATABASE_URL`, `EVENT_DATABASE_URL` | each API | Database connection. |
 
 ## Worker systemd units
@@ -156,8 +170,7 @@ journalctl -u cloudx-event-worker -f
 
 ## Known limitations
 
-- **Billing cannot count a resource deleted in the middle of an interval.** The resource APIs do not return `deleted_at`, so the worker only sees resources that still exist when it polls; usage before the deletion within that interval is lost.
+- **A resource deleted in the middle of an interval** is billed until its deletion event. When event-api does not answer or has no such event, billing assumes half of the interval. A resource that is made and deleted between two polls is not billed.
 - **Prometheus `/metrics` is open** without a token; restrict it with a firewall/HAProxy.
-- billing-api does not restrict CORS yet (`allow_origins=["*"]`).
 - An event without `project_id` in the payload is stored but not sent to webhooks.
 - The payload of an event from `POST /events/emit` given as a dict is stored as `str(dict)`, not JSON; events from the bus are stored as JSON.
