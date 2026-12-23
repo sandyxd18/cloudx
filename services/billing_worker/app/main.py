@@ -1,42 +1,32 @@
+"""billing-worker: tells billing-api every few minutes which resources there are, and asks for the invoices.
+
+It keeps nothing: billing-api finds out what changed. So it can run on every controller, and one that finds a kind
+freshly collected by another leaves it alone. A round that fails loses nothing either, the next one covers its time.
+"""
 from __future__ import annotations
+
 from shared.config import load_service_config
+
 load_service_config("billing-worker")
-"""
-cloudx Billing Worker — Usage Aggregation & Invoice Generator
-===============================================================
 
-Background worker service (Phase 5.2) that:
-  • Collects resource usage data from the other services
-  • Sends it to billing-api, which prices it from the Rating Sheet and dedupes
-  • Generates automatic monthly invoices
-  • Cleans up old usage records
-
-Database: cloudx_billing (isolated from the other services)
-"""
-
-
-import json
 import logging
 import os
+import random
 import time
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from datetime import datetime, timezone
+from typing import Callable, NamedTuple
 
 import requests
 from shared import catalog, servers
-from shared.events import TYPES
 from shared.internal import internal_headers
-
 
 log = logging.getLogger("billing-worker")
 
-# ── Config ────────────────────────────────────────────────────────────────────
-
-AGGREGATION_INTERVAL = int(os.getenv("AGGREGATION_INTERVAL", "3600"))  # 1 hour
+INTERVAL = max(int(os.getenv("BILLING_INTERVAL", "300")), 60)   # seconds between two collections
+BUCKET_INTERVAL = max(3600, INTERVAL)   # a bucket in use changes all the time, and each change is a row
 INVOICE_GENERATION_DAY = int(os.getenv("INVOICE_GENERATION_DAY", "1"))  # from this day on the last month is invoiced
 CLEANUP_DAYS = int(os.getenv("CLEANUP_DAYS", "90"))
-CATCH_UP = timedelta(days=1)  # how far back the hours are billed that could not be billed in time
-STATE_FILE = os.getenv("BILLING_STATE_FILE", "/var/lib/cloudx-billing/seen.json")
+GIB = 2 ** 30
 
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
@@ -44,153 +34,140 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 
+
 def _billing_api() -> str:
     return catalog.url("billing").rstrip("/")
 
 
 def _request(method: str, url: str, **kw) -> requests.Response:
-    headers = {**kw.pop("headers", {}), "Content-Type": "application/json", **internal_headers()}
-    return requests.request(method, url, headers=headers, **kw)
+    return requests.request(method, url, headers=internal_headers(), **kw)
 
 
-# ── Time math ─────────────────────────────────────────────────────────────────
+# ── what a resource uses ──────────────────────────────────────────────────────
+# {type: amount}; {} = nothing now; None = its state does not tell, so it stays as it was
 
-def _dt(v) -> datetime | None:
-    if not v:
-        return None
-    if isinstance(v, str):
-        v = datetime.fromisoformat(v.replace("Z", "+00:00"))
-    return v if v.tzinfo else v.replace(tzinfo=timezone.utc)  # services emit naive UTC
-
-
-def overlap_hours(created, deleted, start, end) -> Decimal:
-    """Hours a resource (created..deleted; None = unknown/still alive) existed inside [start, end]."""
-    s, e, c, d = _dt(start), _dt(end), _dt(created), _dt(deleted)
-    lo = max(s, c) if c else s
-    hi = min(e, d) if d else e
-    secs = (hi - lo).total_seconds()
-    return Decimal(str(secs)) / Decimal("3600") if secs > 0 else Decimal("0")
+def _server(s: dict) -> dict:
+    """CPU and memory of the host. PAUSED, MIGRATING, RESIZE, REBOOT and the like hold them; the volumes count for themselves."""
+    if s["status"] in ("BUILD", "SHUTOFF", "SUSPENDED", "SHELVED", "SHELVED_OFFLOADED", "ERROR", "DELETING", "DELETED"):
+        return {}
+    return {"vcpu": s["vcpus"], "ram": s["ram_mb"] / 1024}
 
 
-# ── Resource Discovery ────────────────────────────────────────────────────────
+def _sized(rtype: str) -> Callable[[dict], dict | None]:
+    def usage(r: dict) -> dict | None:
+        if r["status"].startswith("error"):   # a volume that failed to grow is there, one that failed to be made is not
+            return None
+        return {} if r["status"] in ("creating", "deleting") else {rtype: r["size_gb"]}
+    return usage
 
-def _list(service: str, path: str, key: str) -> list[dict] | None:
+
+def _floating_ip(f: dict) -> dict:
+    return {"floating_ip": 1} if f.get("port_id") else {}
+
+
+def _load_balancer(lb: dict) -> dict | None:
+    if lb.get("provisioning_status") != "ACTIVE":
+        return None if lb.get("provisioning_status") in ("PENDING_UPDATE", "ERROR") else {}
+    kind = str(lb.get("lb_type") or "").lower()
+    return {f"load_balancer_{kind}" if kind in ("alb", "nlb") else "load_balancer": 1}
+
+
+def _image(i: dict) -> dict | None:
+    return {"image": round(i["size"] / GIB, 4)} if i["status"] == "ACTIVE" else None
+
+
+def _bucket(b: dict) -> dict:
+    return {"object_storage": round(b["bytes"] / GIB, 2)}
+
+
+def _container(c: dict) -> dict:
+    return {"container_vcpu": c["cpu"], "container_ram": c["memory_mb"] / 1024} if c["status"] == "running" else {}
+
+
+class Kind(NamedTuple):
+    service: str
+    path: str
+    usage: Callable[[dict], dict | None]
+    interval: int = INTERVAL
+
+
+KINDS = {
+    "server": Kind("compute", "", _server),
+    "volume": Kind("volume", "/volumes?all_tenants=true", _sized("volume")),
+    "snapshot": Kind("volume", "/internal/snapshots", _sized("snapshot")),
+    "backup": Kind("volume", "/internal/backups", _sized("backup")),
+    "floating_ip": Kind("network", "/floating-ips?all_tenants=true", _floating_ip),
+    "load_balancer": Kind("load-balancer", "/load-balancers?all_tenants=true", _load_balancer),
+    "image": Kind("image", "/internal/images", _image),
+    "bucket": Kind("object-store", "/internal/buckets", _bucket, BUCKET_INTERVAL),
+    "share": Kind("file-store", "/internal/shares", _sized("share")),
+    "container": Kind("container", "/internal/containers", _container),
+}
+
+
+# ── collections ──────────────────────────────────────────────────────────────
+
+def _listing(kind: Kind) -> list[dict]:
+    """Every resource of a kind. Raises when the answer is not a complete list: what is missing would count as deleted."""
+    url = catalog.url(kind.service).rstrip("/")
+    if kind.service == "compute":
+        return servers.all_servers(url)
+    r = _request("GET", url + kind.path, timeout=60)
+    r.raise_for_status()
+    data = r.json()
+    items = data.get("items", data.get("load_balancers")) if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise ValueError(f"no list in the answer of {kind.path}")
+    return items
+
+
+def _resource(r: dict, usage: Callable[[dict], dict | None]) -> dict:
+    created = r.get("created_at")
+    return {"id": r["id"], "project_id": r.get("project_id") or r.get("tenant_id") or r.get("os-vol-tenant-attr:tenant_id"),
+            "name": r.get("name") or r.get("floating_ip_address"), "created_at": created or None, "usage": usage(r)}
+
+
+_failing: dict[str, str] = {}
+
+
+def _outcome(what: str, error: Exception | None) -> bool:
+    """Log a failure when it begins or changes and when it is over, not in every round: a service may not be installed."""
+    text = f"{type(error).__name__}: {error}" if error else ""
+    if text != _failing.get(what, ""):
+        log.warning("%s: %s", what, text) if text else log.info("%s: works again", what)
+        _failing[what] = text
+    return not error
+
+
+def collect_once() -> dict[str, bool]:
+    """Collect every kind that is due. {kind: whether it worked}"""
     try:
-        url = f"{catalog.url(service).rstrip('/')}{path}"
-        r = _request("GET", url, timeout=10)
-        if r.status_code in (200, 201):
-            data = r.json()
-            if isinstance(data, list):
-                return data
-            if isinstance(data, dict):
-                return data.get(key) or data.get('items') or data.get(key.replace('-', '_')) or []
-        log.error("GET %s -> %s", url, r.status_code)
+        r = _request("GET", f"{_billing_api()}/billing/collections", timeout=30)
+        r.raise_for_status()
+        seen = {k: datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp() for k, v in r.json().items()}
     except Exception as e:
-        log.error("Failed to get %s: %s", key, e)
-    return None
-
-
-def _get_active_servers() -> list[dict] | None:
-    try:
-        return servers.all_servers(catalog.url("compute"))
-    except Exception as e:
-        log.error("Failed to get servers: %s", e)
-        return None
-
-
-def _get_volumes() -> list[dict] | None:
-    return _list("volume", "/volumes?all_tenants=true", "volumes")
-
-
-def _get_floating_ips() -> list[dict] | None:
-    return _list("network", "/floating-ips?all_tenants=true", "floatingips")
-
-
-def _get_load_balancers() -> list[dict] | None:
-    return _list("load-balancer", "/load-balancers?all_tenants=true", "loadbalancers")
-
-
-# ── Usage Aggregation ─────────────────────────────────────────────────────────
-
-def _rec(res: dict, rtype: str, per_hour, start, end, name=None) -> dict | None:
-    """Usage record for res over [start, end] (quantity = per_hour * overlap hours), None if no overlap."""
-    qty = Decimal(str(per_hour)) * overlap_hours(res.get("created_at"), res.get("deleted_at"), start, end)
-    if qty <= 0:
-        return None
-    return {
-        "project_id": res.get("project_id") or res.get("tenant_id") or res.get("os-vol-tenant-attr:tenant_id") or "unknown",
-        "resource_type": rtype,
-        "resource_id": res.get("id") or res.get("uuid"),
-        "resource_name": name or res.get("name"),
-        "quantity": str(qty.quantize(Decimal("0.0001"))),
-        "unit": "hour",
-        "period_start": start.isoformat(),
-        "period_end": end.isoformat(),
-    }
-
-
-def _keep(recs) -> list[dict]:
-    return [r for r in recs if r]
-
-
-def _aggregate_server_usage(servers: list[dict], start, end) -> list[dict]:
-    out = []
-    for s in servers:
-        if s.get("status") != "ACTIVE":
+        _outcome("billing-api", e)
+        return dict.fromkeys(KINDS, False)
+    _outcome("billing-api", None)
+    done = {}
+    for name, kind in KINDS.items():
+        at = time.time()   # before the list is read: what is made meanwhile is new next time
+        if at - seen.get(name, 0) < kind.interval - 30:
             continue
-        flavor = s.get("flavor") if isinstance(s.get("flavor"), dict) else {}
-        vcpus = s.get("vcpus") or flavor.get("vcpus") or 1
-        ram_mb = s.get("ram_mb") or flavor.get("ram") or 1024
-        out += _keep([
-            _rec(s, "vcpu", vcpus, start, end),
-            _rec(s, "ram", Decimal(str(ram_mb)) / 1024, start, end),
-        ])
-    return out
+        try:
+            body = {"taken_at": datetime.fromtimestamp(at, timezone.utc).isoformat(), "resources": [_resource(x, kind.usage) for x in _listing(kind)]}
+            r = _request("POST", f"{_billing_api()}/billing/collections/{name}", json=body, timeout=120)
+            if r.status_code != 200:
+                raise RuntimeError(f"billing-api answered {r.status_code}: {r.text[:200]}")
+            done[name] = _outcome(f"collecting {name}", None)
+            if (out := r.json()).get("opened") or out.get("closed"):
+                log.info("%s: %s began, %s ended", name, out["opened"], out["closed"])
+        except Exception as e:
+            done[name] = _outcome(f"collecting {name}", e)
+    return done
 
 
-def _aggregate_volume_usage(volumes: list[dict], start, end) -> list[dict]:
-    return _keep(
-        _rec(v, "volume", v.get("size_gb") or v.get("size") or 0, start, end)
-        for v in volumes if v.get("status") in ("available", "in-use")
-    )
-
-
-def _aggregate_floating_ip_usage(fips: list[dict], start, end) -> list[dict]:
-    return _keep(_rec(f, "floating_ip", 1, start, end, f.get("floating_ip_address")) for f in fips if f.get("port_id"))
-
-
-def _aggregate_load_balancer_usage(lbs: list[dict], start, end) -> list[dict]:
-    recs = []
-    for lb in lbs:
-        if lb.get("provisioning_status") != "ACTIVE":
-            continue
-        lb_type = str(lb.get("lb_type") or "").lower()
-        rtype = f"load_balancer_{lb_type}" if lb_type in ("nlb", "alb") else "load_balancer"
-        r = _rec(lb, rtype, 1, start, end)
-        if r:
-            recs.append(r)
-    return recs
-
-
-# ── Send usage records ────────────────────────────────────────────────────────
-
-def _send_usage_records(records: list[dict]) -> bool:
-    """Send usage records to billing-api (it rates and dedupes them)."""
-    if not records:
-        return True
-    try:
-        r = _request("POST", f"{_billing_api()}/billing/usage-records/batch", json=records, timeout=30)
-        if r.status_code in (200, 201):
-            res = r.json()
-            log.info("Usage records: %s created, skipped %s", res.get("created"), res.get("skipped"))
-            return True
-        log.warning("Failed to send usage records: %s %s", r.status_code, r.text)
-    except Exception as e:
-        log.error("Error sending usage records: %s", e)
-    return False
-
-
-# ── Invoice generation ────────────────────────────────────────────────────────
+# ── invoices and cleanup ─────────────────────────────────────────────────────
 
 def _make_invoices() -> bool:
     """Ask billing-api for the invoices of all finished months that miss one; before INVOICE_GENERATION_DAY not yet
@@ -200,155 +177,40 @@ def _make_invoices() -> bool:
     try:
         r = _request("POST", f"{_billing_api()}/billing/invoices/run", params={"year": months // 12, "month": months % 12 + 1}, timeout=300)
         if r.status_code != 200:
-            log.error("Failed to make the invoices: %s %s", r.status_code, r.text)
-            return False
+            raise RuntimeError(f"billing-api answered {r.status_code}: {r.text[:200]}")
         done = r.json()
         if done.get("created") or done.get("updated"):
             log.info("Invoices: %s created, %s completed", done.get("created"), done.get("updated"))
-        return True
+        return _outcome("making the invoices", None)
     except Exception as e:
-        log.error("Error making the invoices: %s", e)
-        return False
+        return _outcome("making the invoices", e)
 
 
-# ── Cleanup ───────────────────────────────────────────────────────────────────
-
-def _cleanup_old_records():
-    """Clean up usage records older than retention period."""
+def _cleanup_old_records() -> bool:
+    """Forget the usage that is older than the retention and on an invoice."""
     try:
-        r = _request("POST", f"{_billing_api()}/billing/cleanup?days={CLEANUP_DAYS}", timeout=300)
-        if r.status_code in (200, 201):
-            log.info("Cleaned up old records: %s", r.json())
+        r = _request("POST", f"{_billing_api()}/billing/cleanup", params={"days": CLEANUP_DAYS}, timeout=300)
+        if r.status_code != 200:
+            raise RuntimeError(f"billing-api answered {r.status_code}: {r.text[:200]}")
+        log.info("Cleaned up old usage: %s", r.json())
+        return _outcome("cleanup", None)
     except Exception as e:
-        log.error("Cleanup error: %s", e)
-
-
-# ── Main loop ─────────────────────────────────────────────────────────────────
-
-def _load_state() -> dict:
-    try:
-        with open(STATE_FILE) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
-
-
-def _save_state(state: dict) -> None:
-    try:
-        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-        with open(STATE_FILE + ".tmp", "w") as f:
-            json.dump(state, f)
-        os.replace(STATE_FILE + ".tmp", STATE_FILE)
-    except OSError as e:
-        log.warning("Cannot save state %s: %s", STATE_FILE, e)
-
-
-DELETED = [name for name, t in TYPES.items() if t.ends_resource]
-
-
-def _lookup_deleted_at(resource_id: str) -> str | None:
-    """Query event-api for deletion event timestamp of a vanished resource."""
-    try:
-        r = _request("GET", f"{catalog.url('event').rstrip('/')}/events/logs", params={"resource_id": resource_id, "event_type": DELETED, "source": "system", "limit": 1}, timeout=5)
-        if r.status_code == 200:
-            events = r.json()
-            # asked again: an event-api of 1.0 knows neither filter
-            return next((e.get("timestamp") for e in events if e.get("event_type") in DELETED and e.get("source") == "system"), None)
-    except Exception as e:
-        log.warning("Failed to lookup delete event for %s: %s", resource_id, e)
-    return None
-
-
-def _event_api_resolvable(old: dict, now: dict) -> bool:
-    """Once per run, so vanished resources do not each wait for a failing catalog; they fall back to the estimate."""
-    if all(k in now for k in old):
-        return True
-    try:
-        catalog.url("event")
-    except catalog.CatalogError as e:
-        log.warning("Cannot look up delete events, estimating deletion times: %s", e)
-        return False
-    return True
-
-
-def _with_ghosts(kind: str, listed: list[dict] | None, state: dict, start, end) -> list[dict]:
-    """Add resources seen last run but gone now (deleted). Uses exact event deletion timestamp if available,
-    falling back to half-interval estimate if no delete event is found.
-    A failed listing (None) keeps the old snapshot so nothing is billed as deleted by mistake."""
-    if listed is None:
-        return []
-    old = state.get(kind, {})
-    now = {str(r.get("id") or r.get("uuid")): r for r in listed}
-    died = start + (end - start) / 2
-    state[kind] = now
-    ghosts = []
-    lookup = _lookup_deleted_at if _event_api_resolvable(old, now) else (lambda _id: None)
-    for k, r in old.items():
-        if k not in now:
-            del_at = lookup(k) or died.isoformat()
-            ghosts.append({**r, "deleted_at": del_at})
-    return listed + ghosts
-
-
-def aggregate_usage() -> bool:
-    """Bill the complete intervals since the last round, for each kind of resource. False: something could not be
-    listed or sent. The state says until when each kind is billed, so the next round makes up for it. Boundaries are
-    floored so a re-run yields identical (deduped) periods."""
-    t = int(time.time()) // AGGREGATION_INTERVAL * AGGREGATION_INTERVAL
-    end = datetime.fromtimestamp(t, timezone.utc)
-    step = timedelta(seconds=AGGREGATION_INTERVAL)
-
-    state = _load_state()
-    until = state.setdefault("until", {})
-    records, complete = [], True
-    for kind, fetch, usage in (
-        ("servers", _get_active_servers, _aggregate_server_usage),
-        ("volumes", _get_volumes, _aggregate_volume_usage),
-        ("fips", _get_floating_ips, _aggregate_floating_ip_usage),
-        ("lbs", _get_load_balancers, _aggregate_load_balancer_usage),
-    ):
-        start = max(_dt(until.get(kind)) or end - step, end - max(CATCH_UP, step))
-        if start >= end:
-            continue
-        listed = fetch()
-        if listed is None:
-            complete = False
-            continue
-        resources = _with_ghosts(kind, listed, state, start, end)
-        while start < end:
-            stop = min(start + step, end)
-            records += usage(resources, start, stop)
-            start = stop
-        until[kind] = end.isoformat()
-    if not _send_usage_records(records):
-        return False
-    _save_state(state)
-    return complete
+        return _outcome("cleanup", e)
 
 
 def main_loop():
-    """A round right after each interval. One that failed is tried again after a minute, then less and less often."""
-    log.info("Billing Worker started (aggregation_interval=%ds, invoice_day=%d)",
-             AGGREGATION_INTERVAL, INVOICE_GENERATION_DAY)
-
-    last_cleanup, retry = 0.0, 60
+    log.info("Billing Worker started (interval=%ds, invoice_day=%d)", INTERVAL, INVOICE_GENERATION_DAY)
+    invoiced = cleaned = 0.0   # when it worked last; one that failed is due again in the next round
     while True:
-        complete = False
         try:
-            billed, invoiced = aggregate_usage(), _make_invoices()
-            complete = billed and invoiced
-            if invoiced and time.time() - last_cleanup > 86400:
-                _cleanup_old_records()   # only when billing-api made the invoices: it deletes the usage
-                last_cleanup = time.time()
+            collect_once()
+            if time.time() - invoiced >= 3600 and _make_invoices():
+                invoiced = time.time()
+                if invoiced - cleaned > 86400 and _cleanup_old_records():
+                    cleaned = time.time()
         except Exception as e:
             log.exception("Error in main loop: %s", e)
-
-        wait = AGGREGATION_INTERVAL - time.time() % AGGREGATION_INTERVAL + 5
-        if complete:
-            retry = 60
-        else:
-            wait, retry = min(wait, retry), min(retry * 2, 900)
-        time.sleep(wait)
+        time.sleep(INTERVAL - time.time() % INTERVAL + random.uniform(1, 15))   # soon after 00:00, and not all controllers at once
 
 
 if __name__ == "__main__":

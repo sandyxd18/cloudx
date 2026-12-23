@@ -86,7 +86,7 @@ Package names are `cloudx-<service>`. APIs marked *nginx* listen on a unix socke
 | `ha-api` | 8020 nginx | C | Host monitor and instance recovery (a second instance is allowed) |
 | `ha-watchdog` | 8021 | N | Self-fencing of protected VMs when a node is isolated |
 | `telemetry-api`, `telemetry-worker` | 8010 nginx | C, N | Metrics of servers, volumes and load balancers, alarms |
-| `billing-api`, `billing-worker` | 8011 nginx | C | Rating sheets, usage records, invoices |
+| `billing-api`, `billing-worker` | 8011 nginx | C | Measured usage, prices, invoices |
 | `event-api` | 8012 nginx | C | Event log and webhooks |
 | `reaper` | - | C | Cleans up failed builds, runs scheduled database backups and confirms resizes left in `VERIFY_RESIZE` |
 | `dashboard` | 8080 direct | C | The web UI |

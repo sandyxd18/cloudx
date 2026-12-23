@@ -1,21 +1,13 @@
+"""billing-api: what the resources of the cloud used, what that costs, and invoices.
+
+measure.py turns the collections of billing-worker into segments, costs.py prices them.
+"""
 from __future__ import annotations
-import os
-from shared.domain import can_see, visible_projects
-from shared.db import get_db_url
-from shared.config import load_service_config
-load_service_config("billing-api")
-os.environ.setdefault("ACCEPT_DOMAIN_SCOPE", "true")  # billing handles domain-scoped tokens (no project_id)
-
-"""
-cloudx Billing API — Rating, Usage, Invoicing & PDF
-====================================================
-
-Service Phase 5.2: rating sheet, usage records, invoice generation, PDF export.
-"""
-
 
 import base64
 import logging
+import os
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated
@@ -23,19 +15,19 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from jinja2 import Template
-from pydantic import BaseModel
-from sqlalchemy import (
-    Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text,
-    create_engine, delete, func, select, text
-)
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
-
+from pydantic import BaseModel, Field
 from shared import policy
 from shared.auth_middleware import AdminOrInternal, CurrentUser, UserOrInternal
-from shared.schema import require_schema
 from shared.cors import cors_origins
-
+from shared.domain import can_see, visible_projects
 from shared.request_id_middleware import RequestIDMiddleware
+from shared.schema import require_schema
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from . import costs, measure
+from .db import DB, INVOICES, SEED, SessionLocal, engine, lock
+from .models import ALWAYS, Invoice, InvoiceItem, Rate, RatingSheet, Segment, UsageRecord, utc
 
 try:
     from weasyprint import HTML
@@ -44,93 +36,6 @@ except (ImportError, OSError):
     WEASYPRINT_AVAILABLE = False
 
 log = logging.getLogger("billing-api")
-
-DATABASE_URL = get_db_url("cloudx_billing", "BILLING_DATABASE_URL")
-AUTH_API_URL = os.getenv("AUTH_API_URL", "http://auth-api:8000").rstrip("/")
-AUTH_SECRET_KEY = os.environ["AUTH_SECRET_KEY"]
-
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
-
-
-class Base(DeclarativeBase):
-    pass
-
-
-class RatingSheet(Base):
-    __tablename__ = "billing_rating_sheets"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    resource_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    unit: Mapped[str] = mapped_column(String(32), nullable=False)
-    rate_per_unit: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
-    currency: Mapped[str] = mapped_column(String(3), default="IDR")
-    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-
-
-class UsageRecord(Base):
-    __tablename__ = "billing_usage_records"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    project_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    resource_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    resource_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    quantity: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
-    unit: Mapped[str] = mapped_column(String(32), nullable=False)
-    rate_per_unit: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
-    total_cost: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
-    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-
-
-class Invoice(Base):
-    __tablename__ = "billing_invoices"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    invoice_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
-    project_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    subtotal: Mapped[Decimal] = mapped_column(Numeric(15, 4), default=Decimal("0.00"))
-    tax_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4), default=Decimal("0.11"))
-    tax_amount: Mapped[Decimal] = mapped_column(Numeric(15, 4), default=Decimal("0.00"))
-    total: Mapped[Decimal] = mapped_column(Numeric(15, 4), default=Decimal("0.00"))
-    status: Mapped[str] = mapped_column(String(16), default="draft")
-    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=lambda: datetime.now(timezone.utc),
-        onupdate=lambda: datetime.now(timezone.utc),
-    )
-
-    items: Mapped[list["InvoiceItem"]] = relationship("InvoiceItem", back_populates="invoice", cascade="all, delete-orphan", order_by="InvoiceItem.id")
-
-
-class InvoiceItem(Base):
-    __tablename__ = "billing_invoice_items"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    invoice_id: Mapped[int] = mapped_column(Integer, ForeignKey("billing_invoices.id"), nullable=False)
-    resource_type: Mapped[str] = mapped_column(String(32), nullable=False)
-    resource_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    quantity: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
-    unit: Mapped[str] = mapped_column(String(32), nullable=False)
-    rate_per_unit: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
-    total: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
-
-    invoice: Mapped["Invoice"] = relationship("Invoice", back_populates="items")
-
-
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-DB = Annotated[Session, Depends(get_db)]
 
 
 def init_db():
@@ -143,29 +48,46 @@ def init_db():
         RatingSheet(resource_type="load_balancer", unit="hour", rate_per_unit=Decimal("750.0000"), description="Load balancer per hour", currency="IDR"),
         RatingSheet(resource_type="load_balancer_nlb", unit="hour", rate_per_unit=Decimal("750.0000"), description="NLB Load balancer per hour", currency="IDR"),
         RatingSheet(resource_type="load_balancer_alb", unit="hour", rate_per_unit=Decimal("1000.0000"), description="ALB Load balancer per hour", currency="IDR"),
+        # measured, but free until an admin activates them: an upgrade raises nobody's costs
+        RatingSheet(resource_type="snapshot", unit="gb-hour", rate_per_unit=Decimal("15.0000"), description="Volume snapshot GB per hour", currency="IDR", is_active=False),
+        RatingSheet(resource_type="backup", unit="gb-hour", rate_per_unit=Decimal("10.0000"), description="Volume backup GB per hour", currency="IDR", is_active=False),
+        RatingSheet(resource_type="image", unit="gb-hour", rate_per_unit=Decimal("10.0000"), description="Image of a project, GB per hour", currency="IDR", is_active=False),
+        RatingSheet(resource_type="object_storage", unit="gb-hour", rate_per_unit=Decimal("10.0000"), description="Object storage GB per hour", currency="IDR", is_active=False),
+        RatingSheet(resource_type="share", unit="gb-hour", rate_per_unit=Decimal("25.0000"), description="File share GB per hour", currency="IDR", is_active=False),
+        RatingSheet(resource_type="container_vcpu", unit="vcpu-hour", rate_per_unit=Decimal("100.0000"), description="Container vCPU per hour", currency="IDR", is_active=False),
+        RatingSheet(resource_type="container_ram", unit="gb-hour", rate_per_unit=Decimal("50.0000"), description="Container RAM GB per hour", currency="IDR", is_active=False),
     ]
     for d in defaults:  # BILLING_RATE_<TYPE> (billing.conf: billing_rate_<type>) overrides the seed; runtime edits: PATCH rating-sheets
         d.rate_per_unit = Decimal(os.getenv(f"BILLING_RATE_{d.resource_type.upper()}", str(d.rate_per_unit)))
     with SessionLocal() as db:
-        if db.get_bind().dialect.name == "postgresql":
-            # every gunicorn worker runs init_db at startup; without the lock they all see an empty table and seed it
-            db.execute(text("SELECT pg_advisory_xact_lock(5011)"))
+        lock(db, SEED)   # every worker process runs this at startup; without the lock they all see an empty table and seed it
         existing = set(db.execute(select(RatingSheet.resource_type)).scalars().all())
         for rs in defaults:
             if rs.resource_type not in existing:
                 db.add(rs)
+        db.flush()
+        for rs in db.scalars(select(RatingSheet).where(RatingSheet.id.not_in(select(Rate.sheet_id)))).all():   # new, or from before rates had a history
+            db.add(Rate(sheet_id=rs.id, valid_from=ALWAYS, rate_per_unit=rs.rate_per_unit, is_active=rs.is_active))
         db.commit()
     log.info("Billing default rating sheet seeded")
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    init_db()
+    log.info("Billing API started")
+    yield
 
 
 app = FastAPI(
     title="CloudX Billing API",
     description="Rating, usage, invoicing and PDF export for CloudX",
-    version="5.2.0",
+    version="2.0.0",
+    lifespan=_lifespan,
 )
 
-if RequestIDMiddleware:
-    app.add_middleware(RequestIDMiddleware)
+app.include_router(measure.router)
+app.add_middleware(RequestIDMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
@@ -174,12 +96,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.on_event("startup")
-def on_startup():
-    init_db()
-    log.info("Billing API started")
 
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
@@ -255,14 +171,20 @@ class UsageRecordOut(BaseModel):
         from_attributes = True
 
 
-class InvoiceItemIn(BaseModel):
+class UsageOut(BaseModel):
+    project_id: str
     resource_type: str
-    resource_id: str | None = None
-    description: str | None = None
+    resource_id: str | None
+    resource_name: str | None
     quantity: Decimal
     unit: str
-    rate_per_unit: Decimal
-    total: Decimal
+    rate_per_unit: Decimal | None
+    total_cost: Decimal = Field(validation_alias="total")
+    period_start: datetime = Field(validation_alias="first")
+    period_end: datetime = Field(validation_alias="last")
+
+    class Config:
+        from_attributes = True
 
 
 class InvoiceOut(BaseModel):
@@ -342,6 +264,15 @@ def _month_range(year: int, month: int) -> tuple[datetime, datetime]:
 
 
 
+def _period(year: int | None, month: int | None, start: datetime | None, end: datetime | None) -> tuple[datetime, datetime]:
+    """The month, else from `start` (the first day of this month) until `end` (now)."""
+    if (year is None) != (month is None):
+        raise HTTPException(status_code=422, detail="year and month go together")
+    if year is not None:
+        return _month_range(year, month)
+    return utc(start) if start else _this_month(), utc(end) if end else datetime.now(timezone.utc)
+
+
 def _this_month() -> datetime:
     return datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
@@ -353,12 +284,6 @@ def _finished_month(year: int, month: int) -> tuple[datetime, datetime]:
     return start, end
 
 
-def _lock_invoices(db: Session) -> None:
-    """One invoice at a time until the commit: the number comes after the highest one, and a period has one invoice."""
-    if db.get_bind().dialect.name == "postgresql":
-        db.execute(text("SELECT pg_advisory_xact_lock(724017)"))
-
-
 def _next_invoice_number(db: Session) -> str:
     prefix = f"INV-{datetime.now(timezone.utc):%Y%m%d}-"
     last = db.scalar(select(Invoice.invoice_number).where(Invoice.invoice_number.like(f"{prefix}%"))
@@ -367,19 +292,12 @@ def _next_invoice_number(db: Session) -> str:
 
 
 def _write_invoice(db: Session, pid: str, pids: list[str], start: datetime, end: datetime, notes: str | None = None) -> tuple[Invoice, bool] | None:
-    """The invoice of the usage that starts in [start, end), and whether it is new. None: there is one already and
-    it is right. A draft is written again under its number when there is more usage than it has: it was made before
-    the period was over, or usage came late. Less usage is no reason, old records are cleaned up. The caller commits."""
-    _lock_invoices(db)
-    u = UsageRecord
-    lines = db.execute(
-        select(u.resource_type, u.resource_id, u.unit, u.rate_per_unit, func.sum(u.quantity).label("quantity"), func.sum(u.total_cost).label("total"),
-               func.min(u.period_start).label("first"), func.max(u.period_end).label("last"))
-        .where(u.project_id.in_(pids), u.period_start >= start, u.period_start < end)
-        .group_by(u.resource_type, u.resource_id, u.unit, u.rate_per_unit)
-        .order_by(u.resource_type, u.resource_id, func.min(u.period_start))
-    ).all()
-    subtotal = sum((line.total for line in lines), Decimal("0.00"))
+    """The invoice of the usage in [start, end), and whether it is new. None: there is one already and it is right. A
+    draft is written again under its number when there is more usage than it has: it was made before the period was over,
+    or usage came late. Less usage is no reason, old usage is cleaned up. The caller commits."""
+    lock(db, INVOICES)   # the number comes after the highest one, and a period has one invoice
+    found = [line for line in costs.lines(db, pids, start, end) if line.rate_per_unit is not None]
+    subtotal = sum((line.total for line in found), Decimal("0.00"))
     inv = db.scalar(select(Invoice).where(Invoice.project_id == pid, Invoice.period_start == start, Invoice.period_end == end).limit(1))
     new = inv is None
     if new:
@@ -391,9 +309,9 @@ def _write_invoice(db: Session, pid: str, pids: list[str], start: datetime, end:
     inv.subtotal, inv.tax_amount = subtotal, subtotal * inv.tax_rate
     inv.total = inv.subtotal + inv.tax_amount
     inv.items = [InvoiceItem(
-        resource_type=line.resource_type, resource_id=line.resource_id, quantity=line.quantity, unit=line.unit,
-        rate_per_unit=line.rate_per_unit, total=line.total, description=f"Usage {line.resource_type} ({line.first} - {line.last})",
-    ) for line in lines]
+        resource_type=line.resource_type, resource_id=line.resource_id, quantity=line.quantity, unit=line.unit, rate_per_unit=line.rate_per_unit,
+        total=line.total, description=f"{line.resource_name or line.resource_type} ({line.first:%Y-%m-%d %H:%M} - {line.last:%Y-%m-%d %H:%M})"[:255],
+    ) for line in found]
     return inv, new
 
 
@@ -401,15 +319,13 @@ def _invoice_finished_months(db: Session, end: datetime) -> dict:
     """Every project that has usage in a month before `end` gets its invoice, or a complete one. The usage says which
     projects there are: auth-api no longer knows the deleted ones."""
     done = {"created": 0, "updated": 0}
-    first = db.scalar(select(func.min(UsageRecord.period_start)))
+    first = costs.first_usage(db)
     if first is None:
         return done
     start, stop = _month_range(first.year, first.month)
     while stop <= end:
-        projects = db.execute(select(UsageRecord.project_id, func.sum(UsageRecord.total_cost)).where(
-            UsageRecord.period_start >= start, UsageRecord.period_start < stop).group_by(UsageRecord.project_id).order_by(UsageRecord.project_id)).all()
         made = dict(db.execute(select(Invoice.project_id, Invoice.subtotal).where(Invoice.period_start == start, Invoice.period_end == stop)).all())
-        for pid, cost in projects:
+        for pid, cost in sorted(costs.by_project(db, start, stop).items()):
             if pid in made and cost <= made[pid]:
                 continue
             written = _write_invoice(db, pid, [pid], start, stop)
@@ -430,6 +346,8 @@ def create_rating_sheet(
 ):
     rs = RatingSheet(**data.model_dump())
     db.add(rs)
+    db.flush()
+    db.add(Rate(sheet_id=rs.id, valid_from=datetime.now(timezone.utc), rate_per_unit=rs.rate_per_unit, is_active=rs.is_active))
     db.commit()
     db.refresh(rs)
     return rs
@@ -468,6 +386,8 @@ def update_rating_sheet(
         raise HTTPException(status_code=404, detail="Rating sheet not found")
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(rs, field, value)
+    if {"rate_per_unit", "is_active"} & data.model_fields_set:   # from now on; what was used before keeps its price
+        db.add(Rate(sheet_id=rs.id, valid_from=datetime.now(timezone.utc), rate_per_unit=rs.rate_per_unit, is_active=rs.is_active))
     db.commit()
     db.refresh(rs)
     return rs
@@ -504,6 +424,9 @@ def create_usage_records_batch(user: AdminOrInternal, items: list[UsageBatchItem
         if not rs:
             skipped.append({"index": i, "reason": "no active rating sheet"})
             continue
+        if measure.measured(db, it.resource_type, it.resource_id, utc(it.period_end)):
+            skipped.append({"index": i, "reason": "measured"})
+            continue
         dup = key in seen or db.execute(
             select(UsageRecord.id).where(
                 UsageRecord.project_id == it.project_id,
@@ -534,8 +457,21 @@ def cleanup_usage_records(user: AdminOrInternal, db: DB, days: int = Query(365, 
     cutoff = old.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     _invoice_finished_months(db, cutoff)
     res = db.execute(delete(UsageRecord).where(UsageRecord.period_start < cutoff))
+    old = db.execute(delete(Segment).where(Segment.ended_at < cutoff))
     db.commit()
-    return {"deleted": res.rowcount}
+    return {"deleted": res.rowcount + old.rowcount}
+
+
+@app.get("/billing/usage", response_model=list[UsageOut])
+def list_usage(
+    user: CurrentUser, db: DB, project_id: str | None = None, domain_id: str | None = None, resource_type: str | None = None,
+    year: int | None = None, month: int | None = None, period_start: datetime | None = None, period_end: datetime | None = None,
+    limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0),
+):
+    """What each resource used in a period (this month by default), and what it costs. A type without a price has no rate."""
+    start, end = _period(year, month, period_start, period_end)
+    found = costs.lines(db, _ids(user, project_id, _domain_default(user, domain_id, project_id)), start, end)
+    return [u for u in found if resource_type in (None, u.resource_type)][offset:offset + limit]
 
 
 @app.get("/billing/usage-records", response_model=list[UsageRecordOut])
@@ -687,38 +623,18 @@ def billing_summary(
     domain_id = _domain_default(user, domain_id, project_id)
     pids = visible_projects(user, domain_id) if domain_id else None
     pid = f"domain:{domain_id}" if domain_id else _scope(user, project_id) or user.get("project_id") or "admin"
-    now = datetime.now(timezone.utc)
-    p_start = period_start or (now - timedelta(days=30))
-    p_end = period_end or now
-
-    usages = db.execute(
-        select(UsageRecord).where(
-            UsageRecord.project_id.in_(pids) if pids is not None else UsageRecord.project_id == pid,
-            UsageRecord.period_start >= p_start,
-            UsageRecord.period_end <= p_end,
-        )
-    ).scalars().all()
-
+    p_start, p_end = _period(year, month, period_start or datetime.now(timezone.utc) - timedelta(days=30), period_end)
     summary = BillingSummary(project_id=pid, period_start=p_start, period_end=p_end)
-    total_cost = Decimal("0")
-    for u in usages:
-        total_cost += u.total_cost
-        if u.resource_type == "vcpu":
-            summary.total_vcpu_hours += u.quantity
-        elif u.resource_type == "ram":
-            summary.total_ram_gb_hours += u.quantity
-        elif u.resource_type == "volume":
-            summary.total_volume_gb_hours += u.quantity
-        elif u.resource_type == "floating_ip":
-            summary.total_floating_ip_hours += u.quantity
     by_res: dict[str, dict] = {}
-    for u in usages:
+    for u in costs.lines(db, [pid] if pids is None else pids, p_start, p_end):
         r = by_res.setdefault(u.resource_type, {"resource_type": u.resource_type, "quantity": Decimal("0"), "cost": Decimal("0")})
         r["quantity"] += u.quantity
-        r["cost"] += u.total_cost
+        r["cost"] += u.total
+    for field, rtype in (("total_vcpu_hours", "vcpu"), ("total_ram_gb_hours", "ram"), ("total_volume_gb_hours", "volume"), ("total_floating_ip_hours", "floating_ip")):
+        if rtype in by_res:
+            setattr(summary, field, by_res[rtype]["quantity"])
     summary.by_resource = list(by_res.values())
-    summary.estimated_cost = total_cost
-    summary.total_cost = total_cost
+    summary.estimated_cost = summary.total_cost = sum((r["cost"] for r in by_res.values()), Decimal("0"))
     return summary
 
 

@@ -9,7 +9,7 @@ This document describes the three CloudX observability services: **Telemetry** (
 | `telemetry-api` | 8010 | `cloudx` | Stores and serves the metrics of servers, volumes and load balancers, the Prometheus endpoint `/metrics`, and alarms. |
 | `telemetry-worker` | - | - | Measures the servers and volumes of its compute node every 30 seconds. |
 | `billing-api` | 8011 | `cloudx_billing` | Rating sheets, usage records, invoices, PDF/HTML. |
-| `billing-worker` | - | - | Fetches resource data from the other APIs, computes usage per interval, and posts it to `/billing/usage-records/batch`. |
+| `billing-worker` | - | - | Tells billing-api every 5 minutes which resources there are, and asks for the monthly invoices. |
 | `event-api` | 8012 | `cloudx_events` | Event log, webhook subscriptions, and the threads that send the webhooks. |
 
 ## Event architecture
@@ -192,34 +192,63 @@ cloudx alarm delivery-list <id>
 |----------|-------|
 | `GET /billing/rating-sheets`, `GET /billing/rating-sheets/{id}` | Price catalog (default: vcpu, ram, volume, floating_ip, load_balancer). |
 | `POST /billing/rating-sheets` (admin) | Create a rating sheet. |
-| `PATCH /billing/rating-sheets/{id}` (admin) | **Partial** update: only the fields that are sent change. |
+| `PATCH /billing/rating-sheets/{id}` (admin) | **Partial** update: only the fields that are sent change. A new rate counts from now on; usage of before keeps its price. |
 | `POST /billing/usage-records` (admin) | One usage record with an explicit rate. |
-| `POST /billing/usage-records/batch` (admin) | Many records; the rate comes from the active rating sheet. Replies `{"created": n, "skipped": [{"index", "reason"}]}`; reasons are `no active rating sheet` or `duplicate` (key: project, resource_type, resource_id, period_start, period_end). |
-| `GET /billing/usage-records` | Filters `project_id`, `resource_type`, `period_start`, `period_end`, `limit`, `offset`. |
+| `POST /billing/usage-records/batch` (admin) | Many records; the rate comes from the active rating sheet. Replies `{"created": n, "skipped": [{"index", "reason"}]}`; reasons are `no active rating sheet`, `measured` (the usage of the resource is measured already) or `duplicate` (key: project, resource_type, resource_id, period_start, period_end). |
+| `GET /billing/usage` | What each resource used in a period and what it costs, one row per resource, type and rate. The period is `year` + `month`, or `period_start`/`period_end`; default: this month. `rate_per_unit: null` means that the type has no active price. Filters `project_id`, `domain_id`, `resource_type`, `limit`, `offset`. |
+| `GET /billing/usage-records` | Only the records that an admin added, and those of 1.0. Filters `project_id`, `resource_type`, `period_start`, `period_end`, `limit`, `offset`. |
+| `GET /billing/collections`, `POST /billing/collections/{kind}` (services) | When each kind of resource was last collected, and a new collection: `{"taken_at", "resources": [{"id", "project_id", "name", "created_at", "usage": {type: amount}}]}`. |
 | `POST /billing/cleanup?days=365` (admin) | Delete the usage records of the months that ended more than `days` ago, after making the invoices that those months miss. Replies `{"deleted": n}`. |
 | `POST /billing/invoices` | **Query** parameters: `project_id`, `year` + `month` (UTC calendar month), or `period_start`/`period_end`, `notes`. A month that is not over yet gives 422, and so does one outside 1-12. A second invoice (same project + period) gives **409**, unless the first is a draft that misses usage: that one is completed. One line per resource and rate. Tax 11%, status `draft`. |
 | `POST /billing/invoices/run` (admin) | Make the invoices that finished months miss, for every project that has usage, until `year` + `month` or the last month. Replies `{"created": n, "updated": n}`; safe to repeat. billing-worker calls it. |
 | `GET /billing/invoices`, `GET /billing/invoices/{id}` | List and detail (detail includes `items`). |
 | `POST /billing/invoices/{id}/pdf` | Base64 PDF when WeasyPrint is installed, HTML otherwise. |
-| `GET /billing/summary[/{project_id}]` | Totals per resource kind, `total_cost`, and `by_resource` (`resource_type`, `quantity`, `cost`). |
+| `GET /billing/summary[/{project_id}]` | Totals per resource kind, `total_cost`, and `by_resource` (`resource_type`, `quantity`, `cost`), of `year` + `month` or `period_start`/`period_end`; default: the last 30 days. |
+
+### How usage is measured
+
+Every 5 minutes billing-worker reads the lists of all resources and sends them to billing-api. billing-api writes a row only when something
+changed: "this server had 2 vCPUs from 10:02 until 14:37". A server that does not change for a month is two rows, one for CPU and one for memory.
+
+| Type | Unit | Counts while |
+|------|------|--------------|
+| `vcpu`, `ram` | vcpu-hour, gb-hour | the server holds CPU and memory of a host: every state but SHUTOFF, SUSPENDED, SHELVED, BUILD, ERROR and DELETING |
+| `volume` | gb-hour | the volume exists, attached or not |
+| `floating_ip` | hour | the address is associated |
+| `load_balancer_alb`, `load_balancer_nlb` | hour | it is there; without an active price of its own a type takes that of `load_balancer` |
+| `snapshot`, `backup`, `share` | gb-hour | it exists |
+| `image` | gb-hour | it belongs to a project |
+| `object_storage` | gb-hour | the bucket has content, old versions and unfinished uploads included; read once an hour |
+| `container_vcpu`, `container_ram` | vcpu-hour, gb-hour | the container runs |
+
+Everything from `snapshot` on is measured, but **not charged until an administrator activates its price**:
+
+```bash
+cloudx billing rating-sheet-list --all
+cloudx billing rating-sheet-update <id> --rate-per-unit 12 --active
+```
+
+Database instances and Kubernetes clusters run on servers and volumes, which are charged as such.
+
+- A resource counts from its creation. Servers, volumes, floating IPs and load balancers end at their deletion event. The other kinds have no such event and end when they were last seen, so up to 5 minutes are not charged.
+- A resize, a stop or a start counts from the collection that first sees it, so at most 5 minutes late.
+- When the worker or a service is down, nothing is lost: the next collection covers the time in between, as if the last known state had gone on.
+- A resource that is made and deleted between two collections is not charged.
+
+The worker keeps nothing on disk, so it can run on every controller. Whoever comes first collects, and the others leave it alone.
 
 ### How the monthly invoices are made
 
-billing-worker records the usage right after each hour and then asks billing-api for the invoices of all finished months that have none. A
-month that was missed, because the worker was down or because an older version made no invoices, is made up for in the next hour. The projects
-come from the usage itself, so a project that was deleted during the month gets its last invoice too. Usage that arrives late is added to the
-draft. An invoice whose status is not `draft` is never changed.
-
-When a service does not answer, the worker tries again after one minute, then less and less often (at most 15 minutes apart), and bills the
-hours that it missed, up to one day back. For those hours it knows when a resource was made and deleted, but not whether a server was stopped or
-resized in between: it takes the state of now.
+Once an hour billing-worker asks billing-api for the invoices of all finished months that have none, so a month that was missed is made up for.
+The projects come from the usage itself, and a project that was deleted during the month gets its last invoice too. Usage that arrives late is
+added to the draft. An invoice whose status is not `draft` is never changed. Usage is deleted in whole months, after their invoices are made.
 
 CLI:
 ```bash
-cloudx billing rating-sheet-list
+cloudx billing rating-sheet-list --all
 cloudx billing rating-sheet-show <id>
 cloudx billing rating-sheet-update <id> --rate-per-unit 120 --inactive
-cloudx billing usage-list --project <project_id>
+cloudx billing usage-list --project <project_id> --year 2026 --month 9
 cloudx billing invoice-create --project <project_id> --year 2026 --month 9
 cloudx billing invoice-list
 cloudx billing invoice-show <id>        # including line items
@@ -305,8 +334,9 @@ cloudx event delivery-retry <id>
 | `EVENT_RETENTION_DAYS` | event-api | Days that events are kept (default 90, 0 = for ever). |
 | `METRICS_RETENTION_DAYS`, `ROLLUP_RETENTION_DAYS` | telemetry-api | Days that samples (default 7) and hours (default 365) are kept. |
 | `SAMPLE_INTERVAL` | telemetry-worker, lb-worker | Seconds between two samples (default 30). |
+| `BILLING_INTERVAL` | billing-worker | Seconds between two collections (default 300, at least 60). |
 | `INVOICE_GENERATION_DAY` | billing-worker | From this day of the month on the last month is invoiced (default 1). |
-| `CLEANUP_DAYS` | billing-worker | Days that usage records are kept, in whole months (default 90). |
+| `CLEANUP_DAYS` | billing-worker | Days that usage is kept, in whole months (default 90). |
 | `DATABASE_URL`, `BILLING_DATABASE_URL`, `EVENT_DATABASE_URL` | each API | Database connection. |
 
 ## Worker systemd units
@@ -324,5 +354,5 @@ journalctl -u cloudx-event-api -f                                         # even
 
 ## Known limitations
 
-- **A resource deleted in the middle of an interval** is billed until its deletion event. When event-api does not answer or has no such event, billing assumes half of the interval. A resource that is made and deleted between two polls is not billed.
+- **A resource that is made and deleted within 5 minutes** may not be billed. A server that is stopped while billing-worker is down is billed until the worker is back.
 - Not every action has an event: start, stop and reboot of a server only show as `server.update`, and snapshots, security groups, stacks, clusters and databases send none.

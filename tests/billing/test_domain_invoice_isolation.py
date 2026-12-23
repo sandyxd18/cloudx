@@ -12,9 +12,10 @@ from jose import jwt
 def billing(monkeypatch, tmp_path):
     monkeypatch.setenv("REVOCATION_CHECK", "false")
     monkeypatch.setenv("BILLING_DATABASE_URL", f"sqlite:///{tmp_path / 'billing.sqlite'}")
-    sys.modules.pop("services.billing.app.main", None)
+    for m in [m for m in sys.modules if m.startswith("services.billing.app")]:
+        del sys.modules[m]
     b = importlib.import_module("services.billing.app.main")
-    b.Base.metadata.create_all(b.engine)
+    b.RatingSheet.metadata.create_all(b.engine)
     with b.engine.begin() as conn:  # stands in for cloudx-db-migrate
         conn.exec_driver_sql("CREATE TABLE alembic_version_billing (version_num VARCHAR(32))")
     monkeypatch.setattr("shared.domain.domain_projects", lambda d: {"d1": ["p1", "p1b"], "d2": ["p2"]}.get(d, []))

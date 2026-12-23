@@ -609,7 +609,7 @@ export const api = {
   getBillingSummary: (projectId) => request('GET', `/billing/summary${projectId ? `/${projectId}` : ''}`),
   getRatingSheets: (params = {}) => request('GET', `/billing/rating-sheets${qs(params)}`),
   createRatingSheet: (b) => request('POST', '/billing/rating-sheets', b),
-  getUsageRecords: (params = {}) => request('GET', `/billing/usage-records${qs(params)}`),
+  getUsage: (params = {}) => request('GET', `/billing/usage${qs(params)}`),
   getInvoices: (params = {}) => request('GET', `/billing/invoices${qs(params)}`),
   getInvoice: (id) => request('GET', `/billing/invoices/${id}`),
   createInvoice: (b) => request('POST', `/billing/invoices${qs(b || {})}`),

@@ -114,9 +114,11 @@ def billing(ctx):
 
 
 @billing.command("rating-sheet-list")
+@click.option("--all", "everything", is_flag=True, help="Also the inactive ones: types that are measured but not charged")
 @click.pass_context
-def billing_rating_sheet_list(ctx):
-    data = _api("get", f"{DEFAULT_URLS['billing']}/billing/rating-sheets", ctx.obj["profile"])
+def billing_rating_sheet_list(ctx, everything):
+    data = _api("get", f"{DEFAULT_URLS['billing']}/billing/rating-sheets", ctx.obj["profile"],
+                params={"active_only": "false"} if everything else {})
     _output(data, ctx.obj["fmt"], ["id", "resource_type", "unit", "rate_per_unit", "currency", "is_active"])
 
 
@@ -166,13 +168,19 @@ def billing_rating_sheet_update(ctx, sheet_id, resource_type, unit, rate_per_uni
 
 @billing.command("usage-list")
 @click.option("--project")
-@click.option("--limit", type=int, default=50)
+@click.option("--resource-type")
+@click.option("--year", type=int)
+@click.option("--month", type=int)
+@click.option("--limit", type=int, default=100)
 @click.pass_context
-def billing_usage_list(ctx, project, limit):
-    params = f"?limit={limit}"
-    if project: params += f"&project_id={project}"
-    data = _api("get", f"{DEFAULT_URLS['billing']}/billing/usage-records{params}", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"], ["id", "project_id", "resource_type", "resource_id", "quantity", "unit", "total_cost"])
+def billing_usage_list(ctx, project, resource_type, year, month, limit):
+    """What each resource used this month, or in --year and --month, and what it costs. No rate: it is not charged"""
+    if bool(year) != bool(month):
+        click.echo("❌ --year and --month must be given together", err=True)
+        sys.exit(1)
+    q = {"project_id": project, "resource_type": resource_type, "year": year, "month": month, "limit": limit}
+    data = _api("get", f"{DEFAULT_URLS['billing']}/billing/usage", ctx.obj["profile"], params={k: v for k, v in q.items() if v is not None})
+    _output(data, ctx.obj["fmt"], ["project_id", "resource_type", "resource_name", "resource_id", "quantity", "unit", "rate_per_unit", "total_cost"])
 
 
 @billing.command("usage-create")

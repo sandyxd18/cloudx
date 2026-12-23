@@ -1077,6 +1077,13 @@ class ConversionReport(BaseModel):
     virtual_size: int | None = None
 
 
+@app.get("/internal/images", dependencies=[InternalAuth])
+def internal_images(db: DB):
+    """Every image, for billing; GET /images is one page."""
+    return {"items": [{"id": i.id, "name": i.name, "project_id": i.project_id, "size": i.size, "status": i.status, "created_at": i.created_at}
+                      for i in db.scalars(select(Image))]}
+
+
 @app.post("/internal/images/{image_id}/conversion", dependencies=[InternalAuth])
 def report_conversion(image_id: str, payload: ConversionReport, db: DB):
     """image-worker's answer to convert_image. A 404 or 409 tells the worker to drop the object it made."""

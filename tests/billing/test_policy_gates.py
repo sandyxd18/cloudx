@@ -30,9 +30,10 @@ def billing(monkeypatch, tmp_path, pfile):
     monkeypatch.setenv("REVOCATION_CHECK", "false")
     monkeypatch.setenv("INTERNAL_TOKEN", "service-token")
     monkeypatch.setenv("BILLING_DATABASE_URL", f"sqlite:///{tmp_path / 'billing.sqlite'}")
-    sys.modules.pop("services.billing.app.main", None)
+    for m in [m for m in sys.modules if m.startswith("services.billing.app")]:
+        del sys.modules[m]
     b = importlib.import_module("services.billing.app.main")
-    b.Base.metadata.create_all(b.engine)
+    b.RatingSheet.metadata.create_all(b.engine)
     with b.engine.begin() as conn:  # stands in for cloudx-db-migrate
         conn.exec_driver_sql("CREATE TABLE alembic_version_billing (version_num VARCHAR(32))")
     b.client = TestClient(b.app, raise_server_exceptions=False)
