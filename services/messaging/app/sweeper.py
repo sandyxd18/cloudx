@@ -1,4 +1,4 @@
-"""Removes expired messages and moves used up ones to their dead-letter queue. Runs as a thread of the API; with several controllers one of them works at a time."""
+"""Removes expired messages, ended subscriptions and old deliveries, and moves used up messages to their dead-letter queue. Runs as a thread of the API; with several controllers one of them works at a time."""
 import logging
 import os
 import threading
@@ -7,7 +7,7 @@ import time
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
-from . import store
+from . import store, topics
 from .db import SessionLocal, engine
 from .models import Message, Queue
 
@@ -69,6 +69,7 @@ def sweep_once() -> None:
                     recount(db)
                     _recount_at = time.monotonic() + RECOUNT_EVERY
                 tidy(db)
+                topics.tidy(db)
         finally:
             if engine.dialect.name == "postgresql":
                 lock.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK})

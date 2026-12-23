@@ -81,7 +81,7 @@ Package names are `cloudx-<service>`. APIs marked *nginx* listen on a unix socke
 | `container-api` | 8018 nginx | C | Single containers with a tenant IP |
 | `container-worker` | - | any node | Runs Docker containers (needs `docker.io`) |
 | `database-api` | 8019 nginx | C | PostgreSQL and MariaDB instances on a VM or container |
-| `messaging-api` | 8022 nginx | C | Message queues |
+| `messaging-api` | 8022 nginx | C | Message queues, topics and webhooks |
 | `reservation-api` | 8023 nginx | C | Capacity leases |
 | `ha-api` | 8020 nginx | C | Host monitor and instance recovery (a second instance is allowed) |
 | `ha-watchdog` | 8021 | N | Self-fencing of protected VMs when a node is isolated |

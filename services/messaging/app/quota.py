@@ -10,7 +10,7 @@ from shared.internal import internal_headers
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import Queue
+from .models import Queue, Subscription, Topic
 
 log = logging.getLogger("messaging-api")
 
@@ -44,16 +44,20 @@ def lock(db: Session, project_id: str, limits: dict) -> None:
         lock_domain(db, domain.get("domain_id"))
 
 
-def _queues(db: Session):
-    return lambda projects: db.scalar(select(func.count()).select_from(Queue).where(Queue.project_id.in_(projects)))
+def _count(db: Session, kind, projects: list[str]) -> int:
+    return db.scalar(select(func.count()).select_from(kind).where(kind.project_id.in_(projects)))
 
 
 def used_bytes(db: Session, projects: list[str]) -> int:
-    return int(db.scalar(select(func.coalesce(func.sum(Queue.bytes), 0)).where(Queue.project_id.in_(projects))))
+    """In queues, and on their way to webhooks."""
+    return sum(int(db.scalar(select(func.coalesce(func.sum(size), 0)).where(kind.project_id.in_(projects))))
+               for kind, size in ((Queue, Queue.bytes), (Subscription, Subscription.waiting_bytes)))
 
 
 def check_queues(db: Session, project_id: str, limits: dict) -> None:
-    used = _queues(db)
+    """Room for one more queue or topic; they are counted together."""
+    def used(projects):
+        return _count(db, Queue, projects) + _count(db, Topic, projects)
     check_domain_caps(db, limits.get("domain"), {"max_queues": (used, 1)})
     if (cap := limits.get("max_queues")) is not None and used([project_id]) >= cap:
         raise HTTPException(413, f"Quota exceeded: max_queues ({cap}) reached")
@@ -70,6 +74,7 @@ def check_bytes(db: Session, project_id: str, limits: dict, size: int) -> None:
 def usage(db: Session, project_id: str) -> dict:
     limits = limits_of(project_id)
     mb = limits.get("max_message_mb")
-    messages = db.scalar(select(func.coalesce(func.sum(Queue.message_count), 0)).where(Queue.project_id == project_id))
-    return {"project_id": project_id, "queues": _queues(db)([project_id]), "max_queues": limits.get("max_queues"), "messages": int(messages),
+    messages = sum(int(db.scalar(select(func.coalesce(func.sum(number), 0)).where(kind.project_id == project_id)))
+                   for kind, number in ((Queue, Queue.message_count), (Subscription, Subscription.waiting)))
+    return {"project_id": project_id, "queues": _count(db, Queue, [project_id]), "topics": _count(db, Topic, [project_id]), "max_queues": limits.get("max_queues"), "messages": messages,
             "bytes": used_bytes(db, [project_id]), "max_bytes": None if mb is None else mb * MIB}

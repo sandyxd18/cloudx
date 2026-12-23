@@ -17,6 +17,22 @@ def test_number_of_queues(mq):
     mq.queue("c")
 
 
+def test_topics_count_as_queues(mq):
+    mq.limits = {"max_queues": 2}
+    mq.queue("a"), mq.topic("a")
+    assert "max_queues (2)" in mq.put("/topics/b").json()["detail"] and mq.put("/queues/b").status_code == 413
+
+
+def test_every_copy_of_a_published_message_counts(mq):
+    mq.limits = {"max_message_mb": 1}
+    mq.topic()
+    for q in ("a", "b"):
+        mq.queue(q)
+        mq.subscribe(queue=q)
+    assert mq.publish("x" * 49).status_code == 413
+    assert mq.publish("x" * 48).status_code == 201
+
+
 def test_size_of_all_messages_of_the_project(mq):
     mq.limits = {"max_message_mb": 1}
     mq.queue("a"), mq.queue("b")
@@ -67,7 +83,7 @@ def test_usage(mq):
     mq.limits = {"max_queues": 5, "max_message_mb": 2}
     mq.queue()
     mq.push("abc")
-    assert mq.get("/usage").json() == {"project_id": "p1", "queues": 1, "max_queues": 5, "messages": 1, "bytes": 5, "max_bytes": 200}
+    assert mq.get("/usage").json() == {"project_id": "p1", "queues": 1, "topics": 0, "max_queues": 5, "messages": 1, "bytes": 5, "max_bytes": 200}
 
 
 def test_a_dead_letter_move_needs_no_room(mq):

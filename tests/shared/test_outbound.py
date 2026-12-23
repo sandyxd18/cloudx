@@ -249,3 +249,15 @@ def test_a_proxy_from_the_environment_is_not_used(server, loopback_allowed, monk
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
     with outbound.send("GET", f"http://127.0.0.1:{server(says(200))}/") as r:
         assert r.status_code == 200
+
+
+def test_a_body_of_bytes_is_sent_as_it_is(server, loopback_allowed):
+    got = []
+
+    def answer(h):
+        got.append((h.body, h.headers["Content-Type"], h.headers["Content-Length"]))
+        says(204)(h)
+    body = b'{ "a":1}'
+    with outbound.send("POST", f"http://127.0.0.1:{server(answer)}/", data=body, headers={"Content-Type": "application/json"}) as r:
+        assert r.status_code == 204
+    assert got == [(body, "application/json", "8")]

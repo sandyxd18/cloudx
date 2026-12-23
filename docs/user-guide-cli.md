@@ -238,6 +238,9 @@ cloudx file-store share create data --size 5 --network <share-network-id>   # fi
 cloudx database create pg --engine postgresql --backend vm --network app-net --image ubuntu --flavor small --storage block --size 5   # database.md
 cloudx container create web --image nginx:1.27 --network app-net --cpu 0.5 --memory 128   # container.md
 cloudx queue create jobs                                    # messaging.md
+cloudx topic create news
+cloudx topic subscribe news --queue jobs
+cloudx topic publish news '{"task": "resize"}'
 cloudx reservation create weekend --flavor small --amount 3 --start 2026-11-01T08:00 --end 2026-11-03T08:00   # reservation.md
 cloudx ha hosts                                             # ha.md
 ```

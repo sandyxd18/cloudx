@@ -34,11 +34,20 @@ def _settings(f):
 
 def _body(options: dict) -> dict:
     body = {SETTINGS[k]: v for k, v in options.items() if k in SETTINGS and v is not None}
-    if options["metadata"]:
-        if bad := [m for m in options["metadata"] if "=" not in m]:
-            raise click.BadParameter(f"{bad[0]!r}: use KEY=VALUE", param_hint="--metadata")
-        body["metadata"] = dict(m.split("=", 1) for m in options["metadata"])
-    return body
+    return {**body, **_metadata(options["metadata"])}
+
+
+def _metadata(pairs) -> dict:
+    if bad := [m for m in pairs if "=" not in m]:
+        raise click.BadParameter(f"{bad[0]!r}: use KEY=VALUE", param_hint="--metadata")
+    return {"metadata": dict(m.split("=", 1) for m in pairs)} if pairs else {}
+
+
+def _json_or_text(body: str):
+    try:
+        return json.loads(body)
+    except ValueError:
+        return body
 
 
 @cli.group("queue")
@@ -125,11 +134,7 @@ def queue_usage(ctx):
 @click.pass_context
 def queue_post(ctx, name, body, ttl, delay):
     """BODY is JSON, or plain text if it does not parse."""
-    try:
-        body = json.loads(body)
-    except ValueError:
-        pass
-    message = {"body": body, "ttl": ttl, "delay": delay}
+    message = {"body": _json_or_text(body), "ttl": ttl, "delay": delay}
     message = {k: v for k, v in message.items() if k == "body" or v is not None}
     _output(_call(ctx, "post", f"/queues/{name}/messages", json={"messages": [message]}), ctx.obj["fmt"])
 
@@ -219,3 +224,150 @@ def queue_ack(ctx, name, message_ids, claim_id):
 def queue_pop(ctx, name, limit):
     """Take messages and delete them in one step"""
     _output(_call(ctx, "post", f"/queues/{name}/pop?limit={limit}")["items"], ctx.obj["fmt"], ["id", "body", "deliveries"])
+
+
+# ── topics ───────────────────────────────────────────────────────────────────
+
+@cli.group("topic")
+def topic():
+    """Topics: a published message goes to all subscriptions (queues and webhooks)"""
+
+
+def _topic_settings(f):
+    f = click.option("--metadata", multiple=True, metavar="KEY=VALUE", help="can be given several times; with `set` it replaces all metadata")(f)
+    return click.option("--description")(f)
+
+
+def _topic_body(description, metadata) -> dict:
+    return {**({} if description is None else {"description": description}), **_metadata(metadata)}
+
+
+@topic.command("list")
+@click.pass_context
+def topic_list(ctx):
+    _output(_call(ctx, "get", "/topics")["items"], ctx.obj["fmt"], ["id", "name", "project_id", "subscriptions", "description"])
+
+
+@topic.command("create")
+@click.argument("name")
+@_topic_settings
+@click.pass_context
+def topic_create(ctx, name, description, metadata):
+    _output(_call(ctx, "put", f"/topics/{name}", json=_topic_body(description, metadata)), ctx.obj["fmt"])
+
+
+@topic.command("show")
+@click.argument("name")
+@click.pass_context
+def topic_show(ctx, name):
+    """A topic; NAME may be its id"""
+    _output(_call(ctx, "get", f"/topics/{name}"), ctx.obj["fmt"])
+
+
+@topic.command("set")
+@click.argument("name")
+@_topic_settings
+@click.pass_context
+def topic_set(ctx, name, description, metadata):
+    """Change what is given"""
+    body = _topic_body(description, metadata)
+    if not body:
+        raise click.UsageError("nothing to change")
+    _output(_call(ctx, "patch", f"/topics/{name}", json=body), ctx.obj["fmt"])
+
+
+@topic.command("delete")
+@click.argument("name")
+@click.pass_context
+def topic_delete(ctx, name):
+    """Delete a topic with its subscriptions; messages in queues stay"""
+    _call(ctx, "delete", f"/topics/{name}")
+
+
+@topic.command("publish")
+@click.argument("name")
+@click.argument("body")
+@click.pass_context
+def topic_publish(ctx, name, body):
+    """BODY is JSON, or plain text if it does not parse."""
+    _output(_call(ctx, "post", f"/topics/{name}/messages", json={"messages": [{"body": _json_or_text(body)}]}), ctx.obj["fmt"])
+
+
+@topic.command("subscribe")
+@click.argument("name")
+@click.option("--queue", "queue_name", metavar="QUEUE", help="a queue of the same project")
+@click.option("--url", help="http(s) address that gets every message with POST")
+@click.option("--secret", help="to sign the requests, 16 to 128 characters (default: a new one)")
+@click.option("--dead-letter", metavar="QUEUE", help="where messages go that --url did not take")
+@click.option("--ttl", type=int, help="seconds after which the subscription ends, 60 to 31622400 (default: never)")
+@click.pass_context
+def topic_subscribe(ctx, name, queue_name, url, secret, dead_letter, ttl):
+    """Send what is published to a queue or a webhook"""
+    if (queue_name is None) == (url is None):
+        raise click.UsageError("give either --queue or --url")
+    body = {"queue": queue_name, "url": url, "secret": secret, "dead_letter_queue": dead_letter, "ttl": ttl}
+    r = _call(ctx, "post", f"/topics/{name}/subscriptions", json={k: v for k, v in body.items() if v is not None})
+    _output(r, ctx.obj["fmt"])
+    if url is not None:
+        click.echo("Keep the secret: it will not be shown again.", err=True)
+
+
+@topic.command("subscriptions")
+@click.argument("name")
+@click.pass_context
+def topic_subscriptions(ctx, name):
+    _output(_call(ctx, "get", f"/topics/{name}/subscriptions")["items"], ctx.obj["fmt"], ["id", "type", "queue", "url", "waiting", "dead_letter_queue", "expires_at"])
+
+
+@topic.command("subscription")
+@click.argument("name")
+@click.argument("subscription_id")
+@click.pass_context
+def topic_subscription(ctx, name, subscription_id):
+    """One subscription"""
+    _output(_call(ctx, "get", f"/topics/{name}/subscriptions/{subscription_id}"), ctx.obj["fmt"])
+
+
+@topic.command("subscription-set")
+@click.argument("name")
+@click.argument("subscription_id")
+@click.option("--ttl", type=int, help="the subscription ends so many seconds from now")
+@click.option("--no-ttl", is_flag=True, help="it does not end")
+@click.option("--secret", help="a new secret of a webhook, 16 to 128 characters")
+@click.option("--dead-letter", metavar="QUEUE", help="where messages go that the webhook did not take")
+@click.option("--no-dead-letter", is_flag=True)
+@click.pass_context
+def topic_subscription_set(ctx, name, subscription_id, ttl, no_ttl, secret, dead_letter, no_dead_letter):
+    """Change a subscription"""
+    if (no_ttl and ttl is not None) or (no_dead_letter and dead_letter is not None):
+        raise click.UsageError("an option and its --no- option do not go together")
+    body = {k: v for k, v in {"ttl": ttl, "secret": secret, "dead_letter_queue": dead_letter}.items() if v is not None}
+    body.update({"ttl": None} if no_ttl else {}, **({"dead_letter_queue": None} if no_dead_letter else {}))
+    if not body:
+        raise click.UsageError("nothing to change")
+    _output(_call(ctx, "patch", f"/topics/{name}/subscriptions/{subscription_id}", json=body), ctx.obj["fmt"])
+
+
+@topic.command("unsubscribe")
+@click.argument("name")
+@click.argument("subscription_id")
+@click.pass_context
+def topic_unsubscribe(ctx, name, subscription_id):
+    """Delete a subscription, and what still waits for its webhook"""
+    _call(ctx, "delete", f"/topics/{name}/subscriptions/{subscription_id}")
+
+
+@topic.command("deliveries")
+@click.argument("name")
+@click.argument("subscription_id")
+@click.option("--state", type=click.Choice(["pending", "delivered", "failed"]))
+@click.option("--limit", type=int, default=20, help="up to 100")
+@click.option("--marker", type=int, help="the id after which to go on")
+@click.pass_context
+def topic_deliveries(ctx, name, subscription_id, state, limit, marker):
+    """What came of the messages to a webhook, the newest first"""
+    query = f"limit={limit}" + (f"&state={state}" if state else "") + (f"&marker={marker}" if marker is not None else "")
+    r = _call(ctx, "get", f"/topics/{name}/subscriptions/{subscription_id}/deliveries?{query}")
+    _output(r["items"], ctx.obj["fmt"], ["id", "message_id", "state", "attempts", "response_code", "error", "next_try_in"])
+    if r.get("next"):
+        click.echo(f"more: --marker {r['next']}", err=True)

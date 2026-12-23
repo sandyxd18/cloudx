@@ -2,30 +2,30 @@ from shared.config import load_service_config
 
 load_service_config("messaging-api")
 
-"""cloudx messaging API (Zaqar-like): per-project queues with post / claim / delete, at-least-once, stored in PostgreSQL (docs/messaging.md)."""
+"""cloudx messaging API (Zaqar-like): per-project queues with post / claim / delete, and topics with subscriptions, at-least-once, stored in PostgreSQL (docs/messaging.md)."""
 
 import logging
 import os
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Query
+from fastapi import FastAPI, HTTPException, Path, Query
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from shared import policy
 from shared.cors import cors_origins
 from shared.domain import visible_projects
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 
-from . import quota, store, sweeper
+from . import quota, store, sweeper, topics, webhooks
+from .access import Caller, own_project, project_of
 from .db import DB, engine
 from .models import Message, Queue, new_id, now
 from .schemas import PostIn, QueueIn, message_ids, stored_size
-from .store import find_queue, lock_queue, own_project
+from .store import find_queue, lock_queue
 
 logging.basicConfig(level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
                     format="%(asctime)s [%(name)s] %(levelname)s  %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
@@ -33,8 +33,8 @@ logging.basicConfig(level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(
 app = FastAPI(title="cloudx messaging-api", version="1.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=cors_origins(), allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(RequestIDMiddleware)
+app.include_router(topics.router)
 
-Caller = lambda action: Annotated[dict, Depends(policy.require(f"messaging:{action}"))]   # noqa: E731
 MessageId = Annotated[int, Path(ge=1, le=2 ** 63 - 1)]
 ClaimTtl = Annotated[int, Query(ge=30, le=43200)]
 ClaimLimit = Annotated[int, Query(ge=1)]
@@ -44,6 +44,7 @@ ClaimLimit = Annotated[int, Query(ge=1)]
 def startup():
     require_schema(engine, "messaging")
     sweeper.start()
+    webhooks.start()
 
 
 @app.get("/health")
@@ -52,13 +53,6 @@ def health():
 
 
 # ── queues ───────────────────────────────────────────────────────────────────
-
-def _project(current: dict) -> str:
-    project = own_project(current)
-    if not project:
-        raise HTTPException(403, "Use a token of a project")
-    return project
-
 
 def _views(db: Session, queues: list[Queue]) -> list[dict]:
     dead = {q.dead_letter_id for q in queues} - {None}
@@ -97,15 +91,12 @@ def _apply(db: Session, q: Queue, data: QueueIn) -> None:
 
 def _dead_letter(db: Session, q: Queue, ref: str) -> Queue:
     """No chains, so messages cannot go round and two queues are always locked in the same order."""
-    here = select(Queue).where(Queue.project_id == q.project_id)
-    dead = db.scalar(here.where(Queue.name == ref)) or db.scalar(here.where(Queue.id == ref))
-    if not dead:
-        raise HTTPException(404, "Dead-letter queue not found in the project of the queue")
+    dead = store.queue_of(db, q.project_id, ref, "Dead-letter queue")
     if dead.id == q.id:
         raise HTTPException(422, "A queue cannot be its own dead-letter queue")
     if dead.dead_letter_id:
         raise HTTPException(409, f"{dead.name} has a dead-letter queue itself")
-    if db.scalar(here.where(Queue.dead_letter_id == q.id).limit(1)):
+    if db.scalar(select(Queue.id).where(Queue.project_id == q.project_id, Queue.dead_letter_id == q.id).limit(1)):
         raise HTTPException(409, f"{q.name} is the dead-letter queue of another queue")
     return dead
 
@@ -114,7 +105,7 @@ def _dead_letter(db: Session, q: Queue, ref: str) -> Queue:
 def create_queue(ref: str, current: Caller("queue:create"), db: DB, data: QueueIn | None = None):
     if not store.NAME_RE.match(ref):
         raise HTTPException(422, "Queue name: 1-64 letters, digits, '_' or '-'")
-    project = _project(current)
+    project = project_of(current)
     limits = quota.limits_of(project)
     quota.lock(db, project, limits)
     if db.scalar(select(Queue.id).where(Queue.project_id == project, Queue.name == ref)):
@@ -142,7 +133,7 @@ def list_queues(current: Caller("queue:list"), db: DB):
 
 @app.get("/usage")
 def usage(current: Caller("queue:list"), db: DB):
-    return quota.usage(db, _project(current))
+    return quota.usage(db, project_of(current))
 
 
 @app.get("/queues/{ref}")
@@ -173,6 +164,7 @@ def delete_queue(ref: str, current: Caller("queue:delete"), db: DB):
     quota.lock(db, q.project_id, {})
     if users := db.scalars(select(Queue.name).where(Queue.dead_letter_id == q.id).order_by(Queue.name).limit(5)).all():
         raise HTTPException(409, f"It is the dead-letter queue of {', '.join(users)}")
+    topics.release_queue(db, q)
     q = _locked(db, q.id)
     store.remove(db, q)
     db.delete(q)
@@ -207,10 +199,8 @@ def post_messages(ref: str, data: PostIn, current: Caller("message:post"), db: D
     limits = quota.limits_of(q.project_id)
     quota.lock(db, q.project_id, limits)
     q = _locked(db, q.id)
-    if q.message_count + len(rows) > store.MAX_MESSAGES:
-        store.drop_expired(db, q)
-        if q.message_count + len(rows) > store.MAX_MESSAGES:
-            raise HTTPException(429, f"Queue is full ({store.MAX_MESSAGES} messages)")
+    if not store.make_room(db, q, len(rows)):
+        raise HTTPException(429, f"Queue is full ({store.MAX_MESSAGES} messages)")
     quota.check_bytes(db, q.project_id, limits, sum(size for size, _ in rows))
     db.add_all([store.add(q, m, size) for size, m in rows])
     db.commit()

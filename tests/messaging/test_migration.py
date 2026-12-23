@@ -27,3 +27,15 @@ def test_old_queues_get_defaults_and_right_counters(tmp_path):
         assert [tuple(r) for r in rows] == [(2, 7, 3600, 0, 65536, None, ""), (0, 0, 3600, 0, 65536, None, "")]
         c.execute(message, {"b": "1", "t": t})        # an API of before still works during the upgrade
         assert [r[0] for r in c.execute(text("SELECT size FROM msg_messages ORDER BY id"))] == [5, 2, 0]
+
+
+def test_the_newest_schema_has_the_tables_of_the_models(tmp_path):
+    from sqlalchemy import inspect
+
+    from services.messaging.app.models import Base
+    url = f"sqlite:///{tmp_path / 'mq.sqlite'}"
+    upgrade("messaging", url, ROOT)
+    insp = inspect(create_engine(url))
+    for name, table in Base.metadata.tables.items():
+        assert {(c["name"], c["nullable"]) for c in insp.get_columns(name)} == {(c.name, c.nullable) for c in table.columns}, name
+        assert {tuple(c.name for c in i.columns) for i in table.indexes} <= {tuple(i["column_names"]) for i in insp.get_indexes(name)}, name

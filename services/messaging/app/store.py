@@ -1,7 +1,8 @@
 """Finding queues, and the changes of messages that also change the counters of their queue.
 
-Locks are always taken in this order: project and domain (quota.lock), a queue, its dead-letter queue (which has none itself), messages. A claim
-locks messages only, and skips those that are locked, so consumers do not wait for each other or for producers."""
+Locks are always taken in this order: project and domain (quota.lock), subscriptions, queues that have a dead-letter queue, queues that have none
+(only those are dead-letter queues of a queue), messages and deliveries. Only publishing holds several subscriptions or several queues of one kind, and
+it has the lock of the project. A claim locks messages only, and skips those that are locked, so consumers do not wait for each other or for producers."""
 import re
 from datetime import datetime, timedelta
 
@@ -10,27 +11,37 @@ from shared.domain import visible_projects
 from sqlalchemy import and_, case, delete, exists, func, or_, select
 from sqlalchemy.orm import Session
 
-from .models import Message, Queue, now
+from .access import own_project
+from .models import Message, Queue, Topic, now
 
 MAX_MESSAGES = 10000   # in one queue
 NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 
 
-def own_project(current: dict) -> str:
-    return current.get("project_id") or current.get("tenant_id") or ""   # "" for a domain token
+def find(db: Session, kind: type[Queue] | type[Topic], ref: str, current: dict) -> Queue | Topic:
+    """A queue or a topic: by name in the project of the token (for a domain token: in the projects of the domain), else by id among all that the caller sees."""
+    if not NAME_RE.match(ref):
+        raise HTTPException(422, f"{kind.__name__} name: 1-64 letters, digits, '_' or '-'")
+    visible, own = visible_projects(current), own_project(current)
+    named = db.scalars(select(kind).where(kind.name == ref, kind.project_id.in_([own] if own else visible or [])).limit(2)).all()
+    if len(named) > 1:
+        raise HTTPException(409, "Several projects of the domain have a " + kind.__name__.lower() + " of this name; use its id")
+    found = named[0] if named else db.get(kind, ref)
+    if not found or not (named or visible is None or found.project_id in visible):
+        raise HTTPException(404, f"{kind.__name__} not found")
+    return found
 
 
 def find_queue(db: Session, ref: str, current: dict) -> Queue:
-    """By name in the project of the token (for a domain token: in the projects of the domain), else by id among all that the caller sees."""
-    if not NAME_RE.match(ref):
-        raise HTTPException(422, "Queue name: 1-64 letters, digits, '_' or '-'")
-    visible, own = visible_projects(current), own_project(current)
-    named = db.scalars(select(Queue).where(Queue.name == ref, Queue.project_id.in_([own] if own else visible or [])).limit(2)).all()
-    if len(named) > 1:
-        raise HTTPException(409, "Several projects of the domain have a queue of this name; use its id")
-    q = named[0] if named else db.get(Queue, ref)
-    if not q or not (named or visible is None or q.project_id in visible):
-        raise HTTPException(404, "Queue not found")
+    return find(db, Queue, ref, current)
+
+
+def queue_of(db: Session, project_id: str, ref: str, what: str = "Queue") -> Queue:
+    """A queue that something else of the project uses: by name or id, and never one of another project."""
+    here = select(Queue).where(Queue.project_id == project_id)
+    q = db.scalar(here.where(Queue.name == ref)) or db.scalar(here.where(Queue.id == ref))
+    if not q:
+        raise HTTPException(404, f"{what} not found in the project")
     return q
 
 
@@ -95,6 +106,12 @@ def remove(db: Session, q: Queue, *where) -> list[int]:
     return [i for i, _ in gone]
 
 
+def make_room(db: Session, q: Queue, wanted: int = 1) -> bool:
+    if q.message_count + wanted > MAX_MESSAGES:
+        drop_expired(db, q)
+    return q.message_count + wanted <= MAX_MESSAGES
+
+
 def drop_expired(db: Session, q: Queue) -> int:
     return len(remove(db, q, expired(now())))
 
@@ -109,7 +126,7 @@ def move_used_up(db: Session, q: Queue) -> int:
     rows = db.scalars(select(Message).where(used_up(q, t)).order_by(Message.id).limit(max(0, MAX_MESSAGES - dead.message_count))
                       .with_for_update(skip_locked=True)).all()
     for m in rows:
-        origin = {"queue": q.name, "queue_id": q.id, "message_id": str(m.id), "deliveries": m.deliveries, "posted_at": m.created_at.isoformat() + "Z"}
+        origin = {**(m.origin or {}), "queue": q.name, "queue_id": q.id, "message_id": str(m.id), "deliveries": m.deliveries, "posted_at": m.created_at.isoformat() + "Z"}
         db.add(add(dead, Message(body=m.body, origin=origin, deliveries=0, created_at=t, expires_at=t + timedelta(seconds=dead.default_ttl)), m.size))
     db.flush()
     if rows:
