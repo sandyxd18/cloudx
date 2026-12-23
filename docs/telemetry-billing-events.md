@@ -31,6 +31,10 @@ other service ──publish──> RabbitMQ (fanout) ──> event-api (EventCon
 - A delivery is only created for active subscriptions in the same project whose `event_types` contain that event type or `*`.
 - The worker uses admin endpoints (`PATCH /events/deliveries/{id}`, `GET /events/internal/subscriptions/{id}`) to update status and read the secret.
 
+### Live feed of the dashboard
+
+The dashboard listens to the same exchange and passes the events on to the browser over the WebSocket `/ws/events`, so that the lists refresh by themselves. It needs a dashboard login: the token of the session is checked with auth-api when the connection opens and every 60 seconds after that. A user gets the events of the current project, a domain admin those of the domain, an admin all of them, including those without a project. Pages of other sites cannot open it. If a proxy in front of the dashboard changes the `Host` header, list the address that users type in `cors_origins` (dashboard.conf), otherwise the lists only refresh on reload and XShell does not open.
+
 ## Scoping rules
 
 All services read `project_id` and `role` from the token.
