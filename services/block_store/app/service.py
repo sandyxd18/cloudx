@@ -2,6 +2,7 @@ import requests
 from fastapi import HTTPException
 from shared.auth_middleware import CurrentUser
 from shared.catalog import CatalogError
+from shared.events import about
 from shared.internal import internal_headers, on_behalf_headers
 from shared.refs import path_ref
 from sqlalchemy import func, select, update
@@ -264,8 +265,8 @@ def _create_volume_record(
             "volume_id":  volume_id,
             "name":       payload.name,
             "size_gb":    payload.size_gb,
-            "project_id": project_id,
             "status":     "creating",
+            **about(project_id, current),
         })
     except Exception as exc:
         log.warning("volume.create.start event not published: %s", exc)

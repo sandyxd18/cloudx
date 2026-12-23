@@ -3,6 +3,7 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
+from shared.events import about
 from shared import policy
 from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal, is_service_call, require_user_or_internal
 from shared.domain import owns
@@ -14,7 +15,7 @@ from ..config import log
 from ..access import is_admin, own, require_owned, scope
 from ..db import DB
 from ..quota import check_quota
-from ..events import _actor, _publish_net_event
+from ..events import _publish_net_event
 from ..metadata_port import META_OWNER
 from ..ipam import allocate_eui64_address, allocate_fixed_ip, format_id_list, parse_id_list, uses_eui64
 from ..models import FloatingIP, Network, Port, QosPolicy, Router, SecurityGroup, Subnet, mac, new_id
@@ -181,7 +182,7 @@ def create_port(payload: PortIn, current: Annotated[dict, Depends(policy.require
         "network_id": port.network_id,
         "fixed_ip":   port.fixed_ip,
         "device_id":  port.device_id,
-        **_actor({**current, "project_id": current.get("project_id") or network.project_id}),
+        **about(port.project_id or network.project_id, current),
     })
     return port_to_dict(db, port)
 

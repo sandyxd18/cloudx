@@ -1,5 +1,6 @@
 from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from shared.events import about
 from shared import policy
 from shared.auth_middleware import CurrentUser, UserOrInternal
 from sqlalchemy import select
@@ -8,7 +9,7 @@ from .. import ovn_cli, port_dns, qos_ovn
 from ..access import require_changeable, require_owned, scope
 from ..db import DB
 from ..quota import check_quota
-from ..events import _actor, _publish_net_event
+from ..events import _publish_net_event
 from ..ipam import allocation_bounds_for_network
 from ..models import Network, NetworkSegment, Port, QosPolicy, RbacPolicy, Subnet, new_id
 from ..ovn_cli import ensure_provider_ovn, external_network_defaults
@@ -61,7 +62,7 @@ def create_network(payload: NetworkIn, current: Annotated[dict, Depends(policy.r
         "network_id": network.id,
         "name":       network.name,
         "external":   network.external,
-        **_actor({**current, "project_id": network.project_id or current.get("project_id")}),
+        **about(network.project_id, current),
     })
     return obj_to_dict(network)
 

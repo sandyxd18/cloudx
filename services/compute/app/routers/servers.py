@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from shared.domain import can_see, visible_projects
 from shared import dns_names, policy
 from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal, require_user_or_internal
+from shared.events import about
 from shared.refs import path_ref
 from sqlalchemy import false, or_, select
 
@@ -307,10 +308,9 @@ def _send_to_worker(db, made: _Made, current: dict) -> bool:
         clients._rpc.publish_event("compute.instance.create.start", {
             "server_id": server.id,
             "name":      server.name,
-            "project_id": server.project_id,
-            "user_id":   current.get("sub"),
             "flavor":    server.flavor,
             "status":    "BUILD",
+            **about(server.project_id, current),
         })
     except Exception as exc:
         log.warning("compute.instance.create.start event not published: %s", exc)

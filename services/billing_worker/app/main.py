@@ -24,6 +24,7 @@ from decimal import Decimal
 
 import requests
 from shared import catalog
+from shared.events import TYPES
 from shared.internal import internal_headers
 
 
@@ -257,16 +258,17 @@ def _save_state(state: dict) -> None:
         log.warning("Cannot save state %s: %s", STATE_FILE, e)
 
 
+DELETED = [name for name, t in TYPES.items() if t.ends_resource]
+
+
 def _lookup_deleted_at(resource_id: str) -> str | None:
     """Query event-api for deletion event timestamp of a vanished resource."""
     try:
-        r = _request("GET", f"{catalog.url('event').rstrip('/')}/events/logs", params={"resource_id": resource_id, "limit": 10}, timeout=5)
+        r = _request("GET", f"{catalog.url('event').rstrip('/')}/events/logs", params={"resource_id": resource_id, "event_type": DELETED, "source": "system", "limit": 1}, timeout=5)
         if r.status_code == 200:
             events = r.json()
-            if isinstance(events, list):
-                del_events = [e for e in events if "delete" in str(e.get("event_type", "")).lower()]
-                if del_events:
-                    return del_events[0].get("timestamp")
+            # asked again: an event-api of 1.0 knows neither filter
+            return next((e.get("timestamp") for e in events if e.get("event_type") in DELETED and e.get("source") == "system"), None)
     except Exception as e:
         log.warning("Failed to lookup delete event for %s: %s", resource_id, e)
     return None

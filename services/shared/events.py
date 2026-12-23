@@ -1,0 +1,75 @@
+"""The events that the services send on the bus: one list for the event log, webhooks, the dashboard and the docs.
+
+`resource_type` is what the event is about and `id_key` the field of the payload with its id. Every payload says in
+`project_id` who owns the resource; who did it is in `user_id` and `actor_project_id` (see about()), if a user did.
+"""
+from typing import NamedTuple
+
+
+class EventType(NamedTuple):
+    resource_type: str
+    id_key: str
+    description: str
+    ends_resource: bool = False   # the resource is gone from here on; billing stops at the time of this event
+
+
+def _server(description: str, **kw) -> EventType:
+    return EventType("server", "server_id", description, **kw)
+
+
+def _volume(description: str, **kw) -> EventType:
+    return EventType("volume", "volume_id", description, **kw)
+
+
+def _fip(description: str, **kw) -> EventType:
+    return EventType("floating_ip", "floating_ip_id", description, **kw)
+
+
+TYPES: dict[str, EventType] = {
+    "compute.instance.create.start": _server("A server is being created"),
+    "compute.instance.create.end": _server("A server was created and is active"),
+    "compute.instance.delete.start": _server("A server is being deleted"),
+    "compute.instance.delete.end": _server("A server was deleted", ends_resource=True),
+    "compute.instance.resize": _server("A server is being resized, or its resize waits for a confirmation"),
+    "compute.instance.crashed": _server("A server went into the state ERROR"),
+    "server.update": _server("The status, the host or another field of a server changed"),
+    "server.delete": _server("The record of a server was removed"),
+    "volume.create.start": _volume("A volume is being created"),
+    "volume.create.end": _volume("A volume was created and is available"),
+    "volume.update": _volume("The status, the host or another field of a volume changed"),
+    "volume.attach": _volume("A volume was attached to a server"),
+    "volume.detach": _volume("A volume was detached from a server"),
+    "volume.delete": _volume("The record of a volume was removed"),
+    "volume.delete.end": _volume("A volume was deleted", ends_resource=True),
+    "backup.update": EventType("backup", "backup_id", "The status of a volume backup changed"),
+    "network.create.end": EventType("network", "network_id", "A network was created"),
+    "port.create.end": EventType("port", "port_id", "A port was created"),
+    "network.router.create": EventType("router", "router_id", "A router was created"),
+    "network.router.delete": EventType("router", "router_id", "A router was deleted"),
+    "network.floating_ip.create": _fip("A floating IP was allocated"),
+    "network.floating_ip.associate": _fip("A floating IP was associated with a port"),
+    "network.floating_ip.disassociate": _fip("A floating IP was disassociated"),
+    "network.floating_ip.delete": _fip("A floating IP was released", ends_resource=True),
+    "image.upload.end": EventType("image", "image_id", "An image was uploaded"),
+    "load_balancer.failover": EventType("load_balancer", "id", "A load balancer moved to another host"),
+    "load_balancer.delete": EventType("load_balancer", "id", "A load balancer was deleted", ends_resource=True),
+    "telemetry.alarm.state_changed": EventType("alarm", "alarm_id", "An alarm changed its state"),
+}
+
+
+def resource(event_type: str, payload: dict) -> tuple[str, str | None]:
+    """What an event is about: the type and the id of the resource."""
+    kind = TYPES.get(event_type)
+    if kind:
+        name, rid = kind.resource_type, payload.get(kind.id_key)
+    else:
+        name = event_type.split(".")[0][:32]
+        rid = payload.get(f"{name}_id") or payload.get("id")
+    return name, None if rid is None else str(rid)[:64]
+
+
+def about(project_id: str | None, current: dict | None) -> dict:
+    """The fields of a payload that say who owns the resource and which user acted on it (none for a service)."""
+    c = current or {}
+    actor = {} if c.get("sub") == "internal" else {"user_id": c.get("sub"), "actor_project_id": c.get("project_id")}
+    return {k: v for k, v in {"project_id": project_id, **actor}.items() if v}

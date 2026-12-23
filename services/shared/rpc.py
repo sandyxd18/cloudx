@@ -39,6 +39,8 @@ log = logging.getLogger("cloudx.rpc")
 RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://cloudx:cloudx@127.0.0.1:5672/")
 EXCHANGE     = "cloudx"                # default topic exchange
 EVENT_EXCHANGE = "cloudx.events"       # fanout exchange for live events
+EVENT_STORE_QUEUE = "cloudx.event-store"   # what event-api has yet to store; one queue for all of its processes
+EVENT_STORE_LIMIT = 100_000                # the oldest go when it is full. RabbitMQ refuses the queue if this changes
 
 
 def redact_url(url: str) -> str:
@@ -237,11 +239,12 @@ class RPCClient:
     # ── Event publishing (fanout) ─────────────────────────────────────────────
 
     def publish_event(self, event_type: str, payload: dict) -> None:
-        """Publish a status-change event to the fanout exchange.
+        """Publish an event of shared/events.py to the fanout exchange: event-api stores it, the dashboards show it.
 
-        Used by the conductor to broadcast events to the dashboard.
+        The id tells a message that is delivered twice from two events.
         """
         msg = {
+            "id": uuid.uuid4().hex,
             "type": event_type,
             "payload": payload,
             "timestamp": time.time(),
@@ -257,7 +260,7 @@ class RPCClient:
                         body=body,
                         properties=pika.BasicProperties(
                             content_type="application/json",
-                            delivery_mode=1,  # non-persistent events
+                            delivery_mode=2,  # what waits in EVENT_STORE_QUEUE outlives a restart of the broker
                         ),
                     )
                     log.debug("EVENT %s published", event_type)
@@ -395,23 +398,27 @@ class RPCConsumer:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# EventConsumer — dashboard side (fanout listener)
+# EventConsumer — dashboard and event-api side (fanout listener)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class EventConsumer:
     """Subscribes to the cloudx.events fanout exchange.
 
-    Used by the dashboard to receive live status-change events.
-    Runs in a background thread and calls ``on_event(msg_dict)``
-    for each received event.
+    Runs in a background thread. Without ``queue`` (the dashboard) every process gets every event while it listens, and
+    ``on_event(msg)`` may fail. With ``queue`` (event-api) all processes share that queue, which keeps the events while
+    nobody listens: each goes to one ``on_event(msg, body)``, and to the next try when that raises.
     """
+
+    RETRY = 2   # seconds before an event that could not be handled goes back to the queue
 
     def __init__(
         self,
         on_event: callable,
         rabbitmq_url: str | None = None,
+        queue: str | None = None,
     ):
         self._on_event = on_event
+        self._queue = queue
         self._url = rabbitmq_url or RABBITMQ_URL
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -443,12 +450,29 @@ class EventConsumer:
         channel = connection.channel()
         channel.exchange_declare(EVENT_EXCHANGE, "fanout", durable=True)
 
-        # Exclusive auto-delete queue — each dashboard instance gets its own
-        result = channel.queue_declare("", exclusive=True, auto_delete=True)
-        queue_name = result.method.queue
+        if self._queue:
+            channel.queue_declare(self._queue, durable=True, arguments={"x-max-length": EVENT_STORE_LIMIT})
+            channel.basic_qos(prefetch_count=20)
+            queue_name = self._queue
+        else:   # Exclusive auto-delete queue — each dashboard instance gets its own
+            queue_name = channel.queue_declare("", exclusive=True, auto_delete=True).method.queue
         channel.queue_bind(queue_name, EVENT_EXCHANGE, "")
 
-        self.logger.info("Listening for events on exclusive queue %s", queue_name)
+        self.logger.info("Listening for events on queue %s", queue_name)
+
+        def _on_shared_message(ch, method_frame, _props, body):
+            try:
+                msg = json.loads(body)
+            except ValueError:
+                self.logger.error("an event that is not JSON is dropped: %.200r", body)
+                return ch.basic_ack(method_frame.delivery_tag)
+            try:
+                self._on_event(msg, body)
+            except Exception as exc:
+                self.logger.error("event not handled, it goes back to the queue: %s", exc)
+                self._stop.wait(self.RETRY)
+                return ch.basic_nack(method_frame.delivery_tag, requeue=True)
+            ch.basic_ack(method_frame.delivery_tag)
 
         def _on_message(ch, method_frame, _props, body):
             if self._stop.is_set():
@@ -462,7 +486,7 @@ class EventConsumer:
             finally:
                 ch.basic_ack(method_frame.delivery_tag)
 
-        channel.basic_consume(queue_name, _on_message)
+        channel.basic_consume(queue_name, _on_shared_message if self._queue else _on_message)
 
         while not self._stop.is_set():
             connection.process_data_events(time_limit=1)

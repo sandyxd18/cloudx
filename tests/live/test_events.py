@@ -12,7 +12,7 @@ WEBHOOK = "https://example.com/hook"
 
 
 def _create_sub(headers, **extra):
-    body = {"name": f"t-{uuid.uuid4().hex[:6]}", "endpoint_url": WEBHOOK, "event_types": ["instance.created"], **extra}
+    body = {"name": f"t-{uuid.uuid4().hex[:6]}", "endpoint_url": WEBHOOK, "event_types": ["test.created"], **extra}
     return requests.post(f"{EVENT_URL}/events/subscriptions", headers=headers, json=body, timeout=10)
 
 
@@ -26,8 +26,8 @@ class TestEventAPI:
         r = requests.get(f"{EVENT_URL}/events/types", timeout=10)
         assert r.status_code == 200
         names = [e["type"] for e in r.json()["event_types"]]
-        assert "instance.created" in names
-        assert "instance.crashed" in names
+        assert "compute.instance.create.end" in names
+        assert "compute.instance.crashed" in names
 
     def test_subscription_secret_only_on_create(self, auth_headers):
         r = _create_sub(auth_headers, secret="s3cret-value")
@@ -70,7 +70,7 @@ class TestEventAPI:
     def test_emit_and_log_list(self, auth_headers, test_project_id):
         rid = str(uuid.uuid4())
         r = requests.post(f"{EVENT_URL}/events/emit", headers=auth_headers, timeout=10, json={
-            "event_type": "instance.created", "resource_id": rid, "project_id": test_project_id,
+            "event_type": "test.created", "resource_id": rid, "project_id": test_project_id,
             "payload": {"name": "test-vm"}})
         assert r.status_code == 201
         r = requests.get(f"{EVENT_URL}/events/logs?resource_id={rid}&project_id={test_project_id}", headers=auth_headers, timeout=10)
@@ -85,7 +85,7 @@ class TestEventAPI:
         try:
             me = requests.get(f"{EVENT_URL}/events/subscriptions/{sid}", headers=auth_headers, timeout=10).json()
             r = requests.post(f"{EVENT_URL}/events/deliver", headers=auth_headers, timeout=10, json={
-                "event_type": "instance.created", "project_id": me["project_id"], "payload": {"name": "vm"}})
+                "event_type": "test.created", "project_id": me["project_id"], "payload": {"name": "vm"}})
             assert r.status_code == 202
             assert "event_id" in r.json()
 
@@ -95,7 +95,7 @@ class TestEventAPI:
             d = r.json()[0]
             for k in ("event_type", "payload", "attempt_count", "next_retry_at", "last_error", "status"):
                 assert k in d
-            assert d["event_type"] == "instance.created"
+            assert d["event_type"] == "test.created"
             assert d["status"] in ("pending", "success", "failed")
 
             # retry resets state
@@ -130,7 +130,7 @@ class TestEventAPI:
         try:
             assert admin_pid != member["project_id"]
             requests.post(f"{EVENT_URL}/events/emit", headers=auth_headers, timeout=10,
-                          json={"event_type": "instance.created", "project_id": admin_pid})
+                          json={"event_type": "test.created", "project_id": admin_pid})
 
             # other project's subscription is invisible / untouchable
             assert requests.get(f"{EVENT_URL}/events/subscriptions/{admin_sid}", headers=h, timeout=10).status_code == 404

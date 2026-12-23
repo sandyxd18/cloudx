@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from shared import policy
 from shared.auth_middleware import AdminOrInternal, CurrentUser, require_user_or_internal
 from shared.catalog import CatalogError
+from shared.events import about
 from shared.internal import internal_headers
 from shared.refs import path_ref
 from sqlalchemy import select
@@ -293,9 +294,8 @@ def delete_server(ref: str, current: Annotated[dict, Depends(policy.require("com
         clients._rpc.publish_event("compute.instance.delete.start", {
             "server_id":  server.id,
             "name":       original_name,
-            "project_id": server.project_id,
-            "user_id":    current.get("sub"),
             "status":     "DELETING",
+            **about(server.project_id, current),
         })
     except Exception as exc:
         log.warning("compute.instance.delete.start event not published: %s", exc)
