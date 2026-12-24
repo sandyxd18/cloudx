@@ -219,14 +219,17 @@ The K3s image has to be built first: [k8s-engine.md](k8s-engine.md).
 cloudx scaling-group create web-asg --image ubuntu --flavor small --network app-net \
     --min-instances 2 --max-instances 10 --target-cpu 75
 
-cloudx load-balancer create web-lb --network app-net --type alb
+cloudx load-balancer create web-lb --network app-net --type alb --wait
+cloudx load-balancer listener create web-lb --name http --port 80
+cloudx load-balancer pool create http --name app --port 8080 --member 10.0.0.11 --member 10.0.0.12
+cloudx load-balancer monitor create app --type HTTP --url-path /health
 cloudx load-balancer list
-cloudx load-balancer listener --help
-cloudx load-balancer pool --help
 # L7 (ALB, HTTP/HTTPS listener): a policy is the action, its rules are AND-ed conditions
 cloudx load-balancer l7policy create LISTENER --name api --redirect-pool POOL --position 1
 cloudx load-balancer l7rule create POLICY --type HEADER --key X-Env --compare-type EQUAL_TO --value prod
 ```
+
+All options: [load-balancer.md](load-balancer.md).
 
 `cloudx stack --help` shows the orchestration (Heat-like) commands.
 

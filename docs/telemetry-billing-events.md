@@ -397,8 +397,11 @@ cloudx billing summary [project_id]
 | `network.floating_ip.disassociate` | floating_ip | A floating IP was disassociated |
 | `network.floating_ip.delete` | floating_ip | A floating IP was released |
 | `image.upload.end` | image | An image was uploaded |
+| `load_balancer.create` | load_balancer | A load balancer was requested |
+| `load_balancer.update` | load_balancer | A load balancer, or a listener, pool, member, monitor or policy of it, was changed |
+| `load_balancer.error` | load_balancer | A change could not be applied; `reason` says why. Sent once, it is tried again |
 | `load_balancer.failover` | load_balancer | A load balancer moved to another host |
-| `load_balancer.delete` | load_balancer | A load balancer was deleted |
+| `load_balancer.delete` | load_balancer | A load balancer is gone |
 | `telemetry.alarm.state_changed` | alarm | An alarm changed its state |
 
 CLI:

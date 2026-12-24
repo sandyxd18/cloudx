@@ -13,10 +13,7 @@ import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { PageLoading, TableEmpty, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
-
-const STATUS_MAP = {
-  ACTIVE: 'success', PENDING_CREATE: 'pending', ERROR: 'error', ONLINE: 'success', OFFLINE: 'stopped',
-}
+import { STATUS, isPending } from '../utils/loadBalancers.js'
 
 export default function LoadBalancersPage() {
   const navigate = useNavigate()
@@ -41,16 +38,23 @@ export default function LoadBalancersPage() {
 
   useEffect(() => { load() }, [load])
 
+  useEffect(() => {
+    if (!items.some(isPending)) return undefined
+    const timer = setTimeout(load, 3000)
+    return () => clearTimeout(timer)
+  }, [items, load])
+
   const deleteSelected = async () => {
     if (!selected.length) return
     setDeleting(true)
+    let gone = 0
     for (const lb of selected) {
-      try { await api.deleteLoadBalancer(lb.id) } catch { /* ignore */ }
+      try { await api.deleteLoadBalancer(lb.id); gone += 1 } catch (e) { toast(`${lb.name}: ${e.message}`, 'error') }
     }
     setDeleting(false)
     setDeleteModal(false)
     setSelected([])
-    toast(`${selected.length} load balancer(s) deleted`, 'success')
+    if (gone) toast(`Deleting ${gone} load balancer(s)`, 'success')
     load()
   }
 
@@ -117,23 +121,24 @@ export default function LoadBalancersPage() {
             id: 'status',
             header: 'Provisioning status',
             cell: item => (
-              <StatusIndicator type={STATUS_MAP[item.provisioning_status] || 'info'}>
-                {item.provisioning_status}
-              </StatusIndicator>
+              <>
+                <StatusIndicator type={STATUS[item.provisioning_status] || 'info'}>{item.provisioning_status}</StatusIndicator>
+                {item.status_reason && <div><Box variant="small">{item.status_reason}</Box></div>}
+              </>
             ),
           },
           {
             id: 'operating',
             header: 'Operating status',
             cell: item => (
-              <StatusIndicator type={STATUS_MAP[item.operating_status] || 'info'}>
+              <StatusIndicator type={STATUS[item.operating_status] || 'info'}>
                 {item.operating_status}
               </StatusIndicator>
             ),
           },
         ]}
         items={items}
-        loading={loading}
+        loading={loading && !items.length}
         loadingText="Loading load balancers"
         empty={<TableEmpty title="No load balancers" subtitle="Create a load balancer to distribute traffic." />}
         header={<Header variant="h2">Load Balancers</Header>}

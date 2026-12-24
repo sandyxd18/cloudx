@@ -1,11 +1,16 @@
-"""Render one load balancer's haproxy.cfg from the desired-state tree (see load_balancer/app/drivers/base.py).
+"""Render one load balancer's haproxy.cfg from the desired-state tree (load_balancer/app/state.py), for lb-worker, which writes the file and runs it.
 
-Used by load-balancer-api (to validate input before accepting it) and by lb-worker (to write the file it runs).
+listeners: [{id, protocol, protocol_port, default_pool_id, pools: [{id, lb_algorithm, members, health_monitor}], policies: [{action, position, rules}], ...}]
 Every value that lands in the file goes through _safe(): whitespace or control characters would let a caller
 inject extra directives.
 """
 from __future__ import annotations
 
+CONNECTIONS = 4096          # of a listener that does not say
+CONNECT, IDLE = 5, 30       # seconds, of a listener that does not say
+STICK = 1800                # how long a client keeps its member after its last connection
+COOKIE = "CLOUDXLB"
+_HEADERS = {"X-Forwarded-Proto": "{proto}", "X-Forwarded-Port": "%[dst_port]"}   # what a client sends under these names is replaced
 _BALANCE = {"LEAST_CONNECTIONS": "leastconn", "SOURCE_IP": "source"}
 _SUFFIX = {"STARTS_WITH": "_beg", "ENDS_WITH": "_end", "EQUAL_TO": "", "CONTAINS": "_sub", "REGEX": "_reg"}
 
@@ -51,11 +56,64 @@ def _safe(value, what: str) -> str:
     return s
 
 
-def render(lb: dict, listeners: list[dict], stats_socket: str | None = None) -> str:
-    """haproxy keeps members whose health check fails out of rotation itself, so OFFLINE ones stay in the file."""
-    out = ["global", "    maxconn 4096"] + ([f"    stats socket {_safe(stats_socket, 'socket')} mode 600 level user"] if stats_socket else []) + ["",
-           "defaults", "    timeout connect 5s", "    timeout client 30s", "    timeout server 30s", ""]
-    vip = _safe(lb["vip_address"], "vip")
+def _host(address) -> str:
+    a = _safe(address, "address")
+    return f"[{a}]" if ":" in a else a
+
+
+def _backend(pool: dict, ls: dict) -> list[str]:
+    http, hm, stick = ls["protocol"] in ("HTTP", "HTTPS"), pool.get("health_monitor"), pool.get("session_persistence") or {}
+    out = [f"backend be_{_safe(pool['id'], 'pool id')}", f"    mode {'http' if http else 'tcp'}",
+           f"    balance {_BALANCE.get(pool['lb_algorithm'], 'roundrobin')}",
+           f"    timeout connect {int(ls.get('timeout_connect') or CONNECT)}s", f"    timeout server {int(ls.get('timeout_server') or IDLE)}s"]
+    cookie = stick.get("type") == "COOKIE" and http
+    if cookie:
+        life = f" maxlife {int(stick['timeout'])}s" if stick.get("timeout") else ""
+        out.append(f"    cookie {_safe(stick.get('cookie_name') or COOKIE, 'cookie name')} insert indirect nocache httponly{' secure' if ls['protocol'] == 'HTTPS' else ''}{life}")
+    elif stick.get("type") == "SOURCE_IP":
+        out += [f"    stick-table type ipv6 size 100k expire {int(stick.get('timeout') or STICK)}s", "    stick on src"]
+    check = ""
+    if hm:
+        out.append(f"    timeout check {int(hm['timeout'])}s")
+        if hm["type"] in ("HTTP", "HTTPS"):
+            out.append(f"    option httpchk {_safe(hm.get('http_method') or 'GET', 'http_method')} {_safe(hm['url_path'], 'url_path')}")
+            if hm.get("expected_codes"):
+                out.append(f"    http-check expect status {_safe(hm['expected_codes'], 'expected_codes')}")
+        check = f" check inter {int(hm['delay'])}s fall {int(hm['max_retries'])}" + (" check-ssl verify none" if hm["type"] == "HTTPS" else "")
+    if any(m.get("backup") for m in pool["members"]):
+        out.append("    option allbackups")
+    proxy = {"V1": " send-proxy", "V2": " send-proxy-v2"}.get(pool.get("proxy_protocol") or "", "")
+    for m in pool["members"]:   # a weight of 0 gets no new sessions, but keeps those that stick to it
+        own = (f" addr {_safe(m['monitor_address'], 'monitor_address')}" if m.get("monitor_address") else "") + (f" port {int(m['monitor_port'])}" if m.get("monitor_port") else "")
+        out.append(f"    server m_{_safe(m['id'], 'member id')} {_host(m['address'])}:{int(m['protocol_port'])} weight {int(m['weight'])}{check}{own if check else ''}"
+                   + (" backup" if m.get("backup") else "") + proxy + (f" cookie {_safe(m['id'], 'member id')}" if cookie else ""))
+    return [*out, ""]
+
+
+def keep_state(state: str, listeners: list[dict]) -> str:
+    """The members of haproxy's `show servers state` that are down and are still checked: one without a check would stay down for good.
+    haproxy takes the address and port of the check from here rather than from its configuration, so they are the ones of now."""
+    checked = {f"m_{m['id']}": m for ls in listeners for p in ls.get("pools", []) if p.get("health_monitor") for m in p["members"]}
+    lines = state.splitlines()
+    if lines[:1] != ["1"] or len(lines) < 2:
+        return "1\n"
+    names, down = lines[1].removeprefix("# ").split(), []
+    for line in lines[2:]:
+        row = dict(zip(names, line.split()))
+        if (m := checked.get(row.get("srv_name", ""))) and row["srv_op_state"] == "0":
+            row["srv_check_port"], row["srv_check_addr"] = str(m.get("monitor_port") or 0), m.get("monitor_address") or "-"
+            down.append(" ".join(row[n] for n in names))
+    return "\n".join([*lines[:2], *down]) + "\n"
+
+
+def render(lb: dict, listeners: list[dict], stats_socket: str | None = None, state_file: str | None = None) -> str:
+    """haproxy keeps members whose health check fails out of rotation itself, so OFFLINE ones stay in the file. `state_file`: who was
+    down before a reload (keep_state), else every member would get traffic until its checks have failed again."""
+    room = min(sum(int(ls.get("connection_limit") or CONNECTIONS) for ls in listeners) or CONNECTIONS, 200_000)
+    out = ["global", f"    maxconn {room}"] + ([f"    stats socket {_safe(stats_socket, 'socket')} mode 600 level user"] if stats_socket else [])
+    out += ([f"    server-state-file {_safe(state_file, 'state file')}"] if state_file else []) + ["", "defaults", *(["    load-server-state-from-file global"] if state_file else []),
+           f"    timeout connect {CONNECT}s", f"    timeout client {IDLE}s", f"    timeout server {IDLE}s", ""]
+    vip = _host(lb["vip_address"])
     for ls in listeners:
         lid = _safe(ls["id"], "listener id")
         http = ls["protocol"] in ("HTTP", "HTTPS")
@@ -67,9 +125,13 @@ def render(lb: dict, listeners: list[dict], stats_socket: str | None = None) -> 
             if mode_ and ls.get("client_ca_path"):
                 # optional + crt-ignore-err: a bad client cert still connects, so SSL_VERIFY_RESULT rules can route it
                 bind += f" ca-file {_safe(ls['client_ca_path'], 'client_ca_path')} verify {mode_}" + (f" crl-file {_safe(ls['client_crl_path'], 'client_crl_path')}" if ls.get("client_crl_path") else "") + (" crt-ignore-err all" if mode_ == "optional" else "")
-        out += [f"frontend fe_{lid}", bind, f"    mode {mode}"]
+        out += [f"frontend fe_{lid}", bind, f"    mode {mode}", f"    maxconn {int(ls.get('connection_limit') or CONNECTIONS)}",
+                f"    timeout client {int(ls.get('timeout_client') or IDLE)}s"]
+        if ls.get("allowed_cidrs"):   # the security group of the address says the same; this holds whatever groups the port has
+            out.append(f"    tcp-request connection reject unless {{ src {' '.join(_safe(c, 'allowed_cidrs') for c in ls['allowed_cidrs'])} }}")
         if http:
             out.append("    option forwardfor")
+            out += [f"    http-request set-header {h} {_HEADERS[h].format(proto=ls['protocol'].lower())}" for h in ls.get("insert_headers") or []]
         default = ls.get("default_pool_id")
         pooled = False
         for i, pol in enumerate(sorted(ls.get("policies", []), key=lambda p: p["position"])):
@@ -95,19 +157,8 @@ def render(lb: dict, listeners: list[dict], stats_socket: str | None = None) -> 
         if default:
             out.append(f"    default_backend be_{_safe(default, 'pool id')}")
         out.append("")
-        for pool in ls["pools"]:
-            out += [f"backend be_{_safe(pool['id'], 'pool id')}", f"    mode {mode}",
-                    f"    balance {_BALANCE.get(pool['lb_algorithm'], 'roundrobin')}"]
-            hm = pool.get("health_monitor")
-            check = ""
-            if hm:
-                if hm["type"] == "HTTP" and http:
-                    out.append(f"    option httpchk GET {_safe(hm['url_path'], 'url_path')}")
-                check = f" check inter {int(hm['delay'])}s fall {int(hm['max_retries'])}"
-            for m in pool["members"]:
-                if m["weight"] <= 0:
-                    continue
-                out.append(f"    server m_{_safe(m['id'], 'member id')} {_safe(m['address'], 'member address')}:"
-                           f"{int(m['protocol_port'])} weight {int(m['weight'])}{check}")
-            out.append("")
+    owners = {ls["id"]: ls for ls in listeners}
+    pools = {pool["id"]: (pool, owners.get(pool.get("listener_id"), ls)) for ls in listeners for pool in ls["pools"]}
+    for pool, ls in pools.values():   # each once: the L7 policies of several listeners may lead to the same pool
+        out += _backend(pool, ls)
     return "\n".join(out)

@@ -1,0 +1,67 @@
+"""For load-balancer-api: what the VIP port of a load balancer needs (see ../lb_ports.py)."""
+import ipaddress
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field, field_validator
+from shared.auth_middleware import InternalAuth
+from sqlalchemy.orm import Session
+
+from .. import lb_ports
+from ..db import DB
+from ..models import Port
+from ..serializers import port_to_dict, require_by_ref
+
+router = APIRouter()
+
+
+class IngressRule(BaseModel):
+    protocol: Literal["tcp", "udp"]
+    port: int = Field(ge=1, le=65535)
+    remote_ip_prefix: str
+
+    @field_validator("remote_ip_prefix")
+    @classmethod
+    def _prefix(cls, value: str) -> str:
+        return str(ipaddress.ip_network(value, strict=False))
+
+
+class ChassisIn(BaseModel):
+    chassis: str | None = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$")
+
+
+class IngressIn(BaseModel):
+    rules: list[IngressRule] = Field(max_length=2000)
+
+
+def _vip(db: Session, ref: str) -> Port:
+    port = require_by_ref(db, Port, ref, "port")
+    if port.device_owner not in (lb_ports.OWNER, lb_ports.LEG_OWNER):
+        raise HTTPException(status_code=409, detail=f"port {port.id} is not the address of a load balancer")
+    return port
+
+
+@router.put("/internal/ports/{ref}/router-leg", dependencies=[InternalAuth])
+def make_router_leg(ref: str, db: DB):
+    """NLB: OVN answers for the address on every node. Again: puts it right."""
+    port = _vip(db, ref)
+    lb_ports.make_leg(db, port)
+    return port_to_dict(db, port)
+
+
+@router.put("/internal/ports/{ref}/ingress", dependencies=[InternalAuth])
+def set_ingress(ref: str, payload: IngressIn, db: DB):
+    """ALB: who may reach which port of the address."""
+    port = _vip(db, ref)
+    lb_ports.require_free(port)
+    lb_ports.set_ingress(db, port, [(r.protocol, r.port, r.remote_ip_prefix) for r in payload.rules])
+    return port_to_dict(db, port)
+
+
+@router.put("/internal/ports/{ref}/chassis", dependencies=[InternalAuth])
+def set_chassis(ref: str, payload: ChassisIn, db: DB):
+    """ALB: the only node that answers for the address, null for any. After a move the old node may still have it, when just its lb-worker stopped."""
+    port = _vip(db, ref)
+    lb_ports.require_free(port)
+    lb_ports.set_chassis(port, payload.chassis)
+    return port_to_dict(db, port)

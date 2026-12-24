@@ -4,7 +4,8 @@ For each load balancer it owns, the worker keeps:
   netns qlb-<id>   holding an OVS internal port on br-int whose iface-id is the VIP port, so ovn-controller binds the
                    VIP port to this node and the VIP answers from inside the namespace;
   haproxy          started inside that namespace from the config rendered by shared.haproxy_cfg.
-It polls load-balancer-api (/internal/lb-agent/<host>) and reconciles; it reports haproxy's own health-check result back.
+It polls load-balancer-api (/internal/lb-agent/<host>) and reconciles. It reports which revision of each load balancer it runs, or why
+haproxy refused it (the one before keeps running), what it stopped, and haproxy's own health-check results.
 ponytail: poll every 5s; subscribe to cloudx.events if config changes must apply sooner.
 """
 from __future__ import annotations
@@ -24,7 +25,7 @@ from pathlib import Path
 
 import requests
 from shared import catalog
-from shared.haproxy_cfg import render
+from shared.haproxy_cfg import keep_state, render
 from shared.internal import internal_headers
 from shared.proc import run
 from shared.samples import Rates, Samples
@@ -32,11 +33,14 @@ from shared.samples import Rates, Samples
 log = logging.getLogger("lb-worker")
 HOST = os.getenv("NODE_NAME") or os.getenv("COMPUTE_HOST", "")
 ROOT = Path(os.getenv("LB_STATE_DIR", "/var/lib/cloudx/lb"))
+PROC = Path("/proc")
 INTERVAL = int(os.getenv("LB_WORKER_INTERVAL", "5"))
 WARN_REPEAT_SECONDS = 300   # a tick that keeps failing is logged again this often
 
 _applied: dict[str, str] = {}   # lb id -> sha of the config, certificates and CRLs haproxy is running
 _reported: dict[str, str] = {}  # member id -> last status sent
+_chassis = ""
+_told: dict | None = None       # the last report about load balancers that load-balancer-api took
 SAMPLE_INTERVAL = int(os.getenv("SAMPLE_INTERVAL", "30"))   # seconds between two samples for telemetry-api
 _measured = float("-inf")
 rates, samples = Rates(), Samples()
@@ -71,9 +75,10 @@ def ensure_netns(lb: dict) -> None:
 
 
 def pid_of(d: Path) -> int | None:
+    """The haproxy of this directory. After a reboot the number may be that of any other process, which must not get its signals."""
     try:
         pid = int((d / "haproxy.pid").read_text().split()[0])
-        return pid if Path(f"/proc/{pid}").exists() else None
+        return pid if str(d / "haproxy.cfg").encode() in (PROC / str(pid) / "cmdline").read_bytes().split(b"\0") else None
     except (OSError, ValueError, IndexError):
         return None
 
@@ -93,7 +98,7 @@ def apply_lb(lb: dict, listeners: list[dict]) -> None:
         if ls.get("client_crl_pem"):
             p = Path(ls["client_crl_path"]); p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(ls["client_crl_pem"])
-    cfg = render(lb, listeners, stats_socket=str(d / "stats.sock"))
+    cfg = render(lb, listeners, stats_socket=str(d / "stats.sock"), state_file=str(d / "servers.state"))
     # haproxy reads the PEM files only when it starts, and their paths stay the same: a new CRL has to change the digest too
     files = [ls.get(k) or "" for ls in listeners for k in ("ssl_pem", "client_ca_pem", "client_crl_pem")]
     digest = hashlib.sha256("\0".join([cfg, *files]).encode()).hexdigest()
@@ -101,9 +106,16 @@ def apply_lb(lb: dict, listeners: list[dict]) -> None:
     if _applied.get(lb["id"]) == digest and pid:
         return
     ensure_netns(lb)
-    (d / "haproxy.cfg").write_text(cfg)
-    os.chmod(d / "haproxy.cfg", 0o600)  # may reference a TLS key path
-    sh("haproxy", "-c", "-q", "-f", str(d / "haproxy.cfg"))
+    try:
+        (d / "servers.state").write_text(keep_state(ask(lb["id"], "show servers state") if pid else "", listeners))
+    except OSError as exc:   # the one that runs does not answer: its members start as healthy
+        log.warning("lb %s: state of the members not kept: %s", lb["id"], exc)
+        (d / "servers.state").write_text(keep_state("", listeners))
+    new = d / "haproxy.cfg.new"
+    new.write_text(cfg)
+    os.chmod(new, 0o600)  # may reference a TLS key path
+    sh("haproxy", "-c", "-q", "-f", str(new))
+    new.replace(d / "haproxy.cfg")   # what haproxy refuses never takes the place of what it runs
     ns = names(lb["id"])[0]
     cmd = ["ip", "netns", "exec", ns, "haproxy", "-D", "-f", str(d / "haproxy.cfg"), "-p", str(d / "haproxy.pid")]
     sh(*cmd, *(["-sf", str(pid)] if pid else []))
@@ -140,19 +152,24 @@ def remove_lb(lb_id: str) -> None:
     log.info("lb %s: removed", lb_id)
 
 
-def read_stats(lb_id: str) -> list[dict]:
-    """The rows of haproxy's `show stat`: one of each frontend, backend and server."""
+def ask(lb_id: str, command: str) -> str:
+    """What haproxy answers on its socket."""
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(5)
     try:
         s.connect(str(ROOT / lb_id / "stats.sock"))
-        s.sendall(b"show stat\n")
+        s.sendall(f"{command}\n".encode())
         buf = b""
         while chunk := s.recv(65536):
             buf += chunk
     finally:
         s.close()
-    return list(csv.DictReader(io.StringIO(buf.decode().removeprefix("# "))))
+    return buf.decode()
+
+
+def read_stats(lb_id: str) -> list[dict]:
+    """The rows of haproxy's `show stat`: one of each frontend, backend and server."""
+    return list(csv.DictReader(io.StringIO(ask(lb_id, "show stat").removeprefix("# "))))
 
 
 def member_status(rows: list[dict]) -> dict[str, str]:
@@ -181,37 +198,57 @@ def measure(lb: dict, rows: list[dict], at: float) -> None:
     samples.add("load_balancer", lb["id"], lb["project_id"], metrics, HOST)
 
 
+def chassis_name() -> str:
+    """This node's OVN chassis: the system-id ovn-controller registers with (not always the host name)."""
+    global _chassis
+    _chassis = _chassis or sh("ovs-vsctl", "--if-exists", "get", "Open_vSwitch", ".", "external_ids:system-id", ok=True).strip().strip('"')
+    return _chassis
+
+
+def present() -> set[str]:
+    """The load balancers of which something is still here: a directory, or a namespace (that knows eight characters of the id)."""
+    out = set(_applied) | {d.name for d in ROOT.glob("*") if d.is_dir()}
+    for line in sh("ip", "netns", "list", ok=True).splitlines():
+        ns = line.split()[0] if line.split() else ""
+        if ns.startswith("qlb-") and not any(i.startswith(ns[4:]) for i in out):
+            out.add(ns[4:])
+    return out
+
+
+def tell(api: str, applied: dict[str, dict], asked: list[str]) -> None:
+    """Say what runs, when it changed or load-balancer-api waits for it."""
+    global _told
+    here = present()
+    report = {"applied": applied, "running": sorted(here | {i for i in asked if any(i.startswith(h) for h in here)})}
+    if report == _told and not asked:
+        return
+    r = requests.post(f"{api}/internal/lb-agent/{HOST}/report", json=report, headers=internal_headers(), timeout=30)
+    if r.status_code != 404:   # one of an older version does not want to know
+        r.raise_for_status()
+    _told = report
+
+
 def tick() -> None:
     api = catalog.url("load-balancer").rstrip("/")
-    r = requests.get(f"{api}/internal/lb-agent/{HOST}", headers=internal_headers(), timeout=10)
+    r = requests.get(f"{api}/internal/lb-agent/{HOST}", params={"reports": "true", "chassis": chassis_name()}, headers=internal_headers(), timeout=10)
     r.raise_for_status()
-    want = {x["lb"]["id"]: x for x in r.json()["load_balancers"]}
+    state = r.json()
+    want = {x["lb"]["id"]: x for x in state["load_balancers"]}
+    applied = {}
     for lb_id, x in want.items():
+        error = None
         try:
             apply_lb(x["lb"], x["listeners"])
         except Exception as exc:  # best-effort: one broken LB must not stop the others
             log.error("lb %s: %s", lb_id, exc)
-
-    stale_ids = set(_applied.keys())
-    if ROOT.exists():
-        for d in ROOT.glob("*"):
-            if d.is_dir():
-                stale_ids.add(d.name)
-
-    try:
-        netns_out = sh("ip", "netns", "list", ok=True)
-        for line in netns_out.splitlines():
-            parts = line.strip().split()
-            if parts and parts[0].startswith("qlb-"):
-                prefix = parts[0][4:]
-                stale_ids.add(prefix)
-    except Exception as exc:
-        log.debug("failed to list netns: %s", exc)
+            error = str(exc)[:400]
+        applied[lb_id] = {"revision": x["lb"].get("revision", 0), "error": error}
 
     want_prefixes = {lb_id[:8] for lb_id in want}
-    for lb_id in stale_ids:
-        if lb_id not in want and lb_id[:8] not in want_prefixes:
+    for lb_id in present():
+        if lb_id[:8] not in want_prefixes:
             remove_lb(lb_id)
+    tell(api, applied, state.get("deleting", []))
 
     global _measured
     changed, at = {}, time.monotonic()

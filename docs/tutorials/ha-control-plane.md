@@ -93,6 +93,8 @@ address = "172.20.0.146"
 cluster_address = "192.168.29.3"
 ```
 
+Without a `cluster_address`, Patroni's REST API and `load-balancer-api` would both want port 8008 of the same address. The pack then puts `load-balancer-api` on 18008 of the controllers; clients still use 8008 on the VIP.
+
 `secrets.toml` (mode 600) holds two random passwords for Patroni, `replication_password = "..."` and `superuser_password = "..."`. Then:
 
 ```bash

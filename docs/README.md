@@ -52,7 +52,7 @@ Kept as history. New installs use the packages above.
 
 ## Storage and data
 `storage-backends.md` (all backends), `image-storage.md` (images), `image-signing.md` (signed images, trusted certificates), `key-manager.md` (secrets, orders, master key rotation), `object-store.md` (buckets, objects, bucket types), `snapshot.md` (volumes and backups), `file-store.md` (NFS shares), `database.md` (database
-instances), `messaging.md` (queues and topics)
+instances), `messaging.md` (queues and topics), `load-balancer.md` (NLB and ALB)
 
 ## Observability and orchestration
 `telemetry-billing-events.md` (telemetry, billing, events), `dashboard-shells.md` (XShell and XIDE: off by default, admins only), `orchestration-vpc-bgp.md` (multi-node scheduling,

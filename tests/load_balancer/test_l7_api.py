@@ -1,18 +1,12 @@
-import importlib
-
 import pytest
 from fastapi import HTTPException
 
 
 @pytest.fixture
-def lb(monkeypatch, tmp_path):
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/lb.db")
-    import services.load_balancer.app.main as m
-    importlib.reload(m)
-    m.Base.metadata.create_all(m.engine)
-    monkeypatch.setattr(m, "_reapply", lambda db, lb: None)
+def lb(plain):
+    m = plain
     with m.SessionLocal() as db:
-        db.add(m.LoadBalancer(id="lb1", name="lb1", project_id="p1", lb_type="ALB", vip_address="10.0.0.5", provisioning_status="ACTIVE"))
+        db.add(m.LoadBalancer(id="lb1", name="lb1", project_id="p1", lb_type="ALB", vip_address="10.0.0.5", vip_port_id="vip", provisioning_status="ACTIVE"))
         db.add(m.Listener(id="ls1", load_balancer_id="lb1", name="ls1", protocol="HTTP", protocol_port=80))
         db.add(m.Pool(id="pool2", load_balancer_id="lb1", listener_id="ls1", name="p2", protocol="HTTP", lb_algorithm="ROUND_ROBIN"))
         db.commit()
@@ -81,11 +75,11 @@ def test_disabled_policy_and_rule_stay_out_of_the_rendered_tree(lb):
         p = _pol(m, db, action="REJECT")
         r = m.create_l7rule(p["id"], m.L7RuleIn(type="PATH", value="/a"), m.user, db)
         lbo = db.get(m.LoadBalancer, "lb1")
-        assert len(m.lb_state(db, lbo)[0]["policies"][0]["rules"]) == 1
+        assert len(m.state.tree(db, lbo)[0]["policies"][0]["rules"]) == 1
         m.update_l7rule(p["id"], r["id"], m.L7RuleUpdate(admin_state_up=False), m.user, db)
-        assert m.lb_state(db, lbo)[0]["policies"][0]["rules"] == []
+        assert m.state.tree(db, lbo)[0]["policies"][0]["rules"] == []
         m.update_l7policy(p["id"], m.L7PolicyUpdate(admin_state_up=False), m.user, db)
-        assert m.lb_state(db, lbo)[0]["policies"] == []
+        assert m.state.tree(db, lbo)[0]["policies"] == []
 def _ca_pem(with_crl=False, crl_days=1):
     from datetime import datetime, timedelta, timezone
     from cryptography import x509
@@ -147,9 +141,9 @@ def test_client_ca_reaches_the_rendered_tree(lb):
         db.add(m.db_cert); db.commit()
         out = m.create_listener("lb1", m.ListenerIn(name="s", protocol="HTTPS", protocol_port=443, certificate_id="c1",
                                                     client_authentication="OPTIONAL", client_ca_pem=ca), m.user, db)
-        assert out["client_authentication"] == "OPTIONAL" and out["client_ca_path"].endswith("-ca.pem") and "client_ca_pem" not in out
-        ls = next(l for l in m.lb_state(db, db.get(m.LoadBalancer, "lb1"), with_pem=True) if l["id"] == out["id"])
-        assert ls["client_ca_pem"] == ca
+        assert out["client_authentication"] == "OPTIONAL" and "client_ca_pem" not in out
+        ls = next(l for l in m.state.tree(db, db.get(m.LoadBalancer, "lb1"), with_pem=True) if l["id"] == out["id"])
+        assert ls["client_ca_pem"] == ca and ls["client_ca_path"].endswith("-ca.pem")
 
 
 def test_client_crl_validation_state_and_update(lb):
@@ -164,9 +158,9 @@ def test_client_crl_validation_state_and_update(lb):
     with m.SessionLocal() as db:
         db.add(m.LBCertificate(id="c1", load_balancer_id="lb1", name="c", certificate_pem="x", private_key_pem="y")); db.commit()
         out = m.create_listener("lb1", m.ListenerIn(**base, client_crl_pem=crl), m.user, db)
-        assert out["has_client_crl"] and out["client_crl_path"].endswith("-crl.pem") and "client_crl_pem" not in out
-        state = lambda: next(l for l in m.lb_state(db, db.get(m.LoadBalancer, "lb1"), with_pem=True) if l["id"] == out["id"])
-        assert state()["client_crl_pem"] == crl
+        assert out["has_client_crl"] and "client_crl_pem" not in out
+        state = lambda: next(l for l in m.state.tree(db, db.get(m.LoadBalancer, "lb1"), with_pem=True) if l["id"] == out["id"])
+        assert state()["client_crl_pem"] == crl and state()["client_crl_path"].endswith("-crl.pem")
         # mode-only update keeps the CRL; null removes it; garbage is a 400; NONE drops CA and CRL
         m.update_listener(out["id"], m.ListenerUpdate(client_authentication="OPTIONAL"), m.user, db)
         assert state()["client_crl_pem"] == crl
