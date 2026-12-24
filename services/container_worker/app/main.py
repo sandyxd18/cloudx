@@ -159,6 +159,7 @@ def _do(kind: str, c: dict) -> None:
             log.warning("container %s is not known to container-api: it is stopped, and kept with its data", cid)
             sh("docker", "stop", "-t", "10", names(cid)[0], timeout=60)
             sh("ovs-vsctl", "--if-exists", "del-port", "br-int", names(cid)[1], ok=True)
+            sh("ip", "netns", "del", names(cid)[1], ok=True)
     except Exception as exc:  # best-effort: one broken container must not stop the others
         log.error("container %s %s: %s", cid, kind, exc)
         if kind == "limits":   # it runs on with the old ones

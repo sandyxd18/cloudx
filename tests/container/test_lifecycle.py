@@ -160,6 +160,7 @@ def test_one_that_nobody_knows_is_stopped_and_kept(node):  # noqa: F811
     node.have[GHOST] = ["running", 0]
     node.tick(3)
     assert node.did("docker stop") == ["docker stop -t 10 ct-" + GHOST] and GHOST in node.have and node.did("docker rm") == []
+    assert "ip netns del ct01234567" in node.cmds
 
 
 def test_the_node_says_how_much_memory_it_gives(node, monkeypatch, tmp_path):  # noqa: F811
