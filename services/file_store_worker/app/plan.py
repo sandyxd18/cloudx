@@ -8,6 +8,6 @@ def plan(want: dict[str, dict], have: dict[str, dict]) -> list[tuple]:
             acts.append(("delete", sid))
         elif sid not in have:
             acts.append(("create", sid))
-        elif w["size_gb"] > have[sid]["size_gb"]:
+        elif w["size_gb"] > have[sid]["size_gb"] or w["status"] in ("extending", "error"):  # also what an earlier round left half done
             acts.append(("extend", sid, w["size_gb"]))
     return acts

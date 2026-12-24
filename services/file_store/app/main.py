@@ -14,7 +14,7 @@ import requests
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint, create_engine, func, select
+from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint, create_engine, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -56,6 +56,7 @@ class ShareNetwork(Base):
     switch: Mapped[str | None] = mapped_column(String, nullable=True)
     host: Mapped[str] = mapped_column(String)
     status: Mapped[str] = mapped_column(String, default="creating")  # creating | active | deleting | error
+    last_export_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # the highest one ever given to a share here
     ready_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # first time it was usable; the reaper never deletes these
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
@@ -67,6 +68,7 @@ class Share(Base):
     project_id: Mapped[str] = mapped_column(String, index=True)
     share_network_id: Mapped[str] = mapped_column(ForeignKey("fs_share_networks.id"), index=True)
     size_gb: Mapped[int] = mapped_column(Integer)
+    export_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # NFS clients know a mounted share by it: never changed, never given to another
     status: Mapped[str] = mapped_column(String, default="creating")  # creating | available | extending | deleting | error
     ready_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # first time it was usable; the reaper never deletes these
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
@@ -239,12 +241,23 @@ class ExtendIn(BaseModel):
     def _size(cls, v):
         return check_size(v)
 
+MAX_EXPORT_ID = 65535  # 16 bits in ganesha
+
+def _next_export_id(db: Session, nid: str) -> int:
+    """The next export number of a share network, taken in the caller's transaction."""
+    n = db.execute(update(ShareNetwork).where(ShareNetwork.id == nid).values(last_export_id=ShareNetwork.last_export_id + 1)
+                   .returning(ShareNetwork.last_export_id).execution_options(synchronize_session=False)).scalar_one()
+    if n > MAX_EXPORT_ID:
+        db.rollback()
+        raise HTTPException(409, "This share network has no export numbers left: create the share on a new share network")
+    return n
+
 @app.post("/shares", status_code=201)
 def create_share(body: ShareIn, current: CurrentUser, db: DB):
     n = _get(db, ShareNetwork, body.share_network_id, current, write=True)
     if n.status != "active":
         raise HTTPException(409, f"Share network is {n.status}, not active")
-    s = Share(name=body.name, project_id=_pid(current), share_network_id=n.id, size_gb=body.size_gb)
+    s = Share(name=body.name, project_id=_pid(current), share_network_id=n.id, size_gb=body.size_gb, export_id=_next_export_id(db, n.id))
     db.add(s)
     try:
         db.commit()
@@ -327,6 +340,10 @@ def agent_state(host: str, db: DB):
     nets = list(db.scalars(select(ShareNetwork).where(ShareNetwork.host == host)))
     ids = [n.id for n in nets]
     shares = list(db.scalars(select(Share).where(Share.share_network_id.in_(ids)))) if ids else []
+    if unnumbered := [s for s in shares if s.export_id is None]:  # made by an api of before, during an upgrade
+        for s in unnumbered:
+            s.export_id = _next_export_id(db, s.share_network_id)
+        db.commit()
     rules: dict[str, list] = {}
     for r in db.scalars(select(AccessRule).where(AccessRule.share_id.in_([s.id for s in shares]))) if shares else []:
         rules.setdefault(r.share_id, []).append({"to": r.to_cidr, "level": r.level})
@@ -334,7 +351,7 @@ def agent_state(host: str, db: DB):
         "share_networks": [{"id": n.id, "port_name": n.port_name, "mac": n.mac, "ip": n.ip, "prefix": n.prefix,
                             "gateway": n.gateway, "status": n.status} for n in nets],
         "shares": [{"id": s.id, "share_network_id": s.share_network_id, "size_gb": s.size_gb, "status": s.status,
-                    "rules": rules.get(s.id, [])} for s in shares],
+                    "export_id": s.export_id, "rules": rules.get(s.id, [])} for s in shares],
     }
 
 class ReportIn(BaseModel):
