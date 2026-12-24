@@ -721,7 +721,7 @@ If you already used `apt purge`, restore the deleted `/etc/cloudx/<unit>/<unit>.
 **DNS (controller, `cloudx-dns-worker`).** This package is only a `Recommends` of `cloudx-controller` because it pulls in `bind9`, and the distro's own `named` instance would fight for port 53. That is why 4.1 does not install it. Prepare the host first, then install:
 
 ```bash
-sudo apt install bind9 bind9utils
+sudo apt install bind9 bind9utils bind9-dnsutils
 sudo systemctl disable --now named bind9 || true   # on Ubuntu 24.04 one of the names may be an alias
 systemctl is-active bind9                          # must be inactive
 sudo mkdir -p /var/lib/cloudx/dns/auth /var/lib/cloudx/dns/resolver
