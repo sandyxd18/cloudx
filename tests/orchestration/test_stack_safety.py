@@ -64,7 +64,7 @@ def cloud(stk, monkeypatch):
             return s.show_stack(A, ref, db)["stack"]["stack_status"]
         c.status = status
         c.create = lambda t, name="web", **k: (s.create_stack(A, s.StackIn(name=name, template=t, **k), Req(), db), status(name))[1]
-        c.update = lambda t, name="web", **k: (s.update_stack(A, name, s.StackUpdate(template=t, **k), Req(), db), status(name))[1]
+        c.update = lambda t, name="web", **k: (s.update_stack(A, name, s.StackUpdate(template=t, **{"rollback": False, **k}), Req(), db), status(name))[1]
         c.delete = lambda name="web": s.delete_stack(A, name, Req(), db)
         c.why = lambda ref="web": (db.expire_all(), s.show_stack(A, ref, db)["stack"]["stack_status_reason"])[1]
         yield c

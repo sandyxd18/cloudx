@@ -76,7 +76,16 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 
 - What uses a replaced resource changes with it. When that would replace a server, the update is refused, because the data on its disk would go.
 - A refused update answers 400 and changes nothing. To replace a volume, or to rename a server, give the resource another name in the template: the old one is then deleted because you removed it.
-- An update that fails stops there (`UPDATE_FAILED`). What it made stays with the stack: the next update goes on from it, or removes it when you go back to the old template, and deleting the stack deletes it.
+- `cloudx stack update NAME -t FILE --dry-run` shows what would happen to every resource and why; so does Preview in the dashboard.
+- An update that fails is taken back (`UPDATE_ROLLBACK_COMPLETE`): the stack has its old template and resources again. A volume that has grown stays big, so its `size` in the template needs the new value before the next update. `UPDATE_ROLLBACK_FAILED` means that something could not be taken back.
+- With `--no-rollback` it stops where it fails (`UPDATE_FAILED`). What it made stays with the stack: the next update goes on from it, or removes it when you go back to the old template, and deleting the stack deletes it.
+- Servers and volumes that you removed from the template are deleted at the very end, when nothing can fail any more. Exception: something new has the same name.
+
+**`cloudx stack check NAME`** compares every resource with what the stack gave it: `IN_SYNC`, `MODIFIED` with the differences, `DELETED`, or `UNKNOWN` when a service does not answer. The next update, also with the same template, makes a deleted resource again. A modified one stays as it is.
+
+**Template functions:** `get_param` (also `[name, key, ...]`), `get_resource`, `get_attr`, `str_replace`, `list_join`, `if`. `conditions` with `equals`, `not`, `and`, `or`; `condition` on a resource or output leaves it out. Other functions of HOT are refused. Every template has `OS::stack_name`, `OS::stack_id` and `OS::project_id`.
+
+**Parameters** have a type (`string`, `number`, `boolean`, `json`, `comma_delimited_list`) and `constraints` (`length`, `range`, `allowed_values`, `allowed_pattern`). One with `hidden: true` is shown as `******`; sent back like that in an update, it keeps its value. It is stored as plain text in the database, and the resources that get it may show it.
 
 **A creation that fails** is rolled back (`ROLLBACK_COMPLETE`), the resource that failed included. `ROLLBACK_FAILED` means that something could not be deleted; `cloudx stack resources` shows what, and deleting the stack tries again. With `--no-rollback` everything stays (`CREATE_FAILED`) until you delete the stack.
 
@@ -84,7 +93,7 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 
 - When that process is restarted, it hands its runs over; when it dies, another instance notices after 2.5 minutes. The other instance goes on: what is complete stays, what was half made is deleted and made again. After three attempts the stack is `*_FAILED`.
 - For that, orchestration-api has a trust of the user for as long as the run lasts, 24 hours at most (`cloudx`-internal, see [identity.md](identity.md#trusts-to-a-service)). When the user is disabled or loses the role, the run ends as `*_FAILED`.
-- `cloudx stack cancel NAME` ends a creation, which is then rolled back, or an update, which stops where it is.
+- `cloudx stack cancel NAME` ends a creation, which is then rolled back, or an update, which is taken back unless it was started with `--no-rollback`.
 
 ---
 

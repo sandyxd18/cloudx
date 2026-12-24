@@ -52,9 +52,14 @@ def stack_create(ctx, name, template, params, no_rollback):
 @click.argument("ref")
 @click.option("--template", "-t", "template", required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option("--parameter", "-p", "params", multiple=True, metavar="KEY=VALUE")
+@click.option("--no-rollback", is_flag=True, help="Stop where it fails, instead of taking the update back")
+@click.option("--dry-run", is_flag=True, help="Only show what would happen to every resource")
 @click.pass_context
-def stack_update(ctx, ref, template, params):
-    payload = {"template": _template(template), "parameters": _params(params)}
+def stack_update(ctx, ref, template, params, no_rollback, dry_run):
+    payload = {"template": _template(template), "parameters": _params(params), "rollback": not no_rollback}
+    if dry_run:
+        data = _api("post", f"{DEFAULT_URLS['orchestration']}/stacks/{ref}/preview", ctx.obj["profile"], json=payload)
+        return _output(data["changes"], ctx.obj["fmt"], ["resource_name", "resource_type", "action", "properties"])
     _api("put", f"{DEFAULT_URLS['orchestration']}/stacks/{ref}", ctx.obj["profile"], json=payload)
     click.echo(f"Stack {ref} update started")
 
@@ -106,10 +111,20 @@ def stack_resume(ctx, ref):
     click.echo(f"Stack {ref} resume started")
 
 
+@stack.command("check")
+@click.argument("ref")
+@click.pass_context
+def stack_check(ctx, ref):
+    """Compare every resource with what the stack gave it. One that is gone is made again by the next update."""
+    data = _api("post", f"{DEFAULT_URLS['orchestration']}/stacks/{ref}/check", ctx.obj["profile"])
+    rows = [{**r, "differences": "; ".join(f"{d['property']}: {d['expected']} -> {d['actual']}" for d in r["differences"])} for r in data["resources"]]
+    _output(data["resources"] if ctx.obj["fmt"] == "json" else rows, ctx.obj["fmt"], ["resource_name", "resource_type", "drift", "differences"])
+
+
 @stack.command("cancel")
 @click.argument("ref")
 @click.pass_context
 def stack_cancel(ctx, ref):
-    """End a creation (it is rolled back) or an update (it stops where it is) that is running."""
+    """End a creation or an update that is running: it is taken back."""
     _api("post", f"{DEFAULT_URLS['orchestration']}/stacks/{ref}/actions", ctx.obj["profile"], json={"cancel": None})
     click.echo(f"Stack {ref} is being cancelled")
