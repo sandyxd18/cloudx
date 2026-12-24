@@ -16,8 +16,8 @@ def _negated(r: dict) -> bool:
 _SSL = ("SSL_CONN_HAS_CERT", "SSL_VERIFY_RESULT", "SSL_DN_FIELD")
 _MATCH = {"STARTS_WITH": "beg", "ENDS_WITH": "end", "EQUAL_TO": "str", "CONTAINS": "sub", "REGEX": "reg"}
 
-def _acl(r: dict) -> str:
-    """haproxy ACL (fetch + value) for one L7 rule."""
+def _acl(r: dict, var: str) -> str:
+    """haproxy ACL (fetch + value) for one L7 rule. `var` holds what the rule compares when that is not a plain fetch."""
     typ, cmp_ = r["type"], r["compare_type"]
     sfx = _SUFFIX.get(cmp_)
     val = _safe(r["value"], "l7 rule value")
@@ -30,7 +30,7 @@ def _acl(r: dict) -> str:
             raise ValueError("SSL_VERIFY_RESULT takes a number")
         return f"ssl_c_verify -m int {val}"
     if typ == "SSL_DN_FIELD":
-        return f"ssl_c_s_dn({_safe(r.get('key') or '', 'l7 rule key')}) -m {_MATCH[cmp_]} {val}"
+        return f"var({var}) -m {_MATCH[cmp_]} {val}"
     if typ == "PATH":
         return f"path{sfx} {val}"
     if typ == "HOST_NAME":
@@ -75,7 +75,10 @@ def render(lb: dict, listeners: list[dict], stats_socket: str | None = None) -> 
         for i, pol in enumerate(sorted(ls.get("policies", []), key=lambda p: p["position"])):
             conds = []
             for j, r in enumerate(pol["rules"]):
-                out.append(f"    acl p{i}r{j} {_acl(r)}")
+                if r["type"] == "SSL_DN_FIELD":
+                    # with client_authentication OPTIONAL anybody can present any name: it counts only when a CA of the listener signed it
+                    out.append(f"    http-request set-var(txn.p{i}r{j}) ssl_c_s_dn({_safe(r.get('key') or '', 'l7 rule key')}) if {{ ssl_c_used }} {{ ssl_c_verify 0 }}")
+                out.append(f"    acl p{i}r{j} {_acl(r, f'txn.p{i}r{j}')}")
                 conds.append(("!" if _negated(r) else "") + f"p{i}r{j}")
             # first matching policy wins: once a pool policy matched, txn.pool is set and later rules are skipped
             cond = " if " + " ".join(conds + ["!{ var(txn.pool) -m found }"])

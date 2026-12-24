@@ -60,8 +60,8 @@ def test_ssl_rules_and_client_auth_render():
     assert "acl p0r0 ssl_c_used\n" in cfg and "if !p0r0 " in cfg  # FALSE = the negated ACL
     assert "if p0r0 " in _r([{**R("SSL_CONN_HAS_CERT", "EQUAL_TO", "false")[0], "invert": True}])  # invert flips it back
     assert "acl p0r0 ssl_c_verify -m int 0\n" in _r(R("SSL_VERIFY_RESULT", "EQUAL_TO", "0"))
-    assert "acl p0r0 ssl_c_s_dn(CN) -m str alice\n" in _r(R("SSL_DN_FIELD", "EQUAL_TO", "alice", "CN"))
-    assert "acl p0r0 ssl_c_s_dn(O) -m sub corp\n" in _r(R("SSL_DN_FIELD", "CONTAINS", "corp", "O"))
+    assert "acl p0r0 var(txn.p0r0) -m str alice\n" in _r(R("SSL_DN_FIELD", "EQUAL_TO", "alice", "CN"))
+    assert "acl p0r0 var(txn.p0r0) -m sub corp\n" in _r(R("SSL_DN_FIELD", "CONTAINS", "corp", "O"))
     with pytest.raises(ValueError):
         _r(R("SSL_VERIFY_RESULT", "EQUAL_TO", "0 || true"))
     with pytest.raises(ValueError):
