@@ -5,6 +5,7 @@ peer answers), the protected VMs of this node are destroyed so ha-api can evacua
 Deliberately not a thread of compute-worker: a hung worker must not take the watchdog down with it.
 A domain that has a live-migration job running is left alone for up to HA_WATCHDOG_MIGRATION_GRACE seconds: ha-api does not
 evacuate a MIGRATING server, so nothing runs a second copy, and destroying it would kill the guest in the middle of the move.
+It also looks after the services of the node (units.py), beside the fencing and never in its way.
 ponytail: needs at least two compute nodes (peers); the protected list can be a few seconds stale.
 """
 from __future__ import annotations
@@ -27,6 +28,8 @@ from shared.internal import internal_headers, token_matches
 from shared.proc import run
 from shared.watchdog_logic import decide
 
+from . import units
+
 log = logging.getLogger("ha-watchdog")
 HOST = os.getenv("HA_WATCHDOG_HOST") or os.getenv("COMPUTE_HOST") or os.getenv("NODE_NAME", "")
 PEERS = [p.strip().rstrip("/") for p in os.getenv("HA_WATCHDOG_PEERS", "").split(",") if p.strip()]
@@ -38,6 +41,7 @@ LIBVIRT_URI = os.getenv("LIBVIRT_URI", "qemu:///system")
 STATE_DIR = Path(os.getenv("HA_WATCHDOG_STATE_DIR", "/var/lib/cloudx/ha-watchdog"))
 FLAG = STATE_DIR / "fenced"   # compute-worker reads this path: while it exists, no auto-restart
 CACHE = STATE_DIR / "protected.json"
+PEER_CACHE = STATE_DIR / "peers.json"   # the peers that ha-api named, for when it cannot be asked any more
 HA_URL_FILE = STATE_DIR / "ha_api_url"   # last ha-api URL that resolved; used when the catalog cannot be reached
 MIGRATION_GRACE = float(os.getenv("HA_WATCHDOG_MIGRATION_GRACE", "1800"))  # the default live_migration_timeout
 INTERVAL = 5
@@ -48,6 +52,7 @@ class State:
     def __init__(self, now: float):
         self.last_ok = now
         self.killed = False
+        self.down: list[str] = []   # services of the node that do not work, for ha-api
         self.busy_since: float | None = None  # when a domain was first left alone because of a migration job
         self.destroyed: set[str] = set()  # destroyed during this isolation, so a later pass does not do it twice
 
@@ -86,7 +91,7 @@ def ha_api_url() -> str:
     return url
 
 
-def fetch(method: str, path: str):
+def fetch(method: str, path: str, body: dict | None = None):
     """(reachable, response). Any HTTP answer, even a 5xx or a refused connection, means the network path works."""
     reachable, fallback = False, None
     try:
@@ -96,7 +101,7 @@ def fetch(method: str, path: str):
         return False, None
     for base in bases:  # first instance that answers properly wins; a 5xx only counts as reachable
         try:
-            r = requests.request(method, base + path, headers=internal_headers(), timeout=5)
+            r = requests.request(method, base + path, json=body, headers=internal_headers(), timeout=5)
         except requests.ConnectionError as exc:
             reachable = reachable or "refused" in str(exc).lower() or "111" in str(exc)
             continue
@@ -108,9 +113,19 @@ def fetch(method: str, path: str):
     return reachable, fallback
 
 
+def known_peers() -> list[str]:
+    """The other watchdogs: those in the configuration, else those that ha-api named last."""
+    if PEERS:
+        return PEERS
+    try:
+        return json.loads(PEER_CACHE.read_text())
+    except (OSError, ValueError):
+        return []
+
+
 def ask_peers() -> list[bool]:
     out = []
-    for url in PEERS:
+    for url in known_peers():
         try:
             r = requests.get(url + "/reach", headers=internal_headers(), timeout=3)
             if r.status_code == 200:
@@ -165,7 +180,9 @@ def step(st: State, now: float) -> None:
         if r is not None and r.status_code == 200:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
             CACHE.write_text(json.dumps(r.json()))
-            fetch("POST", f"/internal/watchdog/{HOST}")
+            _, answer = fetch("POST", f"/internal/watchdog/{HOST}", {"port": PORT, "down": st.down})
+            if answer is not None and answer.status_code == 200 and "peers" in answer.json():
+                PEER_CACHE.write_text(json.dumps(answer.json()["peers"]))
             if FLAG.exists():
                 _, h = fetch("GET", f"/internal/hosts/{HOST}")
                 if h is not None and h.status_code == 200 and h.json().get("state") == "up":
@@ -174,7 +191,7 @@ def step(st: State, now: float) -> None:
     if st.killed or now - st.last_ok < TIMEOUT:
         return
     domains = [d for d in load_cache() if d not in st.destroyed]
-    verdict = decide(now, st.last_ok, TIMEOUT, ask_peers(), bool(PEERS), domains)
+    verdict = decide(now, st.last_ok, TIMEOUT, ask_peers(), bool(known_peers()), domains)
     log.warning("ha-api silent for %.0fs: %s", now - st.last_ok, verdict)
     if verdict == "kill":
         busy = [d for d in domains if migrating(d)]
@@ -211,12 +228,28 @@ def serve_reach(st: State) -> None:
     ThreadingHTTPServer((BIND, PORT), H).serve_forever()
 
 
+def check(st: State, checks: units.Checks) -> None:
+    try:
+        st.down = checks.look(time.monotonic())
+    except Exception:  # best-effort: looked at again in a moment
+        log.exception("the services of the node were not checked")
+
+
+def check_loop(st: State) -> None:
+    checks = units.Checks()
+    while True:
+        check(st, checks)
+        time.sleep(units.INTERVAL)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     if not HOST:
         raise SystemExit("ha-watchdog: set ha_watchdog_host (the node name ha-api knows)")
     st = State(time.monotonic())
     threading.Thread(target=serve_reach, args=(st,), daemon=True).start()
+    if units.UNITS:
+        threading.Thread(target=check_loop, args=(st,), daemon=True).start()
     while True:
         try:
             step(st, time.monotonic())

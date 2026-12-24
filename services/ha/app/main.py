@@ -22,6 +22,7 @@ from shared import policy
 from shared.auth_middleware import InternalAuth
 from shared.cors import cors_origins
 from shared.domain import can_see, owns, visible_projects
+from shared.ha_logic import is_stale
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 
@@ -84,8 +85,8 @@ def is_leader() -> bool:
 
 def fresh_start(db) -> None:
     """Hosts were judged by the previous leader: each gets a fresh 60 s. Not one that is known to be down, which would
-    look as if it had been heard."""
-    for h in db.scalars(select(Host).where(Host.state.in_(("up", "suspect")))):
+    look as if it had been heard, nor one whose worker is known to be silent."""
+    for h in db.scalars(select(Host).where(Host.state.in_(("up", "suspect")), Host.faults.is_(None))):
         h.last_seen = datetime.utcnow()
     db.commit()
 
@@ -148,22 +149,33 @@ def internal_host(host: str, db: DB):
         raise HTTPException(404, "Host not found")
     return {"state": h.state}
 
+class WatchdogIn(BaseModel):
+    port: int | None = Field(None, ge=1, le=65535)   # where it answers its peers
+    down: list[str] = []
+
 @app.post("/internal/watchdog/{host}", dependencies=[InternalAuth])
-def watchdog_seen(host: str, db: DB):
+def watchdog_seen(host: str, db: DB, body: WatchdogIn | None = None):
+    """The watchdog of a node is alive: what does not work there, and back to it the watchdogs that it can ask whether they
+    still reach ha-api."""
     h = db.get(Host, host)
     if not h:
         raise HTTPException(404, "Host not found")
-    h.watchdog_at = datetime.utcnow()
+    body = body or WatchdogIn()
+    h.watchdog_at, h.watchdog_port, h.reported = datetime.utcnow(), body.port, "; ".join(body.down)[:500] or None
     db.commit()
-    return {"ok": True}
+    others = db.scalars(select(Host).where(Host.host != host, Host.address.is_not(None), Host.watchdog_port.is_not(None)).order_by(Host.host))
+    return {"ok": True, "peers": [f"http://{f'[{o.address}]' if ':' in o.address else o.address}:{o.watchdog_port}"
+                                  for o in others if not is_stale(o.watchdog_at, h.watchdog_at)]}
 
 @app.get("/hosts")
 def list_hosts(current: Caller("ha:host:list"), db: DB):
     names = dict(db.execute(select(Segment.id, Segment.name)).all())
-    return {"items": [_host(h, names) for h in db.scalars(select(Host).order_by(Host.host))]}
+    full = policy.authorize("ha:host:update", current)   # what is broken on a node is for those who run it
+    return {"items": [_host(h, names, full) for h in db.scalars(select(Host).order_by(Host.host))]}
 
-def _host(h: Host, names: dict) -> dict:
-    return {"host": h.host, "state": h.state, "last_seen": _iso(h.last_seen), "fails": h.fails, "has_iqn": bool(h.initiator_iqn), "address": h.address,
+def _host(h: Host, names: dict, full: bool = True) -> dict:
+    more = {"faults": h.faults, "watchdog": bool(h.watchdog_at and not is_stale(h.watchdog_at, datetime.utcnow()))} if full else {}
+    return {**more, "host": h.host, "state": h.state, "last_seen": _iso(h.last_seen), "fails": h.fails, "has_iqn": bool(h.initiator_iqn), "address": h.address,
             "segment": names.get(h.segment_id), "reserved": h.reserved, "maintenance": h.maintenance, "held": h.held}
 
 class HostIn(BaseModel):
@@ -191,7 +203,7 @@ def update_host(host: str, body: HostIn, _: Caller("ha:host:update"), db: DB):
         h.maintenance = body.maintenance
     if reserved != h.reserved:
         try:
-            (api.reserve if reserved else api.open_reserved)(h.host)
+            (api.reserve if reserved else api.open)(h.host)
         except Exception as exc:
             raise HTTPException(502, f"compute-api did not change the host: {exc}"[:300])
         h.reserved = reserved

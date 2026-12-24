@@ -414,9 +414,12 @@ cloudx billing summary [project_id]
 | `share.delete` | share | A file share is gone |
 | `share_network.move` | share_network | A file share network went to another node, with its shares and its address; `old_host` and `new_host` |
 | `host.down` | host | A compute node is down, and its protected servers are moved; `source` is who said so (`monitor` is ha-api). No project: for admins |
+| `host.degraded` | host | A service of a compute node does not work, and the node gets no new servers; `reason` says which. Its servers run on. No project: for admins |
+| `host.healthy` | host | The services of that node work again, and it gets new servers. No project: for admins |
 | `host.recovery_held` | host | A compute node is silent and is not recovered, because too many of its segment are; `reason` says how many. No project: for admins |
 | `host.reserved_used` | host | A reserved compute node was taken into service for the servers of `for_host`; `left` says how many the segment still has. No project: for admins |
 | `host.recovered` | host | The recovery of that node has ended; `done`, `failed` and `skipped` count its servers. No project: for admins |
+| `server.auto_restart` | server | A guest that had stopped although nobody asked was started again; `reason` is what the hypervisor says, `attempt` counts the last 10 minutes |
 | `server.recover` | server | A protected server was moved off a node that was down; `old_host` |
 | `server.recover_error` | server | A protected server could not be moved; `reason` says why |
 | `telemetry.alarm.state_changed` | alarm | An alarm changed its state |

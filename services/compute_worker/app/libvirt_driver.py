@@ -380,6 +380,23 @@ def get_all_domain_states() -> dict[str, str]:
         conn.close()
 
 
+_STOP_REASONS = {1: "shut down from inside", 2: "destroyed", 3: "crashed", 4: "migrated", 5: "saved", 6: "failed to start", 7: "put back to a snapshot"}
+
+
+def stop_reason(name: str) -> str:
+    """Why a domain that is shut off stopped. "unknown" as well after a restart of the node or of libvirtd."""
+    try:
+        conn, domain = lookup(name)
+    except Exception:  # best-effort: it is not defined any more
+        return "gone"
+    try:
+        return _STOP_REASONS.get(domain.state()[1], "unknown")
+    except Exception:  # best-effort: only for the message
+        return "unknown"
+    finally:
+        conn.close()
+
+
 def get_domain_raw_counters(name: str, tap_name: str | None, disk_target: str = "sda") -> dict | None:
     """Read the current instantaneous hypervisor counters for one domain.
 

@@ -316,6 +316,33 @@ _EXPECTED_STATUS_FOR_POWER_STATE = {
 
 
 AUTO_RECOVERY = os.getenv("AUTO_RECOVERY_ENABLED", "true").lower() in ("1", "true", "yes")
+RESTARTS, RESTART_WINDOW = 3, 600   # a guest is started again at most this often in so many seconds
+_restarts: dict[str, list[float]] = {}   # server id -> when
+
+
+def _restart(server: dict, domain_name: str) -> bool:
+    """Start a guest that stopped although nobody asked. True when its record is settled: it runs again, or it has
+    stopped too often and is in ERROR now, where its owner can look at it and start it."""
+    server_id, now = server["id"], time.monotonic()
+    before = [t for t in _restarts.get(server_id, []) if now - t < RESTART_WINDOW]
+    why = libvirt_driver.stop_reason(domain_name)
+    if len(before) >= RESTARTS:
+        _restarts.pop(server_id, None)
+        log.error("[auto-recovery] server %s stopped %d times in %d minutes (%s): not started again", server_id, len(before) + 1, RESTART_WINDOW // 60, why)
+        conductor_mark_error(server_id, f"the guest stopped {len(before) + 1} times in {RESTART_WINDOW // 60} minutes (the last time: {why}); it is not started again by itself")
+        return True
+    log.warning("[auto-recovery] server %s (%s): domain '%s' stopped (%s), starting it", server.get("name"), server_id, domain_name, why)
+    try:
+        libvirt_driver.start(domain_name)
+    except Exception as exc:
+        log.error("[auto-recovery] failed to restart server %s: %s", server.get("name"), exc)
+        return False
+    _restarts[server_id] = [*before, now]
+    try:
+        _rpc.publish_event("server.auto_restart", {"server_id": server_id, "project_id": server.get("project_id"), "reason": why, "attempt": len(before) + 1})
+    except Exception as exc:  # best-effort: the guest runs
+        log.warning("event server.auto_restart not sent: %s", exc)
+    return True
 
 
 def sync_power_states() -> None:
@@ -360,17 +387,8 @@ def sync_power_states() -> None:
             down = db_status == "ACTIVE" and power_state in ("SHUTOFF", "MISSING", "SUSPENDED")
             if down and FENCED_FLAG.exists():
                 continue  # self-fenced by the HA watchdog: leave it for the evacuation, never restart or rewrite it
-            if AUTO_RECOVERY and down:
-                log.warning(
-                    "[auto-recovery] server %s (%s): domain '%s' is %s on hypervisor — attempting auto-restart",
-                    server.get("name"), server.get("id"), domain_name, power_state,
-                )
-                try:
-                    libvirt_driver.start(domain_name)
-                    log.info("[auto-recovery] server %s restarted successfully", server.get("name"))
-                    continue
-                except Exception as exc:
-                    log.error("[auto-recovery] failed to restart server %s: %s", server.get("name"), exc)
+            if AUTO_RECOVERY and down and _restart(server, domain_name):
+                continue
 
             log.warning(
                 "[sync] server %s (%s): domain '%s' is %s on hypervisor but DB says %s — correcting to %s",

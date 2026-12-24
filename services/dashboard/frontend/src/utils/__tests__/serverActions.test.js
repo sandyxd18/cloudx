@@ -20,6 +20,7 @@ test('a paused server is resumed', () => {
 test('the actions keep the states they had', () => {
   assert.equal(canRun('suspend', 'ACTIVE'), true)
   assert.equal(canRun('start', 'SHUTOFF'), true)
+  assert.equal(canRun('start', 'ERROR'), true)   // one that stopped too often is started by hand
   assert.equal(canRun('shelve', 'SHUTOFF'), true)
   assert.equal(canRun('unshelve', 'SHELVED_OFFLOADED'), true)
   assert.equal(canRun('confirmResize', 'VERIFY_RESIZE'), true)

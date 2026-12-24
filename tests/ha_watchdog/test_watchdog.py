@@ -24,9 +24,14 @@ def w(monkeypatch, tmp_path):
     m.busy = set()  # domains that have a live-migration job running
     m.migrating = lambda domain: domain in m.busy
 
-    def fetch(method, path):
+    m.posted = []
+
+    def fetch(method, path, body=None):
         if not m.net["up"]:
             return False, None
+        if path.startswith("/internal/watchdog"):
+            m.posted.append(body)
+            return True, Resp(200, {"ok": True, "peers": m.net.get("told", [])})
         if path.startswith("/internal/protected-domains"):
             return True, Resp(200, {"domains": ["dom1"]})
         if path.startswith("/internal/hosts"):
@@ -267,3 +272,40 @@ def test_migrating_reads_the_job_that_virsh_reports(w, monkeypatch, text, rc, ex
     monkeypatch.setattr(m, "run", lambda cmd, check=True: seen.append(cmd) or Out(text, rc))
     assert m.migrating("dom1") is expected
     assert seen == [["virsh", "-c", m.LIBVIRT_URI, "domjobinfo", "dom1"]]
+
+
+def test_it_learns_its_peers_from_ha_api_and_remembers_them(w, monkeypatch):
+    monkeypatch.setattr(w, "PEERS", [])
+    w.net["told"] = ["http://10.0.0.2:8021"]
+    st = w.State(0)
+    isolate(w, st)
+    assert w.known_peers() == ["http://10.0.0.2:8021"]
+    w.step(st, 50)
+    assert len(w.calls) == 1   # with peers it may stop the servers of a node that is cut off
+
+
+def test_peers_in_the_configuration_come_first(w):
+    w.net["told"] = ["http://10.0.0.2:8021"]
+    w.step(w.State(0), 0)
+    assert w.known_peers() == ["http://peer:8021"]
+
+
+def test_it_tells_ha_api_what_does_not_run_on_the_node(w):
+    st = w.State(0)
+    st.down = ["libvirtd does not run"]
+    w.step(st, 0)
+    assert w.posted == [{"port": w.PORT, "down": ["libvirtd does not run"]}]
+
+
+def test_the_checks_run_beside_the_fencing(w, monkeypatch):
+    """A restart that hangs for a minute must not keep the watchdog from stopping servers."""
+    st = w.State(0)
+
+    class Checks:
+        def look(self, now):
+            raise RuntimeError("systemd is away")
+    w.check(st, Checks())
+    assert st.down == []
+    monkeypatch.setattr(Checks, "look", lambda self, now: ["ovn-controller does not run"])
+    w.check(st, Checks())
+    assert st.down == ["ovn-controller does not run"]

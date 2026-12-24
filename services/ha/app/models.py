@@ -37,10 +37,19 @@ class Host(Base):
     fails: Mapped[int] = mapped_column(Integer, default=0)   # failed attempts to cut a disk off in this outage
     suspect_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     watchdog_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    watchdog_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reported: Mapped[str | None] = mapped_column(String, nullable=True)   # what does not work, in the last word of its watchdog
+    faults: Mapped[str | None] = mapped_column(String, nullable=True)     # the same with a silent worker, as the monitor sees it
+    closed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # disabled in compute by the monitor for that
     segment_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     reserved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # kept empty for a recovery of its segment
     maintenance: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # not recovered, and takes no recovered servers
     held: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # silent, but not recovered: too many of its segment are
+
+
+def alive_at(h: Host) -> datetime:
+    """When anything of the host was heard: its compute-worker or its watchdog."""
+    return max(h.last_seen, h.watchdog_at) if h.watchdog_at else h.last_seen
 
 
 class Protected(Base):

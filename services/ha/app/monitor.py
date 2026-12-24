@@ -12,7 +12,7 @@ from shared.internal import internal_headers
 from shared.ha_logic import SHARED_CEPH, SHARED_NFS, is_stale, next_state
 
 from . import recovery, segments
-from .models import Host, Segment
+from .models import Host, Segment, alive_at
 
 log = logging.getLogger("ha-api")
 SERVICES = {"compute": "compute", "block": "volume"}
@@ -112,11 +112,20 @@ class Api:
         self.call("compute", "POST", f"/servers/{sid}/evacuate", {"hosts": hosts} if hosts else None, timeout=60)  # it picks a host and reads every port first
 
     def reserve(self, host: str) -> None:
-        """No new server is placed on it. Nor by a recovery, before open_reserved."""
+        """No new server is placed on it. Nor by a recovery, before open()."""
         self.call("compute", "PUT", f"/os-services/{host}", {"disabled": True, "disabled_reason": "reserved for recoveries (ha)"})
 
-    def open_reserved(self, host: str) -> None:
+    def open(self, host: str) -> None:
         self.call("compute", "PUT", f"/os-services/{host}", {"disabled": False})
+
+    def disabled_for(self, host: str) -> str | None:
+        """The reason why the host is out of scheduling ("" when none was given), None when it is not."""
+        return next((s.get("disabled_reason") or "" for s in self.call("compute", "GET", "/os-services")["services"]
+                     if s["host"] == host and s["status"] == "disabled"), None)
+
+    def close(self, host: str, reason: str) -> None:
+        """Out of scheduling, until open()."""
+        self.call("compute", "PUT", f"/os-services/{host}", {"disabled": True, "disabled_reason": reason[:200]})
 
     def server_status(self, sid: str) -> str:
         return self.server(sid).get("status", "")
@@ -159,9 +168,9 @@ def cycle(db, api, now: datetime, leading=lambda: True) -> bool:
     hosts = db.scalars(select(Host).order_by(Host.host)).all()
     # Hosts that are all silent at once did not all die: it is ha-api that nobody reaches. Their servers still run, and
     # cutting them off from their disks would stop the whole cloud.
-    alone = all(is_stale(h.last_seen, now) for h in hosts if not h.maintenance)
+    alone = all(is_stale(alive_at(h), now) for h in hosts if not h.maintenance)
     for h in hosts:
-        stale = is_stale(h.last_seen, now)
+        stale = is_stale(alive_at(h), now)
         if h.state == "fenced":
             if h.nfs_blocked and h.address:
                 keep_blocked(api, h, now)
@@ -169,12 +178,43 @@ def cycle(db, api, now: datetime, leading=lambda: True) -> bool:
             recovery.look_again(db, api, h, now)
         elif h.state != "recovering" and not h.maintenance:
             _watch(db, h, stale, alone, now)
+            if h.state == "up":
+                check_health(db, api, h, now)
         if h.state == "recovering":
             recovery.step(db, api, h, now, leading)
     busy = any(h.state == "recovering" for h in hosts)
     if not busy:
         prune(db, api, now)
     return busy
+
+
+CLOSED = "ha: "   # begins the reason of a host that the monitor took out of scheduling
+
+
+def check_health(db, api, h, now: datetime) -> None:
+    """A node that is there, but on which something does not work, gets no new servers. Its guests are not touched."""
+    faults = [h.reported] if h.reported and h.watchdog_at and not is_stale(h.watchdog_at, now) else []
+    if is_stale(h.last_seen, now) and "cloudx-compute-worker" not in (h.reported or ""):
+        faults.append("cloudx-compute-worker is silent")
+    before, h.faults = h.faults, "; ".join(faults) or None
+    db.commit()
+    if h.faults and not before:
+        log.warning("%s is closed to new servers: %s", h.host, h.faults)
+        recovery.publish_event("host.degraded", {"host": h.host, "reason": h.faults})
+    elif before and not h.faults:
+        recovery.publish_event("host.healthy", {"host": h.host})
+    try:
+        if h.faults and not h.closed and api.disabled_for(h.host) is None:   # one that an admin has disabled is theirs to enable
+            api.close(h.host, CLOSED + h.faults)
+            h.closed = True
+        elif h.closed and not h.faults:
+            if (api.disabled_for(h.host) or "").startswith(CLOSED):
+                api.open(h.host)
+            h.closed = False
+        db.commit()
+    except Exception as exc:  # best-effort: tried again in the next cycle
+        db.rollback()
+        log.warning("compute-api did not change %s: %s", h.host, exc)
 
 
 def _watch(db, h, stale: bool, alone: bool, now: datetime) -> None:
