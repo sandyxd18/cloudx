@@ -1,4 +1,4 @@
-"""The disks of file shares, in the volume group of this node.
+"""The disks of file shares of the type lvm, in the volume group of this node, and what those in Ceph (ceph.py) have in common with them.
 
   fsp-<share>  a thin pool for one share: room for its files and for all its snapshots, taken in full
   fs-<share>   the share: ext4 in that pool. It gets this name when its files are in place, so a disk of this name is a whole one
@@ -44,8 +44,8 @@ def dev(name: str) -> str:
     return f"/dev/{VG}/{name}"
 
 
-def have() -> dict[str, dict]:
-    """The disks of file shares on this node, by name."""
+def have(shares: list[dict] | None = None) -> dict[str, dict]:
+    """The disks of file shares on this node, by name, whatever the share."""
     # -S, not a positional VG: cloudx.conf's lvm_vg_name lands in the environment as LVM_VG_NAME, which LVM reads as its
     # default VG and then takes a bare "vg-cloudx" argument for an LV name.
     out = sh("lvs", "--noheadings", "--nosuffix", "--units", "m", "--separator", "|", "-o", "lv_name,lv_size,pool_lv,lv_tags,lv_metadata_size", "-S", f"vg_name={VG}")
@@ -57,6 +57,13 @@ def have() -> dict[str, dict]:
     if not res and not sh("vgs", "--noheadings", "-o", "vg_name", "-S", f"vg_name={VG}").strip():
         raise RuntimeError(f"volume group {VG} not found")   # lvs succeeds and lists nothing then: not the same as no shares
     return res
+
+
+def room_gb() -> int:
+    free = sh("vgs", "--noheadings", "--nosuffix", "--units", "g", "-o", "vg_free", "-S", f"vg_name={VG}").strip()
+    if not free:
+        raise RuntimeError(f"volume group {VG} not found")
+    return int(float(free))
 
 
 # --- mounts
@@ -123,13 +130,13 @@ def grow_pool(sid: str, mb: int, disks: dict) -> None:
         sh("lvextend", "-q", "--poolmetadatasize", f"+{more}M", dev(f"fsp-{sid}"))
 
 
-def check(name: str) -> None:
-    """A full check, which resize2fs asks for. 1: it found something and repaired it."""
-    p = run(["e2fsck", "-fp", dev(name)], check=False, timeout=LONG)
+def check(device: str, full: bool = True) -> None:
+    """A full check, which resize2fs asks for; otherwise it is read only when it was not closed well. 1: it found something and repaired it."""
+    p = run(["e2fsck", "-fp" if full else "-p", device], check=False, timeout=LONG)
     if p.returncode & 8:   # not checked at all, for one because a command of before a restart of the worker still works on it
         raise RuntimeError(f"e2fsck failed: {(p.stderr or p.stdout).strip()[:300]}")
     if p.returncode > 1:
-        log.error("%s: e2fsck: %s", name, (p.stdout or p.stderr).strip()[:1000])
+        log.error("%s: e2fsck: %s", device, (p.stdout or p.stderr).strip()[:1000])
         raise Damaged("its file system has errors that are not repaired without a person: ask an operator")
 
 
@@ -164,7 +171,7 @@ def create(s: dict) -> None:
     if s["snapshot_id"]:
         # ponytail: a copy, so that the share and the snapshot need nothing of each other afterwards; it reads only blocks in use
         sh("e2image", "-ra", dev(f"fss-{s['snapshot_id']}"), dev(new), timeout=LONG)
-        check(new)
+        check(dev(new))
         sh("tune2fs", "-U", "random", dev(new))   # ganesha does not export two file systems of one UUID
         sh("resize2fs", dev(new), timeout=LONG)
     else:
@@ -202,23 +209,28 @@ def once(what: str):
     return wrap
 
 
-@once("made smaller")
-def shrink(sid: str, size_gb: int) -> None:
-    """Not mounted. The file system first: the disk is only cut where nothing is."""
-    d = dev(f"fs-{sid}")
-    check(f"fs-{sid}")
+def cut(d: str, size_gb: int, cut_disk) -> None:
+    """The file system first: the disk is only cut where nothing is."""
+    check(d)
     p = run(["resize2fs", d, f"{size_gb}G"], check=False, timeout=LONG)
     if p.returncode:
         text = (p.stderr or p.stdout).strip()
-        check(f"fs-{sid}")
+        check(d)
         if "smaller than minimum" in text or "No space left" in text:
             raise Refused(f"it did not shrink to {size_gb} GB: its files do not fit")
         raise RuntimeError(f"resize2fs failed: {text[:300]}")
     try:
-        sh("lvreduce", "-y", "-f", "-q", "-L", f"{size_gb * GB}M", d)
+        cut_disk()
     except RuntimeError:
         sh("resize2fs", d, timeout=LONG)   # as large as its disk again
         raise
+
+
+@once("made smaller")
+def shrink(sid: str, size_gb: int) -> None:
+    """Not mounted."""
+    d = dev(f"fs-{sid}")
+    cut(d, size_gb, lambda: sh("lvreduce", "-y", "-f", "-q", "-L", f"{size_gb * GB}M", d))
 
 
 @once("put back to its snapshot")

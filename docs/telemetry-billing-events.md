@@ -412,6 +412,7 @@ cloudx billing summary [project_id]
 | `share.update` | share | A file share is being resized or put back to a snapshot; `change` is `extend`, `shrink` or `revert` |
 | `share.error` | share | A file share does not work; `reason` says why. Sent once, it is tried again |
 | `share.delete` | share | A file share is gone |
+| `share_network.move` | share_network | A file share network went to another node, with its shares and its address; `old_host` and `new_host` |
 | `telemetry.alarm.state_changed` | alarm | An alarm changed its state |
 
 CLI:

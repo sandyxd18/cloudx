@@ -1,4 +1,5 @@
 """One share network on this node: a namespace that has its address, and the NFS-Ganesha that listens in it."""
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -11,7 +12,7 @@ from pathlib import Path
 from shared.ganesha_cfg import refused, render
 from shared.proc import run
 
-from . import disks
+from . import ceph, disks
 from .disks import sh
 
 log = logging.getLogger("file-store-worker")
@@ -60,6 +61,20 @@ def ensure_netns(n: dict) -> None:
     _made.add(n["id"])
 
 
+def running(nid: str) -> bool:
+    return pid_of(STATE / nid) is not None
+
+
+def in_ceph() -> list[str]:
+    """The share networks of ceph that this node has, or had before a restart."""
+    return [d.parent.name for d in STATE.glob("*/ceph")]
+
+
+def recovery(n: dict) -> Path:
+    """Where ganesha writes down its clients: beside the shares, so that it goes where they go."""
+    return disks.MOUNTS / ceph.place(f"fsr-{n['id']}") if n.get("share_type") == "ceph" else STATE / n["id"] / "recovery"
+
+
 def hold(n: dict, shares: list[dict]) -> None:
     """Whoever may mount one of these shares gets no answer until the next call without them. While ganesha does not have a share
     it calls its files stale, and a program that has one open then fails until it opens it again; without an answer it waits."""
@@ -94,6 +109,15 @@ def pid_of(d: Path) -> int | None:
         return None
 
 
+def once_each(d: Path) -> None:
+    """The names of the clients, before ganesha reads them. When the last one died while it waited for its clients, those that were
+    back already are in both of its lists: it would count them twice, wait for the second ones, and take no new files until GRACE ends."""
+    for old in d.glob("v4old/*/*"):
+        if (d / "v4recov" / old.relative_to(d / "v4old")).is_dir():
+            with contextlib.suppress(OSError):   # a long name is a path of several directories; it is left as it is
+                old.rmdir()
+
+
 def tell_ganesha(n: dict, d: Path, cfg: str) -> set[str]:
     """Start ganesha or make it read its config again (SIGHUP); returns the shares it refused. It has no parse-only mode and
     signals no result: its log says when it is done and which blocks were wrong."""
@@ -105,6 +129,7 @@ def tell_ganesha(n: dict, d: Path, cfg: str) -> set[str]:
     if pid:
         sh("kill", "-HUP", str(pid))
     else:
+        once_each(recovery(n))
         sh("ip", "netns", "exec", names(n["id"])[0], "ganesha.nfsd", "-f", str(d / "ganesha.conf"), "-p", str(d / "ganesha.pid"),
            "-L", str(logfile), "-N", "NIV_EVENT")
     done, end = "Reread exports complete" if pid else "NFS SERVER INITIALIZED", time.monotonic() + WAIT
@@ -130,8 +155,11 @@ def apply_ganesha(n: dict, shares: list[dict]) -> set[str]:
     from validated CIDRs, levels and UUIDs."""
     d = STATE / n["id"]
     d.mkdir(parents=True, exist_ok=True)
+    if n.get("share_type") == "ceph":
+        (d / "ceph").touch()
+    (recovery(n) / "v4recov").mkdir(parents=True, exist_ok=True)
     cfg = render(n["ip"], [{"id": s["id"], "path": str(disks.MOUNTS / s["id"]), "rules": s["rules"], "export_id": s["export_id"]}
-                           for s in shares])
+                           for s in shares], recovery=str(recovery(n)), scope=f"cloudx-{n['id']}")
     digest = hashlib.sha256(cfg.encode()).hexdigest()
     if _applied.get(n["id"]) == digest and pid_of(d):
         return set()
@@ -150,9 +178,14 @@ def apply_ganesha(n: dict, shares: list[dict]) -> set[str]:
 
 def stop(nid: str) -> None:
     d = STATE / nid
-    pid = pid_of(d)
-    if pid:
-        sh("kill", str(pid), ok=True)
+    if pid := pid_of(d):
+        sh("kill", "-KILL", str(pid), ok=True)   # it keeps nothing to itself that a client was told is written
+        for _ in range(100):
+            if not pid_of(d):
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError(f"ganesha of share network {nid} does not end")
     ns, dev = names(nid)
     sh("ovs-vsctl", "--if-exists", "del-port", "br-int", dev, ok=True)
     sh("ip", "netns", "del", ns, ok=True)

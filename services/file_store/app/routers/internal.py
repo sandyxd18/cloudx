@@ -1,5 +1,6 @@
 """For the other services: the work of a node and how it went (file-store-worker), what to bill, and what the reaper may delete."""
 from datetime import datetime, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks
 from pydantic import BaseModel
@@ -7,7 +8,7 @@ from shared.auth_middleware import InternalAuth
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import access, peers
+from .. import access, nodes, peers
 from ..access import event, log
 from ..db import DB
 from ..models import AccessRule, Share, ShareNetwork, Snapshot
@@ -25,6 +26,7 @@ def internal_shares(db: DB):
 
 @router.get("/internal/fs-agent/{host}", dependencies=[InternalAuth])
 def agent_state(host: str, db: DB, tasks: BackgroundTasks):
+    nodes.heard(db, host)
     nets = list(db.scalars(select(ShareNetwork).where(ShareNetwork.host == host)))
     shares = list(db.scalars(select(Share).where(Share.share_network_id.in_([n.id for n in nets])))) if nets else []
     ids = [s.id for s in shares]
@@ -36,17 +38,29 @@ def agent_state(host: str, db: DB, tasks: BackgroundTasks):
     for r in db.scalars(select(AccessRule).where(AccessRule.share_id.in_(ids))) if ids else []:
         rules.setdefault(r.share_id, []).append({"to": r.to_cidr, "level": r.level})
     for n in nets:
-        if n.status != "deleting" and n.ingress != peers.wanted_ingress(db, n):
-            tasks.add_task(peers.sync_ingress, n.id)   # after the answer: the worker does not wait for networking-api
+        if n.status != "deleting" and not peers.in_step(db, n):
+            tasks.add_task(peers.sync_port, n.id)   # after the answer: the worker does not wait for networking-api
+    sources = {x.id: x.share_id for x in db.scalars(select(Snapshot).where(Snapshot.id.in_([s.snapshot_id for s in shares if s.snapshot_id])))} if shares else {}
     return {
-        "share_networks": [{"id": n.id, "port_name": n.port_name, "mac": n.mac, "ip": n.ip, "prefix": n.prefix,
+        "share_networks": [{"id": n.id, "share_type": n.share_type, "leave": n.move_to is not None, "port_name": n.port_name, "mac": n.mac, "ip": n.ip, "prefix": n.prefix,
                             "gateway": n.gateway, "status": n.status, "status_reason": n.status_reason} for n in nets],
         "shares": [{"id": s.id, "share_network_id": s.share_network_id, "size_gb": s.size_gb, "status": s.status, "status_reason": s.status_reason,
-                    "ready": s.ready_at is not None, "snapshot_id": s.snapshot_id, "revert_to": s.revert_to, "task": s.task,
+                    "ready": s.ready_at is not None, "snapshot_id": s.snapshot_id, "snapshot_of": sources.get(s.snapshot_id), "revert_to": s.revert_to, "task": s.task,
                     "export_id": s.export_id, "rules": rules.get(s.id, [])} for s in shares],
         "snapshots": [{"id": s.id, "share_id": s.share_id, "size_gb": s.size_gb, "status": s.status}
                       for s in (db.scalars(select(Snapshot).where(Snapshot.share_id.in_(ids))) if ids else [])],
     }
+
+
+class AliveIn(BaseModel):
+    chassis: str | None = None
+    room: dict[Literal["lvm", "ceph"], int]   # GB, for each type that the node can hold now
+
+
+@router.post("/internal/fs-agent/{host}/alive", dependencies=[InternalAuth])
+def agent_alive(host: str, body: AliveIn, db: DB):
+    nodes.heard(db, host, body.chassis, body.room)
+    return {"ok": True}
 
 
 class Outcome(BaseModel):
@@ -84,17 +98,19 @@ def _settle(row, o: Outcome) -> None:
 
 @router.post("/internal/fs-agent/{host}/report", dependencies=[InternalAuth])
 def agent_report(host: str, body: ReportIn, db: DB, tasks: BackgroundTasks):
+    """A node is only heard about what is its own: after a move, the old one may still speak."""
+    mine = set(db.scalars(select(ShareNetwork.id).where(ShareNetwork.host == host).with_for_update()))
     for sid, given in body.snapshots.items():
-        if (snap := db.get(Snapshot, sid, with_for_update=True)) and (o := _outcome(snap, given)) and o.status:
+        if (snap := db.get(Snapshot, sid, with_for_update=True)) and db.get(Share, snap.share_id).share_network_id in mine and (o := _outcome(snap, given)) and o.status:
             db.delete(snap) if o.status == "deleted" else _settle(snap, o)
     db.flush()
     for sid, given in body.shares.items():
-        if (s := db.get(Share, sid, with_for_update=True)) and (o := _outcome(s, given)):
+        if (s := db.get(Share, sid, with_for_update=True)) and s.share_network_id in mine and (o := _outcome(s, given)):
             _share(db, s, o, tasks)
     db.commit()
     for nid, given in body.share_networks.items():
-        if (n := db.get(ShareNetwork, nid, with_for_update=True)) and (o := _outcome(n, given)) and o.status:
-            _network(db, n, o)
+        if (n := db.get(ShareNetwork, nid, with_for_update=True, populate_existing=True)) and n.host == host and (o := _outcome(n, given)) and o.status:
+            nodes.left(db, n) if o.status == "left" else _network(db, n, o)
         db.commit()
     return {"ok": True}
 

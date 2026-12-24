@@ -37,7 +37,7 @@ def test_access_rejects_bad_level_and_size():
 
 
 def test_render_deny_all_without_rules_and_squash():
-    cfg = render("10.0.0.9", [{"id": "a", "path": "/m/a", "rules": [], "export_id": 1}])
+    cfg = render("10.0.0.9", [{"id": "a", "path": "/m/a", "rules": [], "export_id": 1}], "/r", "sn")
     assert "CLIENT" not in cfg and "Root_Squash" in cfg and "No_Root_Squash" not in cfg
     assert "Bind_addr = 10.0.0.9" in cfg and "Protocols = 4" in cfg
 
@@ -45,10 +45,15 @@ def test_render_deny_all_without_rules_and_squash():
 def test_render_levels_and_deterministic():
     shares = [{"id": "b", "path": "/m/b", "rules": [{"to": "10.0.0.5/32", "level": "ro"}], "export_id": 2},
               {"id": "a", "path": "/m/a", "rules": [{"to": "10.0.0.0/24", "level": "rw"}], "export_id": 1}]
-    cfg = render("10.0.0.9", shares)
+    cfg = render("10.0.0.9", shares, "/r", "sn")
     assert "Clients = 10.0.0.5/32" in cfg and "Access_Type = RO" in cfg and "Access_Type = RW" in cfg
     random.shuffle(shares)
-    assert render("10.0.0.9", shares) == cfg
+    assert render("10.0.0.9", shares, "/r", "sn") == cfg
+
+
+def test_a_server_that_moved_is_the_same_one_to_its_clients():
+    cfg = render("10.0.0.9", [], "/m/r-1", "cloudx-1")
+    assert 'RecoveryRoot = "/m/r-1";' in cfg and 'Server_Scope = "cloudx-1";' in cfg and 'Server_Owner = "cloudx-1";' in cfg
 
 
 def test_plan_goes_by_the_disk():
@@ -67,6 +72,14 @@ def test_plan_goes_by_the_disk():
     assert m.plan(share("shrinking"), disk(2)) == "shrink" and m.plan(share("shrinking"), disk()) is None
     assert m.plan(share("reverting", task="t"), disk()) == "revert"
     assert m.plan(share("reverting", task="t"), disk(tags=["cx_t"])) is None
+
+
+def test_plan_of_a_disk_that_is_opened():
+    m = load_plan()
+    s = {"status": "available", "size_gb": 1, "ready": True, "task": None}
+    d = {"mb": 1024, "pool": "volumes", "tags": []}
+    assert [m.plan(s, {**d, "state": x}) for x in ("open", "closed", "broken")] == [None, "open", "reopen"]
+    assert m.plan({**s, "size_gb": 2}, {**d, "state": "closed"}) == "extend" and m.plan({**s, "status": "deleting"}, {**d, "state": "broken"}) == "delete"
 
 
 def test_the_pool_holds_the_share_and_every_snapshot_in_full():

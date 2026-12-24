@@ -103,3 +103,9 @@ def test_each_side_is_on_its_own_node(two):
     assert two.api.put(f"/internal/ports/{pid}/chassis", json={"chassis": "c-1"}, headers=TOKEN).status_code == 200
     assert two.api.put(f"/internal/ports/{pid}/ingress", json={"rules": []}, headers=TOKEN).status_code == 409   # it follows the VIP
     assert json.dumps(text(two)).count("requested-chassis") == 1
+
+
+def test_the_address_of_file_shares_is_on_one_node(two):
+    port = two.api.post("/ports", json={"name": "fs", "network": "net-p2", "device_owner": "cloudx:fileshare"}, headers=TOKEN).json()
+    assert two.api.put(f"/internal/ports/{port['id']}/chassis", json={"chassis": "c-2"}, headers=TOKEN).status_code == 200
+    assert 'requested-chassis="c-2"' in "\n".join(text(two))

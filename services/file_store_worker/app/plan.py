@@ -6,7 +6,8 @@ GB = 1024   # disks are measured in MB
 
 
 def plan(s: dict, disk: dict | None) -> str | None:
-    """delete, create, gone, revert, shrink, extend, or None. `disk`: {"mb", "pool", "tags"}, None without one."""
+    """delete, create, gone, reopen, revert, shrink, extend, open, or None. `disk`: {"mb", "pool", "tags"}, None without one; one in
+    Ceph also has a "state"."""
     if s["status"] == "deleting":
         return "delete"
     fresh = not s["ready"] and s["status"] in ("creating", "error")   # nobody has had it yet: an empty disk in its place loses nothing
@@ -14,13 +15,15 @@ def plan(s: dict, disk: dict | None) -> str | None:
         return "create" if fresh else "gone"
     if fresh and s["status"] == "error" and not disk["pool"]:
         return "create"   # by a worker of 1.0, which named the disk before it had a file system
+    if disk.get("state") == "broken":
+        return "reopen"
     if s["task"] and tag(s["task"]) not in disk["tags"]:
         return "revert"
     if disk["mb"] > s["size_gb"] * GB:
         return "shrink"
     if disk["mb"] < s["size_gb"] * GB or s["status"] in ("extending", "error"):   # also a disk that grew without its file system
         return "extend"
-    return None
+    return "open" if disk.get("state") == "closed" else None
 
 
 def tag(task: str) -> str:

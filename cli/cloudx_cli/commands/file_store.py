@@ -22,15 +22,16 @@ def network():
 @network.command("list")
 @click.pass_context
 def network_list(ctx):
-    _output(_api("get", _u("/share-networks"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["id", "name", "ip", "status", "status_reason"])
+    _output(_api("get", _u("/share-networks"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["id", "name", "share_type", "ip", "host", "status", "status_reason"])
 
 @network.command("create")
 @click.argument("name")
 @click.option("--network", "network_id", required=True, help="Tenant network, name or id")
 @click.option("--subnet", "subnet_id", default=None)
+@click.option("--type", "share_type", type=click.Choice(["lvm", "ceph"]), help="Of its shares; see `file-store type list`")
 @click.pass_context
-def network_create(ctx, name, network_id, subnet_id):
-    body = {"name": name, "network_id": network_id, **({"subnet_id": subnet_id} if subnet_id else {})}
+def network_create(ctx, name, network_id, subnet_id, share_type):
+    body = {"name": name, "network_id": network_id, **({"subnet_id": subnet_id} if subnet_id else {}), **({"share_type": share_type} if share_type else {})}
     _output(_api("post", _u("/share-networks"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
 
 @network.command("show")
@@ -45,6 +46,14 @@ def network_show(ctx, ref):
 @click.pass_context
 def network_rename(ctx, ref, name):
     _output(_api("patch", _u(f"/share-networks/{path_ref(ref)}"), ctx.obj["profile"], json={"name": name}), ctx.obj["fmt"])
+
+@network.command("move")
+@click.argument("ref")
+@click.option("--host", help="File store node; without it, any that can take it")
+@click.pass_context
+def network_move(ctx, ref, host):
+    """To another node, with its shares and its address (admin; type ceph). Its clients wait for some seconds"""
+    _output(_api("post", _u(f"/share-networks/{path_ref(ref)}/move"), ctx.obj["profile"], json={"host": host} if host else {}), ctx.obj["fmt"])
 
 @network.command("delete")
 @click.argument("ref")
@@ -155,6 +164,37 @@ def snapshot_rename(ctx, ref, name):
 @click.pass_context
 def snapshot_delete(ctx, ref):
     _api("delete", _u(f"/snapshots/{path_ref(ref)}"), ctx.obj["profile"])
+
+@file_store.group("type")
+def share_type():
+    """Types of shares: where their disks are"""
+
+@share_type.command("list")
+@click.pass_context
+def type_list(ctx):
+    _output(_api("get", _u("/share-types"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["name", "default", "available", "description"])
+
+@file_store.group("node")
+def node():
+    """File store nodes (admin)"""
+
+@node.command("list")
+@click.pass_context
+def node_list(ctx):
+    _output(_api("get", _u("/nodes"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["host", "status", "enabled", "room_gb", "share_networks", "last_seen"])
+
+@node.command("disable")
+@click.argument("host")
+@click.pass_context
+def node_disable(ctx, host):
+    """Nothing new comes to this node. What it has stays until you move it"""
+    _output(_api("patch", _u(f"/nodes/{path_ref(host)}"), ctx.obj["profile"], json={"enabled": False}), ctx.obj["fmt"])
+
+@node.command("enable")
+@click.argument("host")
+@click.pass_context
+def node_enable(ctx, host):
+    _output(_api("patch", _u(f"/nodes/{path_ref(host)}"), ctx.obj["profile"], json={"enabled": True}), ctx.obj["fmt"])
 
 @file_store.group("access")
 def access():

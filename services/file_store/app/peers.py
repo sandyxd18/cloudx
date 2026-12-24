@@ -5,13 +5,13 @@ import logging
 
 import requests
 from fastapi import HTTPException
-from shared import catalog
+from shared import catalog, segments
 from shared.internal import internal_headers, on_behalf_headers
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .db import SessionLocal
-from .models import AccessRule, Share, ShareNetwork, new_id
+from .models import AccessRule, Node, Share, ShareNetwork, new_id
 
 log = logging.getLogger("file-store-api")
 OWNER, NFS = "cloudx:fileshare", 2049
@@ -46,6 +46,26 @@ def reason(exc: Exception) -> str:
     """For status_reason, which the owner reads."""
     no = refused(exc)
     return f"networking-api: {no.detail}" if no else "networking-api does not answer"
+
+
+def reach_of_new(network: str, subnet_id: str | None, caller: dict) -> list[str] | None:
+    """The nodes that a port of a routed network can be on; None for any node. What networking refuses is said when the port is made."""
+    try:
+        nid = net("GET", f"/networks/{network}", caller=caller).get("id", network)
+        return segments.ask(net, [("network", nid), *([("subnet", subnet_id)] if subnet_id else [])])
+    except AWAY:
+        return None
+
+
+def draining() -> set[str]:
+    """The nodes that are being emptied with `cloudx host drain`."""
+    try:
+        r = requests.get(f"{catalog.url('compute').rstrip('/')}/os-services", headers=internal_headers(), timeout=10)
+        r.raise_for_status()
+        return {s["host"] for s in r.json().get("services", []) if s.get("status") == "disabled" and s.get("disabled_reason") == "drain"}
+    except (*AWAY, ValueError) as exc:
+        log.warning("could not ask which nodes are drained: %s", exc)
+        return set()
 
 
 def _check_subnet(network: str, subnet_id: str, caller: dict) -> None:
@@ -105,18 +125,34 @@ def wanted_ingress(db: Session, n: ShareNetwork) -> str:
     return json.dumps([str(c) for c in ipaddress.collapse_addresses(ipaddress.ip_network(r) for r in rules)])
 
 
-def sync_ingress(nid: str) -> None:
-    """The security group of the port follows the access rules. What fails is tried again when the worker asks for its work."""
+def wanted_chassis(db: Session, n: ShareNetwork) -> str | None:
+    node = db.get(Node, n.host)
+    return node.chassis if node and node.chassis else n.chassis
+
+
+def in_step(db: Session, n: ShareNetwork) -> bool:
+    return n.ingress == wanted_ingress(db, n) and n.chassis == wanted_chassis(db, n)
+
+
+def sync_port(nid: str) -> None:
+    """The port of a share network is on its node, and lets in whom the access rules name. What fails is tried again when the worker
+    asks for its work."""
     with SessionLocal() as db:
         n = db.get(ShareNetwork, nid, with_for_update=True)   # one at a time: the last list sent is the last one written down
-        if not n or n.status == "deleting" or not n.port_id or (want := wanted_ingress(db, n)) == n.ingress:
+        if not n or not n.port_id or n.status == "deleting" or in_step(db, n):
             return
+        what = "its address is not on its node yet"
         try:
-            set_ingress(n.port_id, json.loads(want))
-            n.ingress = want
+            if n.chassis != (chassis := wanted_chassis(db, n)):   # OVN takes no other node for it: the old one may still have the port
+                net("PUT", f"/internal/ports/{n.port_id}/chassis", json={"chassis": chassis})
+                n.chassis = chassis
+            what = "the access rules are not all in force"
+            if n.ingress != (want := wanted_ingress(db, n)):
+                set_ingress(n.port_id, json.loads(want))
+                n.ingress = want
             if n.status == "active":
                 n.status_reason = None
         except AWAY as exc:
-            n.status_reason = f"the access rules are not all in force: {reason(exc)}"
+            n.status_reason = f"{what}: {reason(exc)}"
             log.warning("share network %s: %s", nid, n.status_reason)
         db.commit()

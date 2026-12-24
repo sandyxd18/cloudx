@@ -5,7 +5,12 @@ Every export is NFSv4, Root_Squash, and denies everyone except the CLIENT blocks
 import re
 
 
-def render(bind_ip: str, shares: list[dict]) -> str:
+GRACE, LEASE = 90, 30   # seconds. A server that starts waits until every client it knew has its locks back, GRACE at most; a client asks within LEASE
+
+
+def render(bind_ip: str, shares: list[dict], recovery: str, scope: str) -> str:
+    """`recovery`: the directory where ganesha writes down its clients. `scope`: the name of the server. A client only takes its locks
+    back from a server of the same name, and without this the name is that of the node."""
     out = [
         "NFS_CORE_PARAM {",
         "    Protocols = 4;",
@@ -15,7 +20,12 @@ def render(bind_ip: str, shares: list[dict]) -> str:
         "    Enable_RQUOTA = false;",
         "}",
         "NFSV4 {",
-        "    Grace_Period = 10;",
+        f"    Grace_Period = {GRACE};",
+        f"    Lease_Lifetime = {LEASE};",
+        "    RecoveryBackend = fs;",
+        f'    RecoveryRoot = "{recovery}";',
+        f'    Server_Scope = "{scope}";',
+        f'    Server_Owner = "{scope}";',
         "}",
     ]
     for s in sorted(shares, key=lambda s: s["export_id"]):

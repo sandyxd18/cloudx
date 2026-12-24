@@ -96,7 +96,10 @@ def create_share(body: ShareIn, current: Caller("share:create"), db: DB, tasks: 
         size = size or source.size_gb
         if size < source.size_gb:
             raise HTTPException(409, f"The snapshot is of {source.size_gb} GB: a share from it cannot be smaller")
-        if db.get(ShareNetwork, db.get(Share, source.share_id).share_network_id).host != n.host:
+        of = db.get(ShareNetwork, db.get(Share, source.share_id).share_network_id)
+        if of.share_type != n.share_type:
+            raise HTTPException(409, f"The snapshot is of the type {of.share_type}, and this share network has shares of the type {n.share_type}")
+        if of.host != n.host and n.share_type != "ceph":
             raise HTTPException(409, "The snapshot is on another node than this share network: use a share network on the same node")
     if size is None:
         raise HTTPException(422, "size_gb is needed")

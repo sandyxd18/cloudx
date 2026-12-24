@@ -108,6 +108,10 @@ _NEW_ADMIN_ACTIONS = (
     "ha:host:reset",
     # load-balancer: which node has the address
     "load-balancer:load-balancer:failover",
+    # file-store: which node has the shares
+    "file-store:share-network:move",
+    "file-store:node:list",
+    "file-store:node:update",
     # dns: whose a name is, and which names no project can take
     "dns:zone:trust",
     "dns:blacklist:list",
@@ -307,6 +311,7 @@ _PROJECT_USER_ACTIONS = (
     "file-store:share-network:show",
     "file-store:share-network:update",
     "file-store:share-network:delete",
+    "file-store:share-type:list",
     "file-store:share:create",
     "file-store:share:list",
     "file-store:share:show",
