@@ -10,13 +10,15 @@ from datetime import timedelta
 
 from shared import dns_names
 from shared.events import about
+from shared.haproxy_cfg import peers_port
 from sqlalchemy import delete, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from . import keys, peers, state
 from .db import SessionLocal, turn
 from .drivers import ovn_l4
-from .models import (CheckPort, HealthMonitor, L7Policy, L7Rule, LBAgentHost, LBCertificate, Listener, LoadBalancer, Member, Pool, now)
+from .models import (PAIR, CheckPort, HealthMonitor, L7Policy, L7Rule, LBAgentHost, LBCertificate, LBSide, LBStatistic, Listener, LoadBalancer, Member, Pool,
+                     now)
 
 log = logging.getLogger("load-balancer-api")
 HOST_TIMEOUT = int(os.getenv("LB_FAILOVER_TIMEOUT", "30"))   # seconds without a word from lb-worker
@@ -43,6 +45,10 @@ def _settle(lb: LoadBalancer, error: str | None = None) -> None:
         lb.provisioning_status, lb.status_reason = "ACTIVE", None
         if lb.lb_type == "NLB" or lb.host:
             lb.operating_status = "ONLINE"
+    if lb.topology == PAIR and lb.provisioning_status in ("ACTIVE", "ERROR"):
+        alive = alive_hosts(object_session(lb))
+        up = sum(s.host in alive and not s.error and s.applied_revision > 0 for s in lb.sides)
+        lb.operating_status = "ONLINE" if up == 2 else "DEGRADED" if up else "ERROR"
 
 
 def _locked(db: Session, lb_id: str) -> LoadBalancer | None:
@@ -113,17 +119,20 @@ def _missing_sources(tree: list[dict]) -> dict[str, str]:
     return {m["subnet_id"]: m["network_id"] for m in _checked(tree) if not m["check_from"]}
 
 
-def _make_source(db: Session, lb: LoadBalancer, subnet_id: str, network_id: str) -> None:
-    """An address on the members' subnet from which OVN checks them."""
-    me, name = peers.as_project(lb.project_id), f"lb-check-{lb.id}-{subnet_id}"
+def _make_port(lb: LoadBalancer, name: str, **port) -> dict:
+    me = peers.as_project(lb.project_id)
     try:
-        port = peers.net("POST", "/ports", caller=me, json={"name": name, "network": network_id, "device_owner": peers.OWNER, "device_id": lb.id,
-                                                            "fixed_ips": [{"subnet_id": subnet_id}]})
+        return peers.net("POST", "/ports", caller=me, json={"name": name, **port})
     except Exception as exc:
         no = peers.refused(exc)
         if no is None or no.status_code != 409:
             raise
-        port = peers.net("GET", f"/ports/{name}", caller=me)   # made, but this service stopped before it wrote that down
+        return peers.net("GET", f"/ports/{name}", caller=me)   # made, but this service stopped before it wrote that down
+
+
+def _make_source(db: Session, lb: LoadBalancer, subnet_id: str, network_id: str) -> None:
+    """An address on the members' subnet from which OVN checks them."""
+    port = _make_port(lb, f"lb-check-{lb.id}-{subnet_id}", network=network_id, device_owner=peers.OWNER, device_id=lb.id, fixed_ips=[{"subnet_id": subnet_id}])
     db.add(CheckPort(port_id=port["id"], load_balancer_id=lb.id, subnet_id=subnet_id, address=port["fixed_ips"][0]["ip_address"]))
     db.commit()
 
@@ -136,13 +145,15 @@ def _drop_sources(db: Session, lb_id: str, needed: set[str]) -> None:
             db.commit()
 
 
-def _vip_call(port_id: str, what: str, body: dict | None = None) -> None:
+def _vip_call(port_id: str, what: str, body: dict | None = None, must: bool = False) -> None:
     try:
         peers.net("PUT", f"/internal/ports/{port_id}/{what}", json=body)
     except Exception as exc:
         no = peers.refused(exc)
         if no is None or no.detail != "Not Found":
             raise
+        if must:
+            raise RuntimeError("networking-api is older than this service: it cannot give the address two nodes") from None
         log.warning("networking-api is older than this service: the address of port %s is as it was made", port_id)   # during an upgrade
 
 
@@ -151,30 +162,106 @@ def _vip_call(port_id: str, what: str, body: dict | None = None) -> None:
 def _alb(db: Session, lb: LoadBalancer) -> None:
     if lb.network_revision >= lb.revision:
         return
-    host, port, managed = db.get(LBAgentHost, lb.host), lb.vip_port_id, lb.managed_security_group
+    if lb.topology == PAIR:
+        _make_sides(db, lb)
+    port, managed, two, sides = lb.vip_port_id, lb.managed_security_group, lb.topology == PAIR, [(s.host, s.port_id, s.address) for s in lb.sides]
     everybody = "::/0" if ":" in lb.vip_address else "0.0.0.0/0"
-    rules = [{"protocol": "tcp", "port": ls.protocol_port, "remote_ip_prefix": cidr}
-             for ls in db.scalars(select(Listener).where(Listener.load_balancer_id == lb.id)) for cidr in ls.allowed_cidrs or [everybody]]
-    chassis = host.chassis if host else None
+    listeners = db.scalars(select(Listener).where(Listener.load_balancer_id == lb.id)).all()
+    rules = [{"protocol": "tcp", "port": ls.protocol_port, "remote_ip_prefix": cidr} for ls in listeners for cidr in ls.allowed_cidrs or [everybody]]
+    chassis = {h.host: h.chassis for h in db.scalars(select(LBAgentHost))}
+    here = chassis.get(lb.host)
+    if two:   # their keepalived talk to each other, and so do their haproxy, about who sticks to which member
+        own = [f"{address}/32" for _, _, address in sides]
+        rules += [{"protocol": "vrrp", "remote_ip_prefix": a} for a in own]
+        rules += [{"protocol": "tcp", "port": peers_port([{"protocol_port": ls.protocol_port} for ls in listeners]), "remote_ip_prefix": a} for a in own]
     db.commit()
-    _vip_call(port, "chassis", {"chassis": chassis})
+    if two:
+        _vip_call(port, "virtual", {"virtual": True}, must=True)
+        for host, side_port, _ in sides:
+            _vip_call(side_port, "chassis", {"chassis": chassis.get(host)})
+    else:
+        if sides:
+            _vip_call(port, "virtual", {"virtual": False}, must=True)
+        _vip_call(port, "chassis", {"chassis": here})
     if managed:
         _vip_call(port, "ingress", {"rules": rules})
+    if sides and not two:
+        _drop_sides(db, lb.id)
+
+
+def _make_sides(db: Session, lb: LoadBalancer) -> None:
+    """The port of each side, on the subnet of the VIP."""
+    subnet = None
+    for side in lb.sides:
+        if side.port_id:
+            continue
+        subnet = subnet or peers.net("GET", f"/ports/{lb.vip_port_id}")["fixed_ips"][0]["subnet_id"]
+        port = _make_port(lb, f"lb-side-{side.id}", network=lb.vip_network_id, device_owner=peers.SIDE, device_id=lb.vip_port_id, fixed_ips=[{"subnet_id": subnet}], host=side.host)
+        side.port_id, side.port_name, side.mac = port["id"], port.get("logical_port_name") or port["name"], port["mac_address"]
+        side.address = port["fixed_ips"][0]["ip_address"]
+        db.commit()
+
+
+def _drop_sides(db: Session, lb_id: str) -> None:
+    for side in db.scalars(select(LBSide).where(LBSide.load_balancer_id == lb_id)).all():
+        if side.port_id:
+            peers.remove(f"/ports/{side.port_id}")
+        db.delete(side)
+        db.commit()
+
+
+def hosts_of(lb: LoadBalancer) -> list[str]:
+    return [s.host for s in lb.sides] if lb.topology == PAIR else [lb.host]
+
+
+def settle_sides(db: Session, lb: LoadBalancer) -> None:
+    """A change is there when the sides that live have it. One that does not live gets it when it is back, or is replaced."""
+    alive = alive_hosts(db)
+    live = [s for s in lb.sides if s.host in alive]
+    if live:
+        lb.applied_revision = min(s.applied_revision for s in live)
+    _settle(lb, next((f"{s.host}: {s.error}" for s in live if s.error), None))
+
+
+def _side_reported(db: Session, lb: LoadBalancer, side: LBSide, what) -> dict | None:
+    """The event, when the address moved."""
+    event = None
+    if what.revision >= (lb.revision if what.error else side.applied_revision):
+        side.applied_revision, side.error = min(side.applied_revision, lb.revision - 1) if what.error else min(what.revision, lb.revision), what.error
+    if what.active:
+        if lb.host != side.host:
+            old, lb.host = lb.host, side.host
+            event = {"id": lb.id, "name": lb.name, "old_host": old, "new_host": lb.host, "timestamp": now().isoformat(), **about(lb.project_id, None)} \
+                if lb.operating_status != "OFFLINE" else None
+        if lb.wanted_host == side.host:
+            lb.wanted_host = lb.wanted_at = None
+    settle_sides(db, lb)
+    return event
 
 
 def reported(host: str, applied: dict, running: list[str]) -> None:
     """What lb-worker on `host` runs."""
     with SessionLocal() as db:
         for lb_id, what in applied.items():
-            lb = _locked(db, lb_id)
-            if lb and lb.host == host and lb.lb_type == "ALB" and what.revision >= (lb.revision if what.error else lb.applied_revision):
+            lb, event = _locked(db, lb_id), None
+            if lb and lb.topology == PAIR:
+                if side := next((s for s in lb.sides if s.host == host), None):
+                    event = _side_reported(db, lb, side, what)
+            elif lb and lb.host == host and lb.lb_type == "ALB" and what.revision >= (lb.revision if what.error else lb.applied_revision):
                 # an error can be about what ran before: a node that lost its files. It is not applied any more, or the next round calls it active
                 lb.applied_revision = min(lb.applied_revision, lb.revision - 1) if what.error else min(what.revision, lb.revision)
                 _settle(lb, f"{host}: {what.error}" if what.error else None)
             db.commit()
-        done = [i for i in db.scalars(select(LoadBalancer.id).where(LoadBalancer.provisioning_status == "PENDING_DELETE", LoadBalancer.host == host)) if i not in running]
-    for lb_id in done:
-        one(lb_id, gone=True)
+            if event:
+                peers.publish_event("load_balancer.failover", event)
+        going = {lb.id: lb for lb in db.scalars(select(LoadBalancer).where(LoadBalancer.provisioning_status == "PENDING_DELETE")) if lb.id not in running}
+        done = {i: True for i, lb in going.items() if not lb.sides and lb.host == host}
+        for lb_id, lb in going.items():
+            if side := next((s for s in lb.sides if s.host == host), None):
+                side.stopped, done[lb_id] = True, False   # the last one lets it go
+        db.commit()
+    for lb_id, gone in done.items():
+        one(lb_id, gone=gone)
 
 
 def alive_hosts(db: Session) -> set[str]:
@@ -183,13 +270,18 @@ def alive_hosts(db: Session) -> set[str]:
 
 # ── Delete ────────────────────────────────────────────────────────────────────
 
+def _still_runs(db: Session, lb: LoadBalancer) -> bool:
+    return bool(({s.host for s in lb.sides if not s.stopped} if lb.sides else {lb.host}) & alive_hosts(db))
+
+
 def _remove(db: Session, lb: LoadBalancer, gone: bool) -> bool:
     """Whether nothing is left. Raises when something does not let go: the row stays, with the reason."""
     if lb.lb_type == "NLB":
         ovn_l4.delete(lb.id)
         _drop_sources(db, lb.id, set())
-    elif lb.host and not gone and lb.host in alive_hosts(db) and now() < (lb.delete_requested_at or now()) + timedelta(seconds=GIVE_UP):
+    elif not gone and _still_runs(db, lb) and now() < (lb.delete_requested_at or now()) + timedelta(seconds=GIVE_UP):
         return False   # its node still has to stop it
+    _drop_sides(db, lb.id)
     peers.release(lb)
     for owner in ("load_balancer", "load_balancer_internal"):
         dns_names.unregister(f"{owner}:{lb.id}")
@@ -201,7 +293,7 @@ def _remove(db: Session, lb: LoadBalancer, gone: bool) -> bool:
     for what in (delete(Member).where(Member.pool_id.in_(pools)), delete(HealthMonitor).where(HealthMonitor.pool_id.in_(pools)),
                  delete(L7Rule).where(L7Rule.policy_id.in_(policies)), delete(L7Policy).where(L7Policy.listener_id.in_(listeners)),
                  delete(Pool).where(Pool.load_balancer_id == lb.id), delete(Listener).where(Listener.load_balancer_id == lb.id),
-                 delete(LBCertificate).where(LBCertificate.load_balancer_id == lb.id), delete(LoadBalancer).where(LoadBalancer.id == lb.id)):
+                 delete(LBCertificate).where(LBCertificate.load_balancer_id == lb.id), delete(LBStatistic).where(LBStatistic.load_balancer_id == lb.id), delete(LoadBalancer).where(LoadBalancer.id == lb.id)):
         db.execute(what.execution_options(synchronize_session=False))
     db.commit()
     if event:   # none for one that was never finished

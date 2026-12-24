@@ -9,7 +9,7 @@ from shared.internal import internal_headers, on_behalf_headers
 from .models import LoadBalancer, new_id
 
 log = logging.getLogger("load-balancer-api")
-OWNER = "cloudx:loadbalancer"
+OWNER, SIDE = "cloudx:loadbalancer", "cloudx:loadbalancer:side"
 _rpc = None
 
 
@@ -130,15 +130,24 @@ def server_group_members(server_group_id: str, project_id: str) -> list[dict]:
         raise HTTPException(status_code=503, detail="compute-api did not list the servers of the group, nothing was changed; try again") from None
 
 
-def compute_hosts() -> list[str]:
-    """The nodes that are enabled; empty when compute-api does not say."""
+def _compute_services() -> list[dict]:
     try:
         r = requests.get(f"{catalog.url('compute').rstrip('/')}/os-services", headers=internal_headers(), timeout=10)
         r.raise_for_status()
-        return [s["host"] for s in r.json().get("services", []) if s.get("status") == "enabled" and not s.get("forced_down")]
+        return r.json().get("services", [])
     except Exception as exc:
         log.warning("could not list the compute nodes: %s", exc)
         return []
+
+
+def compute_hosts() -> list[str]:
+    """The nodes that are enabled; empty when compute-api does not say."""
+    return [s["host"] for s in _compute_services() if s.get("status") == "enabled" and not s.get("forced_down")]
+
+
+def draining() -> set[str]:
+    """The nodes that are being emptied: `cloudx host drain` and the dashboard disable them with this reason."""
+    return {s["host"] for s in _compute_services() if s.get("status") == "disabled" and s.get("disabled_reason") == "drain"}
 
 
 def publish_event(event_type: str, payload: dict) -> None:

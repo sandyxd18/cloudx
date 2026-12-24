@@ -224,6 +224,7 @@ cloudx load-balancer listener create web-lb --name http --port 80
 cloudx load-balancer pool create http --name app --port 8080 --member 10.0.0.11 --member 10.0.0.12
 cloudx load-balancer monitor create app --type HTTP --url-path /health
 cloudx load-balancer list
+cloudx load-balancer stats web-lb               # connections, requests, errors, bytes
 # L7 (ALB, HTTP/HTTPS listener): a policy is the action, its rules are AND-ed conditions
 cloudx load-balancer l7policy create LISTENER --name api --redirect-pool POOL --position 1
 cloudx load-balancer l7rule create POLICY --type HEADER --key X-Env --compare-type EQUAL_TO --value prod

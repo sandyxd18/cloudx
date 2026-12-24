@@ -5,7 +5,12 @@ the port is the leg of a small router: OVN answers for it on every node, and the
 member, back to the switch with the member's MAC. No router of the user's is needed for that.
 
 ALB: a node runs HAProxy behind the port. The port has a security group that load-balancer-api keeps equal to its listeners.
+
+ALB on two nodes: each side has a port of its own (`SIDE_OWNER`, device_id = the VIP port), and the VIP is a virtual port: OVN sends
+its traffic to the side that announced the address last. It leaves OVN at that side, so the sides have the security groups of the VIP.
 """
+import json
+
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -15,7 +20,7 @@ from .ipam import format_id_list, parse_id_list
 from .models import Port, SecurityGroup, SecurityGroupRule, Subnet, now
 
 OWNER = "cloudx:loadbalancer"
-LEG_OWNER = port_security.LEG_OWNER
+LEG_OWNER, SIDE_OWNER = port_security.LEG_OWNER, port_security.SIDE_OWNER
 MANAGER = "load-balancer"
 
 
@@ -28,6 +33,8 @@ def require_free(port: Port) -> None:
     """A leg has no guest behind it: addresses, security groups and port security would only cut the load balancer off."""
     if port.device_owner == LEG_OWNER:
         raise HTTPException(status_code=409, detail="the port is the address of a network load balancer; its members' security groups decide who gets in")
+    if port.device_owner == SIDE_OWNER:
+        raise HTTPException(status_code=409, detail="the port is a side of a load balancer and follows the port of its address")
 
 
 def require_unmanaged(group: SecurityGroup) -> None:
@@ -49,12 +56,47 @@ def make_leg(db: Session, port: Port) -> None:
     db.commit()
 
 
+def sides_of(db: Session, port: Port) -> list[Port]:
+    return list(db.scalars(select(Port).where(Port.device_owner == SIDE_OWNER, Port.device_id == port.id).order_by(Port.logical_port_name)))
+
+
+def make_virtual(db: Session, port: Port) -> None:
+    lsp, sides = port.ovn_name, sides_of(db, port)
+    if not sides:
+        raise HTTPException(status_code=409, detail="the address has no sides")
+    for side in sides:
+        side.allowed_address_pairs = json.dumps([{"ip_address": port.fixed_ip}])
+        ovn_cli.ovn("lsp-set-addresses", side.ovn_name, *port_security.lsp_addresses(side))   # as it is, unless an older version wrote it
+        port_security.sync_port_security(side)
+    parents = ",".join(side.ovn_name for side in sides)
+    ovn_cli.ovn("lsp-set-type", lsp, "virtual", "--", "--if-exists", "remove", "Logical_Switch_Port", lsp, "options", "requested-chassis",
+                "--", "set", "Logical_Switch_Port", lsp, f'options:virtual-ip="{port.fixed_ip}"', f'options:virtual-parents="{parents}"')
+    follow(db, port)
+
+
+def make_plain(port: Port) -> None:
+    lsp = port.ovn_name
+    ovn_cli.ovn("lsp-set-type", lsp, "", "--", "--if-exists", "remove", "Logical_Switch_Port", lsp, "options", "virtual-ip",
+                "--", "--if-exists", "remove", "Logical_Switch_Port", lsp, "options", "virtual-parents")
+    port_security.sync_port_security(port)
+
+
+def follow(db: Session, port: Port) -> None:
+    """The sides get the security groups of their VIP."""
+    for side in sides_of(db, port) if port.device_owner == OWNER else []:
+        if (side.security_group_ids or None, side.port_security_enabled) != (port.security_group_ids or None, port.port_security_enabled):
+            side.security_group_ids, side.port_security_enabled = port.security_group_ids, port.port_security_enabled
+            ovn_cli.refresh_port_group_membership(db, side)
+            port_security.sync_port_security(side)
+    db.commit()
+
+
 def _group(db: Session, port: Port) -> SecurityGroup | None:
     return db.scalar(select(SecurityGroup).where(SecurityGroup.name == name_of(port), SecurityGroup.managed_by == MANAGER))
 
 
 def set_ingress(db: Session, port: Port, rules: list[tuple[str, int, str]]) -> None:
-    """Open the port for exactly these (protocol, port, prefix), besides what other groups of the port open."""
+    """Open the port for exactly these (protocol, port, prefix), besides what other groups of the port open. Port 0: the protocol has none."""
     group, wanted = _group(db, port), sorted(set(rules))
     if not group:
         group = SecurityGroup(name=name_of(port), project_id=port.project_id, managed_by=MANAGER, description="Follows the listeners of a load balancer")
@@ -65,11 +107,11 @@ def set_ingress(db: Session, port: Port, rules: list[tuple[str, int, str]]) -> N
         ids = parse_id_list(port.security_group_ids)
         ids += [] if group.id in ids else [group.id]
         have = db.scalars(select(SecurityGroupRule).where(SecurityGroupRule.security_group_id == group.id)).all()
-    if have is None or sorted((r.protocol, int(r.port_min), r.remote_ip_prefix) for r in have) != wanted:
+    if have is None or sorted((r.protocol, int(r.port_min or 0), r.remote_ip_prefix) for r in have) != wanted:
         for rule in have or []:
             db.delete(rule)
         new = [SecurityGroupRule(security_group_id=group.id, direction="ingress", ethertype="IPv6" if ":" in prefix else "IPv4", protocol=protocol,
-                                 port_min=str(number), port_max=str(number), remote_ip_prefix=prefix, action="allow") for protocol, number, prefix in wanted]
+                                 port_min=str(number) if number else None, port_max=str(number) if number else None, remote_ip_prefix=prefix, action="allow") for protocol, number, prefix in wanted]
         db.add_all(new)
         group.updated_at = now()
         db.flush()
@@ -77,7 +119,7 @@ def set_ingress(db: Session, port: Port, rules: list[tuple[str, int, str]]) -> N
     if parse_id_list(port.security_group_ids) != ids:
         port.security_group_ids = format_id_list(ids)
         ovn_cli.refresh_port_group_membership(db, port)
-    db.commit()
+    follow(db, port)
 
 
 def set_chassis(port: Port, chassis: str | None) -> None:

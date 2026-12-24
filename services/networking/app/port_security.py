@@ -26,11 +26,18 @@ log = logging.getLogger("networking-api")
 AUDIT_PRIORITY = "3000"
 GROUP_PREFIX = "pg_spoof_"
 LEG_OWNER = "cloudx:loadbalancer:l4"   # the leg of a router (lb_ports.py): it forwards for other addresses
+SIDE_OWNER = "cloudx:loadbalancer:side"   # one of two nodes with the same VIP (lb_ports.py)
 
 
 def lsp_addresses(port: Port) -> list[str]:
     """OVN addresses of a port: "mac ip..." plus its allowed address pairs (same-MAC pairs join the main entry,
-    pairs with their own MAC get one entry each), so a VIP is answered by ARP/ND. The port_security entries are the same."""
+    pairs with their own MAC get one entry each), so a VIP is answered by ARP/ND. Not the VIP of a side of a load balancer: OVN would
+    answer for it with both sides at once."""
+    return [entries(port)[0].rsplit(" ", 1)[0]] if port.device_owner == SIDE_OWNER and port.allowed_address_pairs else entries(port)
+
+
+def entries(port: Port) -> list[str]:
+    """What a port may send from: its port_security."""
     pairs = json.loads(port.allowed_address_pairs or "[]")
     main = [port.mac_address, *filter(None, [port.fixed_ip, port.ipv6_address])]
     main += [p["ip_address"] for p in pairs if p.get("mac_address") in (None, port.mac_address)]
@@ -84,11 +91,11 @@ def sync_port_security(port: Port) -> None:
     mode = config.anti_spoofing()
     if mode == "off" or not managed(port):
         return
-    entries = lsp_addresses(port)
+    allowed = entries(port)
     protected = bool(port.port_security_enabled)
-    ovn_cli.ovn("lsp-set-port-security", port.ovn_name, *(entries if mode == "enforce" and protected else []))
+    ovn_cli.ovn("lsp-set-port-security", port.ovn_name, *(allowed if mode == "enforce" and protected else []))
     if mode == "audit":
-        _set_audit(port, entries) if protected else _clear_audit(port.id)
+        _set_audit(port, allowed) if protected else _clear_audit(port.id)
 
 
 def _drop_group(group: str) -> None:
@@ -129,13 +136,13 @@ def reconcile(db: Session) -> None:
     for port in db.scalars(select(Port)).all():
         if not managed(port) or port.ovn_name not in current:
             continue
-        entries, protected = lsp_addresses(port), bool(port.port_security_enabled)
-        want = entries if mode == "enforce" and protected else []
+        allowed, protected = entries(port), bool(port.port_security_enabled)
+        want = allowed if mode == "enforce" and protected else []
         if current[port.ovn_name] != set(want):
             ovn_cli.ovn("lsp-set-port-security", port.ovn_name, *want, check=False)
         if mode == "audit" and protected:
             wanted.add(spoof_group(port.id))
             if spoof_group(port.id) not in present:
-                _set_audit(port, entries)
+                _set_audit(port, allowed)
     for group in present - wanted:
         _drop_group(group)

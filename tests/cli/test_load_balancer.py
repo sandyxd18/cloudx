@@ -55,6 +55,11 @@ def run(monkeypatch):
     (["create", "web", "--network", "n"], ("post", "/load-balancers", {"name": "web", "vip_network_id": "n", "lb_type": "NLB"})),
     (["create", "web", "--network", "n", "--subnet", "s", "--type", "alb", "--floating-network", "ext"],
      ("post", "/load-balancers", {"name": "web", "vip_network_id": "n", "lb_type": "ALB", "vip_subnet_id": "s", "floating_network": "ext"})),
+    (["create", "web", "--network", "n", "--type", "alb", "--topology", "single"],
+     ("post", "/load-balancers", {"name": "web", "vip_network_id": "n", "lb_type": "ALB", "topology": "SINGLE"})),
+    (["update", "web", "--topology", "active-standby"], ("put", "/load-balancers/web", {"topology": "ACTIVE_STANDBY"})),
+    (["failover", "web"], ("post", "/load-balancers/web/failover", None)),
+    (["stats", "web"], ("get", "/load-balancers/web/stats", None)),
     (["update", "web", "--managed-security-group"], ("put", "/load-balancers/web", {"managed_security_group": True})),
     (["listener", "list"], ("get", "/listeners", None)),
     (["listener", "list", "web"], ("get", "/load-balancers/web/listeners", None)),
@@ -157,3 +162,11 @@ def test_a_certificate_from_files(run, tmp_path):
 def test_the_ca_of_the_members_from_a_file(run, tmp_path):
     (tmp_path / "ca").write_text("CA")
     assert run("pool", "update", "p", "--member-tls", "--member-ca-file", str(tmp_path / "ca"))[2] == {"member_tls": True, "member_ca_pem": "CA"}
+
+
+def test_statistics_as_a_table(monkeypatch):
+    n = {"active_connections": 1, "total_connections": 2, "requests": 3, "errors": 0, "bytes_in": 4, "bytes_out": 5}
+    monkeypatch.setattr(lb, "_api", lambda *a, **k: {"id": "i", **n, "listeners": [{"id": "l", "name": "http", "protocol_port": 80, **n}],
+                                                    "members": [{"id": "m", "name": None, "address": "10.0.0.7", "protocol_port": 8080, "operating_status": "ONLINE", **n}]})
+    res = CliRunner().invoke(cli, ["load-balancer", "stats", "web"])
+    assert res.exit_code == 0 and "http (:80)" in res.output and "10.0.0.7 (:8080)" in res.output

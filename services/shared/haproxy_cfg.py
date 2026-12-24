@@ -8,6 +8,7 @@ from __future__ import annotations
 
 CONNECTIONS = 4096          # of a listener that does not say
 CONNECT, IDLE = 5, 30       # seconds, of a listener that does not say
+PEERS = 1024                # port of `peers`, or the next one that no listener has
 STICK = 1800                # how long a client keeps its member after its last connection
 COOKIE = "CLOUDXLB"
 _HEADERS = {"X-Forwarded-Proto": "{proto}", "X-Forwarded-Port": "%[dst_port]"}   # what a client sends under these names is replaced
@@ -71,7 +72,7 @@ def _backend(pool: dict, ls: dict) -> list[str]:
         life = f" maxlife {int(stick['timeout'])}s" if stick.get("timeout") else ""
         out.append(f"    cookie {_safe(stick.get('cookie_name') or COOKIE, 'cookie name')} insert indirect nocache httponly{' secure' if ls['protocol'] == 'HTTPS' else ''}{life}")
     elif stick.get("type") == "SOURCE_IP":
-        out += [f"    stick-table type ipv6 size 100k expire {int(stick.get('timeout') or STICK)}s", "    stick on src"]
+        out += [f"    stick-table type ipv6 size 100k expire {int(stick.get('timeout') or STICK)}s peers sides", "    stick on src"]
     check = ""
     if hm:
         out.append(f"    timeout check {int(hm['timeout'])}s")
@@ -93,6 +94,21 @@ def _backend(pool: dict, ls: dict) -> list[str]:
         out.append(f"    server m_{_safe(m['id'], 'member id')} {_host(m['address'])}:{int(m['protocol_port'])} weight {int(m['weight'])}{check}{own if check else ''}"
                    + tls + (" backup" if m.get("backup") else "") + proxy + (f" cookie {_safe(m['id'], 'member id')}" if cookie else ""))
     return [*out, ""]
+
+
+def peers_port(listeners: list[dict]) -> int:
+    """Where haproxy hears from the other side. The port of a listener is open for everybody, so it is none of those."""
+    used = {int(ls["protocol_port"]) for ls in listeners}
+    return next(p for p in range(PEERS, 65536) if p not in used)
+
+
+def _peers(lb: dict, port: int) -> list[str]:
+    """Who sticks to which member is told to the other side, and to the haproxy that takes over at a reload."""
+    side, peer = lb.get("side"), lb.get("peer")
+    if not side:
+        return ["peers sides", f"    bind 127.0.0.1:{port}", "    server here", ""]
+    return ["peers sides", f"    bind {_host(side['address'])}:{port}", f"    server {_safe(side['id'], 'side id')}",
+            f"    server {_safe(peer['id'], 'side id')} {_host(peer['address'])}:{port}", ""]
 
 
 def _tls(ls: dict) -> str:
@@ -123,9 +139,11 @@ def render(lb: dict, listeners: list[dict], stats_socket: str | None = None, sta
     """haproxy keeps members whose health check fails out of rotation itself, so OFFLINE ones stay in the file. `state_file`: who was
     down before a reload (keep_state), else every member would get traffic until its checks have failed again."""
     room = min(sum(int(ls.get("connection_limit") or CONNECTIONS) for ls in listeners) or CONNECTIONS, 200_000)
-    out = ["global", f"    maxconn {room}"] + ([f"    stats socket {_safe(stats_socket, 'socket')} mode 600 level user"] if stats_socket else [])
+    sticky = any((p.get("session_persistence") or {}).get("type") == "SOURCE_IP" for ls in listeners for p in ls["pools"])
+    out = ["global", f"    maxconn {room}", *([f"    localpeer {_safe((lb.get('side') or {'id': 'here'})['id'], 'side id')}"] if sticky else [])] + ([f"    stats socket {_safe(stats_socket, 'socket')} mode 600 level user"] if stats_socket else [])
     out += ([f"    server-state-file {_safe(state_file, 'state file')}"] if state_file else []) + ["", "defaults", *(["    load-server-state-from-file global"] if state_file else []),
            f"    timeout connect {CONNECT}s", f"    timeout client {IDLE}s", f"    timeout server {IDLE}s", ""]
+    out += _peers(lb, peers_port(listeners)) if sticky else []
     vip = _host(lb["vip_address"])
     for ls in listeners:
         lid = _safe(ls["id"], "listener id")

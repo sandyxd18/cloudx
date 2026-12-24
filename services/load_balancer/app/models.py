@@ -2,8 +2,10 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint, text
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint, text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+SINGLE, PAIR = "SINGLE", "ACTIVE_STANDBY"   # LoadBalancer.topology
 
 
 class Base(DeclarativeBase):
@@ -35,7 +37,10 @@ class LoadBalancer(Base):
     vip_switch:      Mapped[str | None] = mapped_column(String, nullable=True)
     vip_prefix:      Mapped[int | None] = mapped_column(Integer, nullable=True)
     vip_gateway:     Mapped[str | None] = mapped_column(String, nullable=True)
-    host:            Mapped[str | None] = mapped_column(String, nullable=True)  # compute node running the ALB haproxy
+    host:            Mapped[str | None] = mapped_column(String, nullable=True)  # ALB: the node that answers for the address
+    topology:        Mapped[str] = mapped_column(String, default=SINGLE, server_default=SINGLE)   # of an ALB (nodes.py)
+    wanted_host:     Mapped[str | None] = mapped_column(String, nullable=True)    # the side that was asked to take the address, and when
+    wanted_at:       Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     provisioning_status: Mapped[str] = mapped_column(String, default="PENDING_CREATE")   # | ACTIVE | PENDING_UPDATE | PENDING_DELETE | ERROR
     operating_status:    Mapped[str] = mapped_column(String, default="OFFLINE")
     status_reason:       Mapped[str | None] = mapped_column(String, nullable=True)
@@ -47,6 +52,25 @@ class LoadBalancer(Base):
     delete_requested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     deleted_by:          Mapped[dict | None] = mapped_column(JSON, nullable=True)   # for the event, which is sent when it is gone
     created_at:      Mapped[datetime] = mapped_column(DateTime, default=now)
+    sides:           Mapped[list["LBSide"]] = relationship("LBSide", viewonly=True, lazy="selectin", order_by="LBSide.created_at, LBSide.id")
+
+
+class LBSide(Base):
+    """One of the two nodes of an ACTIVE_STANDBY ALB."""
+    __tablename__ = "lb_sides"
+    __table_args__ = (UniqueConstraint("load_balancer_id", "host", name="uq_lb_sides_load_balancer_id_host"),)
+
+    id:               Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    load_balancer_id: Mapped[str] = mapped_column(String, ForeignKey("lb_load_balancers.id"))
+    host:             Mapped[str] = mapped_column(String)
+    port_id:          Mapped[str | None] = mapped_column(String, nullable=True)   # empty: networking-api has not made it yet
+    port_name:        Mapped[str | None] = mapped_column(String, nullable=True)
+    mac:              Mapped[str | None] = mapped_column(String, nullable=True)
+    address:          Mapped[str | None] = mapped_column(String, nullable=True)
+    applied_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    error:            Mapped[str | None] = mapped_column(String, nullable=True)
+    stopped:          Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))   # while it is deleted
+    created_at:       Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
 class Listener(Base):
@@ -179,6 +203,23 @@ class LBAgentHost(Base):
     host:      Mapped[str] = mapped_column(String, primary_key=True)
     last_seen: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
     chassis:   Mapped[str | None] = mapped_column(String, nullable=True)   # what OVN calls it
+    standby:   Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))   # it can run a side: a new lb-worker, and keepalived
+
+
+class LBStatistic(Base):
+    """What one node counted for a load balancer, a listener or a member since it was made."""
+    __tablename__ = "lb_statistics"
+
+    object_id:          Mapped[str] = mapped_column(String, primary_key=True)
+    host:               Mapped[str] = mapped_column(String, primary_key=True)
+    load_balancer_id:   Mapped[str] = mapped_column(String, index=True)
+    active_connections: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")   # at updated_at; the others only grow
+    total_connections:  Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    requests:           Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    errors:             Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    bytes_in:           Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    bytes_out:          Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    updated_at:         Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
 class CheckPort(Base):

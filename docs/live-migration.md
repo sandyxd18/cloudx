@@ -104,7 +104,7 @@ A larger guest, a busy one or a slower network makes the pause longer; plan for 
 
 ```bash
 cloudx host drain comp01 --dry-run     # print the plan, change nothing
-cloudx host drain comp01               # disable the node and move its servers away
+cloudx host drain comp01               # disable the node and move its servers away; ALBs leave it too
 cloudx host enable comp01              # after the maintenance
 ```
 

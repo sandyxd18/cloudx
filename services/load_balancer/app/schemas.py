@@ -38,11 +38,19 @@ class LoadBalancerIn(BaseModel):
     vip_network_id: str
     vip_subnet_id: str | None = None
     floating_network: str | None = None  # also give the VIP a floating IP from this external network
+    topology: Literal["SINGLE", "ACTIVE_STANDBY"] | None = None   # of an ALB; empty: ACTIVE_STANDBY when two nodes can
+
+    @model_validator(mode="after")
+    def _of_an_alb(self):
+        if self.topology and self.lb_type == "NLB":
+            raise ValueError("topology is for an ALB: an NLB runs on every node")
+        return self
 
 
 class LoadBalancerUpdate(BaseModel):
     name: Name | None = None
     managed_security_group: Literal[True] | None = None   # there is no way back: the group goes with the address
+    topology: Literal["SINGLE", "ACTIVE_STANDBY"] | None = None
 
 
 def check_ca(text: str, field: str = "client_ca_pem") -> None:
@@ -332,9 +340,24 @@ class MemberStatusIn(BaseModel):
 class Applied(BaseModel):
     revision: int
     error: str | None = None
+    active: bool | None = None   # of two sides: this one has the address
 
 
 class ReportIn(BaseModel):
     """What a node runs: the revision of each of its ALBs, or why the last one could not be loaded, and everything that is still there."""
     applied: dict[str, Applied] = {}
     running: list[str] = []
+
+
+class Counted(BaseModel):
+    active_connections: int = Field(ge=0, default=0)
+    total_connections: int = Field(ge=0, default=0)
+    requests: int = Field(ge=0, default=0)
+    errors: int = Field(ge=0, default=0)
+    bytes_in: int = Field(ge=0, default=0)
+    bytes_out: int = Field(ge=0, default=0)
+
+
+class StatisticsIn(BaseModel):
+    """load balancer id -> id of itself, a listener or a member -> what was counted."""
+    load_balancers: dict[str, dict[str, Counted]]

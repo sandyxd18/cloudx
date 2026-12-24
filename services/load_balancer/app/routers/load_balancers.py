@@ -7,10 +7,10 @@ from shared import catalog, dns_names
 from shared.events import about
 from sqlalchemy import select
 
-from .. import apply, controller, peers, quota, state
+from .. import apply, nodes, peers, quota, state
 from ..access import Caller, Service, changes, lb_of, project_of, save, visible
 from ..db import DB
-from ..models import LoadBalancer, now
+from ..models import PAIR, SINGLE, LoadBalancer, now
 from ..schemas import LoadBalancerIn, LoadBalancerUpdate
 
 router = APIRouter()
@@ -22,6 +22,9 @@ def _register(lb: LoadBalancer) -> None:
         dns_names.register(f"load_balancer:{lb.id}", lb.project_id, dns_names.lb_fqdn(lb.name, lb.id, dns_names.base()), "A", [lb.vip_floating_ip])
 
 
+NOT_TWO = "ACTIVE_STANDBY needs two enabled compute nodes with keepalived and a live lb-worker of this version, that both reach the network"
+
+
 def _host(db, payload: LoadBalancerIn, current: dict) -> str:
     """The node of an ALB, before its address: on a routed network it decides the VIP's subnet."""
     try:
@@ -30,7 +33,10 @@ def _host(db, payload: LoadBalancerIn, current: dict) -> str:
         if (no := peers.refused(exc)) is not None:
             raise no from None
         raise HTTPException(503, f"cannot ask networking which nodes reach the network: {exc}") from None
-    if host := controller.pick_host(db, reach=reach):
+    first = nodes.pick(db, reach=reach, standby=True) if payload.topology != SINGLE else None
+    if payload.topology == PAIR and not (first and nodes.pick(db, {first}, reach, standby=True)):
+        raise HTTPException(409, NOT_TWO)
+    if host := first or nodes.pick(db, reach=reach):
         return host
     if reach is not None:
         raise HTTPException(409, "no enabled compute node with a live lb-worker reaches a segment of this routed network")
@@ -45,6 +51,15 @@ def _floating_ip(db, lb: LoadBalancer, network: str, current: dict) -> None:
         peers.net("POST", f"/floating-ips/{fip['id']}/associate", json={"port": lb.vip_port_id})
     except (requests.RequestException, catalog.CatalogError, KeyError) as exc:
         raise peers.refused(exc) or HTTPException(502, f"no floating IP: {peers.reason(exc)}") from None
+
+
+def _pair(db, lb: LoadBalancer, must: bool) -> None:
+    db.flush()
+    try:
+        if not nodes.pair(db, lb) and must:
+            raise HTTPException(409, NOT_TWO)
+    except (requests.RequestException, catalog.CatalogError) as exc:
+        raise HTTPException(503, f"cannot ask networking which nodes reach the network: {peers.reason(exc)}") from None
 
 
 @router.post("/load-balancers", status_code=201)
@@ -64,6 +79,9 @@ def create_load_balancer(payload: LoadBalancerIn, current: Caller("load-balancer
         lb.vip_address, lb.vip_mac, lb.vip_switch, lb.vip_prefix, lb.vip_gateway = vip["ip"], vip["mac_address"], vip["switch"], vip["prefix"], vip["gateway"]
         lb.vip_port_id, lb.vip_port_name = vip["id"], vip.get("logical_port_name") or vip["name"]
         lb.vip_network_id = vip.get("network_id") or payload.vip_network_id
+        db.commit()   # whatever comes: the address is given back with the load balancer
+        if lb.lb_type == "ALB" and (payload.topology == PAIR or (payload.topology is None and ":" not in lb.vip_address)):
+            _pair(db, lb, must=payload.topology == PAIR)
         db.commit()
         if payload.floating_network:
             _floating_ip(db, lb, payload.floating_network, current)
@@ -94,16 +112,42 @@ def show_load_balancer(ref: str, current: Service("load-balancer:show"), db: DB)
 
 @router.put("/load-balancers/{ref}")
 def update_load_balancer(ref: str, payload: LoadBalancerUpdate, current: Caller("load-balancer:update"), db: DB):
-    given = changes(payload, "name", "managed_security_group")
+    given = changes(payload, "name", "managed_security_group", "topology")
     lb = lb_of(db, current, ref, change=True)
     if given.get("managed_security_group") and lb.lb_type == "NLB":
         raise HTTPException(400, "the security groups of its members decide who reaches an NLB")
+    topology = given.pop("topology", lb.topology)
+    if topology != lb.topology:
+        if lb.lb_type == "NLB":
+            raise HTTPException(400, "an NLB runs on every node")
+        if topology == PAIR and not (lb.managed_security_group or given.get("managed_security_group")):
+            raise HTTPException(409, "ACTIVE_STANDBY needs managed_security_group: the two sides have to reach each other")
+        if topology == PAIR:
+            _pair(db, lb, must=True)
+        lb.topology = topology
     renamed = "name" in given and given["name"] != lb.name
     for field, value in given.items():
         setattr(lb, field, value)
     save(db, lb, current)
     if renamed:
         _register(lb)
+    return state.lb_view(lb)
+
+
+@router.get("/load-balancers/{ref}/stats")
+def load_balancer_statistics(ref: str, current: Service("load-balancer:stats"), db: DB):
+    return state.statistics(db, lb_of(db, current, ref))
+
+
+@router.post("/load-balancers/{ref}/failover", status_code=202)
+def failover_load_balancer(ref: str, current: Caller("load-balancer:failover"), db: DB):
+    """Move an ALB off its node: the standby takes the address, or a SINGLE one starts on another node."""
+    lb = lb_of(db, current, ref, change=True)
+    try:
+        nodes.failover(db, lb)
+    except (requests.RequestException, catalog.CatalogError) as exc:
+        raise HTTPException(503, peers.reason(exc)) from None
+    db.expire_all()
     return state.lb_view(lb)
 
 
