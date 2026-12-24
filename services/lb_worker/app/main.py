@@ -35,7 +35,7 @@ ROOT = Path(os.getenv("LB_STATE_DIR", "/var/lib/cloudx/lb"))
 INTERVAL = int(os.getenv("LB_WORKER_INTERVAL", "5"))
 WARN_REPEAT_SECONDS = 300   # a tick that keeps failing is logged again this often
 
-_applied: dict[str, str] = {}   # lb id -> sha of the config haproxy is running
+_applied: dict[str, str] = {}   # lb id -> sha of the config, certificates and CRLs haproxy is running
 _reported: dict[str, str] = {}  # member id -> last status sent
 SAMPLE_INTERVAL = int(os.getenv("SAMPLE_INTERVAL", "30"))   # seconds between two samples for telemetry-api
 _measured = float("-inf")
@@ -94,7 +94,9 @@ def apply_lb(lb: dict, listeners: list[dict]) -> None:
             p = Path(ls["client_crl_path"]); p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(ls["client_crl_pem"])
     cfg = render(lb, listeners, stats_socket=str(d / "stats.sock"))
-    digest = hashlib.sha256(cfg.encode()).hexdigest()
+    # haproxy reads the PEM files only when it starts, and their paths stay the same: a new CRL has to change the digest too
+    files = [ls.get(k) or "" for ls in listeners for k in ("ssl_pem", "client_ca_pem", "client_crl_pem")]
+    digest = hashlib.sha256("\0".join([cfg, *files]).encode()).hexdigest()
     pid = pid_of(d)
     if _applied.get(lb["id"]) == digest and pid:
         return
