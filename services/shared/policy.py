@@ -311,6 +311,7 @@ _PROJECT_USER_ACTIONS = (
     "file-store:share-network:show",
     "file-store:share-network:update",
     "file-store:share-network:delete",
+    "file-store:share-network:reset-password",
     "file-store:share-type:list",
     "file-store:share:create",
     "file-store:share:list",

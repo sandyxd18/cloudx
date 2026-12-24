@@ -8,7 +8,7 @@ from tests.stack import fresh_service
 @pytest.fixture
 def fs(monkeypatch, tmp_path):
     """The API as a member of p1. `who` is the token, `m` finds names in its modules, `calls` is what networking was asked,
-    `ingress` the addresses it lets in, `chassis` where the last port is, `reach` the nodes of a routed network, `events` what was sent,
+    `ingress` the addresses it lets in, `chassis` where the last port is, `reach` the nodes of a routed network, `port` the one it may open, `events` what was sent,
     `broken` makes networking fail."""
     monkeypatch.setenv("FILE_STORE_HOST", "node1")
     m = fresh_service("file_store", monkeypatch, tmp_path)
@@ -16,7 +16,7 @@ def fs(monkeypatch, tmp_path):
     m.main.app.dependency_overrides[require_auth] = lambda: who
     m.main.app.dependency_overrides[require_internal] = lambda: None
     c = TestClient(m.main.app)
-    c.who, c.m, c.calls, c.network, c.ingress, c.events, c.broken, c.chassis, c.reach = who, m, [], {}, [], [], {}, [], None
+    c.who, c.m, c.calls, c.network, c.ingress, c.events, c.broken, c.chassis, c.reach, c.port = who, m, [], {}, [], [], {}, [], None, 2049
 
     def net(method, path, caller=None, json=None, **kw):
         c.calls.append((method, path))
@@ -28,7 +28,7 @@ def fs(monkeypatch, tmp_path):
             return {"id": f"port{n}", "name": "fs-port1", "logical_port_name": "port-1111", "mac_address": "fa:16:3e:00:00:01", "network_id": "n1",
                     "fixed_ips": [{"subnet_id": "s1", "ip_address": "10.0.0.50"}]}
         if path.endswith("/ingress"):
-            assert all((r["protocol"], r["port"]) == ("tcp", 2049) for r in json["rules"])
+            assert all((r["protocol"], r["port"]) == ("tcp", c.port) for r in json["rules"])
             c.ingress[:] = [r["remote_ip_prefix"] for r in json["rules"]]
         if path.endswith("/chassis"):
             c.chassis[:] = [json["chassis"]]

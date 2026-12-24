@@ -22,14 +22,17 @@ class NodeIn(BaseModel):
 
 
 def out(n: Node, used: int) -> dict:
-    return {"host": n.host, "status": "up" if nodes.up(n) else "silent", "enabled": n.enabled, "room_gb": json.loads(n.room), "share_networks": used,
+    return {"host": n.host, "status": "up" if nodes.up(n) else "silent", "enabled": n.enabled, "room_gb": json.loads(n.room), "protocols": n.protocols.split(","), "share_networks": used,
             "last_seen": n.last_seen.isoformat()}
 
 
 @router.get("/share-types")
 def list_share_types(current: Caller("share-type:list"), db: DB):
-    there = {t for n in db.scalars(select(Node).where(Node.enabled)) if nodes.up(n) for t in json.loads(n.room)}
-    return {"items": [{"name": t, "default": t == settings.DEFAULT_TYPE, "available": t in there, "description": ABOUT[t]} for t in settings.TYPES]}
+    there: dict[str, set] = {}
+    for n in db.scalars(select(Node).where(Node.enabled)):
+        for t in json.loads(n.room) if nodes.up(n) else ():
+            there.setdefault(t, set()).update(n.protocols.split(","))
+    return {"items": [{"name": t, "default": t == settings.DEFAULT_TYPE, "available": t in there, "protocols": sorted(there.get(t, ())), "description": ABOUT[t]} for t in settings.TYPES]}
 
 
 @router.get("/nodes")

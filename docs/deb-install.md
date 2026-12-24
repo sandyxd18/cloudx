@@ -366,7 +366,7 @@ The CLI uses the `public` endpoint from the catalog in the login response. `CLOU
 | Component | Tie |
 |---|---|
 | `block-store-worker` | the node where the volumes live (node name in `block_store_host`, node list in `BLOCK_STORE_LVM_HOSTS` on the controller, see `two-node-lvm-lab.md`) |
-| `file-store-worker` | one or more nodes, each with its own name in `file_store_host` and with `file_store_types`; needs NFS-Ganesha, and `ceph-common` for the type `ceph` ([file-store.md](file-store.md#configuration)) |
+| `file-store-worker` | one or more nodes, each with its own name in `file_store_host` and with `file_store_types`; needs NFS-Ganesha, `samba` for SMB shares, and `ceph-common` for the type `ceph` ([file-store.md](file-store.md#configuration)) |
 | `container-worker` | every node that sets `container_host`; needs Docker |
 | `dns-worker` and BIND | one node with two IPs, `dns_public_address` (auth) and `dns_resolver_address` (resolver), or all three controllers with addresses that move ([dns.md](dns.md#several-name-servers)) |
 | `compute-worker` and the other compute workers | one per compute node, unique node name |
@@ -740,7 +740,7 @@ sudo chgrp prometheus /etc/prometheus/metrics_token
 sudo chmod 640 /etc/prometheus/metrics_token
 ```
 
-**File store and container.** A `file-store-worker` node needs `nfs-ganesha` and `nfs-ganesha-vfs`, with `sudo systemctl disable --now nfs-ganesha` (the distro instance fights for port 2049). A `container-worker` node needs `docker.io` with `/etc/docker/daemon.json` holding `{"iptables": false, "bridge": "none", "ip-forward": false}` so Docker does not touch iptables and OVN.
+**File store and container.** A `file-store-worker` node needs `nfs-ganesha` and `nfs-ganesha-vfs`, with `sudo systemctl disable --now nfs-ganesha` (the distro instance fights for port 2049). For SMB shares it also needs `samba`, with `sudo systemctl mask --now smbd nmbd winbind samba-ad-dc` (port 445; [file-store.md](file-store.md#configuration)). A `container-worker` node needs `docker.io` with `/etc/docker/daemon.json` holding `{"iptables": false, "bridge": "none", "ip-forward": false}` so Docker does not touch iptables and OVN.
 
 **LVM volume group.** `install-systemd.sh` calls `scripts/setup-storage.sh` for a local `vg-cloudx`. On a storage node, use `cloudx-setup-storage` (4.3).
 

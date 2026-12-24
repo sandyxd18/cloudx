@@ -6,10 +6,10 @@ import pytest
 from tests.file_store.conftest import activate, mk_net, mk_share, mk_snap
 
 
-def seen(c, host, ago=0, up=3600, types=("lvm", "ceph"), room=50, chassis=None):
+def seen(c, host, ago=0, up=3600, types=("lvm", "ceph"), room=50, chassis=None, protocols=("nfs",)):
     """A node that was heard `ago` seconds ago, and without a break for `up` seconds before that."""
     at = datetime.utcnow() - timedelta(seconds=ago)
-    r = c.post(f"/internal/fs-agent/{host}/alive", json={"chassis": chassis or f"ch-{host}", "room": {t: room for t in types}})
+    r = c.post(f"/internal/fs-agent/{host}/alive", json={"chassis": chassis or f"ch-{host}", "room": {t: room for t in types}, "protocols": list(protocols)})
     assert r.status_code == 200, r.text
     with c.m.SessionLocal() as db:
         n = db.get(c.m.Node, host)

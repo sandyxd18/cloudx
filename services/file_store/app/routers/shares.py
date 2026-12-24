@@ -45,8 +45,9 @@ class RevertIn(BaseModel):
 def out(db: Session, s: Share) -> dict:
     n = db.get(ShareNetwork, s.share_network_id)
     return {"id": s.id, "name": s.name, "project_id": s.project_id, "share_network_id": s.share_network_id,
-            "size_gb": s.size_gb, "used_bytes": s.used_bytes, "status": s.status, "status_reason": s.status_reason, "protocol": "NFS",
-            "export_location": f"{n.ip}:/{s.id}" if n and n.ip else None, "snapshot_id": s.snapshot_id, "created_at": s.created_at.isoformat()}
+            "size_gb": s.size_gb, "used_bytes": s.used_bytes, "status": s.status, "status_reason": s.status_reason, "protocol": n.protocol.upper(),
+            "export_location": f"//{n.ip}/{s.id}" if n.protocol == "smb" else f"{n.ip}:/{s.id}",
+            "export_location_ro": f"//{n.ip}/{s.id}-ro" if n.protocol == "smb" else None, "snapshot_id": s.snapshot_id, "created_at": s.created_at.isoformat()}
 
 
 def next_export_id(db: Session, nid: str) -> int:

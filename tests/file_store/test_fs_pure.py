@@ -93,3 +93,12 @@ def test_the_owner_is_told_what_they_can_understand():
     m = load_plan()
     assert "no room" in m.why(RuntimeError('lvcreate failed: Volume group "vg-cloudx" has insufficient free space (1 extents): 2 required.'))
     assert "vg-cloudx" not in m.why(RuntimeError("mount /dev/vg-cloudx/fs-1 failed: x"))
+
+
+def test_the_narrowest_rule_comes_first():
+    """Ganesha goes by the first one that fits."""
+    rules = [{"to": "10.0.0.0/24", "level": "rw"}, {"to": "10.0.0.5/32", "level": "ro"}, {"to": "10.0.0.0/16", "level": "ro"}, {"to": "10.0.0.4/30", "level": "rw"}]
+    for _ in range(3):
+        random.shuffle(rules)
+        cfg = render("10.0.0.9", [{"id": "a", "path": "/m/a", "rules": rules, "export_id": 1}], "/r", "sn")
+        assert [ln.split()[2] for ln in cfg.splitlines() if "Clients =" in ln] == ["10.0.0.5/32;", "10.0.0.4/30;", "10.0.0.0/24;", "10.0.0.0/16;"]
