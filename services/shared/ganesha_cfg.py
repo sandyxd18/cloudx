@@ -2,6 +2,7 @@
 
 Every export is NFSv4, Root_Squash, and denies everyone except the CLIENT blocks built from the access rules.
 """
+import re
 
 
 def render(bind_ip: str, shares: list[dict]) -> str:
@@ -17,10 +18,10 @@ def render(bind_ip: str, shares: list[dict]) -> str:
         "    Grace_Period = 10;",
         "}",
     ]
-    for n, s in enumerate(sorted(shares, key=lambda s: s["id"]), start=1):
+    for s in sorted(shares, key=lambda s: s["export_id"]):
         out += [
             "EXPORT {",
-            f"    Export_Id = {n};",
+            f"    Export_Id = {s['export_id']};",
             f'    Path = "{s["path"]}";',
             f'    Pseudo = "/{s["id"]}";',
             "    Access_Type = None;",
@@ -37,3 +38,16 @@ def render(bind_ip: str, shares: list[dict]) -> str:
             ]
         out.append("}")
     return "\n".join(out) + "\n"
+
+
+def refused(cfg: str, log: str) -> set[str]:
+    """The ids of the shares ganesha did not export, from what it logged while it read `cfg`: it names a bad block by its line.
+    An error outside the exports counts against all of them."""
+    at, owner = None, {}  # line number -> share id
+    lines = cfg.splitlines()
+    for i, line in enumerate(lines, start=1):
+        if line == "EXPORT {":
+            at = next(ln.split('"/')[1][:-2] for ln in lines[i:] if ln.startswith("    Pseudo = "))
+        owner[i] = at
+    bad = {owner.get(int(n)) for n in re.findall(r":CRIT :Config File \([^)]*:(\d+)\)", log)}
+    return {s for s in owner.values() if s} if None in bad else bad
