@@ -71,9 +71,9 @@ What a program was told is written stays written. A file that was created, renam
 
 ### Before maintenance
 
-`cloudx file-store network move` moves one share network, and `cloudx host drain` moves all of `ceph` off a node that is a compute node too. The old node closes the disks first, so nothing is cut off. When it does not do that within a minute, for example because a long copy goes on, the new node takes over as after a crash. The clients wait for 10 to 30 seconds.
+`cloudx file-store network move` moves one share network, and `cloudx host drain` moves all of `ceph` off a node that is a compute node too. The old node closes the disks first, so nothing is cut off. When it does not do that within a minute, for example because a long copy goes on, the new node takes over as after a crash. The clients wait for 10 to 30 seconds. `cloudx host drain` does not wait for them: turn the node off when `cloudx file-store node list` shows no share networks on it.
 
-Share networks of `lvm` cannot move. Their shares wait while the node restarts.
+Share networks of `lvm` cannot move. Their shares wait while the node restarts. In the lab (2026-12-25) a reboot of the node held a client up for 49 seconds, and a `cloudx host drain` with `ceph` for 18; neither gave an error.
 
 ## Usage
 
