@@ -4,6 +4,19 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.37 (2026-12-24)
+
+A security release for clouds that run the DNS service. Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate dns`) for `dns` (0002)
+before the new service handles requests. Zones that exist keep being served; an admin should look at them once, see `docs/releases/v1.0.37.md`.
+
+### Security
+- The resolver of the platform, which all VMs ask, served every zone that anybody made. It now needs to know that the name is its project's.
+- A zone could be made above or below a zone of another project. Now 409; reverse zones and domains above the platform's are for admins.
+- Every user could list the names and private addresses of all projects in the platform's zones.
+
+### Added
+- `cloudx dns zone verify`, `cloudx dns zone trust` and `cloudx dns zone list --proof`.
+
 ## 1.0.36 (2026-12-24)
 
 A security release for clouds that use load balancers. No schema change. A listener that uses the certificate of another load balancer is not served
