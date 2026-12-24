@@ -338,6 +338,16 @@ _PROJECT_USER_ACTIONS = (
     "file-store:access:create",
     "file-store:access:list",
     "file-store:access:delete",
+    # container
+    "container:container:create",
+    "container:container:list",
+    "container:container:show",
+    "container:container:update",
+    "container:container:start",
+    "container:container:stop",
+    "container:container:restart",
+    "container:container:logs",
+    "container:container:delete",
     # messaging
     "messaging:queue:create",
     "messaging:queue:list",

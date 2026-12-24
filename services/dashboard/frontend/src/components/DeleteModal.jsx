@@ -20,6 +20,7 @@ export default function DeleteModal({
   loading = false,
   onDismiss,
   onConfirm,
+  children,
 }) {
   const [confirmText, setConfirmText] = useState('')
   const [checked, setChecked] = useState(false)
@@ -71,6 +72,7 @@ export default function DeleteModal({
         <Box variant="p">
           {detailText} {description || 'This action cannot be undone.'}
         </Box>
+        {children}
         {requireCheckbox && (
           <Checkbox
             checked={checked}

@@ -77,6 +77,7 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 | `OS::Zaqar::Queue` | everything except `name` | refused: its messages would go |
 | `OS::Swift::Container` | `visibility` | refused: its objects would go |
 | `OS::Manila::Share` | `size`, upwards | refused: its files would go |
+| `OS::Zun::Container` | `name`, `cpu`, `memory`, `restart_policy` | replaced |
 | networks, subnets, router interfaces, floating IPs, `OS::Nova::KeyPair`, `OS::Nova::ServerGroup`, `OS::Cinder::VolumeAttachment`, `OS::Heat::RandomString` | | replaced |
 
 - What uses a replaced resource changes with it. When that would replace a server, the update is refused, because the data on its disk would go.
@@ -102,6 +103,7 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 | `OS::Zaqar::Queue` | | the settings of a queue |
 | `OS::Swift::Container` | | `visibility`, `bucket_type` |
 | `OS::Manila::Share` | `share_network`, `size` | `snapshot` |
+| `OS::Zun::Container` | `name`, `image`, `network` | `subnet`, `command` (a list), `environment`, `cpu`, `memory` (MB), `security_groups`, `restart_policy`; the attributes are `ip` and `host` |
 | `OS::Nova::KeyPair` | `public_key` | |
 | `OS::Nova::ServerGroup` | | `policy` |
 | `OS::Cinder::VolumeAttachment` | `volume_id`, `instance_uuid` | |

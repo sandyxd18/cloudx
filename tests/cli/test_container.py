@@ -27,3 +27,12 @@ def test_calls(monkeypatch):
     assert run(monkeypatch, ["restart", "c1"]) == [("post", "/containers/c1/restart", None)]
     assert run(monkeypatch, ["logs", "c1"]) == [("get", "/containers/c1/logs", None)]
     assert run(monkeypatch, ["delete", "c1"]) == [("delete", "/containers/c1", None)]
+
+
+def test_lifecycle_options(monkeypatch):
+    [(_, _, body)] = run(monkeypatch, ["create", "job", "--image", "nginx", "--network", "n1", "--restart-policy", "no"])
+    assert body["restart_policy"] == "no"
+    assert run(monkeypatch, ["update", "c1", "--cpu", "1", "--memory", "256", "--restart-policy", "always", "--name", "x"]) == [
+        ("patch", "/containers/c1", {"name": "x", "cpu": 1.0, "memory_mb": 256, "restart_policy": "always"})]
+    assert run(monkeypatch, ["delete", "c1", "--force"]) == [("delete", "/containers/c1?force=true", None)]
+    assert CliRunner().invoke(cli, ["container", "update", "c1"]).exit_code == 2

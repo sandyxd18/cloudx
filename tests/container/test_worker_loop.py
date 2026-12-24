@@ -7,7 +7,7 @@ import pytest
 from services.container_worker.app import main as w
 
 C = {"id": "aaaaaaaa-1", "image": "nginx:1.27", "command": [], "env": {}, "cpu": 0.5, "memory_mb": 128, "port_name": "port-1", "mac": "fa:16:3e:00:00:02",
-     "ip": "10.0.0.5", "prefix": 24, "gateway": "10.0.0.1", "dns": [], "data_path": None, "want": "running", "status": "creating"}
+     "ip": "10.0.0.5", "prefix": 24, "gateway": "10.0.0.1", "dns": [], "data_path": None, "want": "running", "status": "creating", "restart_policy": "always"}
 
 
 def finish(cid=None):
@@ -21,13 +21,15 @@ class Node:
 
     def __init__(self):
         self.want, self.have, self.images, self.cmds, self.reports = {}, {}, {"nginx:1.27"}, [], []
-        self.exits, self.hold, self.time, self.refuse = {}, {}, 1000.0, False
+        self.exits, self.hold, self.time, self.refuse, self.nope, self.limits = {}, {}, 1000.0, False, None, {}
 
     def add(self, cid, **k):
         self.want[cid] = {**C, "id": cid, **k}
 
     def sh(self, *cmd, ok=False, timeout=120):
         self.cmds.append(" ".join(cmd))
+        if self.nope and " ".join(cmd).startswith(self.nope):
+            raise RuntimeError(f"{self.nope} failed")
         if cmd[0] != "docker":
             return ""
         name = next((a[3:] for a in cmd if a.startswith("ct-")), None)
@@ -42,6 +44,9 @@ class Node:
                 raise RuntimeError("no such image")
         elif cmd[1] == "create":
             self.have[name] = ["created", 0]
+            self.limits[name] = (cmd[cmd.index("--cpus") + 1], cmd[cmd.index("--memory") + 1])
+        elif cmd[1] == "update":
+            self.limits[name] = (cmd[3], cmd[5])
         elif cmd[1] in ("start", "restart"):
             if "bad" in name:
                 raise RuntimeError("docker start failed: no such file")
@@ -55,6 +60,8 @@ class Node:
         elif cmd[1] == "ps":
             return "".join(f"ct-{c} {s}\n" for c, (s, _) in self.have.items())
         elif cmd[1] == "inspect":
+            if "NanoCpus" in cmd[3]:
+                return "".join(f"/{a} {int(float(self.limits[a[3:]][0]) * 1e9)} {int(self.limits[a[3:]][1][:-1]) * 2 ** 20}\n" for a in cmd[4:] if a[3:] in self.limits)
             return f"{self.have[name][1]}\n" if "ExitCode" in cmd[3] else "77\n"
         return ""
 
@@ -84,7 +91,7 @@ class Node:
 @pytest.fixture
 def node(monkeypatch, tmp_path):
     n = Node()
-    for name in ("_pids", "_failed", "_busy", "_pulls", "_exits"):
+    for name in ("_pids", "_failed", "_busy", "_pulls", "_exits", "_limits"):
         monkeypatch.setattr(w, name, {})
     for name in ("_gone", "_restarted", "_heard"):
         monkeypatch.setattr(w, name, set())

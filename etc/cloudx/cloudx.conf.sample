@@ -92,6 +92,8 @@ file_store_mount_root = /var/lib/cloudx/fs
 # container_api_url = http://127.0.0.1:8018
 # Set on every node that runs cloudx-container-worker; the installer adds Docker (iptables off) only there.
 container_host =
+# How much memory such a node gives to containers, in MB; half of its memory when left out, because servers run on it too.
+# container_memory_mb = 4096
 # database_api_url = http://127.0.0.1:8019
 # messaging_api_url = http://127.0.0.1:8022
 # reservation_api_url = http://127.0.0.1:8023
