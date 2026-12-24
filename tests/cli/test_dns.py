@@ -38,3 +38,24 @@ def test_zone_show_prints_the_platform_name_server(monkeypatch):
             return {"zones": [{"name": "elb.cloud.lab", "kind": "platform"}, {"name": "cloud.lab", "kind": "platform"}]}
         return {"name": "example.com", "kind": "user", "scope": "public"}
     assert "NS: ns1.cloud.lab" in run(monkeypatch, ["zone", "show", "example.com"], reply)[1]
+
+
+UNPROVEN = {"name": "corp.example.com", "kind": "user", "scope": "internal", "proof": None,
+            "verification": {"txt_name": "_cloudx.corp.example.com", "txt_value": "cloudx-zone=z1"}}
+
+
+def test_a_zone_without_proof_says_what_to_do(monkeypatch):
+    def reply(method, url):
+        return {"zones": [{"name": "cloud.lab", "kind": "platform"}]} if method == "get" and url.endswith("/zones") else {**UNPROVEN}
+    out = run(monkeypatch, ["zone", "show", "corp.example.com"], reply)[1]
+    assert '_cloudx.corp.example.com TXT "cloudx-zone=z1"' in out and "NS:" not in out
+    assert "_cloudx" in run(monkeypatch, ["zone", "create", "corp.example.com", "--internal"], reply)[1]
+
+
+def test_verify_trust_and_the_list_by_proof(monkeypatch):
+    def reply(method, url):
+        return {"zones": []} if "/zones?" in url else {**UNPROVEN, "proof": "admin"}
+    assert run(monkeypatch, ["zone", "verify", "z"], reply)[0][0][:2] == ("post", "/zones/z/verify")
+    assert run(monkeypatch, ["zone", "trust", "z"], reply)[0][0] == ("patch", "/zones/z", {"trusted": True})
+    assert run(monkeypatch, ["zone", "trust", "z", "--off"], reply)[0][0] == ("patch", "/zones/z", {"trusted": False})
+    assert run(monkeypatch, ["zone", "list", "--proof", "legacy"], reply)[0][0][1] == "/zones?proof=legacy"
