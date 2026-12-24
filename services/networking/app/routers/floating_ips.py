@@ -28,6 +28,11 @@ from ..serializers import (
 router = APIRouter()
 
 
+def _dns(fip: FloatingIP) -> None:
+    for r in dns_names.fip_records({"id": fip.id, "project_id": fip.project_id, "floating_ip_address": fip.floating_ip, "ptr": fip.ptr}, dns_names.base()):
+        dns_names.register(r["owner"], r["project_id"], r["fqdn"], r["type"], r["records"], r["scope"])
+
+
 def _detach(db: Session, fip: FloatingIP) -> None:
     """Take the floating IP's NAT row (and its QoS rows, which need the router) away and clear the association."""
     qos_ovn.clear_fip_qos(db, fip)  # while the router is still known: the rows hang on its external switch
@@ -91,7 +96,7 @@ def create_floating_ip(payload: FloatingIPIn, current: Annotated[dict, Depends(p
     db.refresh(fip)
     _publish_net_event("network.floating_ip.create", {
         "floating_ip_id": fip.id, "floating_ip": floating_ip, **about(fip.project_id, current)})
-    dns_names.register(f"floating_ip:{fip.id}", fip.project_id, dns_names.fip_fqdn(floating_ip, dns_names.base()), "A", [floating_ip])
+    _dns(fip)
     return obj_to_dict(fip)
 
 @router.get("/floating-ips")
@@ -110,8 +115,12 @@ def update_floating_ip(ref: str, payload: FloatingIPUpdate, current: UserOrInter
         policy = require_owned(current, db, QosPolicy, payload.qos_policy_id, "qos-policy") if payload.qos_policy_id else None
         fip.qos_policy_id = policy.id if policy else None
         qos_ovn.apply_fip_qos(db, fip)  # before the commit: when OVN refuses, the policy is not stored either
+    if "ptr" in payload.model_fields_set:
+        fip.ptr = payload.ptr
     db.commit()
     db.refresh(fip)
+    if "ptr" in payload.model_fields_set:
+        _dns(fip)
     return fip_to_os_dict(db, fip, current)
 
 @router.post("/floating-ips/{ref}/associate")
@@ -148,7 +157,8 @@ def delete_floating_ip(ref: str, current: Annotated[dict, Depends(policy.require
             ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "dnat_and_snat", fip.floating_ip, check=False)
     db.delete(fip)
     db.commit()
-    dns_names.unregister(f"floating_ip:{fip.id}")
+    for kind in ("floating_ip", "floating_ip_ptr"):
+        dns_names.unregister(f"{kind}:{fip.id}")
     _publish_net_event("network.floating_ip.delete", {
         "floating_ip_id": fip.id, "floating_ip": fip.floating_ip, **about(fip.project_id, current)})
     return {"status": "deleted", "id": fip.id, "name": fip.name}

@@ -16,6 +16,7 @@ charset-normalizer==3.5.2
 click==8.5.0
 cryptography==50.0.2
 defusedxml==0.7.1
+dnspython==2.9.2
 ecdsa==0.19.2
 elementpath==4.8.0
 fastapi==0.162.0

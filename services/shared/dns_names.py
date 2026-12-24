@@ -1,4 +1,5 @@
 """Automatic platform names (AWS style) and the best-effort client other services use to register them in dns-api."""
+import ipaddress
 import logging
 import os
 import re
@@ -19,6 +20,20 @@ def slug(s: str) -> str:
 
 def fip_fqdn(ip: str, base: str) -> str:
     return f"{ip.replace('.', '-').replace(':', '-')}.compute.{base}"
+
+
+def fip_records(fip: dict, base: str, reverse: list[str] | None = None) -> list[dict]:
+    """The name of a floating IP, and the way back from its address (PTR): the name that its owner gave it, else the automatic one.
+    `reverse`: the reverse zones there are; None when the caller does not know."""
+    ip = fip.get("floating_ip_address")
+    if not ip:
+        return []
+    name, back = fip_fqdn(ip, base), ipaddress.ip_address(ip).reverse_pointer
+    out = [{"owner": f"floating_ip:{fip['id']}", "project_id": fip.get("project_id"), "scope": "public", "type": "A", "fqdn": name, "records": [ip]}]
+    if reverse is None or any(back.endswith("." + z) for z in reverse):
+        out.append({"owner": f"floating_ip_ptr:{fip['id']}", "project_id": fip.get("project_id"), "scope": "reverse", "type": "PTR", "fqdn": back,
+                    "records": [f"{fip.get('ptr') or name}."]})
+    return out
 
 
 def lb_fqdn(name: str, lb_id: str, base: str) -> str:
@@ -63,9 +78,11 @@ def _url() -> str:
 def register(owner: str, project_id: str, fqdn: str, rtype: str, records: list[str], scope: str = "public") -> None:
     """Create or replace the record owned by `owner` (e.g. 'floating_ip:<id>'). Never raises: DNS must not fail a create."""
     try:
-        requests.post(f"{_url()}/internal/records", headers=internal_headers(), timeout=3, json={
+        r = requests.post(f"{_url()}/internal/records", headers=internal_headers(), timeout=3, json={
             "owner": owner, "project_id": project_id, "fqdn": fqdn, "type": rtype, "records": records, "scope": scope,
-        }).raise_for_status()
+        })
+        if not (scope == "reverse" and r.status_code == 404):   # a cloud without reverse zones
+            r.raise_for_status()
     except Exception as exc:  # best-effort: the dns sweep repairs a missed registration
         log.warning("dns register %s failed: %s", owner, exc)
 

@@ -312,6 +312,7 @@ def fip_to_os_dict(db: Session, fip: FloatingIP, current: dict | None = None) ->
         "port_details": None,
         "port_id": fip.port_id or fip.fixed_port_id,
         "project_id": fip.project_id,
+        "ptr": fip.ptr,
         "qos_policy_id": fip.qos_policy_id,
         "revision_number": 0,
         "router_id": fip.router_id,

@@ -146,8 +146,9 @@ def domain_caps(db: Session, domain_id: str) -> dict:
 
 @router.get("/internal/projects", dependencies=[InternalAuth])
 def internal_project_names(db: DB):
-    """id -> name of every project (dns-worker builds <server>.<project>.internal names from it)."""
-    return {"projects": {p.id: p.name for p in db.scalars(select(Project))}}
+    """id -> name of every project, the oldest first (dns-worker builds <server>.<project>.internal names from it, and of two
+    projects whose names come out the same there the older keeps it)."""
+    return {"projects": {p.id: p.name for p in db.scalars(select(Project).order_by(Project.created_at, Project.id))}}
 
 
 @router.get("/internal/projects/{ref}/quota", dependencies=[InternalAuth])

@@ -31,7 +31,7 @@ def test_recordsets_and_cname_rules(dns):
     assert dns.post(p, json={"name": "www", "type": "A", "records": ["1.2.3.5"]}).status_code == 409
     assert dns.post(p, json={"name": "www", "type": "CNAME", "records": ["x.com"]}).status_code == 400
     assert dns.post(p, json={"name": "@", "type": "CNAME", "records": ["x.com"]}).status_code == 400
-    assert dns.post(p, json={"name": "@", "type": "NS", "records": ["ns.x.com"]}).status_code == 400
+    assert dns.post(p, json={"name": "@", "type": "NS", "records": ["ns1.cloud.lab"]}).status_code == 400
     assert dns.post(p, json={"name": "m", "type": "A", "records": ["nope"]}).status_code == 400
     assert dns.post(p, json={"name": "m", "type": "SOA", "records": ["x"]}).status_code == 400
     u = dns.put(f"{p}/{a.json()['id']}", json={"records": ["9.9.9.9"]})
@@ -44,9 +44,9 @@ def test_serial_bump_and_status_race(dns):
     dns.post("/zones/example.com/recordsets", json={"name": "a", "type": "A", "records": ["1.1.1.1"]})
     cur = dns.get("/zones/example.com").json()
     assert cur["serial"] > z["serial"]
-    dns.post(f"/internal/zones/{z['id']}/status", json={"serial": z["serial"]})
+    dns.post("/internal/served", json={"host": "h", "zones": {z["id"]: {"serial": z["serial"]}}})
     assert dns.get("/zones/example.com").json()["status"] == "PENDING"
-    dns.post(f"/internal/zones/{z['id']}/status", json={"serial": cur["serial"]})
+    dns.post("/internal/served", json={"host": "h", "zones": {z["id"]: {"serial": cur["serial"]}}})
     assert dns.get("/zones/example.com").json()["status"] == "ACTIVE"
 
 

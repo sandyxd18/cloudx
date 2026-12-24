@@ -14,10 +14,16 @@ load_service_config("dns-worker")
 import logging
 import os
 import shutil
+import socket
 import threading
 import time
 from pathlib import Path
 
+import dns.exception
+import dns.flags
+import dns.message
+import dns.query
+import dns.rdatatype
 import requests
 from shared import catalog, dns_names, servers
 from shared.dns_render import hostmaster_from_email, render_named_conf, render_zone
@@ -39,58 +45,79 @@ def csv(name: str) -> list[str]:
 def role_cfg(role: str) -> dict:
     addr = os.getenv("DNS_PUBLIC_ADDRESS", "172.20.0.120") if role == "auth" else os.getenv("DNS_RESOLVER_ADDRESS", "172.20.0.118")
     return {"root": str(ROOT / role), "address": addr, "control_port": PORTS[role],
-            "forwarders": csv("DNS_UPSTREAM"), "clients": csv("DNS_RESOLVER_CLIENTS")}
+            "forwarders": csv("DNS_UPSTREAM"), "clients": csv("DNS_RESOLVER_CLIENTS"), "rate_limit": os.getenv("DNS_RATE_LIMIT", "20")}
 
 
-def write(path: Path, text: str) -> bool:
-    if path.exists() and path.read_text() == text:
-        return False
-    path.write_text(text)
-    return True
+def ask_serial(role: str, name: str) -> int | None:
+    """The version of a zone that a name server answers with; 0 when it does not have the zone, None when it does not answer."""
+    q = dns.message.make_query(name, "SOA")
+    q.flags &= ~dns.flags.RD
+    try:
+        r = dns.query.udp(q, role_cfg(role)["address"], timeout=1)
+    except (OSError, dns.exception.DNSException):
+        return None
+    found = [rd.serial for rrset in r.answer if rrset.rdtype == dns.rdatatype.SOA for rd in rrset]
+    return found[0] if found and r.flags & dns.flags.AA else 0
 
 
-def sync(role: str, state: dict) -> tuple[bool, set[str]]:
-    """Write conf and zone files for one role. Returns (changed, names of zones that are now served)."""
+def why(output: str, name: str) -> str:
+    """The reason in what named-checkzone or named-checkconf says."""
+    lines = [x.split(": ", 1)[1] if x.startswith(f"zone {name}/IN: ") else x for x in (output or "").splitlines()]
+    lines = [x.replace(str(ROOT), "") for x in lines if x.strip() and "not loaded due to errors" not in x and "loading from master file" not in x]
+    return "; ".join(lines)[:500] or "refused by the name server"
+
+
+def sync(role: str, state: dict) -> tuple[bool, dict[str, str], str | None]:
+    """Write conf and zone files for one role. Returns (changed, zones that BIND refuses with the reason, why it refuses the conf)."""
     cfg = role_cfg(role)
     root = Path(cfg["root"])
     (root / "zones").mkdir(parents=True, exist_ok=True)
     if not (root / "rndc.key").exists():
         run(["rndc-confgen", "-a", "-A", "hmac-sha256", "-k", "rndc-key", "-c", str(root / "rndc.key")], check=True, timeout=30)
-    ns = f"ns1.{state['base']}."
-    if role == "auth":
-        zones = [z for z in state["zones"] if z["scope"] != "internal"]
-    else:   # all tenants ask the resolver: only names that are proven to be their zone's owner's
-        zones = [z for z in state["zones"] if z.get("trusted", True)]
-    changed, served = False, set()
+    zones = [z for z in state["zones"] if role in roles_of(z)]
+    changed, served, refused = False, set(), {}
     for z in zones:
         f = root / "zones" / f"{z['name']}.zone"
-        body = render_zone(z, z["recordsets"], ns, hostmaster_from_email(z["email"]))
         tmp = f.with_suffix(".tmp")
-        tmp.write_text(body)
-        if run(["named-checkzone", "-q", z["name"], str(tmp)], check=False, timeout=30).returncode:
-            log.error("zone %s does not pass named-checkzone; keeping the previous file", z["name"])
-            tmp.unlink()
-            if f.exists():
-                served.add(z["name"])
-            continue
-        if f.exists() and f.read_text() == body:
-            tmp.unlink()
-        else:
-            tmp.replace(f)
-            changed = True
-        served.add(z["name"])
-    keep = {f"{n}.zone" for n in served}
-    for old in (root / "zones").glob("*.zone"):
-        if old.name not in keep:
+        try:
+            body = render_zone(z, z["recordsets"], f"ns1.{state['base']}.", hostmaster_from_email(z["email"]))
+            if not (f.exists() and f.read_text() == body):
+                tmp.write_text(body)
+                r = run(["named-checkzone", "-k", "ignore", "-i", "local", z["name"], str(tmp)], check=False, timeout=30)
+                if r.returncode:
+                    raise ValueError(why(r.stdout, z["name"]))
+                tmp.replace(f)
+                changed = True
+        except ValueError as exc:   # the version of before stays
+            tmp.unlink(missing_ok=True)
+            refused[z["name"]] = str(exc)
+        if f.exists():
+            served.add(z["name"])
+    for old in (root / "zones").glob("*"):
+        if old.name not in {f"{n}.zone" for n in served}:
             old.unlink()
             changed = True
-    conf = render_named_conf(role, [z for z in zones if z["name"] in served], cfg)
-    changed |= write(root / "named.conf", conf)
-    if changed or run(["rndc", "-s", "127.0.0.1", "-p", str(cfg["control_port"]), "-k", str(root / "rndc.key"), "status"], check=False, timeout=10).returncode:
+    conf, bad_conf = root / "named.conf", None
+    text = render_named_conf(role, [z for z in zones if z["name"] in served], cfg)
+    if not conf.exists() or conf.read_text() != text:
+        tmp = root / "named.conf.tmp"
+        tmp.write_text(text)
+        r = run(["named-checkconf", str(tmp)], check=False, timeout=30)
+        if r.returncode:
+            bad_conf = f"the name server's configuration is refused: {why(r.stdout, '')}"
+        else:
+            tmp.replace(conf)
+            changed = True
+    if changed:
         shutil.chown(root, "bind", "bind")
         for p in root.rglob("*"):
             shutil.chown(p, "bind", "bind")
-    return changed, served
+    return changed, refused, bad_conf
+
+
+def roles_of(z: dict) -> list[str]:
+    """Which name servers have a zone. All tenants ask the resolver: only names that are proven to be their zone's owner's."""
+    return (["auth"] if z["scope"] != "internal" else []) + (["resolver"] if z.get("trusted", True) else [])
 
 
 def reload(role: str) -> bool:
@@ -101,7 +128,7 @@ def reload(role: str) -> bool:
     return r.returncode == 0
 
 
-SWEPT = ("floating_ip", "load_balancer", "load_balancer_internal", "server", "port", "port_v6")  # buckets register on create/delete only
+SWEPT = ("floating_ip", "floating_ip_ptr", "load_balancer", "load_balancer_internal", "server", "port", "port_v6")  # buckets register on create/delete only
 
 
 def sweep(want: list[dict], have: dict, keep_kinds=()) -> tuple[list[dict], list[str]]:
@@ -124,10 +151,24 @@ def _get(url: str, path: str) -> list:
     return next(iter(body.values())) if isinstance(body, dict) else body
 
 
-def collect_want(unavailable: set | None = None) -> list[dict]:
+def project_labels(names: dict[str, str]) -> dict[str, str]:
+    """The name of each project in internal names. `names`: id -> name, the oldest project first: of two that come out the same,
+    the older keeps the short one."""
+    out: dict[str, str] = {}
+    taken = set()
+    for pid, name in names.items():
+        label = dns_names.slug(name)
+        if label in taken:
+            label = f"{label[:33].rstrip('-')}-{pid[:6]}"
+        out[pid] = label if label not in taken else pid
+        taken.add(out[pid])
+    return out
+
+
+def collect_want(unavailable: set | None = None, reverse: list[str] = ()) -> list[dict]:
     """Names every floating IP, load balancer and server should have. The load balancer API is optional (a trimmed
     install does not run it): when it is not in the catalog or does not answer, its kinds are added to `unavailable`
-    and skipped instead of failing the whole sweep."""
+    and skipped instead of failing the whole sweep. `reverse`: the reverse zones that take the names of floating IPs."""
     base = dns_names.base()
     auth = os.getenv("AUTH_API_URL", "http://127.0.0.1:8005").rstrip("/")
     networking, compute = (catalog.url(s).rstrip("/") for s in ("network", "compute"))
@@ -138,13 +179,10 @@ def collect_want(unavailable: set | None = None) -> list[dict]:
         load_balancer = None
     r = requests.get(f"{auth}/internal/projects", headers=internal_headers(), timeout=20)
     r.raise_for_status()
-    names = r.json()["projects"]
+    names = project_labels(r.json()["projects"])
     want = []
     for f in _get(networking, "/floating-ips"):
-        ip = f.get("floating_ip_address")
-        if ip:
-            want.append({"owner": f"floating_ip:{f['id']}", "project_id": f.get("project_id"), "scope": "public", "type": "A",
-                         "fqdn": dns_names.fip_fqdn(ip, base), "records": [ip]})
+        want += dns_names.fip_records(f, base, reverse)
     want += port_records(_get(networking, "/ports"))
     try:
         lbs = _get(load_balancer, "/load-balancers") if load_balancer else None
@@ -172,32 +210,87 @@ def collect_want(unavailable: set | None = None) -> list[dict]:
 
 def run_sweep() -> None:
     api = catalog.url("dns").rstrip("/")
-    have = requests.get(f"{api}/internal/records", headers=internal_headers(), timeout=10).json()["records"]
+    known = requests.get(f"{api}/internal/records", headers=internal_headers(), timeout=10).json()
+    have = known["records"]
     unavailable: set = set()
-    todo, gone = sweep(collect_want(unavailable), have, keep_kinds=unavailable)
+    todo, gone = sweep(collect_want(unavailable, known.get("reverse", [])), have, keep_kinds=unavailable)
     for w in todo:
         r = requests.post(f"{api}/internal/records", json=w, headers=internal_headers(), timeout=10)
         if r.status_code >= 400:
-            # a port whose project has no such zone, or whose name is taken, is not a fault of the platform
-            quiet = w["scope"] == "user" and r.status_code in (404, 409)
+            # a port whose project has no such zone, or a name that somebody wrote themself, is not a fault of the platform
+            quiet = w["scope"] in ("user", "reverse") and r.status_code in (404, 409)
             log.log(logging.DEBUG if quiet else logging.WARNING, "sweep register %s: %s %s", w["owner"], r.status_code, r.text[:120])
     for o in gone:
         requests.delete(f"{api}/internal/records", params={"owner": o}, headers=internal_headers(), timeout=10)
 
 
-def tick() -> None:
-    api = catalog.url("dns").rstrip("/")
-    r = requests.get(f"{api}/internal/state", headers=internal_headers(), timeout=10)
-    r.raise_for_status()
-    state = r.json()
-    ok = True
-    for role in ("auth", "resolver"):
-        changed, _ = sync(role, state)
-        if changed:
-            ok &= reload(role)
-    if ok:
-        for z in state["zones"]:
-            requests.post(f"{api}/internal/zones/{z['id']}/status", json={"serial": z["serial"]}, headers=internal_headers(), timeout=10)
+class Worker:
+    """Brings the state of dns-api to both name servers, and tells which version of each zone they really answer with."""
+
+    def __init__(self):
+        self.answers: dict[tuple[str, str], int] = {}    # (role, zone) -> the version it answered with
+        self.waiting: dict[tuple[str, str], float] = {}  # since when it does not answer with the version that it should
+        self.checked = 0.0
+        self.said: dict[str, str] = {}
+
+    def _ask(self, role: str, wanted: dict[str, int], rounds: int) -> list[str]:
+        """The zones that the name server does not answer with as wanted. It loads after `rndc reload` came back, hence the rounds."""
+        missing = [n for n, serial in wanted.items() if self.answers.get((role, n)) != serial]
+        for i in range(rounds):
+            if i:
+                time.sleep(0.3)
+            for n in missing:
+                serial = ask_serial(role, n)
+                if serial is None:
+                    break   # it does not answer at all: the others would only take time
+                self.answers[role, n] = serial
+            missing = [n for n in missing if self.answers.get((role, n)) != wanted[n]]
+            if not missing:
+                break
+        return missing
+
+    def _role(self, role: str, state: dict) -> dict[str, str]:
+        """zone -> what is wrong with it on this name server."""
+        changed, refused, bad_conf = sync(role, state)
+        zones = {z["name"]: z["serial"] for z in state["zones"] if role in roles_of(z)}
+        wanted = {n: s for n, s in zones.items() if n not in refused}
+        loaded = reload(role) if changed else True
+        missing = self._ask(role, wanted, 5 if changed and loaded else 1)
+        if missing and not changed:   # the last time did not work, or it lost them
+            loaded = reload(role)
+            missing = self._ask(role, wanted, 5 if loaded else 1)
+        for n in refused:
+            if (role, n) not in self.answers:
+                self.answers[role, n] = ask_serial(role, n) or 0
+        now, wrong = time.monotonic(), dict(refused)
+        for n in zones:
+            if n not in missing:
+                self.waiting.pop((role, n), None)
+                continue
+            late = now - self.waiting.setdefault((role, n), now) > 30
+            if bad_conf or not loaded or late:
+                wrong[n] = bad_conf or ("the name server does not answer with this version yet" if loaded else "the name server could not be loaded again")
+        return wrong
+
+    def tick(self) -> None:
+        api = catalog.url("dns").rstrip("/")
+        r = requests.get(f"{api}/internal/state", headers=internal_headers(), timeout=10)
+        r.raise_for_status()
+        state = r.json()
+        if time.monotonic() - self.checked > 60:   # now and then ask for all again
+            self.checked = time.monotonic()
+            self.answers.clear()
+        wrong: dict[str, str] = {}
+        for role in ("auth", "resolver"):
+            for n, reason in self._role(role, state).items():
+                wrong.setdefault(n, reason)
+        for n, reason in wrong.items():
+            if self.said.get(n) != reason:
+                log.error("zone %s: %s", n, reason)
+        self.said = wrong
+        zones = {z["id"]: {"serial": min((self.answers.get((role, z["name"]), 0) for role in roles_of(z)), default=0), "error": wrong.get(z["name"])}
+                 for z in state["zones"]}
+        requests.post(f"{api}/internal/served", json={"host": socket.gethostname(), "zones": zones}, headers=internal_headers(), timeout=20).raise_for_status()
 
 
 def ask(name: str, rtype: str) -> list[str] | None:
@@ -244,7 +337,7 @@ def watch_proofs() -> None:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s  %(message)s")
     threading.Thread(target=watch_proofs, daemon=True).start()   # the internet can be slow, and zones should not wait for it
-    last = 0.0
+    worker, last = Worker(), 0.0
     while True:
         if time.monotonic() - last > SWEEP_INTERVAL:
             last = time.monotonic()
@@ -253,7 +346,7 @@ def main() -> None:
             except Exception as exc:  # best-effort: a failing sweep must not stop zone rendering
                 log.warning("dns sweep failed: %s", exc)
         try:
-            tick()
+            worker.tick()
         except Exception as exc:  # best-effort: API or BIND down; retry on the next tick
             log.warning("dns tick failed: %s", exc)
         time.sleep(INTERVAL)

@@ -257,3 +257,22 @@ def test_an_event_belongs_to_the_owner_and_names_the_admin_who_acted(api, monkey
         assert r.status_code == 200, r.text
     assert [name.removeprefix("network.") for name, _ in sent] == ["floating_ip.associate", "floating_ip.disassociate", "floating_ip.delete", "router.delete"]
     assert {(p["project_id"], p["user_id"], p["actor_project_id"]) for _, p in sent} == {("proj-a", "root", "proj-adm")}
+
+
+def test_the_name_that_an_address_leads_back_to(api, monkeypatch):
+    sent, gone = [], []
+    names = api.routers.floating_ips.dns_names
+    monkeypatch.setattr(names, "register", lambda owner, pid, fqdn, rtype, records, scope="public": sent.append((owner.split(":")[0], pid, fqdn, rtype, records, scope)))
+    monkeypatch.setattr(names, "unregister", gone.append)
+    r = api.client.patch("/floating-ips/f-a", json={"ptr": "Mail.Example.com."})
+    assert (r.status_code, r.json()["ptr"]) == (200, "mail.example.com")
+    assert sent[-1] == ("floating_ip_ptr", "proj-a", "10.113.0.203.in-addr.arpa", "PTR", ["mail.example.com."], "reverse")
+    sent.clear()
+    assert api.client.patch("/floating-ips/f-a", json={}).json()["ptr"] == "mail.example.com" and sent == []
+    assert api.client.patch("/floating-ips/f-a", json={"ptr": "not a name"}).status_code == 422
+    assert api.client.patch("/floating-ips/f-a", json={"ptr": None}).json()["ptr"] is None
+    assert sent[-1][4] == ["203-0-113-10.compute.cloud.lab."]
+    api.who["project_id"] = "proj-b"
+    assert api.client.patch("/floating-ips/f-a", json={"ptr": "evil.example.com"}).status_code == 404
+    api.who["project_id"] = "proj-a"
+    assert api.client.delete("/floating-ips/f-a").status_code == 200 and gone == ["floating_ip:f-a", "floating_ip_ptr:f-a"]

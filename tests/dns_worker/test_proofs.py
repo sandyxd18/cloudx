@@ -94,6 +94,8 @@ def test_the_resolver_gets_only_what_is_proven(m, monkeypatch, tmp_path):
     def z(name, scope="public", **kw):
         return {"id": name, "name": name, "scope": scope, "email": "a@b.c", "ttl": 300, "serial": 1, "recordsets": [], "secondaries": [], **kw}
     state = {"base": "cloud.lab", "zones": [z("cloud.lab", trusted=True), z("no.org", trusted=False), z("no.net", "internal", trusted=False), z("yes.org", trusted=True), z("old.api")]}
-    assert m.sync("auth", state)[1] == {"cloud.lab", "no.org", "yes.org", "old.api"}
-    assert m.sync("resolver", state)[1] == {"cloud.lab", "yes.org", "old.api"}   # an API of before says nothing about it
+    m.sync("auth", state)
+    assert {f.stem for f in (tmp_path / "auth/zones").glob("*")} == {"cloud.lab", "no.org", "yes.org", "old.api"}
+    m.sync("resolver", state)
+    assert {f.stem for f in (tmp_path / "resolver/zones").glob("*")} == {"cloud.lab", "yes.org", "old.api"}   # an API of before says nothing about it
     assert "no.org" not in (tmp_path / "resolver/named.conf").read_text()

@@ -13,6 +13,7 @@ import { useToast } from '../context.jsx'
 import { ResourceStatus, TableEmpty, TableNoMatch, shortId, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
 import QosPolicyModal from '../components/QosPolicyModal.jsx'
+import TextSettingModal from '../components/TextSettingModal.jsx'
 
 export default function FloatingIPsPage() {
   const navigate = useNavigate()
@@ -21,6 +22,7 @@ export default function FloatingIPsPage() {
   const [networks, setNetworks] = useState([])
   const [policies, setPolicies] = useState([])
   const [qosOpen, setQosOpen] = useState(false)
+  const [ptrOpen, setPtrOpen] = useState(false)
   const [loading, setLoading]   = useState(true)
   const [filter, setFilter]     = useState('')
   const [selected, setSelected] = useState([])
@@ -82,6 +84,7 @@ export default function FloatingIPsPage() {
                   { id: 'associate',    text: 'Associate',    disabled: !one || oneAssociated },
                   { id: 'disassociate', text: 'Disassociate', disabled: !one || !oneAssociated },
                   { id: 'qos',          text: 'Set QoS policy', disabled: !one },
+                  { id: 'ptr',          text: 'Set reverse DNS name', disabled: !one },
                   { id: 'release',      text: 'Release floating IP' },
                 ]}
                 onItemClick={({ detail }) => {
@@ -89,6 +92,7 @@ export default function FloatingIPsPage() {
                   else if (detail.id === 'associate' && one) navigate(`/floating-ips/associate?id=${one.id}`)
                   else if (detail.id === 'disassociate' && one) disassociate(one)
                   else if (detail.id === 'qos' && one) setQosOpen(true)
+                  else if (detail.id === 'ptr' && one) setPtrOpen(true)
                 }}
               >
                 Actions
@@ -130,6 +134,7 @@ export default function FloatingIPsPage() {
           { id: 'pool', header: 'Pool', cell: item => (item.floating_network_id ? shortId(item.floating_network_id, 12) : '—') },
           { id: 'router', header: 'Router', cell: item => (item.router_id ? shortId(item.router_id, 12) : '—') },
           { id: 'qos', header: 'QoS policy', cell: item => policies.find(q => q.id === item.qos_policy_id)?.name || '—' },
+          { id: 'ptr', header: 'Reverse DNS name', cell: item => item.ptr || 'Automatic' },
         ]}
         filter={
           <TextFilter
@@ -158,6 +163,18 @@ export default function FloatingIPsPage() {
           description="Limits the traffic of this address while it is associated with an instance. The policy is kept when it is disassociated."
           save={policyId => api.updateFloatingIP(one.id, { qos_policy_id: policyId })}
           onDismiss={() => setQosOpen(false)}
+          onDone={() => { setSelected([]); load() }}
+        />
+      )}
+      {ptrOpen && one && (
+        <TextSettingModal
+          title={`Reverse DNS name: floating IP ${one.floating_ip_address || one.floating_ip}`}
+          label="Reverse DNS name"
+          current={one.ptr}
+          placeholder="mail.example.com"
+          description="The host name that others see for this address (PTR). Empty: the automatic name. It is served when an admin has made the reverse zone of the address."
+          save={ptr => api.updateFloatingIP(one.id, { ptr })}
+          onDismiss={() => setPtrOpen(false)}
           onDone={() => { setSelected([]); load() }}
         />
       )}

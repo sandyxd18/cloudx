@@ -62,12 +62,12 @@ def test_tick_and_sweep_use_the_dns_host_and_fail_cleanly_without_it(monkeypatch
     m = worker()
     _hosts(monkeypatch, dns="http://d:8016/")
     seen = _http(m, monkeypatch)
-    monkeypatch.setattr(m, "collect_want", lambda unavailable=None: [])
+    monkeypatch.setattr(m, "collect_want", lambda unavailable=None, reverse=(): [])
     m.run_sweep()
     assert seen == ["http://d:8016/internal/records"]
     _hosts(monkeypatch)
     with pytest.raises(catalog.CatalogError):  # main() logs it and carries on, like any failed tick
-        m.tick()
+        m.Worker().tick()
     assert seen == ["http://d:8016/internal/records"]
 
 
