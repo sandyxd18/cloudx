@@ -50,6 +50,10 @@ const RESOURCE_STATUS = {
   converting: 'in-progress',
   deactivated: 'stopped',
   down: 'stopped',
+  draft: 'pending',
+  issued: 'info',
+  paid: 'success',
+  void: 'stopped',
 }
 
 /** Status indicator for compute instance states. */

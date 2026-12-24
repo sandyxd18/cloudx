@@ -15,14 +15,14 @@ def billing(monkeypatch, tmp_path):
     for m in [m for m in sys.modules if m.startswith("services.billing.app")]:
         del sys.modules[m]
     b = importlib.import_module("services.billing.app.main")
-    b.RatingSheet.metadata.create_all(b.engine)
+    b.models.RatingSheet.metadata.create_all(b.engine)
     with b.engine.begin() as conn:  # stands in for cloudx-db-migrate
         conn.exec_driver_sql("CREATE TABLE alembic_version_billing (version_num VARCHAR(32))")
     monkeypatch.setattr("shared.domain.domain_projects", lambda d: {"d1": ["p1", "p1b"], "d2": ["p2"]}.get(d, []))
     now = datetime.now(timezone.utc)
     with b.SessionLocal() as db:
         for n, pid in enumerate(["domain:d1", "domain:d2", "p1", "p2"], start=1):
-            db.add(b.Invoice(invoice_number=f"INV-{n}", project_id=pid, period_start=now - timedelta(days=30), period_end=now))
+            db.add(b.models.Invoice(invoice_number=f"INV-{n}", project_id=pid, period_start=now - timedelta(days=30), period_end=now))
         db.commit()
     return b
 
@@ -76,14 +76,13 @@ def test_a_domain_admin_cannot_create_an_invoice_for_another_domain(billing):
 
     assert r.status_code == 403, r.text
     with billing.SessionLocal() as db:
-        assert db.query(billing.Invoice).filter(billing.Invoice.project_id == "domain:d3").count() == 0
+        assert db.query(billing.models.Invoice).filter(billing.models.Invoice.project_id == "domain:d3").count() == 0
 
 
-def test_a_domain_admin_can_create_their_own_domains_invoice(billing):
+def test_a_domain_admin_does_not_make_invoices(billing):
     r = TestClient(billing.app).post("/billing/invoices?domain_id=d1&year=2026&month=10", headers=token(domain_admin=True))
 
-    assert r.status_code == 201, r.text
-    assert r.json()["project_id"] == "domain:d1"
+    assert r.status_code == 403, r.text
 
 
 def test_the_system_admin_can_create_any_domains_invoice(billing):

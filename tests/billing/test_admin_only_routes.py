@@ -19,7 +19,7 @@ def billing(monkeypatch, tmp_path):
     for m in [m for m in sys.modules if m.startswith("services.billing.app")]:
         del sys.modules[m]
     b = importlib.import_module("services.billing.app.main")
-    b.RatingSheet.metadata.create_all(b.engine)
+    b.models.RatingSheet.metadata.create_all(b.engine)
     with b.engine.begin() as conn:  # stands in for cloudx-db-migrate
         conn.exec_driver_sql("CREATE TABLE alembic_version_billing (version_num VARCHAR(32))")
     b.client = TestClient(b.app)
@@ -39,7 +39,7 @@ INTERNAL = {"X-Internal-Token": "service-token"}
 
 def add_old_record(b):
     with b.SessionLocal() as db:
-        db.add(b.UsageRecord(
+        db.add(b.models.UsageRecord(
             project_id="victim-project", resource_type="instance", quantity=1, unit="hour", rate_per_unit=1, total_cost=1,
             period_start=datetime(2020, 1, 1, tzinfo=timezone.utc), period_end=datetime(2020, 1, 2, tzinfo=timezone.utc)))
         db.commit()
@@ -47,7 +47,7 @@ def add_old_record(b):
 
 def records(b):
     with b.SessionLocal() as db:
-        return db.query(b.UsageRecord).count()
+        return db.query(b.models.UsageRecord).count()
 
 
 @pytest.mark.parametrize("who", [token(), token(domain_admin=True)], ids=["member", "domain admin"])

@@ -35,7 +35,7 @@ def b(billing, monkeypatch):  # noqa: F811
     def segments(rtype="vcpu"):
         """(resource, amount, first minute, last minute)"""
         with billing.SessionLocal() as db:
-            rows = db.scalars(billing.select(billing.Segment).where(billing.Segment.resource_type == rtype).order_by(billing.Segment.id)).all()
+            rows = db.scalars(billing.select(billing.models.Segment).where(billing.models.Segment.resource_type == rtype).order_by(billing.models.Segment.id)).all()
             at = lambda t: None if t is None else (billing.utc(t) - T) / MIN
             return [(s.resource_id, float(s.amount), at(s.started_at), at(s.ended_at)) for s in rows]
 
@@ -176,8 +176,8 @@ def test_billing_that_starts_on_an_old_cloud_does_not_bill_the_past(b):
 
 def rate(b, rtype, value, minute, active=True):
     with b.SessionLocal() as db:
-        sheet = db.scalar(b.select(b.RatingSheet).where(b.RatingSheet.resource_type == rtype).order_by(b.RatingSheet.id.desc()))
-        db.add(b.Rate(sheet_id=sheet.id, valid_from=T + minute * MIN, rate_per_unit=value, is_active=active)); db.commit()
+        sheet = db.scalar(b.select(b.models.RatingSheet).where(b.models.RatingSheet.resource_type == rtype).order_by(b.models.RatingSheet.id.desc()))
+        db.add(b.models.Rate(sheet_id=sheet.id, valid_from=T + minute * MIN, rate_per_unit=value, is_active=active)); db.commit()
 
 
 def test_a_new_price_leaves_the_past_alone(b):
@@ -192,7 +192,7 @@ def test_changing_a_sheet_writes_its_history(b):
     b.client.patch(f"/billing/rating-sheets/{sheet['id']}", json={"description": "x"}, headers=ADMIN)
     with b.SessionLocal() as db:
         steps = b.costs.Rates(db).of("vcpu")
-    assert [float(r) for _, r, _ in steps] == [100, 250] and steps[1][0] > NOW - MIN
+    assert [float(p.rate) for _, p in steps] == [100, 250] and steps[1][0] > NOW - MIN
 
 
 def test_the_new_types_are_measured_but_free_until_activated(b):
@@ -296,7 +296,9 @@ def test_a_period_inside_a_segment_counts_only_its_own_time(b):
 
 
 def test_the_newest_active_sheet_of_a_type_counts(b):
-    r = b.client.post("/billing/rating-sheets", json={"resource_type": "vcpu", "unit": "vcpu-hour", "rate_per_unit": 7}, headers=ADMIN)
-    rate(b, "vcpu", 7, 0)   # as if the new sheet had been there
+    """1.0 allowed more than one."""
+    with b.SessionLocal() as db:
+        db.add(b.models.RatingSheet(resource_type="vcpu", unit="vcpu-hour", rate_per_unit=7)); db.commit()
+    rate(b, "vcpu", 7, 0)
     b.collect(0, srv()); b.collect(60, srv())
-    assert r.status_code == 201 and float(b.usage(resource_type="vcpu")[0]["rate_per_unit"]) == 7
+    assert float(b.usage(resource_type="vcpu")[0]["rate_per_unit"]) == 7

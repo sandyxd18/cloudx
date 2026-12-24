@@ -1,8 +1,9 @@
 """What usage costs: segments priced with the rates of their time, and the records that bring their own price."""
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import NamedTuple
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -17,42 +18,56 @@ def hours(start: datetime, end: datetime) -> Decimal:
     return Decimal((end - start) // timedelta(microseconds=1)) / HOUR
 
 
+class Price(NamedTuple):
+    rate: Decimal | None                            # None: not charged
+    unit: str
+    tiers: tuple[tuple[Decimal, Decimal], ...] = () # (up to, rate) before `rate`
+    scope: tuple = ()                               # what shares the tiers of a project
+
+
 class Rates:
     """The price of each type at each time."""
 
     def __init__(self, db: Session):
-        self.sheets = db.scalars(select(RatingSheet).order_by(RatingSheet.id)).all()
+        self.sheets = defaultdict(list)   # the newest first: 1.0 allowed more than one
+        for s in db.scalars(select(RatingSheet).order_by(RatingSheet.id.desc())):
+            self.sheets[s.project_id, s.volume_type, s.resource_type].append(s)
         self.rows = defaultdict(list)
         for r in db.scalars(select(Rate).order_by(Rate.valid_from, Rate.id)):
-            self.rows[r.sheet_id].append((utc(r.valid_from), r.rate_per_unit if r.is_active else None))
-        self._of: dict[str, list] = {}
+            tiers = tuple((Decimal(x["up_to"]), Decimal(x["rate"])) for x in r.tiers or ())
+            self.rows[r.sheet_id].append((utc(r.valid_from), r.rate_per_unit if r.is_active else None, tiers))
+        self.tiered = any(tiers for rows in self.rows.values() for _, _, tiers in rows)
+        self._of: dict[tuple, list] = {}
 
-    def of(self, resource_type: str) -> list[tuple[datetime, Decimal | None, str]]:
-        """(from, rate or None, unit), ascending; each until the next one. The newest active sheet of the type counts, and
-        for an ALB or NLB without one that of load_balancer."""
-        if resource_type not in self._of:
+    def of(self, resource_type: str, project: str | None = None, volume_type: str | None = None) -> list[tuple[datetime, Price]]:
+        """(from, price), ascending; each until the next one. The most specific active sheet counts: for the project and
+        the volume type, for the project, for the volume type, for all. An ALB or NLB without a price takes that of load_balancer."""
+        key = (resource_type, project, volume_type)
+        if key not in self._of:
             names = [resource_type] + (["load_balancer"] if resource_type.startswith("load_balancer_") else [])
-            sheets = [s for name in names for s in reversed(self.sheets) if s.resource_type == name]
+            scopes = dict.fromkeys([(project, volume_type), (project, None), (None, volume_type), (None, None)])
+            sheets = [s for scope in scopes for name in names for s in self.sheets.get((*scope, name), ())]
             found: list = []
-            for at in sorted({at for s in sheets for at, _ in self.rows[s.id]}):
-                now = ((next((rate for since, rate in reversed(self.rows[s.id]) if since <= at), None), s.unit) for s in sheets)
-                rate, unit = next(((r, u) for r, u in now if r is not None), (None, sheets[0].unit))
-                if not found or found[-1][1:] != (rate, unit):
-                    found.append((at, rate, unit))
-            self._of[resource_type] = found
-        return self._of[resource_type]
+            for at in sorted({row[0] for s in sheets for row in self.rows[s.id]}):
+                now = ((s, next((row for row in reversed(self.rows[s.id]) if row[0] <= at), None)) for s in sheets)
+                price = next((Price(row[1], s.unit, row[2], (s.project_id, s.volume_type, s.resource_type)) for s, row in now if row and row[1] is not None),
+                             Price(None, sheets[-1].unit))
+                if not found or found[-1][1] != price:
+                    found.append((at, price))
+            self._of[key] = found
+        return self._of[key]
 
-    def pieces(self, resource_type: str, start: datetime, end: datetime):
-        """[start, end) cut where the rate changes: (from, to, rate or None, unit)."""
-        steps = self.of(resource_type)
+    def pieces(self, resource_type: str, project: str, volume_type: str | None, start: datetime, end: datetime):
+        """[start, end) cut where the price changes: (from, to, price)."""
+        steps = self.of(resource_type, project, volume_type)
         if not steps or start < steps[0][0]:
             first = min(end, steps[0][0]) if steps else end
-            yield start, first, None, "hour"
+            yield start, first, Price(None, "hour")
             start = first
-        for i, (since, rate, unit) in enumerate(steps):
+        for i, (since, price) in enumerate(steps):
             a, b = max(start, since), min(end, steps[i + 1][0]) if i + 1 < len(steps) else end
             if a < b:
-                yield a, b, rate, unit
+                yield a, b, price
 
 
 @dataclass
@@ -78,23 +93,58 @@ class Line:
 
 
 def _segments(db: Session, projects: list[str] | None, start: datetime, end: datetime):
-    """(project, type, id, name, amount, from, to) of the segments inside [start, end), as far as the collections know."""
+    """(project, type, id, name, volume type, amount, from, to) of the segments inside [start, end), as far as the collections know."""
     s = Segment
     seen = {c.kind: utc(c.seen_at) for c in db.scalars(select(Collection))}
-    q = select(s.kind, s.project_id, s.resource_type, s.resource_id, s.resource_name, s.amount, s.started_at, s.ended_at).where(
+    q = select(s.kind, s.project_id, s.resource_type, s.resource_id, s.resource_name, s.volume_type, s.amount, s.started_at, s.ended_at).where(
         s.started_at < end, or_(s.ended_at.is_(None), s.ended_at > start)).order_by(s.started_at, s.id)
     if projects is not None:
         q = q.where(s.project_id.in_(projects))
-    for kind, project, rtype, rid, name, amount, began, ended in db.execute(q):
+    for kind, *of, began, ended in db.execute(q):
         a, b = max(utc(began), start), min(utc(ended) if ended else seen.get(kind, start), end)
         if a < b:
-            yield project, rtype, rid, name, amount, a, b
+            yield *of, a, b
 
 
-def _priced(rates: Rates, rtype: str, amount: Decimal, start: datetime, end: datetime):
-    for a, b, rate, unit in rates.pieces(rtype, start, end):
-        quantity = (amount * hours(a, b)).quantize(CENT)
-        yield a, b, rate, unit, quantity, (quantity * rate).quantize(CENT) if rate is not None else Decimal(0)
+def _month(at: datetime) -> tuple[datetime, datetime]:
+    start = at.astimezone(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return start, (start + timedelta(days=32)).replace(day=1)
+
+
+def _through_tiers(price: Price, whole: Decimal, used: Decimal, quantity: Decimal):
+    """`quantity` cut at the tiers, after `used`: (quantity, rate). `whole`: the hours of the month."""
+    for up_to, rate in price.tiers:
+        part = min(quantity, up_to * whole - used)
+        if part > 0:
+            yield part, rate
+            used, quantity = used + part, quantity - part
+    if quantity > 0:
+        yield quantity, price.rate
+
+
+def _priced(db: Session, projects: list[str] | None, start: datetime, end: datetime):
+    """The segments in [start, end) with their price: (project, type, id, name, unit, rate, quantity, cost, from, to).
+    Tiers begin anew each month and fill in the order of time, so days add up to their month."""
+    rates, tiered = Rates(db), []
+    since = _month(start)[0] if rates.tiered else start
+    for project, rtype, rid, name, vtype, amount, began, ended in _segments(db, projects, since, end):
+        for a, b, price in rates.pieces(rtype, project, vtype, began, ended):
+            if price.tiers:
+                while a < b:   # what was used before `start` counts too
+                    to = min(b, _month(a)[1], start if a < start else b)
+                    tiered.append((a, rtype, rid, to, project, name, amount, price))
+                    a = to
+            elif (a := max(a, start)) < b:
+                quantity = (amount * hours(a, b)).quantize(CENT)
+                yield project, rtype, rid, name, price.unit, price.rate, quantity, (quantity * price.rate).quantize(CENT) if price.rate is not None else Decimal(0), a, b
+    used = defaultdict(Decimal)
+    for a, rtype, rid, b, project, name, amount, price in sorted(tiered, key=lambda x: x[:4]):
+        month = _month(a)
+        quantity, key = (amount * hours(a, b)).quantize(CENT), (project, month[0], price.scope)
+        if a >= start:
+            for part, rate in _through_tiers(price, hours(*month), used[key], quantity):
+                yield project, rtype, rid, name, price.unit, rate, part, (part * rate).quantize(CENT), a, b
+        used[key] += quantity
 
 
 def lines(db: Session, projects: list[str] | None, start: datetime, end: datetime) -> list[Line]:
@@ -112,10 +162,8 @@ def lines(db: Session, projects: list[str] | None, start: datetime, end: datetim
         q = q.where(u.project_id.in_(projects))
     for *key, quantity, total, first, last in db.execute(q):
         line(*key).add(quantity, total, utc(first), utc(last))
-    rates = Rates(db)
-    for project, rtype, rid, name, amount, began, ended in _segments(db, projects, start, end):
-        for a, b, rate, unit, quantity, cost in _priced(rates, rtype, amount, began, ended):
-            line(project, rtype, rid, unit, rate).add(quantity, cost, a, b, name)
+    for project, rtype, rid, name, unit, rate, quantity, cost, a, b in _priced(db, projects, start, end):
+        line(project, rtype, rid, unit, rate).add(quantity, cost, a, b, name)
     return sorted(found.values(), key=lambda x: (x.project_id, x.resource_type, x.resource_id or "", x.first))
 
 
@@ -124,11 +172,9 @@ def by_project(db: Session, start: datetime, end: datetime) -> dict[str, Decimal
     u = UsageRecord
     out = defaultdict(Decimal, {p: Decimal(c) for p, c in db.execute(select(u.project_id, func.sum(u.total_cost)).where(
         u.period_start >= start, u.period_start < end).group_by(u.project_id))})
-    rates = Rates(db)
-    for project, rtype, _, _, amount, began, ended in _segments(db, None, start, end):
-        for *_, rate, _, _, cost in _priced(rates, rtype, amount, began, ended):
-            if rate is not None:
-                out[project] += cost
+    for project, _, _, _, _, rate, _, cost, _, _ in _priced(db, None, start, end):
+        if rate is not None:
+            out[project] += cost
     return dict(out)
 
 

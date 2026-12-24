@@ -26,6 +26,7 @@ NEW_ACTIONS = {
     "placement:resource-class:set", "placement:resource-class:delete", "placement:allocation:list",
     "placement:allocation-candidate:list", "placement:scheduler:select", "placement:reshaper:reshape",
     "billing:rating-sheet:create", "billing:rating-sheet:update", "billing:usage-record:create",
+    "billing:rate:delete", "billing:settings:update", "billing:invoice:create", "billing:invoice:issue", "billing:invoice:pay", "billing:invoice:void",
     "networking:qos-policy:delete", "networking:subnet-pool:delete",
     "object-store:bucket-type:create", "object-store:bucket-type:update", "object-store:bucket-type:delete",
     "telemetry:metric:create", "telemetry:alarm:evaluate",
@@ -37,9 +38,9 @@ ADMIN = {"role": "admin"}
 MEMBER = {"role": "member"}
 
 
-def test_the_table_has_188_actions_58_admin_only_and_100_for_project_users():
-    assert len(NEW_ACTIONS) == 58
-    assert len(policy.DEFAULT_RULES) == 239
+def test_the_table_has_245_actions_64_admin_only_and_151_for_project_users():
+    assert len(NEW_ACTIONS) == 64
+    assert len(policy.DEFAULT_RULES) == 245
     for action in NEW_ACTIONS:
         assert policy.DEFAULT_RULES[action] == "role:admin", action
     users = {a for a, rule in policy.DEFAULT_RULES.items() if rule == "@"}

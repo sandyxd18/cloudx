@@ -5,7 +5,7 @@ import click
 import requests
 
 from cloudx_cli.app import cli
-from cloudx_cli.common import DEFAULT_URLS, _api, _get_token, _output
+from cloudx_cli.common import DEFAULT_URLS, _api, _get_token, _headers, _output
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -119,20 +119,34 @@ def billing(ctx):
 def billing_rating_sheet_list(ctx, everything):
     data = _api("get", f"{DEFAULT_URLS['billing']}/billing/rating-sheets", ctx.obj["profile"],
                 params={"active_only": "false"} if everything else {})
-    _output(data, ctx.obj["fmt"], ["id", "resource_type", "unit", "rate_per_unit", "currency", "is_active"])
+    _output(data, ctx.obj["fmt"], ["id", "resource_type", "project_id", "volume_type", "tiers", "rate_per_unit", "unit", "currency", "is_active"])
+
+
+def _tiers(ctx, param, values):
+    """100:0 -> {"up_to": "100", "rate": "0"}"""
+    if any(v.count(":") != 1 for v in values):
+        raise click.BadParameter("write UP_TO:RATE, for example 100:0")
+    return [dict(zip(("up_to", "rate"), v.split(":"))) for v in values]
+
+
+TIER = click.option("--tier", "tiers", multiple=True, callback=_tiers, metavar="UP_TO:RATE",
+                    help="Rate of the first amounts of a project each month, 100:0 = the first 100 are free; repeat it, the lowest first. --rate-per-unit is for the rest")
+VALID_FROM = click.option("--valid-from", help="When the price begins, like 2027-02-01T00:00:00Z (now by default)")
 
 
 @billing.command("rating-sheet-create")
 @click.option("--resource-type", required=True)
 @click.option("--unit", default="hour")
 @click.option("--rate-per-unit", type=float, required=True)
-@click.option("--currency", default="IDR")
+@TIER
+@click.option("--project", "project_id", help="Only for this project")
+@click.option("--volume-type", help="Only for volumes of this type")
+@VALID_FROM
+@click.option("--currency", help="Has to be the currency of the cloud (settings-show)")
 @click.option("--description", default=None)
 @click.pass_context
-def billing_rating_sheet_create(ctx, resource_type, unit, rate_per_unit, currency, description):
-    payload = {"resource_type": resource_type, "unit": unit, "rate_per_unit": rate_per_unit,
-               "currency": currency}
-    if description: payload["description"] = description
+def billing_rating_sheet_create(ctx, **options):
+    payload = {k: v for k, v in options.items() if v not in (None, [])}
     data = _api("post", f"{DEFAULT_URLS['billing']}/billing/rating-sheets", ctx.obj["profile"], json=payload)
     _output(data, ctx.obj["fmt"])
 
@@ -150,20 +164,60 @@ def billing_rating_sheet_show(ctx, sheet_id):
 @click.option("--resource-type")
 @click.option("--unit")
 @click.option("--rate-per-unit", type=float)
+@TIER
+@click.option("--no-tiers", is_flag=True, help="One rate for everything")
+@VALID_FROM
 @click.option("--currency")
 @click.option("--description")
 @click.option("--active/--inactive", "is_active", default=None)
 @click.pass_context
-def billing_rating_sheet_update(ctx, sheet_id, resource_type, unit, rate_per_unit, currency, description, is_active):
-    """Partial update: only the flags you pass are changed"""
-    payload = {k: v for k, v in {"resource_type": resource_type, "unit": unit, "rate_per_unit": rate_per_unit,
-                                 "currency": currency, "description": description, "is_active": is_active}.items()
-               if v is not None}
+def billing_rating_sheet_update(ctx, sheet_id, no_tiers, **options):
+    """Partial update: only the flags you pass are changed. What was used before --valid-from keeps its price"""
+    payload = {k: v for k, v in options.items() if v not in (None, [])} | ({"tiers": None} if no_tiers else {})
     if not payload:
         click.echo("❌ Nothing to update", err=True)
         sys.exit(1)
     data = _api("patch", f"{DEFAULT_URLS['billing']}/billing/rating-sheets/{sheet_id}", ctx.obj["profile"], json=payload)
     _output(data, ctx.obj["fmt"])
+
+
+@billing.command("rate-list")
+@click.argument("sheet_id")
+@click.pass_context
+def billing_rate_list(ctx, sheet_id):
+    """What a rating sheet cost and will cost, the newest first"""
+    data = _api("get", f"{DEFAULT_URLS['billing']}/billing/rating-sheets/{sheet_id}/rates", ctx.obj["profile"])
+    _output(data, ctx.obj["fmt"], ["id", "valid_from", "tiers", "rate_per_unit", "is_active"])
+
+
+@billing.command("rate-delete")
+@click.argument("sheet_id")
+@click.argument("rate_id")
+@click.pass_context
+def billing_rate_delete(ctx, sheet_id, rate_id):
+    """Take back a price that is planned"""
+    _api("delete", f"{DEFAULT_URLS['billing']}/billing/rating-sheets/{sheet_id}/rates/{rate_id}", ctx.obj["profile"])
+    click.echo(f"✓ Rate {rate_id} deleted")
+
+
+@billing.command("settings-show")
+@click.pass_context
+def billing_settings_show(ctx):
+    """Currency and tax of the cloud"""
+    _output(_api("get", f"{DEFAULT_URLS['billing']}/billing/settings", ctx.obj["profile"]), ctx.obj["fmt"])
+
+
+@billing.command("settings-update")
+@click.option("--currency", help="Three letters. Converts nothing: the prices keep their numbers")
+@click.option("--tax-rate", type=float, help="0.11 is 11%")
+@click.pass_context
+def billing_settings_update(ctx, **options):
+    """For the invoices that are made from now on"""
+    payload = {k: v for k, v in options.items() if v is not None}
+    if not payload:
+        click.echo("❌ Nothing to update", err=True)
+        sys.exit(1)
+    _output(_api("patch", f"{DEFAULT_URLS['billing']}/billing/settings", ctx.obj["profile"], json=payload), ctx.obj["fmt"])
 
 
 @billing.command("usage-list")
@@ -217,7 +271,7 @@ def billing_invoice_list(ctx, project, status):
     if project: params += f"project_id={project}&"
     if status:  params += f"status={status}&"
     data = _api("get", f"{DEFAULT_URLS['billing']}/billing/invoices{params}", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"], ["id", "invoice_number", "project_id", "status", "subtotal", "tax_amount", "total", "created_at"])
+    _output(data, ctx.obj["fmt"], ["id", "invoice_number", "project_id", "status", "currency", "subtotal", "tax_amount", "total", "created_at"])
 
 
 @billing.command("invoice-create")
@@ -229,7 +283,7 @@ def billing_invoice_list(ctx, project, status):
 @click.option("--notes")
 @click.pass_context
 def billing_invoice_create(ctx, project_id, year, month, period_start, period_end, notes):
-    """Create an invoice of a month that is over; --year and --month go together (409 if it already exists)."""
+    """Create an invoice of a month that is over, the last one by default (409 if it already exists)."""
     if bool(year) != bool(month):
         click.echo("❌ --year and --month must be given together", err=True)
         sys.exit(1)
@@ -251,7 +305,53 @@ def billing_invoice_show(ctx, invoice_id):
     items = data.pop("items", [])
     _output(data, ctx.obj["fmt"])
     click.echo("\nItems:")
-    _output(items, ctx.obj["fmt"], ["resource_type", "resource_id", "quantity", "unit", "rate_per_unit", "total"])
+    _output(items, ctx.obj["fmt"], ["resource_type", "description", "resource_id", "quantity", "unit", "rate_per_unit", "total"])
+
+
+def _invoice_step(ctx, invoice_id, step):
+    data = _api("post", f"{DEFAULT_URLS['billing']}/billing/invoices/{invoice_id}/{step}", ctx.obj["profile"])
+    data.pop("items", None)
+    _output(data, ctx.obj["fmt"])
+
+
+@billing.command("invoice-issue")
+@click.argument("invoice_id")
+@click.pass_context
+def billing_invoice_issue(ctx, invoice_id):
+    """Issue a draft; from then on it does not change"""
+    _invoice_step(ctx, invoice_id, "issue")
+
+
+@billing.command("invoice-pay")
+@click.argument("invoice_id")
+@click.pass_context
+def billing_invoice_pay(ctx, invoice_id):
+    """Note that an issued invoice was paid"""
+    _invoice_step(ctx, invoice_id, "pay")
+
+
+@billing.command("invoice-void")
+@click.argument("invoice_id")
+@click.pass_context
+def billing_invoice_void(ctx, invoice_id):
+    """Void an invoice; its period gets a new one only with invoice-create"""
+    _invoice_step(ctx, invoice_id, "void")
+
+
+@billing.command("invoice-csv")
+@click.argument("invoice_id")
+@click.option("--out", default=None, help="Output file path (invoice-<id>.csv by default)")
+@click.pass_context
+def billing_invoice_csv(ctx, invoice_id, out):
+    """Save the lines of an invoice as CSV"""
+    r = requests.get(f"{DEFAULT_URLS['billing']}/billing/invoices/{invoice_id}/csv", headers=_headers(ctx.obj["profile"]), timeout=60)
+    if not r.ok:
+        click.echo(f"❌ HTTP {r.status_code}: {r.text}", err=True)
+        sys.exit(1)
+    out = out or f"invoice-{invoice_id}.csv"
+    with open(out, "w", newline="", encoding="utf-8") as f:
+        f.write(r.text)
+    click.echo(f"✓ Invoice CSV saved to {out}")
 
 
 @billing.command("invoice-pdf")

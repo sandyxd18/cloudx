@@ -66,7 +66,7 @@ All services read `project_id` and `role` from the token.
 - **Non-admin**: always limited to the token's own project. `?project_id=` is ignored. Objects of another project (invoice, subscription, delivery) give **404**.
 - **Admin only**:
   - Telemetry: `POST /telemetry/samples`, `POST /telemetry/metrics[/batch]`, `DELETE /telemetry/metrics/cleanup`.
-  - Billing: `POST/PATCH /billing/rating-sheets`, `POST /billing/usage-records`, `POST /billing/usage-records/batch`, `POST /billing/cleanup`.
+  - Billing: everything that changes prices, settings, usage records or invoices.
   - Event: subscriptions with `all_projects`.
 - `/health`, `/events/types` and `/metrics` (telemetry) do not need a token.
 
@@ -190,19 +190,23 @@ cloudx alarm delivery-list <id>
 
 | Endpoint | Notes |
 |----------|-------|
-| `GET /billing/rating-sheets`, `GET /billing/rating-sheets/{id}` | Price catalog (default: vcpu, ram, volume, floating_ip, load_balancer). |
-| `POST /billing/rating-sheets` (admin) | Create a rating sheet. |
-| `PATCH /billing/rating-sheets/{id}` (admin) | **Partial** update: only the fields that are sent change. A new rate counts from now on; usage of before keeps its price. |
+| `GET /billing/rating-sheets`, `GET /billing/rating-sheets/{id}` | The prices as they are now, with those that are planned in `upcoming`. Members see the general ones and those of their projects. Filters `resource_type`, `project_id`, `active_only=false`. |
+| `POST /billing/rating-sheets` (admin) | A new price: `resource_type`, `unit`, `rate_per_unit`, optional `tiers`, `project_id`, `volume_type`, `valid_from`, `description`, `is_active`. 409 when the same type and scope has an active price already. |
+| `PATCH /billing/rating-sheets/{id}` (admin) | **Partial** update: only the fields that are sent change. A new price counts from `valid_from` on (default now, at the earliest the beginning of this month); usage of before keeps its price. |
+| `GET /billing/rating-sheets/{id}/rates`, `DELETE /billing/rating-sheets/{id}/rates/{rate_id}` (admin) | The history of a price, the newest first; DELETE takes back one that is planned. |
+| `GET /billing/settings`, `PATCH /billing/settings` (admin) | `currency` and `tax_rate` (0.11 is 11%) of the cloud. |
 | `POST /billing/usage-records` (admin) | One usage record with an explicit rate. |
 | `POST /billing/usage-records/batch` (admin) | Many records; the rate comes from the active rating sheet. Replies `{"created": n, "skipped": [{"index", "reason"}]}`; reasons are `no active rating sheet`, `measured` (the usage of the resource is measured already) or `duplicate` (key: project, resource_type, resource_id, period_start, period_end). |
 | `GET /billing/usage` | What each resource used in a period and what it costs, one row per resource, type and rate. The period is `year` + `month`, or `period_start`/`period_end`; default: this month. `rate_per_unit: null` means that the type has no active price. Filters `project_id`, `domain_id`, `resource_type`, `limit`, `offset`. |
 | `GET /billing/usage-records` | Only the records that an admin added, and those of 1.0. Filters `project_id`, `resource_type`, `period_start`, `period_end`, `limit`, `offset`. |
 | `GET /billing/collections`, `POST /billing/collections/{kind}` (services) | When each kind of resource was last collected, and a new collection: `{"taken_at", "resources": [{"id", "project_id", "name", "created_at", "usage": {type: amount}}]}`. |
 | `POST /billing/cleanup?days=365` (admin) | Delete the usage records of the months that ended more than `days` ago, after making the invoices that those months miss. Replies `{"deleted": n}`. |
-| `POST /billing/invoices` | **Query** parameters: `project_id`, `year` + `month` (UTC calendar month), or `period_start`/`period_end`, `notes`. A month that is not over yet gives 422, and so does one outside 1-12. A second invoice (same project + period) gives **409**, unless the first is a draft that misses usage: that one is completed. One line per resource and rate. Tax 11%, status `draft`. |
+| `POST /billing/invoices` (admin) | **Query** parameters: `project_id` or `domain_id`, `year` + `month` (UTC calendar month; the last one by default), or `period_start`/`period_end` for several whole months, `notes`. A period that is not over yet gives 422. **409** when an invoice has the period or a part of it, unless that is a draft that misses usage: that one is completed. One line per resource and rate. |
 | `POST /billing/invoices/run` (admin) | Make the invoices that finished months miss, for every project that has usage, until `year` + `month` or the last month. Replies `{"created": n, "updated": n}`; safe to repeat. billing-worker calls it. |
 | `GET /billing/invoices`, `GET /billing/invoices/{id}` | List and detail (detail includes `items`). |
-| `POST /billing/invoices/{id}/pdf` | Base64 PDF when WeasyPrint is installed, HTML otherwise. |
+| `POST /billing/invoices/{id}/issue`, `/pay`, `/void` (admin) | See [states](#states-of-an-invoice). |
+| `POST /billing/invoices/{id}/pdf` | Base64 PDF when WeasyPrint is installed, else an HTML page that is made for printing. The packages do not bring WeasyPrint. |
+| `GET /billing/invoices/{id}/csv` | The lines as CSV, without the tax. |
 | `GET /billing/summary[/{project_id}]` | Totals per resource kind, `total_cost`, and `by_resource` (`resource_type`, `quantity`, `cost`), of `year` + `month` or `period_start`/`period_end`; default: the last 30 days. |
 
 ### How usage is measured
@@ -237,22 +241,59 @@ Database instances and Kubernetes clusters run on servers and volumes, which are
 
 The worker keeps nothing on disk, so it can run on every controller. Whoever comes first collects, and the others leave it alone.
 
+### Prices
+
+A price is a rating sheet. The most specific one that is active counts: for the project and volume type, for the project, for the volume type, for everyone.
+
+- **History.** A change is a new version from `valid_from` on, which may be planned ahead. Earlier usage keeps its price.
+- **Tiers** are the prices of the first amounts of a project in a month; `rate_per_unit` is for the rest. An amount is the average over the month:
+  "up to 100" for volumes means 100 GB for the whole month, or 200 GB for half of it. All resources with the same price share the tiers, and each project has its own.
+- `rate_per_unit` is from 0 to 1,000,000,000 with at most 4 decimals.
+
+```bash
+# the first 100 GB free, up to 1,000 GB at 25, the rest at 20
+cloudx billing rating-sheet-update <id> --tier 100:0 --tier 1000:25 --rate-per-unit 20
+# volumes of the type ssd, and a price for one project from February on
+cloudx billing rating-sheet-create --resource-type volume --unit gb-hour --volume-type ssd --rate-per-unit 60
+cloudx billing rating-sheet-create --resource-type vcpu --unit vcpu-hour --project <project_id> --rate-per-unit 80 --valid-from 2027-02-01T00:00:00Z
+```
+
+The currency and the tax rate are settings of the whole cloud. Each invoice keeps those of the time when it was made. A new currency converts nothing:
+the prices keep their numbers, so change them together.
+
 ### How the monthly invoices are made
 
 Once an hour billing-worker asks billing-api for the invoices of all finished months that have none, so a month that was missed is made up for.
 The projects come from the usage itself, and a project that was deleted during the month gets its last invoice too. Usage that arrives late is
 added to the draft. An invoice whose status is not `draft` is never changed. Usage is deleted in whole months, after their invoices are made.
 
+### States of an invoice
+
+| State | Meaning | Next |
+|---|---|---|
+| `draft` | made by billing-worker or an admin; completed when usage arrives late | `issue`, `void` |
+| `issued` | final | `pay`, `void` |
+| `paid` | an admin noted the payment | `void` |
+| `void` | counts no more | - |
+
+Only admins make invoices and change their state; members read those of their project. `issue` looks for usage that the draft misses. When there is some, it
+completes the draft and answers 409, so that nobody issues a total that they have not seen. The month of a void invoice stays without one until an admin asks for it with
+`POST /billing/invoices`, so correct a price or the tax first and then make the new invoice. This has to happen before the usage is deleted (`CLEANUP_DAYS`).
+
 CLI:
 ```bash
 cloudx billing rating-sheet-list --all
 cloudx billing rating-sheet-show <id>
-cloudx billing rating-sheet-update <id> --rate-per-unit 120 --inactive
+cloudx billing rating-sheet-update <id> --rate-per-unit 120 --valid-from 2027-02-01T00:00:00Z
+cloudx billing rate-list <id>
+cloudx billing settings-update --currency IDR --tax-rate 0.11
 cloudx billing usage-list --project <project_id> --year 2026 --month 9
 cloudx billing invoice-create --project <project_id> --year 2026 --month 9
 cloudx billing invoice-list
 cloudx billing invoice-show <id>        # including line items
 cloudx billing invoice-pdf <id> --out invoice.pdf
+cloudx billing invoice-csv <id>
+cloudx billing invoice-issue <id>       # then invoice-pay, or invoice-void
 cloudx billing summary [project_id]
 ```
 
@@ -334,6 +375,7 @@ cloudx event delivery-retry <id>
 | `EVENT_RETENTION_DAYS` | event-api | Days that events are kept (default 90, 0 = for ever). |
 | `METRICS_RETENTION_DAYS`, `ROLLUP_RETENTION_DAYS` | telemetry-api | Days that samples (default 7) and hours (default 365) are kept. |
 | `SAMPLE_INTERVAL` | telemetry-worker, lb-worker | Seconds between two samples (default 30). |
+| `BILLING_CURRENCY`, `BILLING_TAX_RATE` | billing-api | The first settings of the cloud (default: the currency of the prices, else IDR; 0.11). Later they are changed with the API. |
 | `BILLING_INTERVAL` | billing-worker | Seconds between two collections (default 300, at least 60). |
 | `INVOICE_GENERATION_DAY` | billing-worker | From this day of the month on the last month is invoiced (default 1). |
 | `CLEANUP_DAYS` | billing-worker | Days that usage is kept, in whole months (default 90). |

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Invoice {{ invoice.invoice_number }}</title>
+<style>
+  @page { size: A4; margin: 18mm 15mm; @bottom-right { content: counter(page) " / " counter(pages); font-size: 8pt; } }
+  body { font: 10pt/1.45 "Open Sans", "DejaVu Sans", Arial, sans-serif; color: #16191f; max-width: 190mm; margin: 0 auto; }
+  h1 { font-size: 18pt; margin: 0; }
+  .status { float: right; border: 1.5pt solid; padding: 2pt 8pt; font-weight: bold; }
+  dl { display: grid; grid-template-columns: max-content auto; gap: 2pt 14pt; margin: 14pt 0; }
+  dt { color: #545b64; } dd { margin: 0; }
+  table { width: 100%; border-collapse: collapse; }
+  thead { display: table-header-group; } tr { page-break-inside: avoid; }
+  th, td { text-align: left; padding: 4pt 6pt; border-bottom: .5pt solid #d5dbdb; vertical-align: top; overflow-wrap: anywhere; }
+  .n { text-align: right; white-space: nowrap; }
+  tfoot td { border: 0; } .total td { font-weight: bold; border-top: 1pt solid #16191f; }
+</style></head><body>
+{% if invoice.status in ("draft", "paid", "void") %}<div class="status">{{ invoice.status | upper }}</div>{% endif %}
+<h1>Invoice {{ invoice.invoice_number }}</h1>
+<dl>
+  <dt>Project</dt><dd>{{ invoice.project_id }}</dd>
+  <dt>Period</dt><dd>{{ invoice.period_start.strftime("%Y-%m-%d") }} until {{ invoice.period_end.strftime("%Y-%m-%d") }} (UTC, the last day not included)</dd>
+  {% if invoice.issued_at %}<dt>Issued</dt><dd>{{ invoice.issued_at.strftime("%Y-%m-%d") }}</dd>{% endif %}
+  {% if invoice.paid_at %}<dt>Paid</dt><dd>{{ invoice.paid_at.strftime("%Y-%m-%d") }}</dd>{% endif %}
+  {% if invoice.notes %}<dt>Notes</dt><dd>{{ invoice.notes }}</dd>{% endif %}
+</dl>
+<table>
+  <thead><tr><th>Type</th><th>Resource</th><th class="n">Quantity</th><th class="n">Rate</th><th class="n">Amount</th></tr></thead>
+  <tbody>
+  {% for item in invoice["items"] %}
+  <tr><td>{{ item.resource_type }}</td><td>{{ item.description or item.resource_id or "" }}</td><td class="n">{{ number(item.quantity) }} {{ item.unit }}</td><td class="n">{{ number(item.rate_per_unit) }}</td><td class="n">{{ money(item.total) }}</td></tr>
+  {% else %}<tr><td colspan="5">Nothing was charged in this period.</td></tr>
+  {% endfor %}
+  </tbody>
+  <tfoot>
+  <tr><td colspan="4" class="n">Subtotal</td><td class="n">{{ money(invoice.subtotal) }}</td></tr>
+  <tr><td colspan="4" class="n">Tax {{ number(invoice.tax_rate * 100) }}%</td><td class="n">{{ money(invoice.tax_amount) }}</td></tr>
+  <tr class="total"><td colspan="4" class="n">Total</td><td class="n">{{ money(invoice.total) }}</td></tr>
+  </tfoot>
+</table>
+</body></html>

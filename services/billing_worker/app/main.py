@@ -61,6 +61,9 @@ def _sized(rtype: str) -> Callable[[dict], dict | None]:
     return usage
 
 
+_volume = _sized("volume")
+
+
 def _floating_ip(f: dict) -> dict:
     return {"floating_ip": 1} if f.get("port_id") else {}
 
@@ -93,7 +96,7 @@ class Kind(NamedTuple):
 
 KINDS = {
     "server": Kind("compute", "", _server),
-    "volume": Kind("volume", "/volumes?all_tenants=true", _sized("volume")),
+    "volume": Kind("volume", "/volumes?all_tenants=true", _volume),
     "snapshot": Kind("volume", "/internal/snapshots", _sized("snapshot")),
     "backup": Kind("volume", "/internal/backups", _sized("backup")),
     "floating_ip": Kind("network", "/floating-ips?all_tenants=true", _floating_ip),
@@ -124,7 +127,8 @@ def _listing(kind: Kind) -> list[dict]:
 def _resource(r: dict, usage: Callable[[dict], dict | None]) -> dict:
     created = r.get("created_at")
     return {"id": r["id"], "project_id": r.get("project_id") or r.get("tenant_id") or r.get("os-vol-tenant-attr:tenant_id"),
-            "name": r.get("name") or r.get("floating_ip_address"), "created_at": created or None, "usage": usage(r)}
+            "name": r.get("name") or r.get("floating_ip_address"), "created_at": created or None, "usage": usage(r),
+            **({"volume_type": r.get("type")} if usage is _volume else {})}
 
 
 _failing: dict[str, str] = {}

@@ -16,7 +16,7 @@ def billing(monkeypatch, tmp_path):
     for m in [m for m in sys.modules if m.startswith("services.billing.app")]:
         del sys.modules[m]
     b = importlib.import_module("services.billing.app.main")
-    b.RatingSheet.metadata.create_all(b.engine)
+    b.models.RatingSheet.metadata.create_all(b.engine)
     with b.engine.begin() as conn:  # stands in for cloudx-db-migrate
         conn.exec_driver_sql("CREATE TABLE alembic_version_billing (version_num VARCHAR(32))")
     monkeypatch.setattr("shared.domain.domain_projects", lambda d: ["p1", "p1b"] if d == "d1" else [])
@@ -37,8 +37,7 @@ def test_billing_opts_in_and_serves_a_domain_token(billing):
     assert c.get("/billing/invoices", headers=token()).status_code == 200
     r = c.get("/billing/summary", headers=token())
     assert r.status_code == 200 and r.json()["project_id"] == "domain:d1"
-    r = c.post("/billing/invoices", headers=token())
-    assert r.status_code == 201 and r.json()["project_id"] == "domain:d1"  # not "__none__"
+    assert c.post("/billing/invoices", headers=token()).status_code == 403  # only the admin makes invoices
 
 
 def test_domain_token_cannot_reach_another_domain(billing):

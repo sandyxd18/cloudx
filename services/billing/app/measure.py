@@ -34,6 +34,7 @@ class Resource(BaseModel):
     project_id: Annotated[str, StringConstraints(max_length=64)] | None = None
     name: str | None = None
     created_at: datetime | None = None
+    volume_type: Annotated[str, StringConstraints(max_length=255)] | None = None
     usage: dict[str, Annotated[Decimal, Field(ge=0, lt=10 ** 15)]] | None = Field(
         default_factory=dict, description="amount of each type; null when that cannot be told now, then it stays as it was")
 
@@ -84,8 +85,9 @@ def _apply(db: Session, kind: str, data: CollectionIn, prev: datetime | None, en
     closed, changed = 0, set()
     for seg in db.scalars(select(Segment).where(Segment.kind == kind, Segment.ended_at.is_(None))).all():
         key, r = (seg.resource_type, seg.resource_id), resources.get(seg.resource_id)
-        if r and (r.usage is None or (want.get(key) == seg.amount and r.project_id == seg.project_id)):
+        if r and (r.usage is None or (want.get(key) == seg.amount and r.project_id == seg.project_id and seg.volume_type in (None, r.volume_type or seg.volume_type))):
             want.pop(key, None)
+            seg.volume_type = seg.volume_type or r.volume_type   # an older worker did not tell
             if r.name and seg.resource_name != r.name[:255]:
                 seg.resource_name = r.name[:255]
             continue
@@ -109,7 +111,7 @@ def _apply(db: Session, kind: str, data: CollectionIn, prev: datetime | None, en
         else:   # not there last time: new since then, or it was stopped until now
             start = made if made and made > prev - timedelta(minutes=1) else at
         db.add(Segment(kind=kind, project_id=r.project_id, resource_type=rtype, resource_id=rid, resource_name=(r.name or "")[:255] or None,
-                       amount=amount, started_at=start))
+                       volume_type=r.volume_type, amount=amount, started_at=start))
     return len(want), closed
 
 

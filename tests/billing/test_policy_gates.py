@@ -1,4 +1,4 @@
-"""The 3 admin-only rating/usage routes of billing are gated by the central policy; the bulk routes are not."""
+"""The admin-only routes of billing are gated by the central policy; the bulk routes are not."""
 import importlib
 import os
 import sys
@@ -14,7 +14,13 @@ from tests.gates import assert_gated, route_actions
 EXPECTED = {
     ("POST", "/billing/rating-sheets"): "billing:rating-sheet:create",
     ("PATCH", "/billing/rating-sheets/{sheet_id}"): "billing:rating-sheet:update",
+    ("DELETE", "/billing/rating-sheets/{sheet_id}/rates/{rate_id}"): "billing:rate:delete",
+    ("PATCH", "/billing/settings"): "billing:settings:update",
     ("POST", "/billing/usage-records"): "billing:usage-record:create",
+    ("POST", "/billing/invoices"): "billing:invoice:create",
+    ("POST", "/billing/invoices/{invoice_id}/issue"): "billing:invoice:issue",
+    ("POST", "/billing/invoices/{invoice_id}/pay"): "billing:invoice:pay",
+    ("POST", "/billing/invoices/{invoice_id}/void"): "billing:invoice:void",
 }
 ROUTES = [(method, path, action) for (method, path), action in EXPECTED.items()]
 SHEET = {"resource_type": "instance", "unit": "hour", "rate_per_unit": "0.5"}
@@ -33,7 +39,7 @@ def billing(monkeypatch, tmp_path, pfile):
     for m in [m for m in sys.modules if m.startswith("services.billing.app")]:
         del sys.modules[m]
     b = importlib.import_module("services.billing.app.main")
-    b.RatingSheet.metadata.create_all(b.engine)
+    b.models.RatingSheet.metadata.create_all(b.engine)
     with b.engine.begin() as conn:  # stands in for cloudx-db-migrate
         conn.exec_driver_sql("CREATE TABLE alembic_version_billing (version_num VARCHAR(32))")
     b.client = TestClient(b.app, raise_server_exceptions=False)
@@ -49,8 +55,8 @@ def as_who(billing):
     billing.app.dependency_overrides.pop(require_auth, None)
 
 
-def token(role="member", domain_admin=False, scope_type="project"):
-    claims = {"sub": "u", "username": "u", "project_id": "p1", "role": role, "roles": [role],
+def token(role="member", domain_admin=False, scope_type="project", project_id="p1"):
+    claims = {"sub": "u", "username": "u", "project_id": project_id, "role": role, "roles": [role],
               "scope_type": scope_type, "domain_id": "d1", "domain_admin": domain_admin,
               "exp": datetime.now(timezone.utc) + timedelta(hours=1)}
     from shared import auth_middleware as am
