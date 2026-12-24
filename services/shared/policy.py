@@ -106,6 +106,12 @@ _NEW_ADMIN_ACTIONS = (
     "telemetry:alarm:evaluate",
     # ha
     "ha:host:reset",
+    "ha:host:update",
+    "ha:segment:list",
+    "ha:segment:show",
+    "ha:segment:create",
+    "ha:segment:update",
+    "ha:segment:delete",
     "ha:notification:list",
     "ha:notification:create",
     "ha:recovery:retry",

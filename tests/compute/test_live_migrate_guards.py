@@ -1,6 +1,8 @@
 """While a server is MIGRATING its domain may run on two nodes and the source worker drives it: lifecycle actions are
 refused with 409. The escape hatches are the finish hook (which settles host/status even when the worker's conductor
 cast was lost), worker-start recovery, and evacuate of a MIGRATING server whose source node is forced down."""
+import sys
+
 import pytest
 
 from tests.compute.test_catalog_failures import _status, api  # noqa: F401 (fixture)
@@ -60,6 +62,20 @@ def test_evacuate_takes_a_migrating_server_off_a_forced_down_source(wired, monke
     (method, build), = state["casts"]
     assert method == "build_instance" and build["_target_status"] == "ACTIVE"
     assert _host(svc) == "node-3" and _status(svc) == "REBUILD"
+
+
+def test_evacuate_can_name_the_nodes_that_may_take_the_server(wired, monkeypatch):  # noqa: F811
+    """ha-api names those of the segment; placement picks one of them."""
+    svc, client, state, _ = wired
+    monkeypatch.setattr(svc.clients, "release_server_volumes", lambda server_id: None)
+    seen = {}
+    ops = sys.modules[svc.__name__.rsplit(".", 1)[0] + ".routers.ops"]
+    monkeypatch.setattr(ops, "claim_host", lambda *a, **k: seen.update(k) or "node-3")
+    _server(svc, "ACTIVE")
+    _service(svc, "node-1", forced_down=True)
+    r = client.post("/servers/srv1/evacuate", json={"hosts": ["node-3", "node-4"]})
+    assert r.status_code == 202, r.text
+    assert seen["reach"] == {"node-3", "node-4"} and seen["host"] is None
 
 
 def test_evacuate_refuses_a_migrating_server_whose_source_is_up(wired):  # noqa: F811

@@ -87,6 +87,7 @@ class ServiceUpdateIn(BaseModel):
 
 class MoveIn(BaseModel):
     host: str | None = None
+    hosts: list[str] | None = None   # evacuate: any of these nodes (ha-api: those of the segment)
     move_volumes: bool = False   # migrate of a SHUTOFF server: its LVM volumes on its node go to `host` too
 
 

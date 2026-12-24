@@ -1,6 +1,8 @@
 """Commands that empty a compute node (`host drain`) and put it back in service (`host enable`).
 
 They extend the `host` group that compute.py defines."""
+import contextlib
+import io
 import time
 
 import click
@@ -283,12 +285,26 @@ def _stayed(ctx, target: str, volumes: list[dict], refused: dict[str, str] | Non
     return "".join(f"; {n}" for n in notes)
 
 
+def _maintenance(ctx, node: str, on: bool) -> bool:
+    """Tell ha-api whether an empty node may be silent. True as well when ha-api does not know the node."""
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(said):
+            _api("patch", f"{DEFAULT_URLS['ha']}/hosts/{node}", ctx.obj["profile"], json={"maintenance": on})
+    except API_ERRORS:
+        return "HTTP 404" in said.getvalue()
+    return True
+
+
 @host.command("enable")
 @click.argument("node")
 @click.pass_context
 def host_enable(ctx, node):
-    """Let the scheduler place servers on NODE again (after `host drain`)."""
+    """Let the scheduler place servers on NODE again (after `host drain`), and end its maintenance in ha-api."""
     _api("put", f"{DEFAULT_URLS['compute']}/os-services/{node}", ctx.obj["profile"], json={"disabled": False})
+    if not _maintenance(ctx, node, False):
+        click.echo(f"ha-api did not answer. If {node} is in maintenance there it is not recovered when it dies: "
+                   f"`cloudx ha host set {node} --no-maintenance`", err=True)
     click.echo(f"✓ Host {node} is enabled")
 
 
@@ -330,7 +346,8 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
 
     Running servers are live-migrated and stopped ones cold-migrated. A server that cannot move (not ACTIVE or
     SHUTOFF, or a local LV on NODE) is skipped. The command exits non-zero when anything was skipped or failed.
-    The node stays disabled either way; `cloudx host enable NODE` puts it back in service. Running it again only
+    The node stays disabled either way; `cloudx host enable NODE` puts it back in service. An empty node is in maintenance
+    in ha-api until then: it can be turned off without being reported as down. Running it again only
     handles the servers still on NODE.
 
     With --move-volumes, the local LVM volumes of running servers are first copied to a target node (both a compute and
@@ -389,6 +406,8 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
 
     if not plan:
         _report_left(ctx, node, left)
+        if not dry_run and not left:
+            _maintenance(ctx, node, True)
         _say(ctx, f"no servers on {node}" + ("" if dry_run else f". {enable_hint}"))
         ctx.exit(1 if left else 0)
 
@@ -466,6 +485,7 @@ def host_drain(ctx, node, dry_run, timeout, move_volumes, target, volume_timeout
         _say(ctx, f"The servers moved, but {len(left)} volume(s) are still on {node}. {enable_hint}")
         ctx.exit(1)
     detached = sum(1 for entry in plan if entry.get("detached"))
+    _maintenance(ctx, node, True)
     _say(ctx, f"All {len(rows) - detached} server(s)" + (f" and {detached} detached volume(s)" if detached else "") +
          f" moved off {node}. {enable_hint}")
     ctx.exit(0)

@@ -30,7 +30,7 @@ def installer(monkeypatch):
     """What the `install` fixture returns: put a fake API in place of the CLI's (other test modules use it too)."""
     def _install(fake):
         monkeypatch.setattr(host_cmd, "_api", fake)
-        monkeypatch.setattr(host_cmd, "DEFAULT_URLS", {"compute": C, "volume": V})
+        monkeypatch.setattr(host_cmd, "DEFAULT_URLS", {"compute": C, "volume": V, "ha": "http://ha.test:8020"})
         monkeypatch.setattr(host_cmd.time, "sleep", lambda s: fake.sleeps.append(s))
         return fake
     return _install

@@ -11,8 +11,8 @@ from shared import catalog
 from shared.internal import internal_headers
 from shared.ha_logic import SHARED_CEPH, SHARED_NFS, is_stale, next_state
 
-from . import recovery
-from .models import Host
+from . import recovery, segments
+from .models import Host, Segment
 
 log = logging.getLogger("ha-api")
 SERVICES = {"compute": "compute", "block": "volume"}
@@ -107,8 +107,16 @@ class Api:
         Raises Failure when that did not work."""
         return self.call("block", "POST", "/internal/refence", {"address": address}).get("result", "ok")
 
-    def evacuate(self, sid: str) -> None:
-        self.call("compute", "POST", f"/servers/{sid}/evacuate", timeout=60)  # it picks a host and reads every port first
+    def evacuate(self, sid: str, hosts: list[str] | None = None) -> None:
+        """`hosts`: the ones it may go to."""
+        self.call("compute", "POST", f"/servers/{sid}/evacuate", {"hosts": hosts} if hosts else None, timeout=60)  # it picks a host and reads every port first
+
+    def reserve(self, host: str) -> None:
+        """No new server is placed on it. Nor by a recovery, before open_reserved."""
+        self.call("compute", "PUT", f"/os-services/{host}", {"disabled": True, "disabled_reason": "reserved for recoveries (ha)"})
+
+    def open_reserved(self, host: str) -> None:
+        self.call("compute", "PUT", f"/os-services/{host}", {"disabled": False})
 
     def server_status(self, sid: str) -> str:
         return self.server(sid).get("status", "")
@@ -151,7 +159,7 @@ def cycle(db, api, now: datetime, leading=lambda: True) -> bool:
     hosts = db.scalars(select(Host).order_by(Host.host)).all()
     # Hosts that are all silent at once did not all die: it is ha-api that nobody reaches. Their servers still run, and
     # cutting them off from their disks would stop the whole cloud.
-    alone = all(is_stale(h.last_seen, now) for h in hosts)
+    alone = all(is_stale(h.last_seen, now) for h in hosts if not h.maintenance)
     for h in hosts:
         stale = is_stale(h.last_seen, now)
         if h.state == "fenced":
@@ -159,7 +167,7 @@ def cycle(db, api, now: datetime, leading=lambda: True) -> bool:
                 keep_blocked(api, h, now)
         elif h.state == "down":
             recovery.look_again(db, api, h, now)
-        elif h.state != "recovering":
+        elif h.state != "recovering" and not h.maintenance:
             _watch(db, h, stale, alone, now)
         if h.state == "recovering":
             recovery.step(db, api, h, now, leading)
@@ -181,11 +189,18 @@ def _watch(db, h, stale: bool, alone: bool, now: datetime) -> None:
         h.suspect_at = now
     new = next_state(h.state, stale, bool(h.suspect_at) and (now - h.suspect_at).total_seconds() >= CONFIRM)
     if new == "recovering":
-        recovery.report(db, h, "monitor", now, None)
+        why = segments.too_many(db, h, now)
+        if not why:
+            recovery.report(db, h, "monitor", now, None)
+        elif not h.held:
+            h.held = True
+            db.commit()
+            log.warning("%s is silent and not recovered: %s", h.host, why)
+            recovery.publish_event("host.recovery_held", {"host": h.host, "segment": db.get(Segment, h.segment_id).name, "reason": why})
         return
     if new == "suspect" and h.state == "up":
         h.suspect_at = now
     if new == "up":
-        h.suspect_at, h.fails = None, 0
+        h.suspect_at, h.fails, h.held = None, 0, False
     h.state = new
     db.commit()

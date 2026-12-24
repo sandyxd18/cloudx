@@ -24,6 +24,16 @@ class FakeApi:
 
     up_error = None
 
+    reserved, reserve_error = (), None
+
+    def reserve(self, host):
+        if self.reserve_error:
+            raise RuntimeError(self.reserve_error)
+        self.reserved += (host,)
+
+    def open_reserved(self, host):
+        self.reserved = tuple(h for h in self.reserved if h != host)
+
     def force_up(self, host):
         if self.up_error:
             raise RuntimeError(self.up_error)
@@ -342,3 +352,60 @@ def test_only_a_failed_recovery_of_a_host_that_is_down_is_tried_again(ha):
         db.get(m.Recovery, "r").status, db.get(m.Host, "h1").state = "failed", "up"
         db.commit()
     assert ha.post("/recoveries/r/retry").status_code == 409
+
+
+def admin(ha, *hosts):
+    ha.who["role"] = "admin"
+    for h in hosts:
+        ha.post(f"/internal/heartbeat/{h}", json={}, headers=HB)
+    return ha
+
+
+def test_a_segment_is_made_changed_and_deleted(ha):
+    assert ha.post("/segments", json={"name": "rack"}).status_code == 403 and ha.get("/segments").status_code == 403
+    admin(ha, "h1", "h8")
+    s = ha.post("/segments", json={"name": "rack", "recovery_method": "rh_priority"})
+    assert s.status_code == 201 and (s.json()["recovery_method"], s.json()["max_down_percent"], s.json()["protect_all"]) == ("rh_priority", 50, False)
+    assert ha.post("/segments", json={"name": "rack"}).status_code == 409
+    assert ha.post("/segments", json={"name": "x", "recovery_method": "hope"}).status_code == 422
+    assert ha.post("/segments", json={"name": "x", "max_down_percent": 0}).status_code == 422
+    assert ha.patch("/segments/rack", json={"name": "row", "protect_all": True}).json()["protect_all"]
+    assert ha.patch("/hosts/h1", json={"segment": "row"}).json()["segment"] == "row"
+    assert ha.get("/segments/row").json()["hosts"] == ["h1"]
+    assert ha.delete("/segments/row").status_code == 409   # it has a host
+    assert ha.patch("/hosts/h1", json={"segment": None}).json()["segment"] is None
+    assert ha.delete("/segments/row").status_code == 204 and ha.get("/segments").json()["items"] == []
+    assert ha.patch("/hosts/h1", json={"segment": "row"}).status_code == 404
+
+
+def test_a_reserved_host_is_empty_and_in_a_segment(ha):
+    admin(ha, "h1", "h8")
+    ha.post("/segments", json={"name": "rack"})
+    assert ha.patch("/hosts/h8", json={"reserved": True}).status_code == 409   # no segment
+    assert ha.patch("/hosts/h1", json={"segment": "rack", "reserved": True}).status_code == 409   # it has servers
+    assert ha.get("/hosts").json()["items"][0]["segment"] is None   # nothing of it was done
+    ha.fake.reserve_error = "compute-api is away"
+    assert ha.patch("/hosts/h8", json={"segment": "rack", "reserved": True}).status_code == 502
+    ha.fake.reserve_error = None
+    assert ha.patch("/hosts/h8", json={"segment": "rack", "reserved": True}).json()["reserved"] and ha.fake.reserved == ("h8",)
+    assert ha.patch("/hosts/h8", json={"segment": None}).status_code == 409
+    assert ha.patch("/hosts/h8", json={"segment": None, "reserved": False}).status_code == 200 and ha.fake.reserved == ()
+
+
+def test_maintenance(ha):
+    admin(ha, "h1")
+    assert ha.patch("/hosts/nobody", json={"maintenance": True}).status_code == 404
+    assert ha.patch("/hosts/h1", json={"maintenance": True}).json()["maintenance"]
+    assert ha.post("/notifications", json={"host": "h1"}).json()["status"] == "ignored"
+    with ha.m.SessionLocal() as db:
+        db.get(ha.m.Host, "h1").state = "recovering"
+        db.commit()
+    assert ha.patch("/hosts/h1", json={"maintenance": False}).status_code == 409
+
+
+def test_the_watchdog_guards_every_server_of_a_segment_that_protects_all(ha):
+    admin(ha, "h1")
+    ha.post("/segments", json={"name": "rack", "protect_all": True})
+    assert ha.get("/internal/protected-domains/h1", headers=HB).json() == {"domains": []}
+    ha.patch("/hosts/h1", json={"segment": "rack"})
+    assert ha.get("/internal/protected-domains/h1", headers=HB).json() == {"domains": ["dom-s1", "dom-s2"]}

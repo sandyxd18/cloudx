@@ -23,6 +23,7 @@ class Fake:
         self.fence_errors = {}  # volume -> why it cannot be cut off
         self.evacuate_error = self.down_error = None
         self.deleted = set()
+        self.hosts, self.full, self.opened = [], set(), []
 
     def servers(self):
         return self.srv
@@ -37,6 +38,9 @@ class Fake:
 
     def force_up(self, host):
         self.calls.append(("force_up", host))
+
+    def open_reserved(self, host):
+        self.opened.append(host)
 
     def is_gone(self, sid):
         return sid in self.deleted
@@ -64,8 +68,11 @@ class Fake:
             raise RuntimeError("refence boom")
         return "ok"
 
-    def evacuate(self, sid):
+    def evacuate(self, sid, hosts=None):
         self.calls.append(("evacuate", sid))
+        self.hosts.append(hosts)   # the ones it may go to
+        if hosts is not None and self.full & set(hosts) == set(hosts):
+            raise RuntimeError("No valid host was found")
         if self.evacuate_error:
             raise RuntimeError(self.evacuate_error)
 
@@ -545,7 +552,7 @@ def stopped_halfway(env, *more):
         db.add(m.Protected(server_id=sid, project_id="p1"))
     db.commit()
 
-    def stop(sid):
+    def stop(sid, hosts=None):
         raise KeyboardInterrupt
     api.evacuate = stop
     mon.cycle(db, api, T0)

@@ -8,7 +8,9 @@ from shared.auth_middleware import require_auth
 from tests.gates import assert_gated, route_actions
 
 ADMIN = {("POST", "/hosts/{host}/reset"): "ha:host:reset", ("GET", "/notifications"): "ha:notification:list",
-         ("POST", "/notifications"): "ha:notification:create", ("POST", "/recoveries/{recovery_id}/retry"): "ha:recovery:retry"}
+         ("POST", "/notifications"): "ha:notification:create", ("POST", "/recoveries/{recovery_id}/retry"): "ha:recovery:retry",
+         ("PATCH", "/hosts/{host}"): "ha:host:update", ("GET", "/segments"): "ha:segment:list", ("POST", "/segments"): "ha:segment:create",
+         ("GET", "/segments/{ref}"): "ha:segment:show", ("PATCH", "/segments/{ref}"): "ha:segment:update", ("DELETE", "/segments/{ref}"): "ha:segment:delete"}
 EXPECTED = ADMIN | {("GET", "/hosts"): "ha:host:list", ("GET", "/protected"): "ha:protected:list", ("PUT", "/protected/{server_id}"): "ha:protected:create",
                     ("DELETE", "/protected/{server_id}"): "ha:protected:delete", ("GET", "/recoveries"): "ha:recovery:list"}
 ROUTES = [(method, path, action) for (method, path), action in ADMIN.items()]

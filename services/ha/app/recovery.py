@@ -10,7 +10,8 @@ from datetime import datetime, timedelta
 from shared.ha_logic import SHARED, SHARED_NFS, is_stale, partition
 from sqlalchemy import select
 
-from .models import Host, Notification, Protected, Recovery
+from . import segments
+from .models import Host, Notification, Protected, Recovery, Segment
 
 log = logging.getLogger("ha-api")
 AT_ONCE = 5
@@ -34,12 +35,12 @@ def publish_event(event_type: str, payload: dict) -> None:
 
 def report(db, h: Host, source: str, now: datetime, payload: str | None) -> Notification:
     """Somebody says that the host is down. Its recovery starts, unless there is one or the host is known to be down."""
-    why = {"recovering": "its recovery is under way", "fenced": "the host is fenced already", "down": "the host is known to be down"}.get(h.state)
+    why = "the host is in maintenance" if h.maintenance else {"recovering": "its recovery is under way", "fenced": "the host is fenced already", "down": "the host is known to be down"}.get(h.state)
     n = Notification(host=h.host, source=source[:200], payload=(payload or "")[:2000] or None, status="ignored" if why else "running", message=why,
                      created_at=now, finished_at=now if why else None)
     db.add(n)
     if not why:
-        h.state, h.suspect_at = "recovering", None
+        h.state, h.suspect_at, h.held = "recovering", None, False
     db.commit()
     if not why:
         log.warning("%s is down (%s says): recovering its servers", h.host, source)
@@ -50,7 +51,7 @@ def report(db, h: Host, source: str, now: datetime, payload: str | None) -> Noti
 def again(db, r: Recovery, now: datetime) -> None:
     """Try a server once more that had failed."""
     n, h = db.get(Notification, r.notification_id), db.get(Host, r.host)
-    r.status, r.attempts, r.since, r.next_at, r.finished_at = "pending", 0, None, None, None
+    r.status, r.attempts, r.refused, r.since, r.next_at, r.finished_at = "pending", 0, 0, None, None, None
     n.status, n.finished_at, h.state = "running", None, "recovering"
     db.commit()
 
@@ -64,9 +65,18 @@ def _end(r: Recovery, status: str, message: str | None, now: datetime) -> None:
         publish_event("server.recover_error", {**about, "reason": r.message})
 
 
+def protected(db, h: Host | None, servers) -> dict[str, str]:
+    """The protected servers with their projects: each that a user named, and every one of a segment that protects all."""
+    prot = {p.server_id: p.project_id for p in db.scalars(select(Protected))}
+    s = db.get(Segment, h.segment_id) if h and h.segment_id else None
+    if s and s.protect_all:
+        prot = {x["id"]: x.get("project_id") for x in servers if x["host"] == h.host} | prot
+    return prot
+
+
 def _prepare(db, api, h: Host, n: Notification, servers: dict, now: datetime) -> None:
     api.force_down(h.host)
-    prot = {p.server_id: p.project_id for p in db.scalars(select(Protected))}
+    prot = protected(db, h, servers.values())
     mine = [s for s in servers.values() if s["host"] == h.host and s["id"] in prot]
     where = {sid: [w for _, w in vols] for sid, vols in api.volumes().items()} if mine else {}
     ok, skipped = partition(mine, set(prot), h.host, where)
@@ -83,9 +93,9 @@ def _prepare(db, api, h: Host, n: Notification, servers: dict, now: datetime) ->
     db.commit()
 
 
-def _move(api, sid: str, cut: str | None, note: str | None, volumes: list, iqn: str, address: str | None) -> dict:
+def _move(api, sid: str, cut: str | None, note: str | None, volumes: list, iqn: str, address: str | None, hosts: list | None) -> dict:
     """In a thread of its own, so without the database: cut the disks off and evacuate."""
-    out = {"cut": cut, "note": note, "nfs": False, "error": None}
+    out = {"cut": cut, "note": note, "nfs": False, "error": None, "refused": False}
     if cut != "all":
         try:
             left = api.fence(iqn, [v for v, _ in volumes], address)
@@ -99,9 +109,9 @@ def _move(api, sid: str, cut: str | None, note: str | None, volumes: list, iqn: 
             f"no Ceph client found on {', '.join(idle)}; " + ("an earlier attempt may have cut it off" if cut else "only the watchdog stops an old guest") if idle else "",
             f"no NFS fence for {', '.join(locked)}; only the image lock and the watchdog stop an old guest" if locked else ""])) or None
     try:
-        api.evacuate(sid)
+        api.evacuate(sid, hosts)
     except Exception as exc:
-        out["error"] = str(exc)
+        out["error"], out["refused"] = str(exc), True
     return out
 
 
@@ -127,7 +137,7 @@ def step(db, api, h: Host, now: datetime, leading=lambda: True) -> None:
             _prepare(db, api, h, n, servers, now)
         rows = db.scalars(select(Recovery).where(Recovery.notification_id == n.id).order_by(Recovery.started_at, Recovery.server_id)).all()
         heard = heard_since(h, n, now)
-        _start(db, api, h, rows, servers, heard, now, leading)
+        _start(db, api, h, n, rows, servers, heard, now, leading)
         _verify(api, rows, servers, now)
         n.message = None
     except Exception as exc:   # compute-api or block-store does not answer: the next step tries again
@@ -141,7 +151,7 @@ def step(db, api, h: Host, now: datetime, leading=lambda: True) -> None:
         _finish(db, api, h, n, rows, heard, now)
 
 
-def _start(db, api, h, rows, servers, heard, now, leading) -> None:
+def _start(db, api, h, n, rows, servers, heard, now, leading) -> None:
     room, batch = AT_ONCE - sum(r.status == "running" for r in rows), []
     for r in rows:
         if r.status != "pending":
@@ -161,10 +171,19 @@ def _start(db, api, h, rows, servers, heard, now, leading) -> None:
         for r in batch:
             r.note = r.note or "no watchdog seen; old VMs may still run"
     volumes = api.volumes()
-    todo = [(r.server_id, r.cut, r.note, volumes.get(r.server_id, []), h.initiator_iqn or "", h.address) for r in batch]
     for r in batch:
-        r.since, r.cut = r.since or now, r.cut or "part"   # if ha-api stops now, nobody knows how far it came
+        r.since = r.since or now
+    hosts = segments.targets(db, api, h, n, batch, now, publish_event)
+    for r in [r for r in batch if hosts[r.server_id] == []]:
+        r.refused += 1
+        _failed(r, f"no other host of the segment {db.get(Segment, h.segment_id).name} can take it", now)
+        batch.remove(r)
+    todo = [(r.server_id, r.cut, r.note, volumes.get(r.server_id, []), h.initiator_iqn or "", h.address, hosts[r.server_id]) for r in batch]
+    for r in batch:
+        r.cut = r.cut or "part"   # if ha-api stops now, nobody knows how far it came
     db.commit()
+    if not batch:
+        return
     with ThreadPoolExecutor(AT_ONCE) as pool:
         results = list(pool.map(lambda args: _move(api, *args), todo))
     for r, out in zip(batch, results):
@@ -172,6 +191,7 @@ def _start(db, api, h, rows, servers, heard, now, leading) -> None:
         h.nfs_blocked = h.nfs_blocked or bool(h.address and out["nfs"])
         if out["error"]:
             h.fails += r.cut != "all"
+            r.refused += out["refused"]
             _failed(r, out["error"], now)
         else:
             r.status, r.moved_at, r.message = "running", now, None

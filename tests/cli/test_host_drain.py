@@ -1,6 +1,7 @@
 import sys
 from pathlib import Path
 
+import click
 import pytest
 import requests
 
@@ -13,6 +14,7 @@ from cloudx_cli.main import cli  # noqa: E402
 
 C = "http://compute.test:8003"
 V = "http://volume.test:8004"
+H = "http://ha.test:8020"
 
 
 def _server(sid, name, status="ACTIVE", host="n1"):
@@ -93,7 +95,10 @@ class Fake:
         self.sleeps = []
 
     def __call__(self, method, url, profile="default", **kw):
-        self.calls.append((method, url.replace(C, "C").replace(V, "V"), kw.get("json")))
+        self.calls.append((method, url.replace(C, "C").replace(V, "V").replace(H, "H"), kw.get("json")))
+        if url.startswith(H) and getattr(self, "ha_says", None):
+            click.echo(self.ha_says, err=True)
+            raise SystemExit(1)
         if method == "get" and url == f"{C}/servers?limit=1000":
             if isinstance(self.servers, BaseException):
                 raise self.servers
@@ -121,7 +126,7 @@ class Fake:
 def install(monkeypatch):
     def _install(fake):
         monkeypatch.setattr(host_cmd, "_api", fake)
-        monkeypatch.setattr(host_cmd, "DEFAULT_URLS", {"compute": C, "volume": V})
+        monkeypatch.setattr(host_cmd, "DEFAULT_URLS", {"compute": C, "volume": V, "ha": H})
         monkeypatch.setattr(host_cmd.time, "sleep", lambda s: fake.sleeps.append(s))
         return fake
     return _install
@@ -152,6 +157,7 @@ def test_drain_disables_the_node_then_migrates_one_by_one_and_waits(install):
         ("get", "C/servers/s1", None),
         ("post", "C/servers/s2/live-migrate", None),
         ("get", "C/servers/s2", None),
+        ("patch", "H/hosts/n1", {"maintenance": True}),
     ]
     assert fake.sleeps and set(fake.sleeps) == {5}
     assert "a" in res.output and "b" in res.output and "z" not in res.output
@@ -287,7 +293,21 @@ def test_enable_puts_disabled_false(install):
     res = CliRunner().invoke(cli, ["host", "enable", "n1"])
 
     assert res.exit_code == 0, res.output
-    assert fake.calls == [("put", "C/os-services/n1", {"disabled": False})]
+    assert fake.calls == [("put", "C/os-services/n1", {"disabled": False}), ("patch", "H/hosts/n1", {"maintenance": False})]
+    assert "ha-api" not in res.output
+
+
+@pytest.mark.parametrize("said, warned", [("HTTP 404: Host not found", False), ("Cannot connect to ha.test", True)])
+def test_enable_says_so_when_the_node_may_still_be_in_maintenance(install, said, warned):
+    fake = install(Fake([]))
+    fake.ha_says = said
+    res = CliRunner().invoke(cli, ["host", "enable", "n1"])
+    assert res.exit_code == 0 and ("--no-maintenance" in res.output) is warned and said not in res.output
+
+
+def test_a_node_that_still_has_servers_is_not_in_maintenance(install):
+    fake = install(Fake([_server("s1", "a", status="PAUSED")]))
+    assert _drain().exit_code == 1 and not [c for c in fake.calls if c[1].startswith("H/")]
 
 
 class PagedFake(Fake):

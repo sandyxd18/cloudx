@@ -4,7 +4,7 @@ Automatically recovers protected VMs when a compute node dies. It covers the bas
 
 ## Architecture
 
-- `ha-api` (controller, port 8020, one process with one monitor thread). Tables `ha_hosts`, `ha_protected`, `ha_notifications`, `ha_recoveries`. No new worker.
+- `ha-api` (controller, port 8020, one process with one monitor thread). Tables `ha_hosts`, `ha_segments`, `ha_protected`, `ha_notifications`, `ha_recoveries`. No new worker.
 - `cloudx-compute-worker` sends a heartbeat every 10 seconds to `POST /internal/heartbeat/{host}`, together with that node's `initiator_iqn`. A failed send is only logged.
 - block-store has a new internal endpoint `POST /internal/fence`: it asks the block-store-worker that owns each LVM volume to run `unexport_volume` (revoking the iSCSI ACL), and any block-store-worker to run `fence_volume` for each Ceph volume (blocklisting the clients that have the image open, see "Servers on Ceph"). The result comes back per volume (`ok`, `no-watcher` or an error).
 - compute: `PUT /os-services/{host}` and `POST /servers/{id}/evacuate` now accept the internal token as well as admin.
@@ -25,6 +25,30 @@ Automatically recovers protected VMs when a compute node dies. It covers the bas
 Everything is in the database: when ha-api stops in the middle of a recovery, the instance that leads next goes on with it (the same one after a restart, or the second one). When compute-api or block-store does not answer, the recovery waits, and the notification says for what.
 
 Events: `server.recover` and `server.recover_error` for the owner of the VM, `host.down` and `host.recovered` for admins ([telemetry-billing-events.md](telemetry-billing-events.md)). A VM that is deleted leaves the list of protected ones within 10 minutes.
+
+## Segments and reserved nodes
+
+A segment is a set of nodes that stand in for each other: those of a rack, or those that reach the same storage. A node is in one segment at most. The servers of a node that is in none may go to any node, as before.
+
+```bash
+cloudx ha segment create rack1 --method auto_priority
+cloudx ha host set comp01 --segment rack1
+cloudx ha host set comp09 --segment rack1 --reserved
+cloudx ha segment list
+```
+
+| `--method` | Where the servers of a lost node go |
+|---|---|
+| `auto` (default) | The other nodes of the segment that are up |
+| `reserved_host` | Its reserved nodes |
+| `auto_priority` | The other nodes; a reserved one is added for a server that none of them could take |
+| `rh_priority` | A reserved node; the others are added for a server that it could not take |
+
+- A *reserved* node is empty and gets no new servers (compute-api has it as `disabled`). When a recovery takes it, it becomes an ordinary node, and the event `host.reserved_used` says how many are left. One is taken at a time, the next one when a server found no room. It is not reserved again by itself.
+- *Damage limit*: when more than half of the nodes of a segment are silent at once, nothing is moved, because that is more likely their network. The nodes are shown as `held`, and admins get `host.recovery_held`. This is for segments with three nodes or more; nodes that were lost before, or are in maintenance, do not count. `--max-down PERCENT` changes the limit, and `cloudx ha notify HOST` moves the servers of one node all the same.
+- *Protection of all*: `--protect-all` protects every server on the nodes of the segment, next to those of `cloudx ha protect`. A server that cannot be moved (a volume on its own node) is `skipped`, as always. `cloudx ha protected` lists only the servers that were named one by one.
+
+*Maintenance* is for a single node: `cloudx ha host set HOST --maintenance`. It can be silent for as long as it likes, and takes no servers from recoveries. `cloudx host drain` sets it when the node is empty, and `cloudx host enable` ends it. A node that still has servers can be put into maintenance by hand; they are not moved if it dies.
 
 ## Recovering a node (manual)
 
@@ -48,8 +72,8 @@ For comparison: Masakari detects failures through Pacemaker/Corosync and uses ST
 
 ## Using it
 
-- CLI: `cloudx ha hosts | protect SERVER | unprotect SERVER | protected | recoveries | reset HOST | notifications | notify HOST | recovery retry ID`.
-- Policy: nine actions `ha:*` ([policy.md](policy.md)); by default members use their own servers and see the state of the hosts, and the rest is for admins.
+- CLI: `cloudx ha hosts | protect SERVER | unprotect SERVER | protected | recoveries | reset HOST | notifications | notify HOST | recovery retry ID | segment ... | host set HOST`.
+- Policy: 15 actions `ha:*` ([policy.md](policy.md)); by default members use their own servers and see the state of the hosts, and the rest is for admins.
 - Dashboard: High availability.
 - A VM can only be protected when none of its volumes is on its own node and every volume's location is known (422 otherwise). A Ceph RBD volume counts as known: it is on no compute node. Up to 1.0.15 a server with a Ceph volume was refused with `422 server volumes could not be located`.
 - A server that is `MIGRATING` is never evacuated automatically: it is recorded as `skipped` (`live migration in progress; check the target before evacuating`) and an operator decides (`docs/live-migration.md`). The watchdog leaves a domain alone while it has a migration job running (see above). Up to 1.0.15 it did not, and on the lab it destroyed the source domain in the middle of a migration: no copy of the guest ran, and the server stayed `MIGRATING` (message `... it is unclear where the guest runs`) until an operator settled it with the steps in `docs/live-migration.md`. Lab, 2026-11-27 (1.0.15-1 packages with the changed watchdog file, a protected server with a Ceph root volume migrating from the node that was cut off from ha-api, the migration held at 1 MiB/s): from 45 s to 105 s the watchdog logged `not destroying [...] yet: a live migration is running` every 10 s and destroyed nothing; ha-api marked the host `suspect`, recorded the recovery as `skipped` and `fenced` the host at 107 s, as designed. When the speed limit was lifted the migration completed, the server was `ACTIVE` on the target with its guest running, and the watchdog's next pass found the source domain gone (`rc=1`) and wrote the fence flag; the flag was removed after `forced_down` false and `cloudx ha reset`. Before the change the same scenario ended with no running guest.
@@ -161,6 +185,11 @@ Run on 2026-12-25 with notifications and recoveries side by side (the 8-node lab
 - `comp02` disabled, so that no node could take the servers: both were `pending` with `No valid host was found`; 11 seconds after `comp02` was enabled both were `ACTIVE` there.
 - The leading ha-api killed (`SIGKILL`) 1.2 seconds after it had started a recovery: another instance took the lead 9 seconds later and went on; both servers were `ACTIVE` on `comp02` 17 seconds after the start, each with one domain there, and the old guests wrote no more.
 - `cloudx ha reset comp01` alone returned the host, and servers could be migrated back right after its worker had started: the worker now removes guests that run elsewhere before it takes work. Before that change such a build failed with `domain already exists`.
+
+Segments, the same day and lab (it has two compute nodes, so the larger segment had three simulated ones that never report, and the reserved mark of `comp02`, which was not empty, was set in the database):
+
+- 4 of 5 nodes of a segment silent, one of them `comp01` with two protected servers: nothing was moved or cut off, all four were `held`, and each had one `host.recovery_held` event. `cloudx ha notify comp01` then moved both servers in 10 seconds.
+- `--method reserved_host` with `comp02` reserved: the recovery took it into service, both servers were `ACTIVE` there after 17 seconds, and `host.reserved_used` said that none was left.
 
 ## Two ha-api instances
 
