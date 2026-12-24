@@ -118,35 +118,3 @@ def scaling_group_instance_list(ctx, group_id):
 def scaling_group_history(ctx, group_id):
     data = _api("get", f"{DEFAULT_URLS['orchestration']}/scaling-groups/{group_id}/history", ctx.obj["profile"])
     _output(data, ctx.obj["fmt"], ["id", "action", "reason", "server_id", "avg_cpu_before", "instance_count_after", "created_at"])
-
-
-@cli.group("stack")
-@click.pass_context
-def stack_group(ctx):
-    """Orchestration stack and resource management"""
-
-
-@stack_group.command("list")
-@click.pass_context
-def stack_list(ctx):
-    """List orchestration stacks / auto-scaling groups"""
-    data = _api("get", f"{DEFAULT_URLS['orchestration']}/scaling-groups", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"], ["id", "name", "min_instances", "max_instances", "status"])
-
-
-@stack_group.command("show")
-@click.argument("ref")
-@click.pass_context
-def stack_show(ctx, ref):
-    """Show details of an orchestration stack"""
-    data = _api("get", f"{DEFAULT_URLS['orchestration']}/scaling-groups/{ref}", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"])
-
-
-@stack_group.command("delete")
-@click.argument("ref")
-@click.pass_context
-def stack_delete(ctx, ref):
-    """Delete an orchestration stack"""
-    _api("delete", f"{DEFAULT_URLS['orchestration']}/scaling-groups/{ref}", ctx.obj["profile"])
-    click.echo(f"✓ Orchestration stack {ref} deleted")

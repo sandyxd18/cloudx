@@ -147,8 +147,7 @@ app.add_middleware(
 @app.on_event("startup")
 def on_startup():
     init_db()
-    with SessionLocal() as db:
-        stacks.recover_stuck_stacks(db)
+    stacks.start_recovery()
     log.info("Orchestration API started")
 
 
