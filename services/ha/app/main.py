@@ -124,7 +124,7 @@ def start_monitor():  # tests replace this with a no-op
                 if not is_leader():
                     continue
                 with SessionLocal() as db:
-                    monitor.cycle(db, make_api(), datetime.utcnow())
+                    monitor.cycle(db, make_api(), datetime.utcnow(), is_leader)
             except Exception:  # best-effort: one bad cycle must not kill the monitor thread
                 log.exception("ha monitor cycle failed")
     threading.Thread(target=loop, daemon=True).start()
