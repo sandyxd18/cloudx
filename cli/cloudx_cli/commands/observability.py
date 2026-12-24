@@ -375,6 +375,118 @@ def billing_invoice_pdf(ctx, invoice_id, out):
         _output(data, ctx.obj["fmt"])
 
 
+@billing.command("cost-show")
+@click.option("--project", "project_id")
+@click.option("--domain", "domain_id", help="All projects of a domain")
+@click.option("--year", type=int)
+@click.option("--month", type=int)
+@click.option("--by", type=click.Choice(["day", "type", "project", "resource"]), help="Where the costs come from; without it the totals")
+@click.pass_context
+def billing_cost_show(ctx, by, **filters):
+    """The costs of this month, or of --year and --month, without tax: until now, the forecast, and the month before"""
+    data = _api("get", f"{DEFAULT_URLS['billing']}/billing/costs", ctx.obj["profile"], params={k: v for k, v in filters.items() if v is not None})
+    if ctx.obj["fmt"] == "json":
+        return _output(data, "json")
+    if by:
+        rows, columns = {"day": ("days", ["date", "total", "by_type"]), "type": ("by_type", ["resource_type", "quantity", "unit", "cost"]),
+                         "project": ("by_project", ["project_id", "cost"]), "resource": ("resources", ["project_id", "resource_name", "resource_id", "types", "cost"])}[by]
+        return _output(data[rows], ctx.obj["fmt"], columns)
+    before = data["previous"]
+    _output({"month": data["period_start"][:7], "until": data["until"], "currency": data["currency"], "total": data["total"], "forecast": data["forecast"],
+             "month before": before["total"], "month before, same time": before["same_time"]}, ctx.obj["fmt"])
+
+
+def _notify(ctx, param, values):
+    """webhook:https://... -> {"type": "webhook", "url": "https://..."}"""
+    out = []
+    for v in values:
+        kind, _, target = v.partition(":")
+        if kind not in ("webhook", "topic") or not target:
+            raise click.BadParameter("it is webhook:URL or topic:NAME")
+        out.append({"type": kind, "url" if kind == "webhook" else "topic": target})
+    return out
+
+
+def _budget_options(command):
+    for option in (click.option("--notify", "notifications", multiple=True, callback=_notify, metavar="WHAT:TARGET", help="webhook:URL or topic:NAME; repeat it for more"),
+                   click.option("--threshold", "thresholds", type=int, multiple=True, help="Percent of the amount; repeat it (default 50, 80 and 100)"),
+                   click.option("--basis", type=click.Choice(["actual", "forecast"]), help="Compare the costs until now (default), or the forecast of the month")):
+        command = option(command)
+    return command
+
+
+def _budget_body(options):
+    return {k: list(v) if isinstance(v, tuple) else v for k, v in options.items() if v not in (None, (), [])}
+
+
+@billing.command("budget-list")
+@click.option("--project", "project_id")
+@click.pass_context
+def billing_budget_list(ctx, project_id):
+    data = _api("get", f"{DEFAULT_URLS['billing']}/billing/budgets", ctx.obj["profile"], params={"project_id": project_id} if project_id else {})
+    _output(data, ctx.obj["fmt"], ["id", "name", "project_id", "domain_id", "amount", "currency", "basis", "cost", "forecast", "percent"])
+
+
+@billing.command("budget-show")
+@click.argument("budget_id")
+@click.pass_context
+def billing_budget_show(ctx, budget_id):
+    _output(_api("get", f"{DEFAULT_URLS['billing']}/billing/budgets/{budget_id}", ctx.obj["profile"]), ctx.obj["fmt"])
+
+
+@billing.command("budget-create")
+@click.argument("name")
+@click.option("--amount", type=float, required=True, help="For a month, in the currency of the cloud, without tax")
+@_budget_options
+@click.option("--project", "project_id", help="Another project than that of the token")
+@click.option("--domain", "domain_id", help="All projects of a domain together")
+@click.pass_context
+def billing_budget_create(ctx, **options):
+    """A warning when the costs of a month reach a part of an amount. The secrets of webhooks are shown only here"""
+    if options["project_id"] and options["domain_id"]:
+        raise click.UsageError("--project or --domain, not both")
+    _output(_api("post", f"{DEFAULT_URLS['billing']}/billing/budgets", ctx.obj["profile"], json=_budget_body(options)), ctx.obj["fmt"])
+
+
+@billing.command("budget-update")
+@click.argument("budget_id")
+@click.option("--name")
+@click.option("--amount", type=float)
+@_budget_options
+@click.option("--no-notifications", is_flag=True)
+@click.pass_context
+def billing_budget_update(ctx, budget_id, no_notifications, **options):
+    """Changes what is given; --notify and --threshold replace all there are"""
+    url, body = f"{DEFAULT_URLS['billing']}/billing/budgets/{budget_id}", _budget_body(options)
+    if no_notifications:
+        body["notifications"] = []
+    if not body:
+        raise click.UsageError("nothing to change")
+    if body.get("notifications"):   # one that stays keeps its secret
+        have = {n.get("url") or n["topic"]: n["id"] for n in _api("get", url, ctx.obj["profile"])["notifications"]}
+        for n in body["notifications"]:
+            if known := have.pop(n.get("url") or n["topic"], None):
+                n["id"] = known
+    _output(_api("patch", url, ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+
+@billing.command("budget-delete")
+@click.argument("budget_id")
+@click.pass_context
+def billing_budget_delete(ctx, budget_id):
+    _api("delete", f"{DEFAULT_URLS['billing']}/billing/budgets/{budget_id}", ctx.obj["profile"])
+    click.echo(f"✓ Budget {budget_id} deleted")
+
+
+@billing.command("budget-delivery-list")
+@click.argument("budget_id")
+@click.pass_context
+def billing_budget_delivery_list(ctx, budget_id):
+    """The warnings that were sent"""
+    _output(_api("get", f"{DEFAULT_URLS['billing']}/billing/budgets/{budget_id}/deliveries", ctx.obj["profile"]), ctx.obj["fmt"],
+            ["created_at", "month", "threshold", "type", "status", "attempts", "response_code", "error", "next_retry_at"])
+
+
 @billing.command("summary")
 @click.argument("project_id", required=False)
 @click.pass_context

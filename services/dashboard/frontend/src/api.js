@@ -14,7 +14,7 @@ function errorText(detail) {
   }).join('; ')
 }
 
-async function request(method, path, body = null, opts = {}, skipJson = false) {
+async function request(method, path, body = null, opts = {}, skipJson = false, read = (r) => r.json()) {
   const headers = skipJson ? {} : { 'Content-Type': 'application/json' }
 
   // Inject Bearer token from localStorage for resilience in Incognito/Private Browsing modes
@@ -57,7 +57,7 @@ async function request(method, path, body = null, opts = {}, skipJson = false) {
     throw Object.assign(new Error(detail), { data, status: resp.status })
   }
   if (resp.status === 204) return null
-  return resp.json()
+  return read(resp)
 }
 
 // Build "?a=1&b=2" from an object, skipping empty values
@@ -606,13 +606,25 @@ export const api = {
   getInstanceStats: (instanceId, params = {}) => request('GET', `/telemetry/instances/${instanceId}/stats${qs(params)}`),
 
   // Billing & Invoices
-  getBillingSummary: (projectId) => request('GET', `/billing/summary${projectId ? `/${projectId}` : ''}`),
+  getCosts: (params = {}) => request('GET', `/billing/costs${qs(params)}`),
+  getBudgets: () => request('GET', '/billing/budgets'),
+  createBudget: (b) => request('POST', '/billing/budgets', b),
+  updateBudget: (id, b) => request('PATCH', `/billing/budgets/${id}`, b),
+  deleteBudget: (id) => request('DELETE', `/billing/budgets/${id}`),
+  getBudgetDeliveries: (id) => request('GET', `/billing/budgets/${id}/deliveries`),
+  getBillingSettings: () => request('GET', '/billing/settings'),
+  updateBillingSettings: (b) => request('PATCH', '/billing/settings', b),
   getRatingSheets: (params = {}) => request('GET', `/billing/rating-sheets${qs(params)}`),
   createRatingSheet: (b) => request('POST', '/billing/rating-sheets', b),
+  updateRatingSheet: (id, b) => request('PATCH', `/billing/rating-sheets/${id}`, b),
+  getRates: (id) => request('GET', `/billing/rating-sheets/${id}/rates`),
+  deleteRate: (id, rateId) => request('DELETE', `/billing/rating-sheets/${id}/rates/${rateId}`),
   getUsage: (params = {}) => request('GET', `/billing/usage${qs(params)}`),
   getInvoices: (params = {}) => request('GET', `/billing/invoices${qs(params)}`),
   getInvoice: (id) => request('GET', `/billing/invoices/${id}`),
   createInvoice: (b) => request('POST', `/billing/invoices${qs(b || {})}`),
+  invoiceStep: (id, step) => request('POST', `/billing/invoices/${id}/${step}`),   // issue, pay, void
+  getInvoiceCsv: (id) => request('GET', `/billing/invoices/${id}/csv`, null, {}, false, (r) => r.text()),
   downloadInvoicePdf: (id) => request('POST', `/billing/invoices/${id}/pdf`),
 
   // Audit Event Logs & Subscriptions

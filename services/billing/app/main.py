@@ -1,7 +1,8 @@
 """billing-api: what the resources of the cloud used, what that costs, and invoices.
 
 measure.py turns the collections of billing-worker into segments, prices.py has the rates, costs.py brings both
-together, and invoicing.py makes the invoices.
+together, costview.py shows the costs of a month, budgets.py
+warns when they reach a limit (notify.py sends that), and invoicing.py makes the invoices.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 from sqlalchemy import delete, select
 
-from . import costs, invoicing, measure, models, prices
+from . import budgets, costs, costview, invoicing, measure, models, notify, prices
 from .common import domain_default, period, scope, visible_ids
 from .db import DB, SEED, SessionLocal, engine, lock
 from .models import ALWAYS, utc
@@ -70,8 +71,10 @@ def init_db():
 @asynccontextmanager
 async def _lifespan(_: FastAPI):
     init_db()
+    stop = notify.start()
     log.info("Billing API started")
     yield
+    stop()   # lets the requests that are on their way finish
 
 
 app = FastAPI(
@@ -81,7 +84,7 @@ app = FastAPI(
     lifespan=_lifespan,
 )
 
-for part in (measure, prices, invoicing):
+for part in (measure, prices, costview, budgets, invoicing):
     app.include_router(part.router)
 app.add_middleware(RequestIDMiddleware)
 
@@ -234,6 +237,7 @@ def cleanup_usage_records(user: AdminOrInternal, db: DB, days: int = Query(365, 
     invoicing.invoice_finished_months(db, cutoff)
     res = db.execute(delete(models.UsageRecord).where(models.UsageRecord.period_start < cutoff))
     old = db.execute(delete(models.Segment).where(models.Segment.ended_at < cutoff))
+    budgets.forget(db, cutoff)
     db.commit()
     return {"deleted": res.rowcount + old.rowcount}
 

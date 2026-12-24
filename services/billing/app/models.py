@@ -1,8 +1,9 @@
 """The tables of billing-api."""
-from datetime import datetime, timezone
+import uuid
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, text
+from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 BIG = BigInteger().with_variant(Integer, "sqlite")
@@ -11,6 +12,10 @@ ALWAYS = datetime(1970, 1, 1, tzinfo=timezone.utc)   # a rate that was there bef
 
 def now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
 
 
 def utc(v: datetime) -> datetime:
@@ -139,3 +144,61 @@ class InvoiceItem(Base):
     total: Mapped[Decimal] = mapped_column(Numeric(15, 4), nullable=False)
 
     invoice: Mapped["Invoice"] = relationship("Invoice", back_populates="items")
+
+
+class Budget(Base):
+    """What a project or a domain wants to spend in a month, without tax."""
+    __tablename__ = "billing_budgets"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)   # or the domain
+    domain_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(20, 4), nullable=False)
+    basis: Mapped[str] = mapped_column(String(16), nullable=False)       # actual, forecast
+    thresholds: Mapped[list] = mapped_column(JSON, nullable=False)       # percent, ascending
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now)
+
+    notifications: Mapped[list["BudgetNotification"]] = relationship(order_by="BudgetNotification.position", viewonly=True)
+
+
+class BudgetNotification(Base):
+    """Whom the warnings of a budget go to."""
+    __tablename__ = "billing_budget_notifications"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    budget_id: Mapped[str] = mapped_column(String(36), ForeignKey("billing_budgets.id", ondelete="CASCADE"), nullable=False, index=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    type: Mapped[str] = mapped_column(String(16), nullable=False)        # webhook, topic
+    url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    secret: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    topic: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    topic_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    topic_project: Mapped[str | None] = mapped_column(String(64), nullable=True)   # a domain has no topics of its own
+
+
+class BudgetWarning(Base):
+    """A threshold that was reached in a month: it does not warn again."""
+    __tablename__ = "billing_budget_warnings"
+    __table_args__ = (UniqueConstraint("budget_id", "month", "threshold", name="uq_billing_budget_warnings"),)
+    id: Mapped[int] = mapped_column(BIG, primary_key=True, autoincrement=True)
+    budget_id: Mapped[str] = mapped_column(String(36), ForeignKey("billing_budgets.id", ondelete="CASCADE"), nullable=False)
+    month: Mapped[date] = mapped_column(Date, nullable=False)
+    threshold: Mapped[int] = mapped_column(Integer, nullable=False)
+    cost: Mapped[Decimal] = mapped_column(Numeric(20, 4), nullable=False)   # or the forecast
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class BudgetDelivery(Base):
+    """A warning that is to send, or was sent."""
+    __tablename__ = "billing_budget_deliveries"
+    __table_args__ = (Index("ix_billing_budget_deliveries_due", "status", "next_retry_at"),)
+    id: Mapped[int] = mapped_column(BIG, primary_key=True, autoincrement=True)
+    notification_id: Mapped[str] = mapped_column(String(36), ForeignKey("billing_budget_notifications.id", ondelete="CASCADE"), nullable=False, index=True)
+    budget_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    body: Mapped[dict] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)      # pending, success, failed
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    response_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    holder: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now)

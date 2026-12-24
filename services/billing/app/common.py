@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
-from shared.domain import visible_projects
+from shared.domain import sees_all, visible_projects
 
 from .models import utc
 
@@ -27,6 +27,22 @@ def domain_default(user: dict, domain_id: str | None, project_id: str | None) ->
 def may_use_domain(user: dict, domain_id: str) -> bool:
     """A domain's consolidated invoice ("domain:<id>") belongs to the system admin and that domain's own admin."""
     return user.get("role") == "admin" or (bool(user.get("domain_admin")) and domain_id == user.get("domain_id", "default"))
+
+
+def asked_projects(user: dict, project_id: str | None, domain_id: str | None) -> list[str] | None:
+    """The projects of a request, None = all. 403 for a project or domain that the caller does not see."""
+    if project_id and domain_id:
+        raise HTTPException(status_code=422, detail="project_id or domain_id, not both")
+    if domain_id and not sees_domain(user, domain_id):
+        raise HTTPException(status_code=403, detail="not a domain of yours")
+    seen = visible_projects(user, domain_id)
+    if project_id and seen is not None and project_id not in seen:
+        raise HTTPException(status_code=403, detail="not a project of yours")
+    return [project_id] if project_id else seen
+
+
+def sees_domain(user: dict, domain_id: str) -> bool:
+    return sees_all(user) or bool(user.get("domain_admin")) and domain_id == user.get("domain_id", "default")
 
 
 def scope(user: dict, project_id: str | None) -> str | None:
