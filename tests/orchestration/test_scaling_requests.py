@@ -76,7 +76,7 @@ def did(monkeypatch):
     monkeypatch.setattr(w, "_get_instance_avg_cpu", lambda ids: 95.0)
     monkeypatch.setattr(w, "_spawn_server", lambda g, name: got.append("spawn") or {"id": "new"})
     monkeypatch.setattr(w, "_terminate_server", lambda sid, g: got.append(f"terminate {sid}") or True)
-    monkeypatch.setattr(w, "_record_history", lambda gid, action, reason, sid, *a: got.append((action, reason, sid)))
+    monkeypatch.setattr(w, "_record_history", lambda gid, action, reason, sid, *a: got.append((action, reason, sid)) or True)
     return got
 
 
