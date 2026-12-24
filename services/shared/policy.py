@@ -108,6 +108,11 @@ _NEW_ADMIN_ACTIONS = (
     "ha:host:reset",
     # load-balancer: which node has the address
     "load-balancer:load-balancer:failover",
+    # dns: whose a name is, and which names no project can take
+    "dns:zone:trust",
+    "dns:blacklist:list",
+    "dns:blacklist:create",
+    "dns:blacklist:delete",
     # key-manager: delete something that still has consumers
     "key-manager:secret:force-delete",
     "key-manager:container:force-delete",
@@ -273,6 +278,26 @@ _PROJECT_USER_ACTIONS = (
     "load-balancer:certificate:show",
     "load-balancer:certificate:update",
     "load-balancer:certificate:delete",
+    # dns
+    "dns:zone:create",
+    "dns:zone:list",
+    "dns:zone:show",
+    "dns:zone:update",
+    "dns:zone:delete",
+    "dns:zone:verify",
+    "dns:zone:import",
+    "dns:zone:export",
+    "dns:recordset:create",
+    "dns:recordset:list",
+    "dns:recordset:update",
+    "dns:recordset:delete",
+    "dns:secondary:create",
+    "dns:secondary:list",
+    "dns:secondary:delete",
+    "dns:transfer:create",
+    "dns:transfer:list",
+    "dns:transfer:delete",
+    "dns:transfer:accept",
     # messaging
     "messaging:queue:create",
     "messaging:queue:list",

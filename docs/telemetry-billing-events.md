@@ -403,6 +403,11 @@ cloudx billing summary [project_id]
 | `load_balancer.certificate_expiring` | load_balancer | A certificate that a listener serves expires within 30, 7 or 1 days, once each: `certificate_id`, `certificate_name`, `not_after`, `days` (that are left), `listeners` |
 | `load_balancer.failover` | load_balancer | The address of a load balancer is on another node: `old_host`, `new_host` |
 | `load_balancer.delete` | load_balancer | A load balancer is gone |
+| `dns.zone.create` | dns_zone | A DNS zone was made |
+| `dns.zone.update` | dns_zone | A zone, or a record or secondary in it, was changed by a user; `change` says what, for example `www A` or `import` |
+| `dns.zone.error` | dns_zone | The name servers do not take the last version of a zone; `reason` says why. Sent once, it is tried again |
+| `dns.zone.transfer` | dns_zone | A zone went to another project; `previous_project_id` is the one it had |
+| `dns.zone.delete` | dns_zone | A zone is gone |
 | `telemetry.alarm.state_changed` | alarm | An alarm changed its state |
 
 CLI:

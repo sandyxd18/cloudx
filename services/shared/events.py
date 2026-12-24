@@ -25,6 +25,10 @@ def _fip(description: str, **kw) -> EventType:
     return EventType("floating_ip", "floating_ip_id", description, **kw)
 
 
+def _zone(description: str, **kw) -> EventType:
+    return EventType("dns_zone", "zone_id", description, **kw)
+
+
 TYPES: dict[str, EventType] = {
     "compute.instance.create.start": _server("A server is being created"),
     "compute.instance.create.end": _server("A server was created and is active"),
@@ -57,6 +61,11 @@ TYPES: dict[str, EventType] = {
     "load_balancer.certificate_expiring": EventType("load_balancer", "id", "A certificate that a load balancer serves expires in 30, 7 or 1 days"),
     "load_balancer.failover": EventType("load_balancer", "id", "A load balancer moved to another host"),
     "load_balancer.delete": EventType("load_balancer", "id", "A load balancer was deleted", ends_resource=True),
+    "dns.zone.create": _zone("A DNS zone was created"),
+    "dns.zone.update": _zone("A DNS zone, or a record or secondary in it, was changed; `change` says what"),
+    "dns.zone.error": _zone("The name servers do not take the last version of a DNS zone; the reason is in the payload, and it is tried again"),
+    "dns.zone.transfer": _zone("A DNS zone went to another project"),
+    "dns.zone.delete": _zone("A DNS zone was deleted", ends_resource=True),
     "telemetry.alarm.state_changed": EventType("alarm", "alarm_id", "An alarm changed its state"),
 }
 

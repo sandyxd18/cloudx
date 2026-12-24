@@ -68,7 +68,7 @@ def test_reverse_zones_and_whole_private_suffixes_are_for_admins(dns, name):
 
 
 def test_the_domains_above_the_platforms_are_for_admins(dns, monkeypatch):
-    monkeypatch.setattr(dns.m, "BASE", "cloud.example.com")
+    monkeypatch.setattr(dns.m.names, "BASE", "cloud.example.com")
     assert zone(dns).status_code == 403
     assert zone(dns, "xample.com").status_code == 201
 
@@ -103,7 +103,7 @@ def test_private_names_need_no_proof(dns):
 
 
 def test_the_operator_names_the_private_suffixes(dns, monkeypatch):
-    monkeypatch.setattr(dns.m, "PRIVATE_SUFFIXES", dns.m._suffixes("Example-Corp.com., .dev"))
+    monkeypatch.setattr(dns.m.names, "PRIVATE_SUFFIXES", dns.m.names._suffixes("Example-Corp.com., .dev"))
     assert zone(dns, "hr.example-corp.com").json()["proof"] == zone(dns, "x.dev").json()["proof"] == "private"
     assert zone(dns, "a.internal").json()["proof"] is None
 
@@ -111,9 +111,12 @@ def test_the_operator_names_the_private_suffixes(dns, monkeypatch):
 def test_an_internal_zone_without_proof_says_so(dns):
     z = zone(dns, "corp.example.com", scope="internal").json()
     assert z["status"] == "UNPROVEN" and "name_server" not in z["verification"]
-    dns.post(f"/internal/zones/{z['id']}/status", json={"serial": z["serial"]})
+    serve = lambda serial: dns.post("/internal/served", json={"host": "h", "zones": {z["id"]: {"serial": serial}}})   # noqa: E731
+    serve(0)
     assert dns.get("/zones/corp.example.com").json()["status"] == "UNPROVEN"
     proof(dns, "corp.example.com", "txt")
+    assert dns.get("/zones/corp.example.com").json()["status"] == "PENDING"
+    serve(z["serial"])
     assert dns.get("/zones/corp.example.com").json()["status"] == "ACTIVE"
     assert [z["status"] for z in dns.get("/zones").json()["zones"] if z["name"] == "corp.example.com"] == ["ACTIVE"]
 

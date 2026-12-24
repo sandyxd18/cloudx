@@ -71,6 +71,7 @@ class NetworkUpdate(BaseModel):
 
 class FloatingIPUpdate(BaseModel):
     qos_policy_id: str | None = None  # null detaches the policy; leaving the field out changes nothing
+    ptr: Annotated[str, AfterValidator(normalize_zone_name)] | None = None  # null: the automatic name; leaving the field out changes nothing
 
 class AddressPair(BaseModel):
     ip_address: str

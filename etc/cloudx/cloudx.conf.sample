@@ -108,6 +108,8 @@ dns_platform_domain = cloud.lab
 # dns_public_address = 172.20.0.120
 # dns_resolver_address = 172.20.0.118
 dns_upstream = 1.1.1.1,8.8.8.8
+# Equal answers per second that the public name server gives to one network (/24); 0 is no limit. It keeps others from using it to flood a victim.
+# dns_rate_limit = 20
 # Domains that nobody owns on the internet: a zone below one of them is served to VMs without a proof of whose it is.
 # dns_private_suffixes = internal,lan,home.arpa,corp,home,private,intranet,local,localdomain,test
 # CIDRs allowed to recurse through the resolver. VM traffic is source-NATed to the compute/gateway node address (seen in the lab: the node IP, not the VM IP), so include the node network.

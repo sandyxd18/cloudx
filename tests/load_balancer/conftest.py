@@ -143,7 +143,7 @@ def lbs(monkeypatch, tmp_path):
     monkeypatch.setattr(m.quota, "limits_of", lambda project: limits)
     monkeypatch.setattr(m.peers, "compute_hosts", lambda: ["node1", "node2"])
     names = {}
-    monkeypatch.setattr(m.dns_names, "register", lambda owner, project, fqdn, kind, records: names.update({owner: (fqdn, records)}))
+    monkeypatch.setattr(m.dns_names, "register", lambda owner, project, fqdn, kind, records, scope="public": names.update({owner: (fqdn, records)}))
     monkeypatch.setattr(m.dns_names, "unregister", lambda owner: names.pop(owner, None))
 
     def net_ovn(*args, **kw):   # what networking tells OVN about ports, as far as the driver reads it

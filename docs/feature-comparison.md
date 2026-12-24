@@ -740,7 +740,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Network topology graph + node inspector panel | ✅ |
 | VPC peering, VPN gateways, BGP peers | ✅ |
 | Load balancers: create (HTTPS with a certificate, one or two nodes, floating IP), change and delete every part (listeners, pools, members, health checks, L7 policies, certificates), statistics, move to another node (admin) | ✅ |
-| DNS zones and records | ✅ |
+| DNS zones and records (create, change, import, export, find in all zones, hand to another project, reserved names for admins), reverse name of a floating IP | ✅ |
 | Trunks (create with VLAN-tagged sub-ports, add and remove sub-ports, delete) | ✅ |
 | QoS policies (create, add a bandwidth rule and a DSCP rule, attach to a port, delete) | ✅ |
 | Subnet pools (create with prefixes and prefix lengths, delete), address scopes, network segments, RBAC policies | ✅ |
@@ -788,7 +788,7 @@ The linked page for each says what is and is not covered.
 | **CloudKitty** | `billing-api`, `billing-worker` | Usage of servers, volumes, snapshots, backups, images, buckets, shares, containers, floating IPs and load balancers to the minute, prices with a history, monthly invoices (PDF/HTML), costs per day with a forecast, budgets that warn by webhook or topic; docs/telemetry-billing-events.md | Not 1:1 |
 | **Panko** | `event-api` | Event log with owner, actor, filters and retention; events of users; signed webhooks per project or for the whole cloud; docs/telemetry-billing-events.md | Not 1:1 |
 | **Magnum** | `k8s-engine-api` | K3s clusters in CloudX VMs, not 1:1; see docs/k8s-engine.md | |
-| **Designate** | `dns-api`, `dns-worker` | BIND9 zones, recordsets, secondaries and automatic names, not 1:1; see docs/dns.md | |
+| **Designate** | `dns-api`, `dns-worker` | BIND9 zones, recordsets of 15 types, import and export, hand-over between projects, blacklist, reverse names of floating IPs, secondaries and automatic names, not 1:1; see docs/dns.md | |
 | **Manila** | `file-store-api` | NFSv4 shares via NFS-Ganesha, access rules, extend; no snapshots, quotas or CIFS, not 1:1; see docs/file-store.md | |
 | **Zun** | `container-api` | Single containers with local storage, hardened by default; no block volumes or exec, not 1:1; see docs/container.md | |
 | **Masakari** | `ha-api`, `ha-watchdog` | Heartbeat host monitor, evacuate and a self-fencing watchdog; protects servers with LVM volumes (iSCSI ACL revoked), Ceph volumes (the old client is blocklisted; new images carry `exclusive-lock`) and NFS volumes (no fence at the NFS server: the qcow2 image lock and the watchdog stop an old guest), alone or mixed; a protected server that is `SHUTOFF` stays `SHUTOFF`; a server in live migration is skipped; no IPMI/STONITH, ha-api is a single point of failure unless you run the second instance, not 1:1; see docs/ha.md | |

@@ -1,6 +1,6 @@
 import pytest
 
-from shared.dns_validate import check_cname_rules, check_record, normalize_name, normalize_zone_name
+from shared.dns_validate import check_record, normalize_name, normalize_zone_name, problems
 
 
 def test_zone_name_is_normalized_and_validated():
@@ -46,12 +46,18 @@ def test_txt_keeps_quotes_semicolons_and_backslashes_verbatim():
     assert check_record("TXT", "@", [raw]) == [raw]
 
 
-def test_cname_rules():
-    check_cname_rules({}, "www", "CNAME", apex=False)
-    with pytest.raises(ValueError):
-        check_cname_rules({}, "@", "CNAME", apex=True)
-    with pytest.raises(ValueError):
-        check_cname_rules({"www": {"A"}}, "www", "CNAME", apex=False)
-    with pytest.raises(ValueError):
-        check_cname_rules({"www": {"CNAME"}}, "www", "A", apex=False)
-    check_cname_rules({"www": {"A"}}, "www", "AAAA", apex=False)
+def test_records_that_do_not_go_together():
+    a = ["192.0.2.1"]
+    assert problems("example.com", {("www", "CNAME"): ["x.net."], ("www2", "A"): a, ("www2", "AAAA"): ["::1"]}) == []
+    for sets in ({("@", "CNAME"): ["x.net."]}, {("www", "A"): a, ("www", "CNAME"): ["x.net."]}, {("x", "DS"): ["1 13 2 ab"]},
+                 {("@", "NS"): ["ns.example.com."]}, {("@", "NS"): ["example.com."]}, {("@", "NS"): ["ns1.cloud.lab."]}, {("a" * 250, "A"): a}):
+        assert len(problems("example.com", sets, "ns1.cloud.lab.")) == 1, sets
+    assert problems("example.com", {("@", "NS"): ["ns.example.com.", "ns.other.net."], ("ns", "AAAA"): ["::1"]}, "ns1.cloud.lab.") == []
+
+
+def test_a_value_is_never_cut_at_a_semicolon():
+    """The library takes what follows as a comment."""
+    with pytest.raises(ValueError, match="quotes"):
+        check_record("CAA", "@", ["0 issue letsencrypt.org; accounturi=https://a.example/1"])
+    assert check_record("CAA", "@", ['0 issue "letsencrypt.org; accounturi=https://a.example/1"']) == ['0 issue "letsencrypt.org; accounturi=https://a.example/1"']
+    assert check_record("HTTPS", "@", ['1 . alpn="h2"']) == ['1 . alpn="h2"']

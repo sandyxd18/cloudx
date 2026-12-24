@@ -305,7 +305,8 @@ def _output(data, fmt: str, headers: list | None = None):
             click.echo(str(data))
 
 
-def _api(method: str, url: str, profile: str = "default", timeout: int = 30, **kwargs):
+def _api(method: str, url: str, profile: str = "default", timeout: int = 30, text: bool = False, **kwargs):
+    """The JSON of an answer, or with `text` the answer as it is."""
     h = _headers(profile)
     h.update(kwargs.pop("headers", {}))
     try:
@@ -319,7 +320,7 @@ def _api(method: str, url: str, profile: str = "default", timeout: int = 30, **k
                 err = {"detail": r.text}
             click.echo(f"❌ HTTP {r.status_code}: {err.get('detail', err)}", err=True)
             sys.exit(1)
-        return r.json()
+        return r.text if text else r.json()
     except requests.ConnectionError:
         click.echo(f"❌ Cannot connect to {url.split('/')[2]}", err=True)
         sys.exit(1)

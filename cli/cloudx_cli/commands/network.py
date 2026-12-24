@@ -672,7 +672,7 @@ def fip_create(ctx, network):
 @click.pass_context
 def fip_list(ctx):
     data = _api("get", f"{DEFAULT_URLS['network']}/floating-ips", ctx.obj["profile"])
-    _output(data.get("items", []), ctx.obj["fmt"], ["id", "floating_ip_address", "fixed_ip_address", "status", "router_id"])
+    _output(data.get("items", []), ctx.obj["fmt"], ["id", "floating_ip_address", "fixed_ip_address", "status", "router_id", "ptr"])
 
 
 @floating_ip.command("associate")
@@ -706,6 +706,19 @@ def fip_disassociate(ctx, ip):
 def fip_show(ctx, ip):
     data = _api("get", f"{DEFAULT_URLS['network']}/floating-ips/{ip}", ctx.obj["profile"])
     _output(data, ctx.obj["fmt"])
+
+
+@floating_ip.command("set")
+@click.argument("ref")
+@click.option("--ptr", default=None, help="Host name that the address leads back to (reverse DNS)")
+@click.option("--no-ptr", is_flag=True, help="The automatic name again")
+@click.pass_context
+def fip_set(ctx, ref, ptr, no_ptr):
+    """Change a floating IP."""
+    if bool(ptr) == no_ptr:
+        raise click.UsageError("give either --ptr NAME or --no-ptr")
+    data = _api("patch", f"{DEFAULT_URLS['network']}/floating-ips/{ref}", ctx.obj["profile"], json={"ptr": ptr or None})
+    click.echo(f"✓ {data['floating_ip_address']} leads back to {data['ptr'] or 'its automatic name'}")
 
 
 @floating_ip.command("set-qos-policy")

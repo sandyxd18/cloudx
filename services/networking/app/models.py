@@ -160,6 +160,7 @@ class FloatingIP(Base):
     external_network_id: Mapped[str | None] = mapped_column(String, nullable=True)
     router_id: Mapped[str | None] = mapped_column(String, nullable=True)
     qos_policy_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)  # limits the traffic of the address while it is associated
+    ptr: Mapped[str | None] = mapped_column(String, nullable=True)  # the host name that the address leads back to; None: the automatic one
     status: Mapped[str] = mapped_column(String, default="DOWN")
     project_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

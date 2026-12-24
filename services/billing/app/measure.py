@@ -21,12 +21,12 @@ from .models import Collection, Segment, UsageRecord, now, utc
 log = logging.getLogger("billing-api")
 router = APIRouter(dependencies=[InternalAuth])
 
-ENDS = [name for name, t in TYPES.items() if t.ends_resource]
 LOOKUP_SECONDS = 20    # for the times of deletion of one collection; the rest ends when it was last seen
 HANDOVER = timedelta(days=1)
 KINDS = {"server": ("vcpu", "ram"), "volume": ("volume",), "floating_ip": ("floating_ip",),
          "load_balancer": ("load_balancer", "load_balancer_nlb", "load_balancer_alb"), "snapshot": ("snapshot",), "backup": ("backup",),
          "image": ("image",), "bucket": ("object_storage",), "share": ("share",), "container": ("container_vcpu", "container_ram")}
+ENDS = [name for name, t in TYPES.items() if t.ends_resource and t.resource_type in KINDS]
 
 
 class Resource(BaseModel):

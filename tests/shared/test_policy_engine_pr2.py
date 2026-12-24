@@ -9,6 +9,7 @@ from shared import policy
 from tests.gates import route_actions
 
 NEW_ACTIONS = {
+    "dns:zone:trust", "dns:blacklist:list", "dns:blacklist:create", "dns:blacklist:delete",
     "compute:flavor:create", "compute:flavor:delete",
     "compute:flavor-extra-spec:set", "compute:flavor-extra-spec:delete",
     "compute:aggregate:create", "compute:aggregate:update", "compute:aggregate:delete", "compute:aggregate:action",
@@ -38,13 +39,13 @@ ADMIN = {"role": "admin"}
 MEMBER = {"role": "member"}
 
 
-def test_the_table_has_293_actions_65_admin_only_and_198_for_project_users():
-    assert len(NEW_ACTIONS) == 65
-    assert len(policy.DEFAULT_RULES) == 293
+def test_the_table_has_316_actions_69_admin_only_and_217_for_project_users():
+    assert len(NEW_ACTIONS) == 69
+    assert len(policy.DEFAULT_RULES) == 316
     for action in NEW_ACTIONS:
         assert policy.DEFAULT_RULES[action] == "role:admin", action
     users = {a for a, rule in policy.DEFAULT_RULES.items() if rule == "@"}
-    assert len(users) == 198 and not any(a.startswith("identity:") for a in users)
+    assert len(users) == 217 and not any(a.startswith("identity:") for a in users)
     new = set(policy.DEFAULT_RULES) - {a for a in policy.DEFAULT_RULES if a.startswith("identity:")} - users
     assert new == NEW_ACTIONS
     assert len([a for a in policy.DEFAULT_RULES if a.startswith("identity:")]) == 30

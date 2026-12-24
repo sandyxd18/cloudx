@@ -59,3 +59,29 @@ def test_verify_trust_and_the_list_by_proof(monkeypatch):
     assert run(monkeypatch, ["zone", "trust", "z"], reply)[0][0] == ("patch", "/zones/z", {"trusted": True})
     assert run(monkeypatch, ["zone", "trust", "z", "--off"], reply)[0][0] == ("patch", "/zones/z", {"trusted": False})
     assert run(monkeypatch, ["zone", "list", "--proof", "legacy"], reply)[0][0][1] == "/zones?proof=legacy"
+
+
+def test_records_by_name_and_type(monkeypatch):
+    call = lambda *a: run(monkeypatch, ["record", *a], lambda m, u: {})[0][0]   # noqa: E731
+    assert call("set", "z", "@", "mx", "10 mail.x.org", "20 b.x.org", "--ttl", "0") == ("put", "/zones/z/recordsets/%40/MX", {"records": ["10 mail.x.org", "20 b.x.org"], "ttl": None})
+    assert call("set", "z", "www", "A", "1.1.1.1", "--description", "") == ("put", "/zones/z/recordsets/www/A", {"records": ["1.1.1.1"], "description": None})
+    assert call("set", "z", "r1", "9.9.9.9") == ("put", "/zones/z/recordsets/r1", {"records": ["9.9.9.9"]})
+    assert call("delete", "z", "*.a", "txt")[1] == "/zones/z/recordsets/%2A.a/TXT"
+    found = lambda m, u: {"recordsets": [{"zone_name": "z", "name": "www", "type": "A", "ttl": None, "records": ["1.1.1.1"]}], "truncated": True}   # noqa: E731
+    calls, out = run(monkeypatch, ["record", "search", "a b", "--type", "A"], found)
+    assert calls[0][1] == "/recordsets?q=a+b&type=A" and "There are more" in out
+
+
+def test_files_transfers_and_blacklist(monkeypatch, tmp_path):
+    f = tmp_path / "zone"
+    f.write_text("www A 1.1.1.1\n")
+    done = lambda m, u: {"created": 1, "ignored": [{"line": 3, "reason": "SOA"}], "notes": ["line 4: TTL"]} if u.endswith("/import") else {"name": "x.org"}   # noqa: E731
+    calls, out = run(monkeypatch, ["zone", "import", "x.org", str(f), "--replace", "--create"], done)
+    assert calls == [("post", "/zones", {"name": "x.org"}), ("post", "/zones/x.org/import", {"zone_file": "www A 1.1.1.1\n", "replace": True})]
+    assert "line 3 left out: SOA" in out and "line 4: TTL" in out
+    assert "$TTL 300\n" in run(monkeypatch, ["zone", "export", "x.org"], lambda m, u: "$TTL 300\n")[1]
+    calls, out = run(monkeypatch, ["transfer", "create", "x.org", "--to", "p2"], lambda m, u: {"id": "t1", "key": "k1"})
+    assert calls == [("post", "/zones/x.org/transfers", {"project_id": "p2"})] and "transfer accept t1 k1" in out
+    assert run(monkeypatch, ["transfer", "accept", "t1", "k1"], lambda m, u: {"name": "x"})[0] == [("post", "/transfers/t1/accept", {"key": "k1"})]
+    calls, _ = run(monkeypatch, ["blacklist", "remove", "co.id"], lambda m, u: {"blacklists": [{"id": "b1", "pattern": "co.id"}]})
+    assert calls[-1][:2] == ("delete", "/blacklists/b1")

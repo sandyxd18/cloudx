@@ -2,34 +2,32 @@ import { useEffect, useState, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Button from '@cloudscape-design/components/button'
 import ContentLayout from '@cloudscape-design/components/content-layout'
-import FormField from '@cloudscape-design/components/form-field'
 import Header from '@cloudscape-design/components/header'
-import Input from '@cloudscape-design/components/input'
 import Link from '@cloudscape-design/components/link'
-import Modal from '@cloudscape-design/components/modal'
-import Select from '@cloudscape-design/components/select'
 import SpaceBetween from '@cloudscape-design/components/space-between'
-import StatusIndicator from '@cloudscape-design/components/status-indicator'
 import Table from '@cloudscape-design/components/table'
+import Tabs from '@cloudscape-design/components/tabs'
+import TextFilter from '@cloudscape-design/components/text-filter'
 import { api } from '../api.js'
-import { useToast } from '../context.jsx'
-import { PageLoading, TableEmpty, counterText } from '../components/common.jsx'
+import { useAuth, useToast } from '../context.jsx'
+import { TableEmpty, TableNoMatch, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
-
-const SCOPES = [{ value: 'public', label: 'Public (served on the internet)' }, { value: 'internal', label: 'Internal (tenant VMs only)' }]
+import { Blacklist, RecordSearch, Transfers } from '../components/dns/DnsTabs.jsx'
+import { ZoneModal } from '../components/dns/ZoneModals.jsx'
+import ZoneStatus from '../components/dns/ZoneStatus.jsx'
+import { withText } from '../utils/dns.js'
 
 export default function DnsPage() {
   const navigate = useNavigate()
   const toast = useToast()
+  const { user } = useAuth()
   const [loading, setLoading] = useState(true)
   const [items, setItems] = useState([])
   const [selected, setSelected] = useState([])
+  const [filter, setFilter] = useState('')
   const [deleteModal, setDeleteModal] = useState(false)
   const [createModal, setCreateModal] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
-  const [scope, setScope] = useState(SCOPES[0])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -44,21 +42,6 @@ export default function DnsPage() {
 
   useEffect(() => { load() }, [load])
 
-  const create = async () => {
-    setBusy(true)
-    try {
-      await api.createZone({ name, scope: scope.value, ...(email ? { email } : {}) })
-      setCreateModal(false)
-      setName('')
-      setEmail('')
-      load()
-    } catch (e) {
-      toast(e.message, 'error')
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const deleteSelected = async () => {
     setBusy(true)
     for (const z of selected) {
@@ -70,17 +53,16 @@ export default function DnsPage() {
     load()
   }
 
-  if (loading && !items.length) return <PageLoading text="Loading zones" />
-
   const removable = selected.length > 0 && selected.every(z => z.kind === 'user')
+  const open = (z) => navigate(`/dns/${z.id}`)
 
-  return (
-    <ContentLayout
+  const zones = (
+    <Table
       header={
         <Header
-          variant="h1"
+          variant="h2"
           counter={counterText(items.length, selected.length)}
-          description="Zones and records. Platform zones (cloud.lab) are managed automatically and read-only."
+          description="The platform's own zones are managed automatically and read-only."
           actions={
             <SpaceBetween direction="horizontal" size="xs">
               <Button iconName="refresh" onClick={load} ariaLabel="Refresh zones" />
@@ -89,68 +71,41 @@ export default function DnsPage() {
             </SpaceBetween>
           }
         >
-          DNS
+          Zones
         </Header>
       }
-    >
-      <Table
-        variant="full-page"
-        stickyHeader
-        selectionType="multi"
-        selectedItems={selected}
-        onSelectionChange={({ detail }) => setSelected(detail.selectedItems)}
-        trackBy="id"
-        columnDefinitions={[
-          {
-            id: 'name',
-            header: 'Zone',
-            cell: item => (
-              <Link href={`/dns/${item.id}`} onFollow={(e) => { e.preventDefault(); navigate(`/dns/${item.id}`) }}>{item.name}</Link>
-            ),
-            sortingField: 'name',
-          },
-          { id: 'scope', header: 'Scope', cell: item => item.scope },
-          { id: 'kind', header: 'Owner', cell: item => (item.kind === 'platform' ? 'Platform' : 'You') },
-          {
-            id: 'status',
-            header: 'Status',
-            cell: item => (
-              <StatusIndicator type={item.status === 'ACTIVE' ? 'success' : item.status === 'UNPROVEN' ? 'warning' : 'pending'}>{item.status}</StatusIndicator>
-            ),
-          },
-          { id: 'serial', header: 'Serial', cell: item => item.serial },
+      filter={<TextFilter filteringText={filter} filteringPlaceholder="Find zones" filteringAriaLabel="Find zones" onChange={({ detail }) => setFilter(detail.filteringText)} />}
+      selectionType="multi"
+      selectedItems={selected}
+      onSelectionChange={({ detail }) => setSelected(detail.selectedItems)}
+      ariaLabels={{ selectionGroupLabel: 'Zones', allItemsSelectionLabel: () => 'Select all zones', itemSelectionLabel: (_, z) => `Select ${z.name}` }}
+      trackBy="id"
+      columnDefinitions={[
+        { id: 'name', header: 'Zone', isRowHeader: true, cell: z => <Link href={`/dns/${z.id}`} onFollow={(e) => { e.preventDefault(); open(z) }}>{z.name}</Link> },
+        { id: 'scope', header: 'Scope', cell: z => z.scope },
+        { id: 'kind', header: 'Owner', cell: z => (z.kind === 'platform' ? 'Platform' : z.project_id === user?.project_id ? 'This project' : z.project_id) },
+        { id: 'status', header: 'Status', cell: z => <ZoneStatus zone={z} /> },
+        { id: 'serial', header: 'Version', cell: z => z.serial },
+        { id: 'description', header: 'Description', cell: z => z.description || '—' },
+      ]}
+      items={withText(items, filter, ['name', 'description', 'project_id'])}
+      loading={loading && !items.length}
+      loadingText="Loading zones"
+      empty={filter ? <TableNoMatch onClear={() => setFilter('')} /> : <TableEmpty title="No zones" description="Create a zone to host your records." />}
+    />
+  )
+
+  return (
+    <ContentLayout header={<Header variant="h1" description="Zones and records">DNS</Header>}>
+      <Tabs
+        tabs={[
+          { id: 'zones', label: 'Zones', content: zones },
+          { id: 'search', label: 'Find records', content: <RecordSearch /> },
+          { id: 'transfers', label: 'Transfers', content: <Transfers onTaken={load} /> },
+          ...(user?.role === 'admin' ? [{ id: 'reserved', label: 'Reserved names', content: <Blacklist /> }] : []),
         ]}
-        items={items}
-        loading={loading}
-        loadingText="Loading zones"
-        empty={<TableEmpty title="No zones" subtitle="Create a zone to host your records." />}
-        header={<Header variant="h2">Zones</Header>}
       />
-      {createModal && (
-        <Modal
-          visible
-          onDismiss={() => setCreateModal(false)}
-          header="Create zone"
-          footer={
-            <SpaceBetween direction="horizontal" size="xs">
-              <Button variant="link" onClick={() => setCreateModal(false)}>Cancel</Button>
-              <Button variant="primary" loading={busy} disabled={!name} onClick={create}>Create</Button>
-            </SpaceBetween>
-          }
-        >
-          <SpaceBetween size="m">
-            <FormField label="Zone name" description="For example example.com. VMs get the zone when the name is proven to be yours, or is a private one such as corp.internal.">
-              <Input value={name} onChange={({ detail }) => setName(detail.value)} placeholder="example.com" />
-            </FormField>
-            <FormField label="Scope">
-              <Select selectedOption={scope} onChange={({ detail }) => setScope(detail.selectedOption)} options={SCOPES} />
-            </FormField>
-            <FormField label="Contact email" constraintText="Optional">
-              <Input value={email} onChange={({ detail }) => setEmail(detail.value)} placeholder="admin@example.com" />
-            </FormField>
-          </SpaceBetween>
-        </Modal>
-      )}
+      {createModal && <ZoneModal onDismiss={() => setCreateModal(false)} onDone={open} />}
       {deleteModal && (
         <DeleteModal
           visible
