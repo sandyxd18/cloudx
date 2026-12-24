@@ -31,7 +31,7 @@ def _pairs_json(pairs) -> str | None:
     return json.dumps([p.model_dump(exclude_none=True) for p in pairs]) if pairs else None
 
 
-_lsp_addresses = port_security.lsp_addresses   # one definition: the addresses and the port_security entries are the same
+_lsp_addresses = port_security.lsp_addresses   # one definition, next to that of the port_security entries
 
 
 def _allocate_ipv6(db: Session, subnet: Subnet, requested: str | None, port_mac: str) -> tuple[str, str]:
@@ -202,15 +202,18 @@ def set_port_security_groups(ref: str, payload: PortSecurityGroupsIn, current: C
     port.security_group_ids = format_id_list([group.id for group in groups])
     db.commit()
     db.refresh(port)
+    lb_ports.follow(db, port)
     apply_security_groups(db, port)
     return port_to_dict(db, port)
 
 @router.post("/ports/{ref}/security-groups/clear")
 def clear_port_security_groups(ref: str, current: CurrentUser, db: DB):
     port = require_owned(current, db, Port, ref, "port")
+    lb_ports.require_free(port)
     port.security_group_ids = None
     db.commit()
     db.refresh(port)
+    lb_ports.follow(db, port)
     apply_security_groups(db, port)
     return port_to_dict(db, port)
 
@@ -227,6 +230,7 @@ def enable_port_security(ref: str, current: CurrentUser, db: DB):
             port.security_group_ids = format_id_list([default_group.id])
     db.commit()
     db.refresh(port)
+    lb_ports.follow(db, port)
     apply_security_groups(db, port)
     port_security.sync_port_security(port)
     return port_to_dict(db, port)
@@ -235,9 +239,11 @@ def enable_port_security(ref: str, current: CurrentUser, db: DB):
 def disable_port_security(ref: str, current: CurrentUser, db: DB):
     port = require_owned(current, db, Port, ref, "port")
     _require_network_owner(current, db.get(Network, port.network_id), "turn port security off")
+    lb_ports.require_free(port)
     port.port_security_enabled = False
     db.commit()
     db.refresh(port)
+    lb_ports.follow(db, port)
     apply_security_groups(db, port)
     port_security.sync_port_security(port)
     return port_to_dict(db, port)

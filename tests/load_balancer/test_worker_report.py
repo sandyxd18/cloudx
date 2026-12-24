@@ -1,4 +1,5 @@
 """lb-worker keeps the configuration that works, and tells load-balancer-api what it runs."""
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -28,14 +29,14 @@ def node(monkeypatch, tmp_path):
         return ""
 
     def post(url, json=None, **kw):
-        n.posts.append((url.rsplit("/", 1)[1], json))
+        n.posts.append((url.rsplit("/", 1)[1], deepcopy(json)))
 
         def check():
             if n.answer >= 400:
                 raise w.requests.HTTPError(str(n.answer))
         return SimpleNamespace(status_code=n.answer, raise_for_status=check)
     for name, value in {"ROOT": n.root, "HOST": "n1", "_applied": {}, "_told": None, "_reported": {}, "sh": sh, "ensure_netns": lambda x: n.netns.add(w.names(x["id"])[0]),
-                        "pid_of": lambda d: 42 if (d / "haproxy.cfg").exists() else None, "read_stats": lambda i: [], "measure": lambda *a: None,
+                        "pid_of": lambda d, what="haproxy": 42 if what == "haproxy" and (d / "haproxy.cfg").exists() else None, "read_stats": lambda i: [], "measure": lambda *a: None,
                         "samples": SimpleNamespace(flush=lambda: None)}.items():
         monkeypatch.setattr(w, name, value)
     monkeypatch.setattr(w.catalog, "url", lambda s: "http://lb")

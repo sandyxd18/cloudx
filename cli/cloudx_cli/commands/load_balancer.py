@@ -13,6 +13,13 @@ MEMBER = ["id", "name", "address", "protocol_port", "weight", "backup", "operati
 NONE = object()   # `none` on the command line: take the option away
 
 
+TOPOLOGY = click.Choice(["single", "active-standby"], case_sensitive=False)
+
+
+def _topology(value: str | None) -> str | None:
+    return value and value.upper().replace("-", "_")
+
+
 def _call(ctx, method: str, path: str, **kw):
     return _api(method, f"{DEFAULT_URLS['load-balancer']}{path}", ctx.obj["profile"], **kw)
 
@@ -115,10 +122,11 @@ def lb_show(ctx, ref):
 @click.option("--type", "lb_type", type=click.Choice(["nlb", "alb"], case_sensitive=False), default="nlb", show_default=True,
               help="nlb: TCP and UDP, in OVN on every node. alb: also HTTP and HTTPS, in HAProxy on one node")
 @click.option("--floating-network", default=None, help="also give it a floating IP from this external network")
+@click.option("--topology", type=TOPOLOGY, default=None, help="of an ALB: on one node, or on two of which one takes over; as good as the cloud can unless told")
 @click.option("--wait", is_flag=True, help="until it works, up to 60 seconds")
 @click.pass_context
-def lb_create(ctx, name, network, subnet, lb_type, floating_network, wait):
-    body = _given(name=name, vip_network_id=network, lb_type=lb_type.upper(), vip_subnet_id=subnet, floating_network=floating_network)
+def lb_create(ctx, name, network, subnet, lb_type, floating_network, topology, wait):
+    body = _given(name=name, vip_network_id=network, lb_type=lb_type.upper(), vip_subnet_id=subnet, floating_network=floating_network, topology=_topology(topology))
     data = _call(ctx, "post", "/load-balancers", json=body, timeout=90)
     _output(_wait(ctx, data["id"], 60) if wait else data, ctx.obj["fmt"])
 
@@ -128,9 +136,34 @@ def lb_create(ctx, name, network, subnet, lb_type, floating_network, wait):
 @click.option("--name", default=None)
 @click.option("--managed-security-group", is_flag=True, default=None,
               help="let the security group of an ALB from before 2.0 follow its listeners, as it does for new ones; there is no way back")
+@click.option("--topology", type=TOPOLOGY, default=None, help="run an ALB on two nodes, or on one again; interrupts it for some seconds")
 @click.pass_context
-def lb_update(ctx, ref, name, managed_security_group):
-    _output(_call(ctx, "put", f"/load-balancers/{ref}", json=_need(_given(name=name, managed_security_group=managed_security_group))), ctx.obj["fmt"])
+def lb_update(ctx, ref, name, managed_security_group, topology):
+    body = _need(_given(name=name, managed_security_group=managed_security_group, topology=_topology(topology)))
+    _output(_call(ctx, "put", f"/load-balancers/{ref}", json=body), ctx.obj["fmt"])
+
+
+@load_balancer.command("failover")
+@click.argument("ref")
+@click.pass_context
+def lb_failover(ctx, ref):
+    """Admin: move an ALB to its standby, or one that is on one node to another node"""
+    _call(ctx, "post", f"/load-balancers/{ref}/failover")
+    click.echo(f"✓ Load balancer {ref} moves to another node")
+
+
+@load_balancer.command("stats")
+@click.argument("ref")
+@click.pass_context
+def lb_stats(ctx, ref):
+    """What was counted since it was made: in all, of each listener and of each member (ALB)"""
+    data = _call(ctx, "get", f"/load-balancers/{ref}/stats")
+    if ctx.obj["fmt"] == "json":
+        return _output(data, "json")
+    rows = [{"what": "load balancer", "name": ref, **data}]
+    rows += [{"what": "listener", **x, "name": f"{x['name']} (:{x['protocol_port']})"} for x in data["listeners"]]
+    rows += [{"what": "member", **x, "name": f"{x['name'] or x['address']} (:{x['protocol_port']})"} for x in data["members"]]
+    _output(rows, ctx.obj["fmt"], ["what", "name", "operating_status", "active_connections", "total_connections", "requests", "errors", "bytes_in", "bytes_out"])
 
 
 @load_balancer.command("wait")

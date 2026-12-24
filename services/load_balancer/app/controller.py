@@ -5,19 +5,17 @@ import math
 import os
 import threading
 import time
-from collections import Counter
 from datetime import timedelta
 
-from shared import segments
 from shared.events import about
 from shared.samples import Samples
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import select
 
 from . import apply, keys, peers, state
 from .db import SessionLocal, controller
 from .drivers import ovn_l4
 from .models import HealthMonitor, LBCertificate, Listener, LoadBalancer, Member, Pool, now
+from .nodes import fail_over, leave_drained
 
 log = logging.getLogger("load-balancer-api")
 INTERVAL, COMPARE, UNFINISHED = 10, 30, 300   # seconds: between two rounds, between two comparisons with OVN, until a request that makes one is dead
@@ -27,53 +25,6 @@ _started = time.monotonic()
 _samples = Samples()
 _measured = 0
 _failing: dict[str, str] = {}   # step -> why it failed last time
-
-
-# ── Nodes of ALBs ─────────────────────────────────────────────────────────────
-
-def pick_host(db: Session, exclude: str | None = None, reach: list[str] | None = None) -> str | None:
-    """The node that will run an ALB: of the enabled nodes with a live lb-worker the one with the fewest ALBs; on a routed network one
-    of `reach`, the nodes that reach the segment of the VIP."""
-    alive = apply.alive_hosts(db)
-    nodes = [h for h in peers.compute_hosts() or sorted(alive) if h != exclude and (not alive or h in alive)]
-    used = Counter(dict(db.execute(select(LoadBalancer.host, func.count()).where(LoadBalancer.lb_type == "ALB").group_by(LoadBalancer.host)).all()))
-    return min(segments.reaching(nodes, reach), key=lambda h: (used[h], h), default=None)
-
-
-def fail_over() -> None:
-    """ALBs of a node whose lb-worker is silent move to another one."""
-    with SessionLocal() as db:
-        alive = apply.alive_hosts(db)
-        if not alive:   # nobody was heard of, because this service was away or all nodes are down: nowhere to go
-            return
-        for lb_id in db.scalars(select(LoadBalancer.id).where(LoadBalancer.lb_type == "ALB", LoadBalancer.vip_port_id.is_not(None),
-                                                              LoadBalancer.provisioning_status != "PENDING_DELETE")).all():
-            lb = db.get(LoadBalancer, lb_id)
-            old = lb.host
-            if old in alive:
-                if lb.operating_status == "ERROR":
-                    lb.operating_status = "ONLINE"
-                    db.commit()
-                continue
-            try:   # on a routed network the VIP keeps its address, so only a node of its segment can take it
-                reach = segments.ask(peers.net, [("port", lb.vip_port_id)])
-            except Exception as exc:
-                log.warning("ALB %s: cannot ask networking which nodes reach its VIP, failover waits: %s", lb_id, exc)
-                continue
-            new = pick_host(db, exclude=old, reach=reach)
-            lb = db.get(LoadBalancer, lb_id, with_for_update=True, populate_existing=True)
-            if lb and lb.host == old and lb.provisioning_status != "PENDING_DELETE":
-                if new:
-                    lb.host = new
-                    apply.changed(lb)
-                    log.info("ALB %s moves from %s to %s", lb_id, old, new)
-                elif lb.operating_status != "ERROR":
-                    lb.operating_status = "ERROR"
-                    log.warning("ALB %s: %s is silent, and no other node can take it", lb_id, old)
-            db.commit()
-            if lb and new and lb.host == new:
-                peers.publish_event("load_balancer.failover", {"id": lb_id, "name": lb.name, "old_host": old, "new_host": new, "timestamp": now().isoformat(),
-                                                         **about(lb.project_id, None)})
 
 
 # ── What is not there yet ─────────────────────────────────────────────────────
@@ -205,7 +156,7 @@ def round_(compared: float) -> float:
         if not mine:
             return compared
         due = time.monotonic() - compared >= COMPARE
-        for step in (fail_over, unfinished, *([compare] if due else []), read_health, measure, move_keys, expiring):
+        for step in (fail_over, leave_drained, unfinished, *([compare] if due else []), read_health, measure, move_keys, expiring):
             try:
                 step()
                 if _failing.pop(step.__name__, None):

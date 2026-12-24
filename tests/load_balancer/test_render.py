@@ -45,7 +45,7 @@ def test_persistence():
     got = lines(listener(pools=[pool(members=[member(7)], session_persistence={"type": "COOKIE", "cookie_name": None, "timeout": 60})]))
     assert "cookie CLOUDXLB insert indirect nocache httponly maxlife 60s" in got and "server m_m7 10.0.0.7:80 weight 1 cookie m7" in got
     got = lines(listener(protocol="TCP", pools=[pool(members=[member(7)], session_persistence={"type": "SOURCE_IP", "timeout": None})]))
-    assert "stick-table type ipv6 size 100k expire 1800s" in got and "stick on src" in got
+    assert "stick-table type ipv6 size 100k expire 1800s peers sides" in got and "stick on src" in got
 
 
 def test_members():
@@ -111,3 +111,14 @@ def test_a_reload_tells_a_kept_connection_before_it_closes_it():
     """Without it the old haproxy closes idle connections at once, and the next request of a client fails."""
     assert "option idle-close-on-response" in lines(listener(protocol="HTTP"))
     assert "option idle-close-on-response" not in lines(listener(protocol="TCP"))
+
+
+def test_who_sticks_to_which_member_is_known_on_both_sides():
+    pool = {"id": "p", "lb_algorithm": "ROUND_ROBIN", "members": [], "health_monitor": None, "session_persistence": {"type": "SOURCE_IP"}}
+    ls = {"id": "l1", "protocol": "HTTP", "protocol_port": 1024, "pools": [pool], "policies": [], "default_pool_id": "p"}
+    lb = {"id": "lb1", "vip_address": "10.0.0.5"}
+    two = render({**lb, "side": {"id": "s1", "address": "10.0.0.6"}, "peer": {"id": "s2", "address": "10.0.0.7"}}, [ls])
+    assert "    localpeer s1\n" in two and "peers sides\n    bind 10.0.0.6:1025\n    server s1\n    server s2 10.0.0.7:1025\n" in two
+    one = render(lb, [ls])
+    assert "    localpeer here\n" in one and "peers sides\n    bind 127.0.0.1:1025\n    server here\n" in one
+    assert "peers" not in render(lb, [{**ls, "pools": [{**pool, "session_persistence": None}]}])

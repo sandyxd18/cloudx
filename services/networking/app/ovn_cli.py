@@ -419,6 +419,8 @@ def acl_match(security_group_id: str, rule: SecurityGroupRule) -> str:
     protocol = rule.protocol or "any"
     if protocol == "icmp":
         parts.append("icmp6" if v6 else "icmp4")
+    elif protocol == "vrrp":   # between the sides of a load balancer
+        parts.append("ip.proto == 112")
     elif protocol != "any":
         parts.append(protocol)
     if protocol in {"tcp", "udp"} and rule.port_min:

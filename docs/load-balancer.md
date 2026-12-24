@@ -4,11 +4,11 @@ A load balancer gives several servers one address (the VIP) in a network of the 
 
 | | NLB | ALB |
 |---|---|---|
-| Runs in | OVN, on every node; there is no process | HAProxy in a network namespace, on one node (`lb-worker`) |
+| Runs in | OVN, on every node; there is no process | HAProxy in a network namespace (`lb-worker`), on two nodes of which one takes over, or on one |
 | Listeners | TCP, UDP | TCP, HTTP, HTTPS |
 | Algorithms | `ROUND_ROBIN`, `SOURCE_IP` (a client stays on its member) | also `LEAST_CONNECTIONS` |
 | Health monitors | TCP, or UDP for a UDP listener | TCP, HTTP, HTTPS |
-| Members see | the address of the client | the address of the load balancer; the client is in `X-Forwarded-For`, or in the PROXY protocol |
+| Members see | the address of the client | the address of the side that sends it, not the VIP ([two nodes](#two-nodes)); the client is in `X-Forwarded-For`, or in the PROXY protocol |
 | Rules on path, host, header | no | L7 policies |
 | Options of listeners and pools below | no | yes |
 
@@ -18,7 +18,7 @@ What a type cannot do is refused with the reason, not ignored. A listener of an 
 
 - `load-balancer-api` (controller, port 8008, 18008 on the nodes when Patroni has 8008 there: see [the HA tutorial](tutorials/ha-control-plane.md)), tables `lb_*` in PostgreSQL. It writes NLBs into OVN itself.
 - `lb-worker` runs on the nodes that may have ALBs. It asks every 5 seconds which ALBs are its own and reports what it runs. A configuration that HAProxy refuses never replaces the one that works.
-- A new ALB goes to the node with the fewest ALBs. When its node does not report for 30 seconds, it moves to another (event `load_balancer.failover`), and OVN lets only that one answer for the address.
+- A new ALB goes to the nodes with the fewest ALBs. See [Two nodes](#two-nodes) for what happens when one of them is gone.
 
 Every change gives the load balancer a new revision. It is `ACTIVE` when that revision runs:
 
@@ -31,7 +31,36 @@ Every change gives the load balancer a new revision. It is `ACTIVE` when that re
 
 One controller at a time compares all NLBs with OVN every 30 seconds. It repairs what is missing or different and removes what belongs to no load balancer any more. A listener that did not change is not touched, so its connections go on.
 
-`operating_status` of a member is what its health check says; without a monitor it is always `ONLINE`.
+`operating_status` of a member is what its health check says; without a monitor it is always `ONLINE`. An ALB on two nodes is `DEGRADED` while only one of them works.
+
+## Two nodes
+
+An ALB has a `topology`:
+
+| | `ACTIVE_STANDBY` | `SINGLE` |
+|---|---|---|
+| Runs on | two nodes, with an address of its own on each, and the VIP on one of them | one node |
+| Its node loses power, or HAProxy dies | the other side has the VIP after 3 to 4 seconds. That is up to keepalived on the two nodes: no controller is needed | after 30 seconds `load-balancer-api` starts it on another node |
+| Addresses in the subnet | three | one |
+
+A new ALB is `ACTIVE_STANDBY` when two enabled nodes have keepalived and the `lb-worker` of this version. Otherwise, and with `--topology single`, it is `SINGLE`. `--topology active-standby` fails when it is not possible.
+
+```
+cloudx load-balancer create web --network app-net --type alb --topology active-standby
+cloudx load-balancer show web                          # host: the node with the VIP; sides: both nodes, their addresses and roles
+cloudx load-balancer update web --topology active-standby      # one from before, or back with single
+cloudx load-balancer failover web                      # admin: move the VIP now
+```
+
+- **Install keepalived on the compute nodes**: `apt install keepalived` (`scripts/setup-compute-node.sh` does). It needs no configuration, and its service stays off: `lb-worker` runs one for each ALB, in the namespace of the ALB.
+- **Members** get connections and health checks from the address of the side, so a security group that lets in only the VIP must let in both addresses, or the subnet. `sides` has them.
+- **Connections that are open** end when the VIP moves. With `--persistence source-ip` the standby knows who is on which member, and a cookie works on both sides anyway.
+- **When one side is gone for 30 seconds** a new one is made on a third node, if there is one. A side that comes back does not take the VIP from the one that has it.
+- **`cloudx host drain`** also moves ALBs off the node: first the VIP goes to the other side, then a new side is made elsewhere. With no third node the standby stays until the node goes down. A `SINGLE` ALB starts on another node, which takes some seconds.
+- **`failover`** of an ALB on two nodes takes the time that a neighbour needs to learn the new address, of a `SINGLE` one the time to start HAProxy elsewhere (up to 10 seconds). It is refused when the standby does not have the last change or does not report.
+- **Changing the topology** interrupts the ALB for up to 10 seconds, and needs `managed_security_group`.
+
+The two sides talk VRRP (IP protocol 112), and HAProxy tells the other one who sticks to which member on TCP port 1024, or the next that no listener has. The security group of the load balancer lets in both, from the two addresses only.
 
 ## Commands
 
@@ -52,7 +81,7 @@ cloudx load-balancer delete web --wait
 
 The first pool of a listener gets its traffic. Later pools are for L7 policies, or for `listener update --default-pool`.
 
-HTTPS needs a certificate first, see [TLS](#tls).
+HTTPS needs a certificate first, see [TLS](#tls). The network of the VIP needs an IPv4 subnet.
 
 A pool with `--server-group` has the servers of a group as members; `pool sync` updates them.
 
@@ -124,11 +153,21 @@ The security group of the VIP belongs to the load balancer. It is open for exact
 
 An NLB also answers clients in its own subnet, and members may be clients of it. For that it has a small router of its own in OVN with the address of the VIP. Its health checks come from an address of their own in every subnet with members (a port named `lb-check-...`), and that address must be allowed to reach the members: a rule for the port of the member from the subnet is enough.
 
+## Statistics
+
+```
+cloudx load-balancer stats web
+```
+
+`GET /load-balancers/{ref}/stats` has the open connections, and since each of them was made the connections, requests, errors and bytes, in all, of each listener and of each member. The error count of a listener is its answers with a 5xx; of a member also connections that failed. The nodes report every 30 seconds, and what a node counted since then is lost with it when it dies. The numbers go on after a reload and after a move; what a connection does that is still open in the old HAProxy after a change is not counted.
+
+OVN counts nothing, so of an NLB these are empty and only the status of the members is there. For graphs and alarms there are the [metrics](telemetry-billing-events.md) `lb_*`.
+
 ## Limits
 
 `max_load_balancers` per project (10) and per domain (none) is part of the quota: `cloudx auth project quota set <project> max_load_balancers=20`. One load balancer has at most 50 listeners and 50 pools, a pool 200 members.
 
-Every route has its own policy action (`load-balancer:*`, see [policy.md](policy.md)). Events: `load_balancer.create`, `.update`, `.error`, `.failover`, `.certificate_expiring` and `.delete` ([telemetry-billing-events.md](telemetry-billing-events.md)).
+Every route has its own policy action (`load-balancer:*`, see [policy.md](policy.md)). `failover` is for admins. Events: `load_balancer.create`, `.update`, `.error`, `.failover`, `.certificate_expiring` and `.delete` ([telemetry-billing-events.md](telemetry-billing-events.md)).
 
 ## Load balancers from before 2.0
 
@@ -136,4 +175,5 @@ Every route has its own policy action (`load-balancer:*`, see [policy.md](policy
 - An ALB keeps the security group it has until you say `cloudx load-balancer update web --managed-security-group`. There is no way back.
 - Health monitors get the type that they always were in practice: an HTTP monitor of an NLB becomes TCP or UDP, since OVN never sent a request.
 - Certificates need key-manager. Those from before are served from the database until their keys are moved to key-manager, which `load-balancer-api` does an hour after it starts (`LB_KEY_MOVE_DELAY`, seconds), so that a controller that still has the older version finds them. Without key-manager they stay and work, but new ones are refused. Moved keys can be read by admins only. Backups of the database from before still have the keys: renew the certificates if that matters.
+- An ALB stays on its one node until you say `--topology active-standby`. For that, install keepalived on the nodes first.
 - Upgrade `key-manager-api`, `networking-api` and `load-balancer-api` on all controllers, then `lb-worker` on the nodes, and do not change load balancers in between. The upgrade of `lb-worker` restarts the HAProxy of the ALBs on that node: about a second in which connections are refused, and those that are open end. An older `lb-worker` works in the meantime; its changes count as applied when it has fetched them.

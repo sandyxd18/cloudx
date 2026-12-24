@@ -70,3 +70,13 @@ def test_a_certificate_keeps_its_key_until_key_manager_has_it():
     assert set(rows(engine, "select id, member_tls from lb_pools").values()) == {0}
     with engine.begin() as conn:
         conn.execute(sa.text("update lb_certificates set certificate_pem = null, private_key_pem = null, container_id = 'ctr'"))
+
+
+def test_an_alb_stays_on_its_one_node():
+    engine = old_db()
+    run(engine, "load_balancer_0007", "load_balancer_0008")
+    with engine.begin() as conn:
+        insert(conn, "lb_agent_hosts", host="n1", last_seen="2026-12-01 00:00:00")
+    run(engine, "load_balancer_0009", "load_balancer_0009")
+    assert set(rows(engine, "select id, topology from lb_load_balancers").values()) == {"SINGLE"} and rows(engine, "select host, standby from lb_agent_hosts") == {"n1": 0}
+    assert rows(engine, "select id, host from lb_sides") == rows(engine, "select object_id, host from lb_statistics") == {}

@@ -106,6 +106,8 @@ _NEW_ADMIN_ACTIONS = (
     "telemetry:alarm:evaluate",
     # ha
     "ha:host:reset",
+    # load-balancer: which node has the address
+    "load-balancer:load-balancer:failover",
     # key-manager: delete something that still has consumers
     "key-manager:secret:force-delete",
     "key-manager:container:force-delete",
@@ -235,6 +237,7 @@ _PROJECT_USER_ACTIONS = (
     "load-balancer:load-balancer:show",
     "load-balancer:load-balancer:update",
     "load-balancer:load-balancer:delete",
+    "load-balancer:load-balancer:stats",
     "load-balancer:listener:create",
     "load-balancer:listener:list",
     "load-balancer:listener:show",

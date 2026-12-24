@@ -9,7 +9,7 @@ from shared.internal import internal_headers, on_behalf_headers
 from .models import LoadBalancer, new_id
 
 log = logging.getLogger("load-balancer-api")
-OWNER = "cloudx:loadbalancer"
+OWNER, SIDE = "cloudx:loadbalancer", "cloudx:loadbalancer:side"
 _rpc = None
 
 
@@ -66,9 +66,17 @@ def segment_hosts(network: str, subnet_id: str | None, caller: dict) -> list[str
     return segments.ask(net, params)
 
 
+def _give_back(port_id: str) -> None:
+    try:
+        remove(f"/ports/{port_id}")
+    except Exception as exc:
+        log.warning("port %s of a load balancer that was not made is still there: %s", port_id, exc)
+
+
 def allocate_vip(network_id: str, subnet_id: str | None, current: dict, host: str | None = None) -> dict:
     """Allocate the VIP port as the caller and look up what the data plane needs to answer for it (switch, mask, gateway).
     `host`, the node of an ALB: on a routed network the VIP takes the subnet of the segment that node reaches."""
+    port = None
     try:
         payload = {"name": f"lb-vip-{new_id()}", "network": network_id, "device_owner": OWNER}
         if host:
@@ -76,15 +84,19 @@ def allocate_vip(network_id: str, subnet_id: str | None, current: dict, host: st
         if subnet_id:
             payload["fixed_ips"] = [{"subnet_id": check_subnet(network_id, subnet_id, current)}]
         port = net("POST", "/ports", caller=current, json=payload)
-        fixed = port["fixed_ips"][0]
+        fixed = next((ip for ip in port["fixed_ips"] if ip.get("subnet_id")), None)
+        if not fixed:
+            raise HTTPException(400, "the network gives no IPv4 address; a load balancer needs one")
         subnet = net("GET", f"/subnets/{fixed['subnet_id']}")
         on = net("GET", f"/networks/{port['network_id']}")
         # the logical switch; an older networking-api shows no ovn_name, and its switches are named as the network
         return {**port, "ip": fixed["ip_address"], "switch": on.get("ovn_name") or on["name"],
                 "prefix": int(subnet["cidr"].split("/")[1]), "gateway": subnet.get("gateway_ip")}
-    except HTTPException:
-        raise
     except Exception as exc:
+        if port:
+            _give_back(port["id"])
+        if isinstance(exc, HTTPException):
+            raise
         if (no := refused(exc)) is not None:
             raise no from None
         log.error("VIP allocation failed: %s", exc)
@@ -130,15 +142,24 @@ def server_group_members(server_group_id: str, project_id: str) -> list[dict]:
         raise HTTPException(status_code=503, detail="compute-api did not list the servers of the group, nothing was changed; try again") from None
 
 
-def compute_hosts() -> list[str]:
-    """The nodes that are enabled; empty when compute-api does not say."""
+def _compute_services() -> list[dict]:
     try:
         r = requests.get(f"{catalog.url('compute').rstrip('/')}/os-services", headers=internal_headers(), timeout=10)
         r.raise_for_status()
-        return [s["host"] for s in r.json().get("services", []) if s.get("status") == "enabled" and not s.get("forced_down")]
+        return r.json().get("services", [])
     except Exception as exc:
         log.warning("could not list the compute nodes: %s", exc)
         return []
+
+
+def compute_hosts() -> list[str]:
+    """The nodes that are enabled; empty when compute-api does not say."""
+    return [s["host"] for s in _compute_services() if s.get("status") == "enabled" and not s.get("forced_down")]
+
+
+def draining() -> set[str]:
+    """The nodes that are being emptied: `cloudx host drain` and the dashboard disable them with this reason."""
+    return {s["host"] for s in _compute_services() if s.get("status") == "disabled" and s.get("disabled_reason") == "drain"}
 
 
 def publish_event(event_type: str, payload: dict) -> None:

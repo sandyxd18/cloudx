@@ -48,7 +48,7 @@ def test_another_project_finds_nothing(lbs):
                     "container_id": "ctr-1"}
             body = {**body, "type": "TCP"} if "health" in path else body
             r = lbs.client.request(method, re.sub(r"\{\w+\}", ids[kind], path), **({"json": body} if method in ("POST", "PUT") else {}))
-            assert r.status_code == 404, (method, path, r.status_code, r.text)
+            assert r.status_code == (403 if path.endswith("/failover") else 404), (method, path, r.status_code, r.text)   # that one is for admins
     assert lbs.ok("GET", "/load-balancers") == {"load_balancers": []}
     assert lbs.ok("GET", "/listeners") == {"listeners": []} and lbs.ok("GET", "/pools") == {"pools": []}
     lbs.as_(ADMIN)

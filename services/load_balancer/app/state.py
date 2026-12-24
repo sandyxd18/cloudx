@@ -1,5 +1,6 @@
 """What the API shows of a load balancer, and the tree of it that the OVN driver and lb-worker make true."""
 import logging
+from datetime import timedelta
 
 from cryptography import x509
 from fastapi import HTTPException
@@ -7,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import keys
-from .models import CheckPort, HealthMonitor, L7Policy, L7Rule, LBCertificate, Listener, LoadBalancer, Member, Pool
+from .models import PAIR, CheckPort, HealthMonitor, L7Policy, L7Rule, LBCertificate, LBStatistic, Listener, LoadBalancer, Member, Pool, now
 
 log = logging.getLogger("load-balancer-api")
 NODE_DIR = "/var/lib/cloudx/lb"   # where lb-worker keeps the files of a load balancer, on its own node
@@ -31,7 +32,43 @@ def lb_view(lb: LoadBalancer) -> dict:
     return {**_pick(lb, "id", "name", "project_id", "lb_type", "vip_address", "vip_network_id", "vip_port_id", "vip_floating_ip_id", "vip_floating_ip", "vip_mac",
                     "vip_port_name", "vip_switch", "vip_prefix", "vip_gateway", "host", "provisioning_status", "operating_status", "status_reason", "revision"),
             "managed_security_group": lb.managed_security_group if lb.lb_type == "ALB" else None,   # of an NLB those of the members decide
+            "topology": lb.topology if lb.lb_type == "ALB" else None,   # an NLB runs on every node
+            # the members see the connections come from these addresses, not from the VIP
+            "sides": [{"host": s.host, "address": s.address, "role": "ACTIVE" if s.host == lb.host else "STANDBY", "error": s.error} for s in lb.sides] if lb.topology == PAIR else [],
             "created_at": _at(lb)}
+
+
+def node_view(lb: LoadBalancer, host: str, give_away: str | None) -> dict | None:
+    """What lb-worker on `host` has to know of it; None: it is not (yet) for this node."""
+    if lb.topology != PAIR:
+        return lb_view(lb) if lb.host == host else None
+    if not lb.sides or not all(s.port_id for s in lb.sides):   # it gets its second side: until then the first goes on as it is
+        return {**lb_view(lb), "revision": lb.applied_revision} if lb.host == host and lb.applied_revision else None
+    view = {s.host: {**_pick(s, "id", "host", "port_name", "mac", "address"), "priority": 110 - 10 * i} for i, s in enumerate(lb.sides)}
+    side = view.pop(host, None)
+    return side and {**lb_view(lb), "side": side, "peer": next(iter(view.values())), "give_away": give_away}
+
+
+# ── Statistics ────────────────────────────────────────────────────────────────
+
+COUNTERS = ("total_connections", "requests", "errors", "bytes_in", "bytes_out")
+FRESH = timedelta(seconds=90)   # a node says every 30 s how many connections are open
+
+
+def statistics(db: Session, lb: LoadBalancer) -> dict:
+    """What haproxy counted since each of them was made. OVN counts nothing, so of an NLB there is only the health of its members."""
+    counted: dict[str, dict] = {}
+    for row in db.scalars(select(LBStatistic).where(LBStatistic.load_balancer_id == lb.id)):
+        total = counted.setdefault(row.object_id, dict.fromkeys(("active_connections", *COUNTERS), 0))
+        for c in COUNTERS:
+            total[c] += getattr(row, c)
+        total["active_connections"] += row.active_connections if row.updated_at > now() - FRESH else 0
+    none = dict.fromkeys(("active_connections", *COUNTERS), 0 if lb.lb_type == "ALB" else None)
+    listeners = db.scalars(select(Listener).where(Listener.load_balancer_id == lb.id).order_by(Listener.created_at, Listener.id)).all()
+    members = db.scalars(select(Member).join(Pool, Pool.id == Member.pool_id).where(Pool.load_balancer_id == lb.id).order_by(Member.created_at, Member.id)).all()
+    return {"id": lb.id, **none, **counted.get(lb.id, {}),
+            "listeners": [{**_pick(x, "id", "name", "protocol", "protocol_port"), **none, **counted.get(x.id, {})} for x in listeners],
+            "members": [{**_pick(x, "id", "pool_id", "name", "address", "protocol_port", "operating_status"), **none, **counted.get(x.id, {})} for x in members]}
 
 
 def _crl_next_update(pem: str | None) -> str | None:

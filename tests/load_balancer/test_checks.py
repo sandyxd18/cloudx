@@ -119,7 +119,7 @@ def test_a_new_certificate_ca_or_crl_reloads_haproxy_once(monkeypatch, tmp_path,
     monkeypatch.setattr(w, "_applied", {})
     monkeypatch.setattr(w, "ensure_netns", lambda lb: None)
     monkeypatch.setattr(w, "sh", lambda *c, ok=False: ran.append(c) or "")
-    monkeypatch.setattr(w, "pid_of", lambda d: 42 if ran else None)
+    monkeypatch.setattr(w, "pid_of", lambda d, what="haproxy": 42 if ran and what == "haproxy" else None)
     ls = {"id": "l1", "protocol": "HTTPS", "protocol_port": 443, "pools": [], "policies": [], "default_pool_id": None,
           "client_authentication": "MANDATORY", "ssl_pem": "one", "client_ca_pem": _pki(), "client_crl_pem": "one",
           **{f: str(tmp_path / f) for f in ("ssl_cert_path", "client_ca_path", "client_crl_path")}}
