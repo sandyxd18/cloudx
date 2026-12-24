@@ -4,6 +4,18 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.38 (2026-12-24)
+
+Fixes the file store: a share could stop working because of another share. Schema change: run `cloudx-manage db sync` (or
+`cloudx-db-migrate file_store`) for `file_store` (0003) before the new service handles requests. See `docs/releases/v1.0.38.md`.
+
+### Fixed
+- Adding or deleting a share could renumber the others: VMs that had one mounted got `Stale file handle`, and the new share was not served.
+- One failed listing of the disks took all shares of the node away for a few seconds.
+- A share that did not mount held up the changes of its share network, deleted access rules included.
+- A share that could not grow was no longer served.
+- A share is `available` only once NFS-Ganesha exports it, and one in `error` recovers by itself.
+
 ## 1.0.37 (2026-12-24)
 
 A security release for clouds that run the DNS service. Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate dns`) for `dns` (0002)

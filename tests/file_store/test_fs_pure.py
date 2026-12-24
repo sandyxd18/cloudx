@@ -37,14 +37,14 @@ def test_access_rejects_bad_level_and_size():
 
 
 def test_render_deny_all_without_rules_and_squash():
-    cfg = render("10.0.0.9", [{"id": "a", "path": "/m/a", "rules": []}])
+    cfg = render("10.0.0.9", [{"id": "a", "path": "/m/a", "rules": [], "export_id": 1}])
     assert "CLIENT" not in cfg and "Root_Squash" in cfg and "No_Root_Squash" not in cfg
     assert "Bind_addr = 10.0.0.9" in cfg and "Protocols = 4" in cfg
 
 
 def test_render_levels_and_deterministic():
-    shares = [{"id": "b", "path": "/m/b", "rules": [{"to": "10.0.0.5/32", "level": "ro"}]},
-              {"id": "a", "path": "/m/a", "rules": [{"to": "10.0.0.0/24", "level": "rw"}]}]
+    shares = [{"id": "b", "path": "/m/b", "rules": [{"to": "10.0.0.5/32", "level": "ro"}], "export_id": 2},
+              {"id": "a", "path": "/m/a", "rules": [{"to": "10.0.0.0/24", "level": "rw"}], "export_id": 1}]
     cfg = render("10.0.0.9", shares)
     assert "Clients = 10.0.0.5/32" in cfg and "Access_Type = RO" in cfg and "Access_Type = RW" in cfg
     random.shuffle(shares)
@@ -58,3 +58,5 @@ def test_plan_rules():
     assert plan({"a": {"status": "deleting", "size_gb": 1}}, {"a": {"size_gb": 1}}) == [("delete", "a")]
     assert plan({"a": {"status": "deleting", "size_gb": 1}}, {}) == [("delete", "a")]
     assert plan({"a": {"status": "available", "size_gb": 1}}, {"a": {"size_gb": 1}}) == []
+    for half_done in ("extending", "error"):
+        assert plan({"a": {"status": half_done, "size_gb": 1}}, {"a": {"size_gb": 1}}) == [("extend", "a", 1)]
