@@ -71,6 +71,7 @@ def env(monkeypatch, tmp_path):
     m.Base.metadata.create_all(bind=m.engine)
     db = m.SessionLocal()
     db.add(m.Host(host="h1", initiator_iqn="iqn.h1", last_seen=T0 - timedelta(seconds=120), state="up", fails=0))
+    db.add(m.Host(host="h2", initiator_iqn="iqn.h2", last_seen=T0 + timedelta(days=365), state="up", fails=0))  # always heard
     db.add(m.Protected(server_id="ok", project_id="p1"))
     db.commit()
     api = Fake()
@@ -488,3 +489,120 @@ def test_a_failing_refence_changes_nothing_and_is_tried_again_after_30_seconds(e
     api.refence_fails = False
     mon.cycle(db, api, T0 + timedelta(seconds=31))
     assert api.calls == [("refence", "172.20.0.178")] * 2
+
+
+# ── A monitor that is itself the one that is cut off, stops halfway, or has to try again ──
+
+def host(m, db, name, seen):
+    db.get(m.Host, name).last_seen = seen
+    db.commit()
+
+
+def test_when_no_host_is_heard_nothing_is_fenced(env):
+    m, mon, db, api = env
+    host(m, db, "h2", T0 - timedelta(seconds=120))
+    for s in range(0, 600, 10):
+        mon.cycle(db, api, T0 + timedelta(seconds=s))
+    assert api.calls == []
+
+
+def test_hosts_get_time_to_report_once_the_first_one_is_heard_again(env):
+    m, mon, db, api = env
+    host(m, db, "h2", T0 - timedelta(seconds=120))
+    for s in range(0, 600, 10):
+        mon.cycle(db, api, T0 + timedelta(seconds=s))
+    back = T0 + timedelta(seconds=600)
+    db.get(m.Host, "h2").last_seen = back
+    db.commit()
+    mon.cycle(db, api, back)
+    mon.cycle(db, api, back + timedelta(seconds=10))
+    assert api.calls == []   # h1 may still be on its way
+    mon.cycle(db, api, back + timedelta(seconds=30))
+    assert ("evacuate", "ok") in api.calls
+
+
+def test_the_only_host_is_not_forced_down(env):
+    m, mon, db, api = env
+    db.delete(db.get(m.Host, "h2"))
+    db.commit()
+    for s in range(0, 200, 10):
+        mon.cycle(db, api, T0 + timedelta(seconds=s))
+    assert api.calls == []
+
+
+def stopped_halfway(env, *more):
+    """ha-api stops while it moves the first server of h1."""
+    m, mon, db, api = env
+    for sid in more:
+        api.srv += [{"id": sid, "host": "h1", "status": "ACTIVE"}]
+        api.vh[sid] = ["h2"]
+        db.add(m.Protected(server_id=sid, project_id="p1"))
+    db.commit()
+
+    def stop(sid):
+        raise KeyboardInterrupt
+    api.evacuate = stop
+    mon.cycle(db, api, T0)
+    with pytest.raises(KeyboardInterrupt):
+        mon.cycle(db, api, T0 + timedelta(seconds=31))
+    db.rollback()
+    del api.evacuate
+    api.calls.clear()
+
+
+def test_a_recovery_that_was_cut_short_goes_on(env):
+    m, mon, db, api = env
+    stopped_halfway(env, "two")
+    mon.cycle(db, api, T0 + timedelta(seconds=60))
+    assert {c[1] for c in api.calls if c[0] == "evacuate"} == {"ok", "two"} and kinds(api).index("fence") < kinds(api).index("evacuate")
+    assert state(m, db) == "fenced"
+    assert sorted((r.server_id, r.status) for r in db.query(m.Recovery)) == [("ok", "done"), ("ok", "failed"), ("two", "done")]
+
+
+def test_a_server_that_had_moved_when_the_recovery_was_cut_short_is_done(env):
+    m, mon, db, api = env
+    stopped_halfway(env)
+    api.srv[0]["host"] = "h2"
+    mon.cycle(db, api, T0 + timedelta(seconds=60))
+    assert "evacuate" not in kinds(api) and db.query(m.Recovery).one().status == "done" and state(m, db) == "fenced"
+
+
+def test_an_instance_that_lost_the_lead_stops_moving_servers(env):
+    m, mon, db, api = env
+    api.srv += [{"id": "two", "host": "h1", "status": "ACTIVE"}]
+    api.vh["two"] = ["h2"]
+    db.add(m.Protected(server_id="two", project_id="p1"))
+    db.commit()
+    lead = iter([True, False])
+    mon.cycle(db, api, T0)
+    mon.cycle(db, api, T0 + timedelta(seconds=31), lambda: next(lead))
+    assert kinds(api).count("evacuate") == 1 and state(m, db) == "recovering"   # the one that leads now goes on
+
+
+def test_failed_fences_of_an_earlier_outage_do_not_count(env):
+    m, mon, db, api = env
+    api.fence_fails, t = True, T0
+    for _ in range(3):
+        mon.cycle(db, api, t)
+        mon.cycle(db, api, t + timedelta(seconds=31))
+        db.get(m.Host, "h1").last_seen = t + timedelta(seconds=40)
+        db.commit()
+        mon.cycle(db, api, t + timedelta(seconds=41))
+        assert state(m, db) == "up"
+        t += timedelta(days=30)
+    api.fence_fails = False
+    mon.cycle(db, api, t)
+    mon.cycle(db, api, t + timedelta(seconds=31))
+    assert ("evacuate", "ok") in api.calls
+
+
+def test_each_server_is_fenced_with_a_request_of_its_own(env):
+    """One request for all of them takes longer than anything between ha-api and block-store waits."""
+    m, mon, db, api = env
+    api.srv += [{"id": "two", "host": "h1", "status": "ACTIVE"}]
+    api.vh["two"] = ["h2"]
+    db.add(m.Protected(server_id="two", project_id="p1"))
+    db.commit()
+    mon.cycle(db, api, T0)
+    mon.cycle(db, api, T0 + timedelta(seconds=31))
+    assert kinds(api) == ["force_down", "fence", "fence", "evacuate", "evacuate"]
