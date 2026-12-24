@@ -22,6 +22,8 @@ def test_every_event_that_the_code_sends_is_in_the_list():
             if isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", "")) in SENDERS and n.args:
                 if isinstance(n.args[0], ast.Constant):
                     sent.add(n.args[0].value)
+            if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "add_task" and getattr(n.args[0], "attr", "") in SENDERS:
+                sent.add(n.args[1].value)
             if f.parent.parent.name == "conductor" and isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "ev" and isinstance(n.value, ast.Constant):
                 sent.add(n.value.value)   # _lifecycle_server
     assert sent - {None} == set(events.TYPES)

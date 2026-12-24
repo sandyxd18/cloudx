@@ -196,7 +196,7 @@ The `s3` driver is meant for MinIO, AWS S3 and Ceph Object Gateway. Only the S3 
 
 ## File store
 
-NFS shares exported by NFS-Ganesha from a local path on the node named in `file_store_host`. CephFS was not tried. See [file-store.md](file-store.md).
+NFS shares exported by NFS-Ganesha from thin LVM disks in the volume group of the node named in `file_store_host`. CephFS was not tried. See [file-store.md](file-store.md).
 
 ## Volume replication
 

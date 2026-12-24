@@ -34,6 +34,9 @@ class QuotaUpdate(BaseModel):
     max_queues: int | None = Field(default=None, ge=0)
     max_message_mb: int | None = Field(default=None, ge=0)
     max_load_balancers: int | None = Field(default=None, ge=0)
+    max_shares: int | None = Field(default=None, ge=0)
+    max_share_gb: int | None = Field(default=None, ge=0)
+    max_share_snapshots: int | None = Field(default=None, ge=0)
 
 
 class DomainQuotaUpdate(QuotaUpdate):

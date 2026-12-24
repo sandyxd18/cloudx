@@ -59,6 +59,9 @@ class ProjectQuota(Base):
     max_queues: Mapped[int] = mapped_column(Integer, default=100, server_default="100")
     max_message_mb: Mapped[int] = mapped_column(Integer, default=1024, server_default="1024")
     max_load_balancers: Mapped[int] = mapped_column(Integer, default=10, server_default="10")
+    max_shares: Mapped[int] = mapped_column(Integer, default=10, server_default="10")
+    max_share_gb: Mapped[int] = mapped_column(Integer, default=500, server_default="500")
+    max_share_snapshots: Mapped[int] = mapped_column(Integer, default=20, server_default="20")
     updated_at:    Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -179,6 +182,9 @@ class DomainQuota(Base):
     max_queues: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_message_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_load_balancers: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_shares: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_share_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_share_snapshots: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

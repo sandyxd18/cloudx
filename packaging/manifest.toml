@@ -165,6 +165,7 @@ name = "file-store-worker"
 kind = "daemon"
 dir = "file_store_worker"
 roles = []
+depends = ["lvm2", "thin-provisioning-tools", "e2fsprogs", "nftables"]
 
 [[unit]]
 name = "ha-api"

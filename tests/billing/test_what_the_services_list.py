@@ -5,8 +5,8 @@ from services.billing_worker.app import main as w
 from tests.block_store.test_orphan_snapshot import env  # noqa: F401
 from tests.container import test_container_api as containers
 from tests.container.test_container_api import ct  # noqa: F401
-from tests.file_store import test_file_store_api as shares
-from tests.file_store.test_file_store_api import fs  # noqa: F401
+from tests.file_store import conftest as shares
+from tests.file_store.conftest import fs  # noqa: F401
 from tests.image.test_list_marker import img, make_images  # noqa: F401
 from tests.object_store.test_isolation import create, put, store  # noqa: F401
 
@@ -77,8 +77,8 @@ def test_containers(ct, billed):  # noqa: F811
 
 def test_file_shares_and_containers_guard_their_lists():
     import services.container.app.main as c
-    import services.file_store.app.main as f
+    import services.file_store.app.routers.internal as f
     from shared.auth_middleware import require_internal
-    for app, path in ((c.app, "/internal/containers"), (f.app, "/internal/shares")):
+    for app, path in ((c.app, "/internal/containers"), (f.router, "/internal/shares")):
         [route] = [r for r in app.routes if getattr(r, "path", "") == path]
         assert require_internal in [d.dependency for d in route.dependencies]

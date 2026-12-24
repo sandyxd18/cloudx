@@ -124,6 +124,7 @@ def test_roles(units):
     by = _by_name(units)
     assert by["container-worker"].roles == ()
     assert by["file-store-worker"].roles == ()
+    assert "thin-provisioning-tools" in by["file-store-worker"].depends   # without thin_check no thin pool starts
 
 
 def _write(tmp_path, body):

@@ -13,7 +13,7 @@ def load_plan():
     spec = importlib.util.spec_from_file_location("fs_plan", ROOT / "services/file_store_worker/app/plan.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
-    return m.plan
+    return m
 
 
 def test_access_normalizes():
@@ -51,12 +51,32 @@ def test_render_levels_and_deterministic():
     assert render("10.0.0.9", shares) == cfg
 
 
-def test_plan_rules():
-    plan = load_plan()
-    assert plan({"a": {"status": "creating", "size_gb": 1}}, {}) == [("create", "a")]
-    assert plan({"a": {"status": "available", "size_gb": 2}}, {"a": {"size_gb": 1}}) == [("extend", "a", 2)]
-    assert plan({"a": {"status": "deleting", "size_gb": 1}}, {"a": {"size_gb": 1}}) == [("delete", "a")]
-    assert plan({"a": {"status": "deleting", "size_gb": 1}}, {}) == [("delete", "a")]
-    assert plan({"a": {"status": "available", "size_gb": 1}}, {"a": {"size_gb": 1}}) == []
-    for half_done in ("extending", "error"):
-        assert plan({"a": {"status": half_done, "size_gb": 1}}, {"a": {"size_gb": 1}}) == [("extend", "a", 1)]
+def test_plan_goes_by_the_disk():
+    m = load_plan()
+
+    def share(status, gb=1, ready=True, task=None):
+        return {"status": status, "size_gb": gb, "ready": ready, "task": task}
+
+    def disk(gb=1, pool="p", tags=()):
+        return {"mb": gb * 1024, "pool": pool, "tags": list(tags)}
+    assert m.plan(share("creating", ready=False), None) == m.plan(share("error", ready=False), None) == "create"
+    assert m.plan(share("available"), None) == m.plan(share("error"), None) == "gone"
+    assert m.plan(share("deleting"), None) == m.plan(share("deleting"), disk()) == "delete"
+    assert m.plan(share("available"), disk()) is m.plan(share("creating", ready=False), disk()) is None
+    assert m.plan(share("available", 2), disk()) == m.plan(share("extending"), disk()) == m.plan(share("error"), disk()) == "extend"
+    assert m.plan(share("shrinking"), disk(2)) == "shrink" and m.plan(share("shrinking"), disk()) is None
+    assert m.plan(share("reverting", task="t"), disk()) == "revert"
+    assert m.plan(share("reverting", task="t"), disk(tags=["cx_t"])) is None
+
+
+def test_the_pool_holds_the_share_and_every_snapshot_in_full():
+    m = load_plan()
+    snaps = [{"size_gb": 2, "status": "available"}, {"size_gb": 3, "status": "creating"}, {"size_gb": 9, "status": "deleting"}]
+    assert m.pool_mb(5, snaps) == 10 * 1024
+    assert m.meta_mb(1000 * 1024) * 2 ** 20 >= 1000 * 4096 * 64   # 64 bytes for a chunk of 256 KB
+
+
+def test_the_owner_is_told_what_they_can_understand():
+    m = load_plan()
+    assert "no room" in m.why(RuntimeError('lvcreate failed: Volume group "vg-cloudx" has insufficient free space (1 extents): 2 required.'))
+    assert "vg-cloudx" not in m.why(RuntimeError("mount /dev/vg-cloudx/fs-1 failed: x"))

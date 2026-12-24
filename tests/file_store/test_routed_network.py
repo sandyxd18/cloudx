@@ -1,10 +1,9 @@
 """A share network on a routed network takes its address from the segment the file store node reaches."""
-import importlib
-
 import pytest
 from fastapi.testclient import TestClient
 from shared.auth_middleware import require_auth, require_internal
 from tests.networking_peer import OTHER, make_routed, net_ports, networking_peer
+from tests.stack import fresh_service
 
 
 @pytest.fixture
@@ -13,14 +12,11 @@ def env(monkeypatch, tmp_path):
         monkeypatch.setenv("INTERNAL_TOKEN", "s3cret")
         net, _ = networking_peer(monkeypatch, tmp_path)
         make_routed(net, monkeypatch)
-        monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'fs.sqlite'}")
         monkeypatch.setenv("FILE_STORE_HOST", host)
-        import services.file_store.app.main as m
-        m = importlib.reload(m)
-        m.Base.metadata.create_all(bind=m.engine)
-        m.app.dependency_overrides[require_auth] = lambda: dict(OTHER)
-        m.app.dependency_overrides[require_internal] = lambda: None
-        return type("Env", (), {"m": m, "net": net, "client": TestClient(m.app)})
+        m = fresh_service("file_store", monkeypatch, tmp_path)
+        m.main.app.dependency_overrides[require_auth] = lambda: dict(OTHER)
+        m.main.app.dependency_overrides[require_internal] = lambda: None
+        return type("Env", (), {"m": m, "net": net, "client": TestClient(m.main.app)})
     return start
 
 

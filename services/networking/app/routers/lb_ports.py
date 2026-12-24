@@ -1,4 +1,4 @@
-"""For load-balancer-api: what the VIP port of a load balancer needs (see ../lb_ports.py)."""
+"""For load-balancer-api and file-store-api: what the port of a load balancer or of a file share network needs (see ../lb_ports.py)."""
 import ipaddress
 from typing import Literal
 
@@ -61,8 +61,10 @@ def make_router_leg(ref: str, db: DB):
 
 @router.put("/internal/ports/{ref}/ingress", dependencies=[InternalAuth])
 def set_ingress(ref: str, payload: IngressIn, db: DB):
-    """ALB: who may reach which port of the address."""
-    port = _vip(db, ref)
+    """ALB, and file shares: who may reach which port of the address."""
+    port = require_by_ref(db, Port, ref, "port")
+    if port.device_owner != lb_ports.FILE_OWNER:
+        port = _vip(db, ref)
     lb_ports.require_free(port)
     lb_ports.set_ingress(db, port, [(r.protocol, r.port, r.remote_ip_prefix) for r in payload.rules])
     return port_to_dict(db, port)

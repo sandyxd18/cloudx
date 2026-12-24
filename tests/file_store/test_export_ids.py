@@ -1,5 +1,4 @@
 """Every share keeps the export number it got: a mounted NFS client identifies the share by it."""
-import importlib
 import importlib.util
 from pathlib import Path
 
@@ -7,30 +6,18 @@ import pytest
 import sqlalchemy as sa
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
-from fastapi.testclient import TestClient
 
-from shared.auth_middleware import require_auth, require_internal
 from shared.ganesha_cfg import refused, render
 
 VERSIONS = Path(__file__).resolve().parents[2] / "services/file_store/migrations/versions"
 
 
-@pytest.fixture
-def fs(monkeypatch, tmp_path):
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'fs.sqlite'}")
-    monkeypatch.setenv("FILE_STORE_HOST", "node1")
-    import services.file_store.app.main as m
-    m = importlib.reload(m)
-    m.Base.metadata.create_all(bind=m.engine)
-    with m.SessionLocal() as db:
+@pytest.fixture(autouse=True)
+def networks(fs):
+    with fs.m.SessionLocal() as db:
         for n in ("n1", "n2"):
-            db.add(m.ShareNetwork(id=n, name=n, project_id="p1", network_id="x", host="node1", status="active"))
+            db.add(fs.m.ShareNetwork(id=n, name=n, project_id="p1", network_id="x", host="node1", status="active"))
         db.commit()
-    m.app.dependency_overrides[require_auth] = lambda: {"project_id": "p1", "role": "member"}
-    m.app.dependency_overrides[require_internal] = lambda: None
-    c = TestClient(m.app)
-    c.m = m
-    return c
 
 
 def share(c, name, net="n1"):
@@ -141,3 +128,13 @@ def test_shares_of_before_get_the_numbers_ganesha_gave_them(tmp_path):
     run(engine, "file_store_0003")   # twice: nothing is numbered again
     with engine.connect() as conn:
         assert conn.execute(sa.text("select export_id from fs_shares where id = 'c'")).scalar() == 9
+
+
+def test_shares_of_before_get_what_snapshots_need(tmp_path):
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'm.sqlite'}")
+    for name in ("file_store_0001", "file_store_0002", "file_store_0003", "file_store_0004", "file_store_0004"):
+        run(engine, name)
+    insp = sa.inspect(engine)
+    from services.file_store.app.models import Base
+    for table in Base.metadata.sorted_tables:
+        assert {c.name for c in table.columns} == {c["name"] for c in insp.get_columns(table.name)}, table.name
