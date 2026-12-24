@@ -8,6 +8,7 @@ load_service_config("database-api")
 import hmac
 import logging
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta
 from typing import Annotated
@@ -15,7 +16,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import Boolean, DateTime, Integer, String, UniqueConstraint, create_engine, func, select
+from sqlalchemy import Boolean, DateTime, Integer, String, UniqueConstraint, create_engine, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -25,6 +26,7 @@ from shared.cors import cors_origins
 from shared.db_cloudinit import PORTS
 from shared.db_validate import check_backend_storage, check_cidr, check_engine, check_password, check_size, gen_password
 from shared.domain import can_see, owns, visible_projects
+from shared.internal import internal_headers
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 
@@ -72,6 +74,8 @@ class Instance(Base):
     ready_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # first time it was usable; the reaper never deletes these
     backup_every_hours: Mapped[int | None] = mapped_column(Integer, nullable=True)  # scheduled backups, run by the reaper
     backup_keep: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    worker: Mapped[str | None] = mapped_column(String, nullable=True)       # the thread that works on it, of any database-api
+    beat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=datetime.utcnow)  # when that was last heard
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 class Backup(Base):
@@ -86,6 +90,8 @@ class Backup(Base):
     status: Mapped[str] = mapped_column(String, default="creating")  # creating | available | error
     error: Mapped[str | None] = mapped_column(String, nullable=True)
     scheduled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # only these are deleted by retention
+    worker: Mapped[str | None] = mapped_column(String, nullable=True)       # the thread that works on it, of any database-api
+    beat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=datetime.utcnow)  # when that was last heard
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 RESTORING: set[str] = set()  # ponytail: in memory; lost on restart (an interrupted restore is already marked error)
@@ -114,12 +120,30 @@ def make_api(headers: dict):  # tests replace this with a fake
 @app.on_event("startup")
 def startup():
     require_schema(engine, "database")
-    with SessionLocal() as db:  # a restart killed the worker threads: nothing will finish these rows
-        for row in db.scalars(select(Instance).where(Instance.status.in_(("building", "deleting")))):
-            row.status, row.error = "error", "interrupted by a database-api restart; delete and recreate"
-        for b in db.scalars(select(Backup).where(Backup.status == "creating")):
-            b.status, b.error = "error", "interrupted by a database-api restart"
+    sweep()
+    threading.Thread(target=_sweeps, daemon=True).start()
+
+def sweep() -> None:
+    """Rows whose thread went with its database-api, here or on another controller. Work that is still heard is left alone."""
+    def silent(model):
+        return or_(model.beat_at.is_(None), model.beat_at < datetime.utcnow() - provision.LOST)
+    with SessionLocal() as db:
+        db.execute(update(Instance).where(Instance.status.in_(("building", "deleting")), silent(Instance)).values(
+            status="error", error="interrupted by a database-api restart; delete it, and create it again if you need it"))
+        db.execute(update(Backup).where(Backup.status == "creating", Backup.volume_backup_id.is_(None), silent(Backup)).values(
+            status="error", error="interrupted by a database-api restart"))
         db.commit()
+        follow = [bid for bid in db.scalars(select(Backup.id).where(Backup.status == "creating", silent(Backup)))]
+    for bid in follow:   # block-store makes the copy; only the one that waited for it is gone
+        run_async(provision.backup_watch, SessionLocal, Backup, bid, make_api(internal_headers()))
+
+def _sweeps() -> None:
+    while True:
+        time.sleep(30)
+        try:
+            sweep()
+        except Exception as exc:  # the database is away for a moment
+            log.warning("sweep failed: %s", exc)
 
 @app.get("/health")
 def health():
@@ -231,7 +255,7 @@ def delete_instance(iid: str, request: Request, current: CurrentUser, db: DB):
     if i.status == "deleting":
         raise HTTPException(409, "Database instance is already being deleted")
     headers = _auth_headers(request)
-    i.status, i.error = "deleting", None
+    i.status, i.error, i.beat_at = "deleting", None, i.beat_at if i.worker else datetime.utcnow()
     db.commit()
     run_async(provision.teardown, SessionLocal, Instance, i.id, make_api(headers))
     return _out(i)
@@ -249,8 +273,10 @@ def _power(iid: str, action: str, request: Request, current: dict, db: Session) 
             api.call("container", "POST", f"/containers/{i.container_id}/{action}")
     except provision.Failure as exc:
         raise HTTPException(502, str(exc)) from None
-    i.status = "stopped" if action == "stop" else "active"
+    # not over a delete that came in the meantime
+    db.execute(update(Instance).where(Instance.id == iid, Instance.status == want).values(status="stopped" if action == "stop" else "active"))
     db.commit()
+    db.refresh(i)
     return _out(i)
 
 @app.post("/instances/{iid}/start")
