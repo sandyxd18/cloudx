@@ -17,7 +17,7 @@ from sqlalchemy import text
 
 from . import controller
 from .db import DB, engine
-from .routers import agent, listeners, load_balancers, pools
+from .routers import agent, certificates, listeners, load_balancers, pools
 
 logging.basicConfig(level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
                     format="%(asctime)s [%(name)s] %(levelname)s  %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
@@ -26,7 +26,7 @@ app = FastAPI(title="cloudx load-balancer-api", version="1.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=cors_origins(), allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(RequestIDMiddleware)
 install_catalog_error_handler(app)
-for part in (load_balancers, listeners, pools, agent):
+for part in (load_balancers, listeners, pools, agent, certificates):
     app.include_router(part.router)
 
 

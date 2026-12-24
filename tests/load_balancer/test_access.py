@@ -10,7 +10,7 @@ DOMAIN = {"sub": "d", "role": "member", "roles": ["member"], "domain_admin": Tru
 
 
 def routes(m):
-    for part in (m.main.load_balancers, m.main.listeners, m.main.pools):
+    for part in (m.main.load_balancers, m.main.certificates, m.main.listeners, m.main.pools):
         for r in part.router.routes:
             for method in r.methods:
                 yield method, r.path, r
@@ -45,10 +45,10 @@ def test_another_project_finds_nothing(lbs):
         kind = path.split("/")[1]
         if "{" in path:
             body = {"name": "n", "protocol": "TCP", "protocol_port": 81, "address": "10.3.0.8", "type": "PATH", "value": "/", "action": "REJECT",
-                    "certificate_pem": "", "private_key_pem": ""}
+                    "container_id": "ctr-1"}
             body = {**body, "type": "TCP"} if "health" in path else body
             r = lbs.client.request(method, re.sub(r"\{\w+\}", ids[kind], path), **({"json": body} if method in ("POST", "PUT") else {}))
-            assert r.status_code == 404 or (r.status_code == 422 and "certificates" in path), (method, path, r.status_code, r.text)
+            assert r.status_code == 404, (method, path, r.status_code, r.text)
     assert lbs.ok("GET", "/load-balancers") == {"load_balancers": []}
     assert lbs.ok("GET", "/listeners") == {"listeners": []} and lbs.ok("GET", "/pools") == {"pools": []}
     lbs.as_(ADMIN)

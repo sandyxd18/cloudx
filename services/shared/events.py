@@ -54,6 +54,7 @@ TYPES: dict[str, EventType] = {
     "load_balancer.create": EventType("load_balancer", "id", "A load balancer was created"),
     "load_balancer.update": EventType("load_balancer", "id", "A load balancer, or one of its listeners, pools, members, health monitors or L7 policies, was changed"),
     "load_balancer.error": EventType("load_balancer", "id", "A change of a load balancer could not be applied; the reason is in the payload, and it is tried again"),
+    "load_balancer.certificate_expiring": EventType("load_balancer", "id", "A certificate that a load balancer serves expires in 30, 7 or 1 days"),
     "load_balancer.failover": EventType("load_balancer", "id", "A load balancer moved to another host"),
     "load_balancer.delete": EventType("load_balancer", "id", "A load balancer was deleted", ends_resource=True),
     "telemetry.alarm.state_changed": EventType("alarm", "alarm_id", "An alarm changed its state"),

@@ -2,16 +2,19 @@
 import logging
 
 from cryptography import x509
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import keys
 from .models import CheckPort, HealthMonitor, L7Policy, L7Rule, LBCertificate, Listener, LoadBalancer, Member, Pool
 
 log = logging.getLogger("load-balancer-api")
 NODE_DIR = "/var/lib/cloudx/lb"   # where lb-worker keeps the files of a load balancer, on its own node
 POLICY_FIELDS = ("name", "action", "position", "redirect_pool_id", "redirect_url", "redirect_prefix", "redirect_http_code", "admin_state_up")
 RULE_FIELDS = ("type", "compare_type", "value", "key", "invert", "admin_state_up")
-LISTENER_OPTIONS = ("connection_limit", "timeout_client", "timeout_connect", "timeout_server", "insert_headers", "allowed_cidrs")
+LISTENER_OPTIONS = ("connection_limit", "timeout_client", "timeout_connect", "timeout_server", "insert_headers", "allowed_cidrs", "sni_certificate_ids", "tls_min_version",
+                    "tls_ciphers", "http2")
 MEMBER_FIELDS = ("name", "instance_id", "address", "protocol_port", "weight", "backup", "monitor_address", "monitor_port", "operating_status")
 MONITOR_FIELDS = ("type", "delay", "timeout", "max_retries", "url_path", "http_method", "expected_codes")
 
@@ -43,27 +46,64 @@ def certificate(db: Session, lb_id: str, cert_id: str) -> LBCertificate | None:
     return db.scalar(select(LBCertificate).where(LBCertificate.id == cert_id, LBCertificate.load_balancer_id == lb_id))
 
 
+def certificate_ids(ls: Listener) -> list[str]:
+    """The certificates that a listener serves; the first is for clients that name no other."""
+    return list(dict.fromkeys(filter(None, [ls.certificate_id, *(ls.sni_certificate_ids or [])])))
+
+
+def _tls(ls: Listener) -> dict:
+    """The defaults of an HTTPS listener, said."""
+    return {"tls_min_version": ls.tls_min_version or "1.2", "http2": ls.http2 is not False} if ls.certificate_id else {}
+
+
 def listener_view(ls: Listener) -> dict:
-    return {**_pick(ls, "id", "load_balancer_id", "name", "protocol", "protocol_port", "default_pool_id", "certificate_id", "client_authentication", *LISTENER_OPTIONS),
+    return {**_pick(ls, "id", "load_balancer_id", "name", "protocol", "protocol_port", "default_pool_id", "certificate_id", "client_authentication", *LISTENER_OPTIONS), **_tls(ls),
             "has_client_crl": bool(ls.client_crl_pem), "client_crl_next_update": _crl_next_update(ls.client_crl_pem), "created_at": _at(ls)}
 
 
-def _files(db: Session, ls: Listener, with_pem: bool) -> dict:
-    """The paths of a listener's PEM files on the node; the PEM itself only goes to lb-worker."""
-    cert = certificate(db, ls.load_balancer_id, ls.certificate_id) if ls.certificate_id else None
+def _served(db: Session, ls: Listener) -> list[dict]:
+    """The certificate files of a listener, on the node. A new content is a new file, so what haproxy runs is never overwritten."""
+    out = []
+    for cert_id in certificate_ids(ls):
+        if cert := certificate(db, ls.load_balancer_id, cert_id):
+            digest = keys.facts(cert)["digest"]
+            out.append({"id": cert.id, "digest": digest, "path": f"{NODE_DIR}/{ls.load_balancer_id}/{cert.id}-{digest[:12]}.pem"})
+        elif cert_id == ls.certificate_id:
+            return []
+    return out
+
+
+def _old_worker(db: Session, ls: Listener) -> str | None:
+    """The key for an lb-worker from before 2.0, which does not ask for it. While key-manager is away it goes on with the file it has."""
+    try:
+        return keys.file_of(certificate(db, ls.load_balancer_id, ls.certificate_id))
+    except HTTPException as exc:
+        log.warning("listener %s: %s", ls.id, exc.detail)
+        return None
+
+
+def _files(db: Session, ls: Listener, with_pem: bool, with_keys: bool = False) -> dict:
+    """The paths of a listener's PEM files on the node; the PEM itself only goes to lb-worker, which asks for the certificates one by one."""
+    served = _served(db, ls)
     crl = ls.client_crl_pem if ls.client_ca_pem else None
     own = f"{NODE_DIR}/{ls.load_balancer_id}"
-    out = {"ssl_cert_path": f"{own}/{cert.id}.pem" if cert else None, "client_ca_path": f"{own}/{ls.id}-ca.pem" if ls.client_ca_pem else None,
+    out = {"certificates": served, "ssl_cert_path": served[0]["path"] if served else None, "client_ca_path": f"{own}/{ls.id}-ca.pem" if ls.client_ca_pem else None,
            "client_crl_path": f"{own}/{ls.id}-crl.pem" if crl else None}
     if with_pem:
-        pem = {"ssl_pem": f"{cert.certificate_pem}\n{cert.private_key_pem}" if cert else None, "client_ca_pem": ls.client_ca_pem, "client_crl_pem": crl}
+        pem = {"ssl_pem": _old_worker(db, ls) if served and with_keys else None, "client_ca_pem": ls.client_ca_pem, "client_crl_pem": crl}
         out.update({k: v for k, v in pem.items() if v})
     return out
 
 
 def pool_view(pool: Pool) -> dict:
     return {**_pick(pool, "id", "load_balancer_id", "listener_id", "name", "protocol", "lb_algorithm", "server_group_id", "protocol_port", "session_persistence",
-                    "proxy_protocol"), "created_at": _at(pool)}
+                    "proxy_protocol", "member_tls", "member_tls_name"), "has_member_ca": bool(pool.member_ca_pem), "created_at": _at(pool)}
+
+
+def _pool_files(pool: Pool, with_pem: bool) -> dict:
+    if not pool.member_ca_pem:
+        return {}
+    return {"member_ca_path": f"{NODE_DIR}/{pool.load_balancer_id}/{pool.id}-ca.pem", **({"member_ca_pem": pool.member_ca_pem} if with_pem else {})}
 
 
 def member_view(m: Member) -> dict:
@@ -111,12 +151,12 @@ def _on_ovn(db: Session, lb: LoadBalancer, tree: list[dict], ports: dict[str, li
             m.update(port_name=port.get("logical_port_name"), network_id=port.get("network_id"), subnet_id=subnet, check_from=sources.get(subnet))
 
 
-def tree(db: Session, lb: LoadBalancer, ports: dict[str, list[dict]] | None = None, with_pem: bool = False) -> list[dict]:
+def tree(db: Session, lb: LoadBalancer, ports: dict[str, list[dict]] | None = None, with_pem: bool = False, with_keys: bool = False) -> list[dict]:
     """The listeners of a load balancer, each with the pools it leads to and its L7 policies. `ports`, for an NLB: see peers.ports_by_ip."""
     out = []
     pools = {p.id: p for p in db.scalars(select(Pool).where(Pool.load_balancer_id == lb.id))}
     for ls in db.scalars(select(Listener).where(Listener.load_balancer_id == lb.id).order_by(Listener.created_at, Listener.id)):
-        d = {**listener_view(ls), **_files(db, ls, with_pem), "pools": [], "policies": []}
+        d = {**listener_view(ls), **_files(db, ls, with_pem, with_keys), "pools": [], "policies": []}
         if lb.lb_type == "ALB" and ls.protocol == "HTTPS" and ls.certificate_id and not d["ssl_cert_path"]:
             continue   # its certificate is not this load balancer's: neither that key nor plain HTTP on this port
         wanted = [ls.default_pool_id]
@@ -126,7 +166,7 @@ def tree(db: Session, lb: LoadBalancer, ports: dict[str, list[dict]] | None = No
             wanted.append(pol.redirect_pool_id)
         for p in (pools[i] for i in dict.fromkeys(wanted) if i in pools):
             hm = monitor_of(db, p.id)
-            d["pools"].append({**pool_view(p), "members": [member_view(m) for m in members_of(db, p.id)], "health_monitor": monitor_view(hm) if hm else None})
+            d["pools"].append({**pool_view(p), **_pool_files(p, with_pem), "members": [member_view(m) for m in members_of(db, p.id)], "health_monitor": monitor_view(hm) if hm else None})
         out.append(d)
     if ports is not None:
         _on_ovn(db, lb, out, ports)

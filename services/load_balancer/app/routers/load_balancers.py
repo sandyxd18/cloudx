@@ -1,4 +1,4 @@
-"""Load balancers and their certificates."""
+"""Load balancers."""
 import logging
 
 import requests
@@ -10,8 +10,8 @@ from sqlalchemy import select
 from .. import apply, controller, peers, quota, state
 from ..access import Caller, Service, changes, lb_of, project_of, save, visible
 from ..db import DB
-from ..models import LBCertificate, Listener, LoadBalancer, now
-from ..schemas import CertificateIn, LoadBalancerIn, LoadBalancerUpdate
+from ..models import LoadBalancer, now
+from ..schemas import LoadBalancerIn, LoadBalancerUpdate
 
 router = APIRouter()
 log = logging.getLogger("load-balancer-api")
@@ -124,35 +124,3 @@ def delete_load_balancer(ref: str, current: Caller("load-balancer:delete"), db: 
     done = apply.one(lb_id)
     response.status_code = 200 if done else 202
     return {"status": "deleted" if done else "deleting", "id": lb_id}
-
-
-# ── Certificates ──────────────────────────────────────────────────────────────
-
-def _certificate_view(c: LBCertificate) -> dict:
-    return {"id": c.id, "name": c.name, "created_at": c.created_at.isoformat()}
-
-
-@router.post("/load-balancers/{ref}/certificates", status_code=201)
-def upload_certificate(ref: str, payload: CertificateIn, current: Caller("certificate:create"), db: DB):
-    lb = lb_of(db, current, ref, change=True)
-    cert = LBCertificate(load_balancer_id=lb.id, **payload.model_dump())
-    db.add(cert)
-    db.commit()
-    return _certificate_view(cert)
-
-
-@router.get("/load-balancers/{ref}/certificates")
-def list_certificates(ref: str, current: Caller("certificate:list"), db: DB):
-    lb = lb_of(db, current, ref)
-    return {"certificates": [_certificate_view(c) for c in db.scalars(select(LBCertificate).where(LBCertificate.load_balancer_id == lb.id).order_by(LBCertificate.created_at))]}
-
-
-@router.delete("/load-balancers/{ref}/certificates/{cert_id}", status_code=204)
-def delete_certificate(ref: str, cert_id: str, current: Caller("certificate:delete"), db: DB):
-    lb = lb_of(db, current, ref, change=True)
-    if not (cert := state.certificate(db, lb.id, cert_id)):
-        raise HTTPException(404, "certificate not found")
-    if db.scalar(select(Listener.id).where(Listener.certificate_id == cert.id, Listener.load_balancer_id == lb.id).limit(1)):
-        raise HTTPException(409, "certificate is used by a listener")
-    db.delete(cert)
-    db.commit()

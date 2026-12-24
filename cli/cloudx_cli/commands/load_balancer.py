@@ -41,7 +41,7 @@ def _need(body: dict) -> dict:
 
 def _resolve(ctx, kind: str, ref: str, lb: str | None) -> str:
     """The id of a listener or pool. Names are unique in no scope, so a name that several have is refused."""
-    if len(ref) == 36 and ref.count("-") == 4:
+    if _uuid(ref):
         return ref
     rows = _call(ctx, "get", f"/{kind}s", params={"name": ref, **({"load_balancer": lb} if lb else {})})[f"{kind}s"]
     if len(rows) != 1:
@@ -188,22 +188,73 @@ def _read_pem_files(cert_path: str, key_path: str | None = None) -> tuple[str, s
     return cert_pem, key_pem
 
 
+def _uuid(ref: str) -> bool:
+    return len(ref) == 36 and ref.count("-") == 4
+
+
+def _certificates(ctx, lb_ref: str, refs: list[str]) -> list[str]:
+    """The ids of certificates of a load balancer, given by name or id."""
+    rows = [] if all(map(_uuid, refs)) else _call(ctx, "get", f"/load-balancers/{lb_ref}/certificates")["certificates"]
+    out = []
+    for ref in refs:
+        found = [ref] if _uuid(ref) else [c["id"] for c in rows if c["name"] == ref]
+        if len(found) != 1:
+            raise click.ClickException(f"the load balancer has no certificate named {ref}" if not found else f"{len(found)} certificates are named {ref}: use the id")
+        out += found
+    return out
+
+
+_certificate_source = _options(
+    click.option("--cert", type=click.Path(exists=True, dir_okay=False), help="PEM file: the certificate, and its chain after it. May have the key too"),
+    click.option("--key", type=click.Path(exists=True, dir_okay=False), help="PEM file of the private key, without a passphrase"),
+    click.option("--container", "container_id", help="ID of a certificate container in key-manager, instead of files"),
+)
+
+
+def _certificate_body(name, cert, key, container_id) -> dict:
+    if (key and not cert) or (cert and container_id):
+        raise click.UsageError("give --cert (and --key), or --container")
+    certificate_pem, private_key_pem = _read_pem_files(cert, key) if cert else (None, None)
+    return _given(name=name, container_id=container_id, certificate_pem=certificate_pem, private_key_pem=private_key_pem)
+
+
 @lb_certificate.command("create")
 @click.argument("lb_ref")
-@click.option("--name", required=True, help="Certificate name")
-@click.option("--cert", required=True, type=click.Path(exists=True), help="Certificate PEM file path")
-@click.option("--key", default=None, type=click.Path(exists=True), help="Private key PEM file path")
+@click.option("--name", help="needed with --cert; a container gives its own")
+@_certificate_source
 @click.pass_context
-def cert_create(ctx, lb_ref, name, cert, key):
-    cert_pem, key_pem = _read_pem_files(cert, key)
-    _output(_call(ctx, "post", f"/load-balancers/{lb_ref}/certificates", json={"name": name, "certificate_pem": cert_pem, "private_key_pem": key_pem}), ctx.obj["fmt"])
+def cert_create(ctx, lb_ref, name, cert, key, container_id):
+    """From files, which key-manager stores, or from a container that is there"""
+    if not container_id and not (cert and name):
+        raise click.UsageError("give --name and --cert (and --key), or --container")
+    _output(_call(ctx, "post", f"/load-balancers/{lb_ref}/certificates", json=_certificate_body(name, cert, key, container_id)), ctx.obj["fmt"])
+
+
+@lb_certificate.command("update")
+@click.argument("lb_ref")
+@click.argument("cert_ref")
+@click.option("--name")
+@_certificate_source
+@click.pass_context
+def cert_update(ctx, lb_ref, cert_ref, name, cert, key, container_id):
+    """Renew it: the listeners that serve it take the new one, and no connection is lost"""
+    body = _need(_certificate_body(name, cert, key, container_id))
+    _output(_call(ctx, "put", f"/load-balancers/{lb_ref}/certificates/{_certificates(ctx, lb_ref, [cert_ref])[0]}", json=body), ctx.obj["fmt"])
 
 
 @lb_certificate.command("list")
 @click.argument("lb_ref")
 @click.pass_context
 def cert_list(ctx, lb_ref):
-    _output(_call(ctx, "get", f"/load-balancers/{lb_ref}/certificates")["certificates"], ctx.obj["fmt"], ["id", "name", "created_at"])
+    _output(_call(ctx, "get", f"/load-balancers/{lb_ref}/certificates")["certificates"], ctx.obj["fmt"], ["id", "name", "dns_names", "not_after", "container_id", "listeners"])
+
+
+@lb_certificate.command("show")
+@click.argument("lb_ref")
+@click.argument("cert_ref")
+@click.pass_context
+def cert_show(ctx, lb_ref, cert_ref):
+    _output(_call(ctx, "get", f"/load-balancers/{lb_ref}/certificates/{_certificates(ctx, lb_ref, [cert_ref])[0]}"), ctx.obj["fmt"])
 
 
 @lb_certificate.command("delete")
@@ -211,7 +262,7 @@ def cert_list(ctx, lb_ref):
 @click.argument("cert_ref")
 @click.pass_context
 def cert_delete(ctx, lb_ref, cert_ref):
-    _call(ctx, "delete", f"/load-balancers/{lb_ref}/certificates/{cert_ref}")
+    _call(ctx, "delete", f"/load-balancers/{lb_ref}/certificates/{_certificates(ctx, lb_ref, [cert_ref])[0]}")
     click.echo(f"✓ Certificate {cert_ref} deleted")
 
 
@@ -224,13 +275,20 @@ def lb_listener():
 def _text(path: str | None) -> str | None:
     if path is None:
         return None
-    with open(path, encoding="utf-8") as f:
-        return f.read()
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError as exc:
+        raise click.UsageError(f"{path}: {exc.strerror}") from None
 
 
 _PEM = click.Path(exists=True, dir_okay=False)
 _listener_options = _options(
-    click.option("--certificate", "--certificate-id", "certificate_id", default=None, help="Certificate ID for HTTPS"),
+    click.option("--certificate", "--certificate-id", "certificate_id", default=None, help="Name or ID of the certificate, for HTTPS"),
+    click.option("--sni-certificate", "sni_certificate_ids", multiple=True, help="another certificate, for clients that ask for a name in it; can be given several times"),
+    click.option("--tls-min-version", type=click.Choice(["1.2", "1.3", "none"]), help="(1.2)"),
+    click.option("--tls-cipher", "tls_ciphers", multiple=True, help="only these; can be given several times"),
+    click.option("--http2/--no-http2", default=None, help="offer HTTP/2 to HTTPS clients (yes)"),
     click.option("--client-authentication", type=click.Choice(["NONE", "OPTIONAL", "MANDATORY"]), default=None, help="Ask HTTPS clients for a certificate"),
     click.option("--client-ca-file", type=_PEM, default=None, help="PEM bundle of the CAs that sign client certificates"),
     click.option("--client-crl-file", type=_PEM, default=None, help="PEM CRL for those CAs"),
@@ -243,10 +301,20 @@ _listener_options = _options(
 )
 
 
-def _listener_body(o: dict) -> dict:
+def _listener_body(ctx, lb_ref, o: dict) -> dict:
+    """`lb_ref`: gives the load balancer, for the names of its certificates."""
     o = dict(o, client_ca_pem=_text(o.pop("client_ca_file")), client_crl_pem=_text(o.pop("client_crl_file")))
-    if o["allowed_cidrs"] == ("none",):
-        o["allowed_cidrs"] = NONE
+    for several in ("allowed_cidrs", "sni_certificate_ids", "tls_ciphers"):
+        if o[several] == ("none",):
+            o[several] = NONE
+    if o["tls_min_version"] == "none":
+        o["tls_min_version"] = NONE
+    first, more = o["certificate_id"], o["sni_certificate_ids"]
+    if refs := [*([first] if first else []), *(more if isinstance(more, tuple) else [])]:
+        ids = _certificates(ctx, None if all(map(_uuid, refs)) else lb_ref(), refs)
+        o["certificate_id"] = ids.pop(0) if first else None
+        if ids:
+            o["sni_certificate_ids"] = tuple(ids)
     return _given(**{k: list(v) if isinstance(v, tuple) and v else v for k, v in o.items()})
 
 
@@ -273,7 +341,7 @@ def listener_show(ctx, listener_ref):
 @_listener_options
 @click.pass_context
 def listener_create(ctx, lb_ref, **options):
-    _output(_call(ctx, "post", f"/load-balancers/{lb_ref}/listeners", json=_listener_body(options)), ctx.obj["fmt"])
+    _output(_call(ctx, "post", f"/load-balancers/{lb_ref}/listeners", json=_listener_body(ctx, lambda: lb_ref, options)), ctx.obj["fmt"])
 
 
 @lb_listener.command("update")
@@ -286,14 +354,15 @@ def listener_create(ctx, lb_ref, **options):
 @click.pass_context
 def listener_update(ctx, listener_ref, default_pool, clear_crl, clear_headers, **options):
     """What is not given stays; `none` takes an option away"""
-    body = _listener_body(options)
+    listener = _listener(ctx, listener_ref)
+    body = _listener_body(ctx, lambda: _call(ctx, "get", f"/listeners/{listener}")["load_balancer_id"], options)
     if default_pool:
         body["default_pool_id"] = None if default_pool == "none" else _pool(ctx, default_pool)
     if clear_crl:
         body.setdefault("client_crl_pem", None)
     if clear_headers:
         body.setdefault("insert_headers", None)
-    _output(_call(ctx, "put", f"/listeners/{_listener(ctx, listener_ref)}", json=_need(body)), ctx.obj["fmt"])
+    _output(_call(ctx, "put", f"/listeners/{listener}", json=_need(body)), ctx.obj["fmt"])
 
 
 @lb_listener.command("delete")
@@ -316,17 +385,20 @@ _pool_options = _options(
     click.option("--cookie-name", default=None, help="with --persistence cookie (CLOUDXLB)"),
     click.option("--persistence-timeout", type=int, default=None, help="seconds: life of the cookie, or how long an address is remembered (1800)"),
     click.option("--proxy-protocol", type=click.Choice(["v1", "v2", "none"]), help="tell the members the client's address this way (ALB)"),
+    click.option("--member-tls/--no-member-tls", default=None, help="speak TLS to the members (ALB)"),
+    click.option("--member-ca-file", default=None, help="PEM file of the CA that must have signed their certificates, or `none` to take any"),
+    click.option("--member-tls-name", type=OrNone(str), default=None, help="the name that their certificates must be for"),
 )
 
 
-def _pool_body(persistence, cookie_name, persistence_timeout, proxy_protocol, **rest) -> dict:
+def _pool_body(persistence, cookie_name, persistence_timeout, proxy_protocol, member_ca_file, **rest) -> dict:
     if not persistence and (cookie_name or persistence_timeout):
         raise click.UsageError("--cookie-name and --persistence-timeout go with --persistence")
     stick = None
     if persistence:
         stick = NONE if persistence == "none" else _given(type=persistence.replace("-", "_").upper(), cookie_name=cookie_name, timeout=persistence_timeout)
     proxy = NONE if proxy_protocol == "none" else proxy_protocol and proxy_protocol.upper()
-    return _given(session_persistence=stick, proxy_protocol=proxy, **rest)
+    return _given(session_persistence=stick, proxy_protocol=proxy, member_ca_pem=NONE if member_ca_file == "none" else _text(member_ca_file), **rest)
 
 
 @lb_pool.command("create")

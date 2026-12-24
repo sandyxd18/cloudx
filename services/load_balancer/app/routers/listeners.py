@@ -12,16 +12,17 @@ router = APIRouter()
 CLIENT = ("client_authentication", "client_ca_pem", "client_crl_pem")
 
 
-def _own_certificate(db, lb: LoadBalancer, cert_id: str | None) -> None:
-    if cert_id and not state.certificate(db, lb.id, cert_id):
-        raise HTTPException(404, "certificate not found on this load balancer")
+def _own_certificates(db, lb: LoadBalancer, given: dict) -> None:
+    for cert_id in [given.get("certificate_id"), *(given.get("sni_certificate_ids") or [])]:
+        if cert_id and not state.certificate(db, lb.id, cert_id):
+            raise HTTPException(404, "certificate not found on this load balancer")
 
 
 @router.post("/load-balancers/{ref}/listeners", status_code=201)
 def create_listener(ref: str, payload: ListenerIn, current: Caller("listener:create"), db: DB):
     lb = lb_of(db, current, ref, change=True)
     values = payload.model_dump()
-    _own_certificate(db, lb, payload.certificate_id)
+    _own_certificates(db, lb, values)
     checks.listener(lb, values)
     others = db.scalars(select(Listener).where(Listener.load_balancer_id == lb.id)).all()
     quota.check_room(len(others), 1, quota.LISTENERS, "listeners in a load balancer")
@@ -81,8 +82,7 @@ def update_listener(ref: str, payload: ListenerUpdate, current: Caller("listener
     ls, lb = listener_of(db, current, ref, change=True)
     fields = ("name", "protocol", "default_pool_id", "certificate_id", *CLIENT, *state.LISTENER_OPTIONS)
     new = {**{f: getattr(ls, f) for f in fields}, **given}
-    if "certificate_id" in given:
-        _own_certificate(db, lb, new["certificate_id"])
+    _own_certificates(db, lb, given)
     checks.listener(lb, new)
     if set(CLIENT) & set(given):
         _client_certificates(db, ls, new, given)

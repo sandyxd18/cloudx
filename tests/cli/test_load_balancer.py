@@ -11,6 +11,7 @@ from click.testing import CliRunner  # noqa: E402
 from cloudx_cli.commands import load_balancer as lb  # noqa: E402
 from cloudx_cli.main import cli  # noqa: E402
 
+CERT, SNI = "33333333-3333-3333-3333-333333333333", "44444444-4444-4444-4444-444444444444"
 LS, PO = ("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222")
 MEMBERS = [{"id": "m1", "name": "a", "address": "10.0.0.7", "protocol_port": 80, "instance_id": "i1"},
            {"id": "m2", "name": None, "address": "10.0.0.7", "protocol_port": 81, "instance_id": None}]
@@ -19,7 +20,7 @@ MEMBERS = [{"id": "m1", "name": "a", "address": "10.0.0.7", "protocol_port": 80,
 @pytest.fixture
 def run(monkeypatch):
     calls = []
-    state = {"lbs": [], "listeners": [{"id": LS}], "pools": [{"id": PO}]}
+    state = {"lbs": [], "listeners": [{"id": LS}], "pools": [{"id": PO}], "certificates": []}
 
     def fake(method, url, profile="default", **kw):
         path = url.replace(lb.DEFAULT_URLS["load-balancer"], "")
@@ -30,6 +31,11 @@ def run(monkeypatch):
             return {path[1:]: state[path[1:]]}
         if method == "get" and path.endswith("/members"):
             return {"members": MEMBERS}
+        if method == "get" and path.endswith("/certificates") and state["certificates"]:
+            state["asked"] = path
+            return {"certificates": state["certificates"]}
+        if method == "get" and path == f"/listeners/{LS}" and state["certificates"]:
+            return {"id": LS, "load_balancer_id": "lb1"}
         calls.append((method, path, kw.get("json")))
         return {"id": "x", "status": "deleting", **{k: [] for k in ("listeners", "pools", "members", "certificates", "l7policies", "rules")}}
     monkeypatch.setattr(lb, "_api", fake)
@@ -58,6 +64,18 @@ def run(monkeypatch):
     (["listener", "update", "l", "--allow", "none", "--timeout-client", "none", "--timeout-server", "60", "--default-pool", "p"],
      ("put", f"/listeners/{LS}", {"allowed_cidrs": None, "timeout_client": None, "timeout_server": 60, "default_pool_id": PO})),
     (["listener", "update", LS, "--client-authentication", "OPTIONAL", "--clear-crl"], ("put", f"/listeners/{LS}", {"client_authentication": "OPTIONAL", "client_crl_pem": None})),
+    (["certificate", "create", "web", "--container", "ctr-1"], ("post", "/load-balancers/web/certificates", {"container_id": "ctr-1"})),
+    (["certificate", "update", "web", CERT, "--container", "ctr-1", "--name", "n"], ("put", f"/load-balancers/web/certificates/{CERT}", {"container_id": "ctr-1", "name": "n"})),
+    (["certificate", "show", "web", CERT], ("get", f"/load-balancers/web/certificates/{CERT}", None)),
+    (["certificate", "delete", "web", CERT], ("delete", f"/load-balancers/web/certificates/{CERT}", None)),
+    (["listener", "create", "web", "--name", "l", "--port", "443", "--protocol", "HTTPS", "--certificate", CERT, "--sni-certificate", SNI, "--tls-min-version", "1.3", "--no-http2",
+      "--tls-cipher", "TLS_AES_128_GCM_SHA256"],
+     ("post", "/load-balancers/web/listeners", {"name": "l", "protocol": "HTTPS", "protocol_port": 443, "certificate_id": CERT, "sni_certificate_ids": [SNI], "tls_min_version": "1.3",
+                                                "http2": False, "tls_ciphers": ["TLS_AES_128_GCM_SHA256"]})),
+    (["listener", "update", LS, "--sni-certificate", "none", "--tls-cipher", "none", "--tls-min-version", "none"],
+     ("put", f"/listeners/{LS}", {"sni_certificate_ids": None, "tls_ciphers": None, "tls_min_version": None})),
+    (["pool", "update", "p", "--member-tls", "--member-tls-name", "a.test"], ("put", f"/pools/{PO}", {"member_tls": True, "member_tls_name": "a.test"})),
+    (["pool", "update", "p", "--member-ca-file", "none", "--member-tls-name", "none"], ("put", f"/pools/{PO}", {"member_ca_pem": None, "member_tls_name": None})),
     (["listener", "delete", "l"], ("delete", f"/listeners/{LS}", None)),
     (["pool", "create", "l", "--name", "p", "--port", "80", "--member", "10.0.0.7", "--member", "10.0.0.8:81", "--member", "fd00::1", "--member", "[fd00::2]:82"],
      ("post", f"/listeners/{LS}/pools", {"name": "p", "protocol_port": 80, "lb_algorithm": "ROUND_ROBIN", "members": [
@@ -113,3 +131,29 @@ def test_waiting(run):
     assert "✓ Load balancer web deleted" in run.output
     run("delete", "web")
     assert "is being deleted" in run.output
+
+
+def test_certificates_go_by_name(run):
+    run.state["certificates"] = [{"id": CERT, "name": "www"}, {"id": SNI, "name": "api"}, {"id": "x", "name": "twice"}, {"id": "y", "name": "twice"}]
+    assert run("listener", "create", "web", "--name", "l", "--port", "443", "--protocol", "HTTPS", "--certificate", "www", "--sni-certificate", "api")[2]["sni_certificate_ids"] == [SNI]
+    assert run.state["asked"] == "/load-balancers/web/certificates"
+    assert run("listener", "update", LS, "--certificate", "api") == ("put", f"/listeners/{LS}", {"certificate_id": SNI}) and run.state["asked"] == "/load-balancers/lb1/certificates"
+    assert run("certificate", "delete", "web", "www")[1].endswith(CERT)
+    for name in ("twice", "nope"):
+        run("certificate", "delete", "web", name, code=1)
+
+
+def test_a_certificate_from_files(run, tmp_path):
+    (tmp_path / "c").write_text("CERT\nCHAIN\n")
+    (tmp_path / "k").write_text("KEY\n")
+    files = ("--cert", str(tmp_path / "c"), "--key", str(tmp_path / "k"))
+    pem = {"certificate_pem": "CERT\nCHAIN", "private_key_pem": "KEY"}
+    assert run("certificate", "create", "web", "--name", "n", *files) == ("post", "/load-balancers/web/certificates", {"name": "n", **pem})
+    assert run("certificate", "update", "web", CERT, *files)[2] == pem
+    for wrong in (("create", "web"), ("create", "web", *files), ("create", "web", "--name", "n", *files, "--container", "c"), ("update", "web", CERT), ("update", "web", CERT, "--key", files[3])):
+        run("certificate", *wrong, code=2)
+
+
+def test_the_ca_of_the_members_from_a_file(run, tmp_path):
+    (tmp_path / "ca").write_text("CA")
+    assert run("pool", "update", "p", "--member-tls", "--member-ca-file", str(tmp_path / "ca"))[2] == {"member_tls": True, "member_ca_pem": "CA"}

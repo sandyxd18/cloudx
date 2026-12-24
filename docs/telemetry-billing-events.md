@@ -400,6 +400,7 @@ cloudx billing summary [project_id]
 | `load_balancer.create` | load_balancer | A load balancer was requested |
 | `load_balancer.update` | load_balancer | A load balancer, or a listener, pool, member, monitor or policy of it, was changed |
 | `load_balancer.error` | load_balancer | A change could not be applied; `reason` says why. Sent once, it is tried again |
+| `load_balancer.certificate_expiring` | load_balancer | A certificate that a listener serves expires within 30, 7 or 1 days, once each: `certificate_id`, `certificate_name`, `not_after`, `days` (that are left), `listeners` |
 | `load_balancer.failover` | load_balancer | A load balancer moved to another host |
 | `load_balancer.delete` | load_balancer | A load balancer is gone |
 | `telemetry.alarm.state_changed` | alarm | An alarm changed its state |

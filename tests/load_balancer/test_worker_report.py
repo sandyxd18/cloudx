@@ -154,3 +154,91 @@ def test_a_haproxy_that_does_not_answer_is_replaced_all_the_same(node, monkeypat
     node.want((lb(revision=2), [{**LS, "protocol_port": 81}]))
     w.tick()
     assert node.posts[-1][1]["applied"] == {"lb1": {"revision": 2, "error": None}} and (node.root / "lb1" / "servers.state").read_text() == "1\n"
+
+
+# ── Certificates ──────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def tls(node, monkeypatch):
+    """load-balancer-api has `keys`: certificate id -> file."""
+    node.keys, node.asked, node.refuse = {"a": "KEY a", "b": "KEY b"}, [], None
+
+    def get(url, params=None, **kw):
+        if "/certificates/" not in url:
+            assert params["certificates"] == "fetch"
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: node.state)
+        cert = url.rsplit("/", 1)[1]
+        node.asked.append(cert)
+        return SimpleNamespace(status_code=503 if node.refuse else 200, json=lambda: {"detail": node.refuse} if node.refuse else {"pem": node.keys[cert]})
+    monkeypatch.setattr(w.requests, "get", get)
+
+    def served(cert):
+        digest = w.hashlib.sha256(node.keys[cert].encode()).hexdigest()
+        return {"id": cert, "digest": digest, "path": str(node.root / "lb1" / f"{cert}-{digest[:12]}.pem")}
+
+    def want(*certs, revision=1, **ls):
+        files = [served(c) for c in certs]
+        node.want((lb(revision=revision), [{**LS, "protocol": "HTTPS", "certificates": files, "ssl_cert_path": files[0]["path"], **ls}]))
+        w.tick()
+        return node.posts[-1][1]["applied"]["lb1"]["error"]
+    node.serve = want
+    node.files = lambda: sorted(p.name.split("-")[0] for p in (node.root / "lb1").glob("*.pem"))
+    node.starts = lambda: len([c for c in node.ran if "-D" in c])
+    return node
+
+
+def test_a_key_is_asked_for_once(tls):
+    assert tls.serve("a") is None
+    tls.serve("a")
+    assert tls.asked == ["a"] and tls.starts() == 1
+    (file,) = (tls.root / "lb1").glob("*.pem")
+    assert file.read_text() == "KEY a" and file.stat().st_mode & 0o777 == 0o600
+    w._applied.clear()   # lb-worker starts again: what is on the disk is right
+    tls.serve("a")
+    assert tls.asked == ["a"]
+    file.write_text("half")
+    w._applied.clear()
+    tls.serve("a")
+    assert tls.asked == ["a", "a"] and file.read_text() == "KEY a"
+
+
+def test_another_certificate_replaces_the_file_of_the_first(tls):
+    tls.serve("a")
+    tls.keys["a"] = "KEY new"
+    assert tls.serve("a", revision=2) is None
+    (file,) = (tls.root / "lb1").glob("*.pem")
+    assert file.read_text() == "KEY new" and tls.starts() == 2
+
+
+def test_several_certificates_are_in_a_list(tls):
+    tls.serve("a", "b")
+    (lst,) = (tls.root / "lb1").glob("*.list")
+    assert [w.Path(p).read_text() for p in lst.read_text().split()] == ["KEY a", "KEY b"] and f"crt-list {lst}" in (tls.root / "lb1" / "haproxy.cfg").read_text()
+    tls.serve("b", "a", revision=2)
+    (other,) = (tls.root / "lb1").glob("*.list")
+    assert other != lst and tls.starts() == 2
+    tls.serve("a", revision=3)
+    assert tls.files() == ["a"] and not list((tls.root / "lb1").glob("*.list"))
+
+
+def test_what_runs_goes_on_while_the_key_is_not_there(tls):
+    tls.serve("a")
+    works = (tls.root / "lb1" / "haproxy.cfg").read_text()
+    tls.refuse = "key-manager does not answer"
+    assert "key-manager does not answer" in tls.serve("b", revision=2)
+    assert (tls.root / "lb1" / "haproxy.cfg").read_text() == works and tls.files() == ["a"] and tls.starts() == 1
+    tls.refuse = None
+    assert tls.serve("b", revision=2) is None and tls.files() == ["b"]
+
+
+def test_what_haproxy_refuses_leaves_the_files_of_what_it_runs(tls):
+    tls.serve("a")
+    tls.bad = lambda text: "/b-" in text
+    assert tls.serve("b", revision=2) and "a" in tls.files()
+
+
+def test_the_ca_of_the_members_is_written_and_a_new_one_loads_again(tls):
+    pool = lambda ca: {"id": "p", "lb_algorithm": "ROUND_ROBIN", "members": [], "health_monitor": None, "member_tls": True, "member_ca_pem": ca, "member_ca_path": str(tls.root / "lb1" / "p-ca.pem")}   # noqa: E731
+    tls.serve("a", pools=[pool("one")])
+    tls.serve("a", pools=[pool("two")])
+    assert (tls.root / "lb1" / "p-ca.pem").read_text() == "two" and tls.starts() == 2

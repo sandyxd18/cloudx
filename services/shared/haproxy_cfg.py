@@ -79,15 +79,28 @@ def _backend(pool: dict, ls: dict) -> list[str]:
             out.append(f"    option httpchk {_safe(hm.get('http_method') or 'GET', 'http_method')} {_safe(hm['url_path'], 'url_path')}")
             if hm.get("expected_codes"):
                 out.append(f"    http-check expect status {_safe(hm['expected_codes'], 'expected_codes')}")
-        check = f" check inter {int(hm['delay'])}s fall {int(hm['max_retries'])}" + (" check-ssl verify none" if hm["type"] == "HTTPS" else "")
+        check = f" check inter {int(hm['delay'])}s fall {int(hm['max_retries'])}" + (" check-ssl" + ("" if pool.get("member_tls") else " verify none") if hm["type"] == "HTTPS" else "")
     if any(m.get("backup") for m in pool["members"]):
         out.append("    option allbackups")
+    tls, name = "", pool.get("member_tls_name")
+    if pool.get("member_tls"):   # `verify` and the name count for the checks too
+        tls = f" ssl verify required ca-file {_safe(pool['member_ca_path'], 'member_ca_path')}" if pool.get("member_ca_path") else " ssl verify none"
+        tls += f" sni str({_safe(name, 'member_tls_name')}) check-sni {_safe(name, 'member_tls_name')}" if name else ""
+        tls += f" verifyhost {name}" if name and pool.get("member_ca_path") else ""
     proxy = {"V1": " send-proxy", "V2": " send-proxy-v2"}.get(pool.get("proxy_protocol") or "", "")
     for m in pool["members"]:   # a weight of 0 gets no new sessions, but keeps those that stick to it
         own = (f" addr {_safe(m['monitor_address'], 'monitor_address')}" if m.get("monitor_address") else "") + (f" port {int(m['monitor_port'])}" if m.get("monitor_port") else "")
         out.append(f"    server m_{_safe(m['id'], 'member id')} {_host(m['address'])}:{int(m['protocol_port'])} weight {int(m['weight'])}{check}{own if check else ''}"
-                   + (" backup" if m.get("backup") else "") + proxy + (f" cookie {_safe(m['id'], 'member id')}" if cookie else ""))
+                   + tls + (" backup" if m.get("backup") else "") + proxy + (f" cookie {_safe(m['id'], 'member id')}" if cookie else ""))
     return [*out, ""]
+
+
+def _tls(ls: dict) -> str:
+    """What a listener speaks. TLS 1.3 has ciphers of its own, which haproxy takes apart from the others."""
+    ciphers = [_safe(c, "tls_ciphers") for c in ls.get("tls_ciphers") or []]
+    named = (("ciphers", [c for c in ciphers if not c.startswith("TLS_")]), ("ciphersuites", [c for c in ciphers if c.startswith("TLS_")]))
+    return f" ssl-min-ver TLSv{_safe(ls.get('tls_min_version') or '1.2', 'tls_min_version')}" + "".join(f" {option} {':'.join(c)}" for option, c in named if c) \
+        + (" alpn http/1.1" if ls.get("http2") is False else " alpn h2,http/1.1")
 
 
 def keep_state(state: str, listeners: list[dict]) -> str:
@@ -120,7 +133,7 @@ def render(lb: dict, listeners: list[dict], stats_socket: str | None = None, sta
         mode = "http" if http else "tcp"
         bind = f"    bind {vip}:{int(ls['protocol_port'])}"
         if ls["protocol"] == "HTTPS" and ls.get("ssl_cert_path"):
-            bind += f" ssl crt {_safe(ls['ssl_cert_path'], 'ssl_cert_path')}"
+            bind += " ssl " + (f"crt-list {_safe(ls['crt_list_path'], 'crt_list_path')}" if ls.get("crt_list_path") else f"crt {_safe(ls['ssl_cert_path'], 'ssl_cert_path')}") + _tls(ls)
             mode_ = {"OPTIONAL": "optional", "MANDATORY": "required"}.get(ls.get("client_authentication"))
             if mode_ and ls.get("client_ca_path"):
                 # optional + crt-ignore-err: a bad client cert still connects, so SSL_VERIFY_RESULT rules can route it
@@ -130,7 +143,7 @@ def render(lb: dict, listeners: list[dict], stats_socket: str | None = None, sta
         if ls.get("allowed_cidrs"):   # the security group of the address says the same; this holds whatever groups the port has
             out.append(f"    tcp-request connection reject unless {{ src {' '.join(_safe(c, 'allowed_cidrs') for c in ls['allowed_cidrs'])} }}")
         if http:
-            out.append("    option forwardfor")
+            out += ["    option forwardfor", "    option idle-close-on-response"]   # after a reload an idle client hears `Connection: close` with its next answer
             out += [f"    http-request set-header {h} {_HEADERS[h].format(proto=ls['protocol'].lower())}" for h in ls.get("insert_headers") or []]
         default = ls.get("default_pool_id")
         pooled = False

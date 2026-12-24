@@ -73,7 +73,7 @@ cloudx secret-container acl set ctr-0123456789ab --user 7f3a...
 | What it covers | `GET` of the secret or container, `/payload`, `/metadata`, and the list. A secret the caller may not read is not listed and answers `404`, like one that does not exist. Shared secrets of other projects are read by id; they are not in the list. |
 | What it does not cover | Changing and deleting stay with the project: a user from another project can read but never change. Someone who cannot read a secret cannot change it either. A container's ACL does not reach its secrets; give each secret its own. |
 | Who sets it | The creator of the secret or container, an admin, or a domain admin of its domain. Anyone else in the project gets `403` (`404` if they cannot see it at all). Secrets made before 2.0 have no creator, so only admins set theirs. |
-| Services | The `/internal/secrets` routes ignore ACLs: block-store still reads a volume key whatever the ACL says. |
+| Services | The `/internal/secrets` routes ignore ACLs: block-store still reads a volume key whatever the ACL says. A load balancer takes a container only from someone who may read all of it, and keeps serving it when the ACL changes later. |
 
 ## Consumers
 
@@ -89,7 +89,8 @@ cloudx secret delete sec-0123456789ab --force          # admin only, when consum
 The same use registered twice is one consumer (`200` the second time). Whoever may read the secret may register or remove a consumer, so
 a user it was shared with can say the secret is in use. At most 100 consumers per secret or container. `--force` needs the policy
 action `key-manager:secret:force-delete` (or `key-manager:container:force-delete`), which is admin-only; without consumers no force
-is needed. CloudX services do not register consumers by themselves yet: block-store reads its volume keys through the internal routes.
+is needed. A secret that is part of a container with consumers cannot be deleted either. `load-balancer` registers itself for every certificate
+that a load balancer has ([load-balancer.md](load-balancer.md)); block-store does not yet, it reads its volume keys through the internal routes.
 
 ## Policy
 
@@ -101,7 +102,7 @@ operator can narrow one in `policy.yaml`, for example to keep the payload away f
 "key-manager:secret:payload": "role:admin"
 ```
 
-The `/internal/secrets` routes are for the other services (admin token or the internal token) and have no action.
+The `/internal/secrets` and `/internal/containers` routes are for the other services (admin token or the internal token) and have no action of their own. `POST /internal/containers/{id}/use` acts for a user and asks for `container:show`, `secret:payload` and `consumer:create`.
 
 ## Rotating the master key
 

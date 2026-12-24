@@ -20,14 +20,14 @@ def _list(db, entity_type: str, entity) -> list[Consumer]:
     return list(db.scalars(select(Consumer).where(Consumer.entity_type == entity_type, Consumer.entity_id == entity.id).order_by(Consumer.created_at, Consumer.id)))
 
 
-def _find(db, entity_type: str, entity, key) -> Consumer | None:
+def find(db, entity_type: str, entity, key) -> Consumer | None:
     return db.scalar(select(Consumer).where(
         Consumer.entity_type == entity_type, Consumer.entity_id == entity.id, Consumer.service == key.service,
         Consumer.resource_type == key.resource_type, Consumer.resource_id == key.resource_id))
 
 
-def _add(db, user: dict, entity_type: str, entity, body: ConsumerIn, response: Response) -> Consumer:
-    if (found := _find(db, entity_type, entity, body)) is not None:
+def add(db, user: dict, entity_type: str, entity, body: ConsumerIn, response: Response) -> Consumer:
+    if (found := find(db, entity_type, entity, body)) is not None:
         response.status_code = 200   # the same use again is the same consumer
         return found
     if acl.count_consumers(db, entity_type, entity.id) >= acl.MAX_CONSUMERS:
@@ -40,7 +40,7 @@ def _add(db, user: dict, entity_type: str, entity, body: ConsumerIn, response: R
 
 
 def _remove(db, entity_type: str, entity, key: ConsumerKey) -> Response:
-    if (found := _find(db, entity_type, entity, key)) is None:
+    if (found := find(db, entity_type, entity, key)) is None:
         raise HTTPException(status_code=404, detail="consumer not found")
     db.delete(found)
     db.commit()
@@ -49,7 +49,7 @@ def _remove(db, entity_type: str, entity, key: ConsumerKey) -> Response:
 
 @router.post("/secrets/{secret_id}/consumers", response_model=ConsumerOut, status_code=201)
 def add_secret_consumer(secret_id: str, body: ConsumerIn, response: Response, db: DB, user: Caller("key-manager:consumer:create")):
-    return _add(db, user, "secret", secret_or_404(db, user, secret_id, write=False), body, response)
+    return add(db, user, "secret", secret_or_404(db, user, secret_id, write=False), body, response)
 
 
 @router.get("/secrets/{secret_id}/consumers", response_model=list[ConsumerOut])
@@ -64,7 +64,7 @@ def remove_secret_consumer(secret_id: str, body: ConsumerKey, db: DB, user: Call
 
 @router.post("/containers/{container_id}/consumers", response_model=ConsumerOut, status_code=201)
 def add_container_consumer(container_id: str, body: ConsumerIn, response: Response, db: DB, user: Caller("key-manager:consumer:create")):
-    return _add(db, user, "container", container_or_404(db, user, container_id, write=False), body, response)
+    return add(db, user, "container", container_or_404(db, user, container_id, write=False), body, response)
 
 
 @router.get("/containers/{container_id}/consumers", response_model=list[ConsumerOut])

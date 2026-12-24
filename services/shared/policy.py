@@ -267,6 +267,8 @@ _PROJECT_USER_ACTIONS = (
     "load-balancer:l7rule:delete",
     "load-balancer:certificate:create",
     "load-balancer:certificate:list",
+    "load-balancer:certificate:show",
+    "load-balancer:certificate:update",
     "load-balancer:certificate:delete",
     # messaging
     "messaging:queue:create",
