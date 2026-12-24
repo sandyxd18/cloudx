@@ -22,6 +22,15 @@ EXPECTED = {
     ("POST", "/billing/invoices/{invoice_id}/pay"): "billing:invoice:pay",
     ("POST", "/billing/invoices/{invoice_id}/void"): "billing:invoice:void",
 }
+FOR_MEMBERS = {
+    ("GET", "/billing/costs"): "billing:cost:show",
+    ("POST", "/billing/budgets"): "billing:budget:create",
+    ("GET", "/billing/budgets"): "billing:budget:list",
+    ("GET", "/billing/budgets/{budget_id}"): "billing:budget:show",
+    ("GET", "/billing/budgets/{budget_id}/deliveries"): "billing:budget:show",
+    ("PATCH", "/billing/budgets/{budget_id}"): "billing:budget:update",
+    ("DELETE", "/billing/budgets/{budget_id}"): "billing:budget:delete",
+}
 ROUTES = [(method, path, action) for (method, path), action in EXPECTED.items()]
 SHEET = {"resource_type": "instance", "unit": "hour", "rate_per_unit": "0.5"}
 RECORD = {"project_id": "p1", "resource_type": "instance", "quantity": "1", "unit": "hour", "rate_per_unit": "2",
@@ -66,7 +75,7 @@ def token(role="member", domain_admin=False, scope_type="project", project_id="p
 def test_each_gated_route_has_its_action(billing):
     found = {key: action for key, action in route_actions(billing.app).items() if action.startswith("billing:")}
 
-    assert found == EXPECTED
+    assert found == {**EXPECTED, **FOR_MEMBERS}
     assert not [path for (_, path) in found if path.endswith(("/batch", "/cleanup"))]
 
 

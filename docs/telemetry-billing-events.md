@@ -63,10 +63,10 @@ The dashboard listens to the same exchange and passes the events on to the brows
 All services read `project_id` and `role` from the token.
 
 - **Admin**: may see every project, or filter with `?project_id=`.
-- **Non-admin**: always limited to the token's own project. `?project_id=` is ignored. Objects of another project (invoice, subscription, delivery) give **404**.
+- **Non-admin**: always limited to the token's own project. `?project_id=` is ignored (`GET /billing/costs` and budgets answer **403** for a project or domain that is not theirs). A domain admin sees all projects of the domain. Objects of another project (invoice, subscription, delivery) give **404**.
 - **Admin only**:
   - Telemetry: `POST /telemetry/samples`, `POST /telemetry/metrics[/batch]`, `DELETE /telemetry/metrics/cleanup`.
-  - Billing: everything that changes prices, settings, usage records or invoices.
+  - Billing: everything that changes prices, settings, usage records or invoices. Members may change budgets.
   - Event: subscriptions with `all_projects`.
 - `/health`, `/events/types` and `/metrics` (telemetry) do not need a token.
 
@@ -207,6 +207,9 @@ cloudx alarm delivery-list <id>
 | `POST /billing/invoices/{id}/issue`, `/pay`, `/void` (admin) | See [states](#states-of-an-invoice). |
 | `POST /billing/invoices/{id}/pdf` | Base64 PDF when WeasyPrint is installed, else an HTML page that is made for printing. The packages do not bring WeasyPrint. |
 | `GET /billing/invoices/{id}/csv` | The lines as CSV, without the tax. |
+| `GET /billing/costs` | What a month costs: until now, the forecast, per day, type, project and resource. See [costs](#costs-of-a-month). |
+| `POST /billing/budgets`, `GET /billing/budgets`, `GET`, `PATCH`, `DELETE /billing/budgets/{id}`, `GET /billing/budgets/{id}/deliveries` | See [budgets](#budgets). At most 20 per project or domain. |
+| `POST /billing/budgets/check` (admin) | Compare the costs with all budgets now, and send the warnings. Replies `{"warnings": n}`; safe to repeat. billing-worker calls it. |
 | `GET /billing/summary[/{project_id}]` | Totals per resource kind, `total_cost`, and `by_resource` (`resource_type`, `quantity`, `cost`), of `year` + `month` or `period_start`/`period_end`; default: the last 30 days. |
 
 ### How usage is measured
@@ -260,6 +263,56 @@ cloudx billing rating-sheet-create --resource-type vcpu --unit vcpu-hour --proje
 
 The currency and the tax rate are settings of the whole cloud. Each invoice keeps those of the time when it was made. A new currency converts nothing:
 the prices keep their numbers, so change them together.
+
+### Costs of a month
+
+`GET /billing/costs` is for this month, or for `year` and `month`. It covers everything that the caller sees, or one `project_id`, or one `domain_id`. All amounts are
+in the currency of the cloud and without tax.
+
+| Field | Notes |
+|---|---|
+| `total`, `until` | The costs from the first day until `until`. |
+| `forecast` | What the whole month will cost if what is there now stays as it is. Planned prices and tiers count. `null` for a month that is over. |
+| `previous` | The month before: `total`, and `same_time` until the same time of the month. |
+| `days` | `date`, `total` and `by_type` for each day; days begin at 00:00 UTC. |
+| `by_type` | `quantity` and `cost`; `cost: null` means that the type is only measured. |
+| `by_project`, `resources` | The most expensive first; of the resources so many as `top` says (default 20). |
+
+### Budgets
+
+A budget is an amount for each month, for a project or for all projects of a domain together. When the costs reach a threshold, it sends a warning. **It only warns:
+nothing is stopped.** Members make budgets for their project; a budget of a domain needs the admin of that domain or of the cloud.
+
+| Field | Notes |
+|---|---|
+| `amount` | For a month, without tax, in the currency of the cloud. |
+| `basis` | `actual` (default): the costs until now. `forecast`: what the month will cost, so it warns earlier. |
+| `thresholds` | Percent of the amount, 1 to 10 whole numbers up to 1000; default 50, 80 and 100. |
+| `notifications` | At most 5: `{"type": "webhook", "url"}` or `{"type": "topic", "topic"}` (a topic of the project, for a domain of the project of the token). |
+| `project_id` or `domain_id` | Default: the project of the token, or the domain of a domain token. |
+
+The answers also have `cost`, `forecast`, `percent` and `reached`, the thresholds that were reached this month.
+
+- The budgets are checked after each collection, so a warning comes at most about 5 minutes after the costs reach a threshold.
+- Each threshold warns once a month. When several are reached at once, only the highest is sent.
+- Another `amount` or `basis` begins anew: thresholds that are reached then warn again.
+- A webhook is signed as those of alarms are, with the header `X-CloudX-Event-Type: billing.budget.threshold_reached`; the answer to the create shows its `secret`, once.
+  Webhooks and topics are tried 5 times (after 10 s, 1, 5 and 30 minutes), and arrive at least once: find doubles by `delivery_id`. Results are kept for 30 days.
+- In a change, a notification that is sent with its `id` keeps its secret.
+
+```json
+{"budget_id": "...", "name": "ops", "project_id": "...", "domain_id": null, "month": "2026-12", "threshold": 80, "percent": 80.4, "basis": "actual",
+ "amount": "500000.0000", "cost": "402150.2500", "forecast": null, "currency": "IDR", "delivery_id": "12", "timestamp": "2026-12-24T03:00:07+00:00"}
+```
+
+```bash
+cloudx billing cost-show                       # --by day, type, project or resource; --project, --domain, --year, --month
+cloudx billing budget-create ops --amount 500000 --notify webhook:https://example.org/hook --notify topic:ops
+cloudx billing budget-create early --amount 500000 --basis forecast --threshold 100
+cloudx billing budget-list
+cloudx billing budget-update <id> --amount 750000
+cloudx billing budget-delivery-list <id>
+```
 
 ### How the monthly invoices are made
 
@@ -370,7 +423,8 @@ cloudx event delivery-retry <id>
 | `EVENT_ALLOW_PRIVATE_WEBHOOKS` | event-api | `true` turns off the SSRF guard (lab only). |
 | `TELEMETRY_ALLOW_PRIVATE_WEBHOOKS` | telemetry-api | The same for the webhooks of alarms. |
 | `ALARM_INTERVAL` | telemetry-api | Seconds between two evaluations of the alarms (default 30). |
-| `OUTBOUND_ALLOWED_NETWORKS` | event-api, messaging-api, telemetry-api, image-worker | Networks that are not public but that addresses given by users may lead to (CIDRs, separated by commas). Default: none. |
+| `BILLING_ALLOW_PRIVATE_WEBHOOKS` | billing-api | The same for the webhooks of budgets. |
+| `OUTBOUND_ALLOWED_NETWORKS` | event-api, messaging-api, telemetry-api, billing-api, image-worker | Networks that are not public but that addresses given by users may lead to (CIDRs, separated by commas). Default: none. |
 | `RABBITMQ_URL` | event-api | Broker for the event consumer. |
 | `EVENT_RETENTION_DAYS` | event-api | Days that events are kept (default 90, 0 = for ever). |
 | `METRICS_RETENTION_DAYS`, `ROLLUP_RETENTION_DAYS` | telemetry-api | Days that samples (default 7) and hours (default 365) are kept. |

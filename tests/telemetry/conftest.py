@@ -1,5 +1,3 @@
-import http.server
-import threading
 from datetime import datetime, timedelta, timezone
 from json import loads
 from types import SimpleNamespace
@@ -9,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from shared.auth_middleware import require_auth
 from tests.stack import fresh_service
+from tests.webhook_server import webhook_server
 
 INTERNAL = {"X-Internal-Token": "service-token"}
 
@@ -65,20 +64,5 @@ def peers(tm, monkeypatch):
 
 @pytest.fixture
 def hook(tm, monkeypatch):
-    """An HTTP server that gets the webhooks: `hook.got` has (headers, raw body); `hook.status` is what it answers."""
-    monkeypatch.setenv("OUTBOUND_ALLOWED_NETWORKS", "127.0.0.0/8")
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            h.got.append((self.headers, self.rfile.read(int(self.headers["Content-Length"]))))
-            self.send_response(h.status)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-
-        def log_message(self, *a): pass
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
-    h = SimpleNamespace(got=[], status=200, url=f"http://127.0.0.1:{server.server_port}/x")
-    yield h
-    server.shutdown()
-    server.server_close()
+    with webhook_server(monkeypatch) as h:
+        yield h

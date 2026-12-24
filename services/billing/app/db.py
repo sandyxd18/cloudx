@@ -14,7 +14,7 @@ os.environ.setdefault("ACCEPT_DOMAIN_SCOPE", "true")   # billing handles domain-
 engine = create_engine(get_db_url("cloudx_billing", "BILLING_DATABASE_URL"), pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
-SEED, INVOICES, COLLECT, PRICES = 5011, 724017, 724018, 724019   # what lock() keeps to one process at a time
+SEED, INVOICES, COLLECT, PRICES, BUDGETS = 5011, 724017, 724018, 724019, 724020   # what lock() keeps to one process at a time
 
 
 def get_db():

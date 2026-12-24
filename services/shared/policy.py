@@ -268,6 +268,13 @@ _PROJECT_USER_ACTIONS = (
     "event:subscription:delete",
     "event:delivery:list",
     "event:delivery:retry",
+    # billing
+    "billing:cost:show",
+    "billing:budget:create",
+    "billing:budget:list",
+    "billing:budget:show",
+    "billing:budget:update",
+    "billing:budget:delete",
     # telemetry
     "telemetry:metric:list",
     "telemetry:alarm:create",

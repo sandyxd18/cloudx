@@ -127,7 +127,7 @@ class Stop(BaseException):
 
 @pytest.fixture
 def loop(monkeypatch):
-    def run(rounds, invoices=lambda n: True):
+    def run(rounds, invoices=lambda n: True, collected=lambda n: {"server": True}):
         log, clock, n = [], [1_800_000_100.0], [0]
 
         def sleep(s):
@@ -137,7 +137,8 @@ def loop(monkeypatch):
 
         monkeypatch.setattr(w.time, "time", lambda: clock[0])
         monkeypatch.setattr(w.time, "sleep", sleep)
-        monkeypatch.setattr(w, "collect_once", lambda: log.append("collect") or {})
+        monkeypatch.setattr(w, "collect_once", lambda: log.append("collect") or collected(n[0]))
+        monkeypatch.setattr(w, "_check_budgets", lambda: log.append("budgets") or True)
         monkeypatch.setattr(w, "_make_invoices", lambda: log.append("invoices") or invoices(n[0]))
         monkeypatch.setattr(w, "_cleanup_old_records", lambda: log.append("cleanup") or True)
         with pytest.raises(Stop):
@@ -158,6 +159,11 @@ def test_without_the_invoices_nothing_is_cleaned_up_and_they_are_tried_again_soo
     assert log.count("invoices") == 3 and log.count("cleanup") == 1 and log.index("cleanup") > log.index("invoices") + 2
 
 
+def test_budgets_are_checked_when_there_is_something_new(loop):
+    log = loop(4, collected=lambda n: [{"server": True, "volume": False}, {}, {"server": False}, {"volume": True}][n])
+    assert [x for x in log if x in ("collect", "budgets")] == ["collect", "budgets", "collect", "collect", "collect", "budgets"]
+
+
 @pytest.mark.parametrize("now, day, month", [
     ((2026, 11, 1), 1, (2026, 10)), ((2026, 11, 20), 1, (2026, 10)), ((2027, 1, 3), 1, (2026, 12)),
     ((2026, 11, 4), 5, (2026, 9)), ((2026, 11, 5), 5, (2026, 10)), ((2027, 1, 4), 5, (2026, 11)),
@@ -176,7 +182,15 @@ def test_the_invoices_are_asked_for_up_to_the_last_month(monkeypatch, now, day, 
 def test_an_answer_that_is_no_success_is_a_failure(monkeypatch):
     monkeypatch.setattr(w, "_billing_api", lambda: "http://b")
     monkeypatch.setattr(w, "_request", lambda *a, **kw: SimpleNamespace(status_code=405, text="Method Not Allowed"))
-    assert w._make_invoices() is False and w._cleanup_old_records() is False
+    assert w._make_invoices() is False and w._cleanup_old_records() is False and w._check_budgets() is False
+
+
+def test_the_check_of_the_budgets(monkeypatch, caplog):
+    caplog.set_level("INFO")
+    asked = []
+    monkeypatch.setattr(w, "_billing_api", lambda: "http://b")
+    monkeypatch.setattr(w, "_request", lambda method, url, **kw: asked.append((method, url)) or SimpleNamespace(status_code=200, text="", json=lambda: {"warnings": 2}))
+    assert w._check_budgets() is True and asked == [("POST", "http://b/billing/budgets/check")] and "2 warnings" in caplog.text
 
 
 def test_the_services_are_found_in_the_catalog(monkeypatch):

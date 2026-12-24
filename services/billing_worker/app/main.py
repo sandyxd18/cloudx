@@ -171,7 +171,20 @@ def collect_once() -> dict[str, bool]:
     return done
 
 
-# ── invoices and cleanup ─────────────────────────────────────────────────────
+# ── budgets, invoices and cleanup ────────────────────────────────────────────
+
+def _check_budgets() -> bool:
+    """Have billing-api compare the costs with the budgets; it sends the warnings."""
+    try:
+        r = _request("POST", f"{_billing_api()}/billing/budgets/check", timeout=120)
+        if r.status_code != 200:
+            raise RuntimeError(f"billing-api answered {r.status_code}: {r.text[:200]}")
+        if sent := r.json().get("warnings"):
+            log.info("Budgets: %s warnings", sent)
+        return _outcome("checking the budgets", None)
+    except Exception as e:
+        return _outcome("checking the budgets", e)
+
 
 def _make_invoices() -> bool:
     """Ask billing-api for the invoices of all finished months that miss one; before INVOICE_GENERATION_DAY not yet
@@ -207,7 +220,8 @@ def main_loop():
     invoiced = cleaned = 0.0   # when it worked last; one that failed is due again in the next round
     while True:
         try:
-            collect_once()
+            if any(collect_once().values()):   # else another worker did it, and checks them too
+                _check_budgets()
             if time.time() - invoiced >= 3600 and _make_invoices():
                 invoiced = time.time()
                 if invoiced - cleaned > 86400 and _cleanup_old_records():
