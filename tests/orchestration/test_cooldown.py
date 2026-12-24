@@ -17,7 +17,7 @@ def cycle(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(w, "_peers_resolvable", lambda peers: True)
     monkeypatch.setattr(w, "_spawn_server", lambda group, name: done.append("out") or {"id": "srv-3"})
     monkeypatch.setattr(w, "_terminate_server", lambda server_id, group: done.append("in") or True)
-    monkeypatch.setattr(w, "_record_history", lambda *a, **kw: None)
+    monkeypatch.setattr(w, "_record_history", lambda *a, **kw: True)
 
     def look(cpu, **scaled):
         done.clear()

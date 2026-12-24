@@ -94,8 +94,8 @@ def _get_scaling_groups() -> list[dict]:
     return []
 
 
-def _get_group_instances(group_id: str) -> list[dict]:
-    """Get instances in a scaling group."""
+def _get_group_instances(group_id: str) -> list[dict] | None:
+    """Get instances in a scaling group; None when they are not known now."""
     try:
         r = requests.get(
             f"{_peer('orchestration')}/scaling-groups/{group_id}/instances",
@@ -106,7 +106,7 @@ def _get_group_instances(group_id: str) -> list[dict]:
             return r.json()
     except Exception as e:
         log.error("Failed to get group instances: %s", e)
-    return []
+    return None
 
 
 def _get_server(server_id: str) -> dict | None:
@@ -276,10 +276,18 @@ def _record_history(
     instance_count_before: int,
     instance_count_after: int,
     server_name: str | None = None,
-):
-    """Record scaling history via orchestration-api."""
+) -> bool:
+    """Record scaling history via orchestration-api, which also makes the server one of the group and starts the cooldown."""
+    for wait in (2, 5, 0):
+        if _post_history(group_id, action, reason, server_id, avg_cpu_before, instance_count_before, instance_count_after, server_name):
+            return True
+        time.sleep(wait)
+    return False
+
+
+def _post_history(group_id, action, reason, server_id, avg_cpu_before, instance_count_before, instance_count_after, server_name) -> bool:
     try:
-        requests.post(
+        r = requests.post(
             f"{_peer('orchestration')}/scaling-groups/{group_id}/history",
             headers=_api_headers(),
             json={
@@ -293,8 +301,12 @@ def _record_history(
             },
             timeout=10,
         )
+        if r.status_code in (200, 201):
+            return True
+        log.error("Group %s: the %s was not recorded: %s %s", group_id, action, r.status_code, r.text[:200])
     except Exception as e:
-        log.debug("Failed to record history: %s", e)
+        log.error("Group %s: the %s was not recorded: %s", group_id, action, e)
+    return False
 
 
 def _seconds_since(t: str | None, now: datetime) -> float:
@@ -309,6 +321,8 @@ def _check_group(group: dict):
     """Evaluate and execute scaling for a single group."""
     group_id = group["id"]
     instances = _get_group_instances(group_id)
+    if instances is None:
+        return
     active_instances = [i for i in instances if i.get("status") == "active"]
     instance_count = len(active_instances)
     
@@ -357,13 +371,17 @@ def _check_group(group: dict):
                     if server_detail:
                         _add_member_to_pool(group["load_balancer_pool_id"], server_detail, group)
                 
-                _record_history(
+                if not _record_history(
                     group_id, "scale_out",
                     f"High CPU usage: {avg_cpu:.1f}%",
                     server_id, avg_cpu,
                     instance_count + i, instance_count + i + 1,
                     server_name,
-                )
+                ) and server_id:
+                    # nobody would know that it belongs to the group, and the next cycle would start another one
+                    if group.get("load_balancer_pool_id"):
+                        _remove_member_from_pool(group["load_balancer_pool_id"], server_id, group)
+                    _terminate_server(server_id, group)
         
         return
     
