@@ -372,3 +372,21 @@ def test_statistics_are_added_up(two, monkeypatch):
 def test_ovn_counts_nothing(two):
     got = two.ok("GET", f"/load-balancers/{two.nlb('n')['id']}/stats")
     assert got["requests"] is None and got["members"] == []
+
+
+@pytest.mark.parametrize("fixed, code, why", [([], 400, "no IPv4 address"), ([{"ip_address": "fd00::2", "ip_version": 6}], 400, "no IPv4 address"),
+                                              ([{"ip_address": "10.3.0.9", "subnet_id": "gone"}], 502, "VIP allocation failed")])
+def test_an_address_that_cannot_be_used_is_given_back(two, monkeypatch, fixed, code, why):
+    """The port of the VIP stayed in networking, one more with every attempt."""
+    real, made = two.m.peers.net, []
+
+    def net(method, path, *a, **k):
+        if method == "GET" and path == "/subnets/gone":
+            raise two.m.requests.ConnectionError("down")
+        got = real(method, path, *a, **k)
+        if method == "POST" and path == "/ports":
+            made.append(got["id"])
+            return {**got, "fixed_ips": fixed}
+        return got
+    monkeypatch.setattr(two.m.peers, "net", net)
+    assert why in new(two, code)["detail"] and len(made) == 1 and net_ports(two.net) == {}

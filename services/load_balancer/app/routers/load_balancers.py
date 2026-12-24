@@ -80,7 +80,7 @@ def create_load_balancer(payload: LoadBalancerIn, current: Caller("load-balancer
         lb.vip_port_id, lb.vip_port_name = vip["id"], vip.get("logical_port_name") or vip["name"]
         lb.vip_network_id = vip.get("network_id") or payload.vip_network_id
         db.commit()   # whatever comes: the address is given back with the load balancer
-        if lb.lb_type == "ALB" and (payload.topology == PAIR or (payload.topology is None and ":" not in lb.vip_address)):
+        if lb.lb_type == "ALB" and payload.topology != SINGLE:
             _pair(db, lb, must=payload.topology == PAIR)
         db.commit()
         if payload.floating_network:

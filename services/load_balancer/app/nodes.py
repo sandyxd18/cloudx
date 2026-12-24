@@ -47,8 +47,6 @@ def reach_of(lb: LoadBalancer) -> list[str] | None:
 
 def pair(db: Session, lb: LoadBalancer) -> bool:
     """Give a load balancer that runs on `host` a second side. Whether that is possible; the caller commits."""
-    if ":" in lb.vip_address:
-        raise HTTPException(409, "ACTIVE_STANDBY needs an IPv4 address: OVN moves no other")
     have = {s.host for s in lb.sides}   # some may be left when it was SINGLE for a moment only
     if len(have) != 2 or lb.host not in have:
         first = db.get(LBAgentHost, lb.host)

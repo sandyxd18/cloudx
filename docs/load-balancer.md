@@ -43,7 +43,7 @@ An ALB has a `topology`:
 | Its node loses power, or HAProxy dies | the other side has the VIP after 3 to 4 seconds. That is up to keepalived on the two nodes: no controller is needed | after 30 seconds `load-balancer-api` starts it on another node |
 | Addresses in the subnet | three | one |
 
-A new ALB is `ACTIVE_STANDBY` when two enabled nodes have keepalived and the `lb-worker` of this version, and its VIP is an IPv4 address. Otherwise, and with `--topology single`, it is `SINGLE`. `--topology active-standby` fails when it is not possible.
+A new ALB is `ACTIVE_STANDBY` when two enabled nodes have keepalived and the `lb-worker` of this version. Otherwise, and with `--topology single`, it is `SINGLE`. `--topology active-standby` fails when it is not possible.
 
 ```
 cloudx load-balancer create web --network app-net --type alb --topology active-standby
@@ -81,7 +81,7 @@ cloudx load-balancer delete web --wait
 
 The first pool of a listener gets its traffic. Later pools are for L7 policies, or for `listener update --default-pool`.
 
-HTTPS needs a certificate first, see [TLS](#tls).
+HTTPS needs a certificate first, see [TLS](#tls). The network of the VIP needs an IPv4 subnet.
 
 A pool with `--server-group` has the servers of a group as members; `pool sync` updates them.
 
@@ -159,7 +159,7 @@ An NLB also answers clients in its own subnet, and members may be clients of it.
 cloudx load-balancer stats web
 ```
 
-`GET /load-balancers/{ref}/stats` has the open connections, and since each of them was made the connections, requests, errors and bytes, in all, of each listener and of each member. The error count of a listener is its answers with a 5xx; of a member also connections that failed. The nodes report every 30 seconds. The numbers go on after a reload and after a move; what a connection does that is still open in the old HAProxy after a change is not counted.
+`GET /load-balancers/{ref}/stats` has the open connections, and since each of them was made the connections, requests, errors and bytes, in all, of each listener and of each member. The error count of a listener is its answers with a 5xx; of a member also connections that failed. The nodes report every 30 seconds, and what a node counted since then is lost with it when it dies. The numbers go on after a reload and after a move; what a connection does that is still open in the old HAProxy after a change is not counted.
 
 OVN counts nothing, so of an NLB these are empty and only the status of the members is there. For graphs and alarms there are the [metrics](telemetry-billing-events.md) `lb_*`.
 

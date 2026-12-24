@@ -23,6 +23,8 @@ import logging
 import os
 import shutil
 import socket
+import sys
+import threading
 import time
 from pathlib import Path
 
@@ -69,6 +71,23 @@ def addresses(ns: str, dev: str) -> list[str]:
     return [line.split()[3] for line in out.splitlines() if len(line.split()) > 3]
 
 
+# five times, because it takes OVN a moment to send the packets of a port that is new here
+ANNOUNCE = r"""
+import socket, sys, time
+mac, ip = bytes.fromhex(sys.argv[2].replace(":", "")), socket.inet_aton(sys.argv[3])
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+s.bind((sys.argv[1], 0x0806))
+for _ in range(5):
+    s.send(b"\xff" * 6 + mac + bytes.fromhex("08060001080006040001") + mac + ip + b"\0" * 6 + ip)
+    time.sleep(1)
+"""
+
+
+def announce(ns: str, dev: str, mac: str, address: str) -> None:
+    """Tell the neighbours whose address it is now (gratuitous ARP), while the work goes on."""
+    threading.Thread(target=sh, args=("ip", "netns", "exec", ns, sys.executable, "-c", ANNOUNCE, dev, mac, address), kwargs={"ok": True}, daemon=True).start()
+
+
 def ensure_netns(lb: dict) -> None:
     (ns, dev), side = names(lb["id"]), lb.get("side")
     port, mac, address = (side["port_name"], side["mac"], side["address"]) if side else (lb["vip_port_name"], lb["vip_mac"], lb["vip_address"])
@@ -82,7 +101,8 @@ def ensure_netns(lb: dict) -> None:
     if side:   # haproxy listens on the VIP on both sides, and only one of them has it
         sh("ip", "netns", "exec", ns, "sysctl", "-q", "-w", "net.ipv4.ip_nonlocal_bind=1")
     keep = {f"{address}/{lb['vip_prefix']}"} | ({f"{lb['vip_address']}/{lb['vip_prefix']}"} if side and pid_of(ROOT / lb["id"], "keepalived") else set())
-    for old in addresses(ns, dev):   # of the time that it had one side, or two
+    there = addresses(ns, dev)
+    for old in there:   # of the time that it had one side, or two
         if old not in keep:
             sh(*x, "addr", "del", old, "dev", dev, ok=True)
     sh(*x, "link", "set", dev, "address", mac)
@@ -91,6 +111,8 @@ def ensure_netns(lb: dict) -> None:
     sh(*x, "link", "set", "lo", "up")
     if lb.get("vip_gateway"):
         sh(*x, "route", "replace", "default", "via", lb["vip_gateway"])
+    if not side and f"{address}/{lb['vip_prefix']}" not in there:
+        announce(ns, dev, mac, address)   # it can have been on another node, or with the MAC address of a side
 
 
 def pid_of(d: Path, what: str = "haproxy") -> int | None:
@@ -206,6 +228,7 @@ def keepalived_cfg(lb: dict, d: Path) -> str:
     return f"""global_defs {{
     router_id {side['id']}
     script_user root
+    enable_script_security
     vrrp_garp_master_refresh 30
 }}
 vrrp_script haproxy {{

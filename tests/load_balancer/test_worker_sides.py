@@ -148,3 +148,37 @@ def test_a_reload_starts_at_zero(side, monkeypatch):
     w.tick()   # the 20 of the first haproxy are counted before it goes
     w.add_up("lb1", [{**ROWS[0], "req_tot": "30"}])   # more than the first one had, but all of them are new
     assert w._unsent["lb1"]["l1"]["requests"] == 20 + 30
+
+
+def test_an_address_that_comes_back_to_one_node_is_announced(monkeypatch, tmp_path):
+    """The neighbours still had the MAC address of the side, and nobody could connect until they asked again."""
+    told, there = [], ["10.0.0.6/24"]
+    monkeypatch.setattr(w, "ROOT", tmp_path)
+    monkeypatch.setattr(w, "sh", lambda *c, ok=False: "")
+    monkeypatch.setattr(w, "run", lambda *a, **k: type("R", (), {"returncode": 1}))
+    monkeypatch.setattr(w, "addresses", lambda ns, dev: there)
+    monkeypatch.setattr(w, "announce", lambda *a: told.append(a))
+    single = {k: v for k, v in half().items() if k not in ("side", "peer", "give_away")}
+    w.ensure_netns(single)
+    assert told == [("qlb-lb1", "lblb1", "fa:16:3e:00:00:09", "10.0.0.5")]
+    there[:] = ["10.0.0.5/24"]
+    w.ensure_netns(single)   # it was there already
+    there[:] = []
+    w.ensure_netns(half())   # keepalived does it for the VIP
+    assert len(told) == 1
+
+
+def test_what_an_announcement_looks_like(monkeypatch):
+    sent = []
+
+    class Socket:
+        def __init__(self, *a): pass
+        def bind(self, a): sent.append(a)
+        def send(self, frame): sent.append(frame)
+    monkeypatch.setattr(w.sys, "argv", ["-c", "lb1", "fa:16:3e:00:00:09", "10.0.0.5"])
+    monkeypatch.setattr("socket.socket", Socket)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    exec(w.ANNOUNCE, {})
+    mac, ip = bytes.fromhex("fa163e000009"), bytes([10, 0, 0, 5])
+    assert sent[0] == ("lb1", 0x0806) and len(sent) == 6
+    assert sent[1] == b"\xff" * 6 + mac + bytes.fromhex("0806" "0001080006040001") + mac + ip + b"\0" * 6 + ip
