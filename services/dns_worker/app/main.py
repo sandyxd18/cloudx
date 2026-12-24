@@ -1,8 +1,9 @@
 """dns-worker: renders dns-api's state into two BIND instances and reloads them.
 
-  auth      public zones, no recursion, answers on dns_public_address
+  auth      public zones, no recursion, answers on dns_public_address (one address or several: ns1, ns2 ...)
   resolver  every zone + forwarders for tenants, answers on dns_resolver_address
-Both run from /var/lib/cloudx/dns/<role>/ (units cloudx-named-auth / cloudx-named-resolver).
+Both run from /var/lib/cloudx/dns/<role>/ (units cloudx-named-auth / cloudx-named-resolver). Several controllers can run it: all serve
+the same zones, each on those of the addresses that it has (docs/dns.md). What one is enough for is done by the one that dns-api names.
 ponytail: polls every 5s and rewrites only what changed; use `rndc addzone` if reloading all zones gets slow.
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ import shutil
 import socket
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import dns.exception
@@ -25,10 +27,12 @@ import dns.message
 import dns.query
 import dns.rdatatype
 import requests
-from shared import catalog, dns_names, servers
+from shared import catalog, dns_names, key_client, servers
 from shared.dns_render import hostmaster_from_email, render_named_conf, render_zone
 from shared.internal import internal_headers
 from shared.proc import NOT_FOUND, run
+
+from .files import make
 
 log = logging.getLogger("dns-worker")
 ROOT = Path(os.getenv("DNS_STATE_DIR", "/var/lib/cloudx/dns"))
@@ -36,6 +40,10 @@ INTERVAL = int(os.getenv("DNS_WORKER_INTERVAL", "5"))
 SWEEP_INTERVAL = int(os.getenv("DNS_SWEEP_INTERVAL", "60"))
 PROOF_INTERVAL = 20
 PORTS = {"auth": 953, "resolver": 954}
+CHECK_PORTS = {"auth": 5301, "resolver": 5302}   # on 127.0.0.1: also a host that has none of the addresses now must be ready
+HOST = socket.gethostname()
+FILES_INTERVAL = 2
+_secrets: dict[str, str] = {}
 
 
 def csv(name: str) -> list[str]:
@@ -43,8 +51,8 @@ def csv(name: str) -> list[str]:
 
 
 def role_cfg(role: str) -> dict:
-    addr = os.getenv("DNS_PUBLIC_ADDRESS", "172.20.0.120") if role == "auth" else os.getenv("DNS_RESOLVER_ADDRESS", "172.20.0.118")
-    return {"root": str(ROOT / role), "address": addr, "control_port": PORTS[role],
+    addrs = dns_names.public_addresses() if role == "auth" else [os.getenv("DNS_RESOLVER_ADDRESS", "").strip() or "172.20.0.118"]
+    return {"root": str(ROOT / role), "addresses": addrs, "control_port": PORTS[role], "check_port": CHECK_PORTS[role],
             "forwarders": csv("DNS_UPSTREAM"), "clients": csv("DNS_RESOLVER_CLIENTS"), "rate_limit": os.getenv("DNS_RATE_LIMIT", "20")}
 
 
@@ -53,7 +61,7 @@ def ask_serial(role: str, name: str) -> int | None:
     q = dns.message.make_query(name, "SOA")
     q.flags &= ~dns.flags.RD
     try:
-        r = dns.query.udp(q, role_cfg(role)["address"], timeout=1)
+        r = dns.query.udp(q, "127.0.0.1", port=CHECK_PORTS[role], timeout=1)
     except (OSError, dns.exception.DNSException):
         return None
     found = [rd.serial for rrset in r.answer if rrset.rdtype == dns.rdatatype.SOA for rd in rrset]
@@ -67,6 +75,28 @@ def why(output: str, name: str) -> str:
     return "; ".join(lines)[:500] or "refused by the name server"
 
 
+def secret(key_id: str) -> str:
+    """A key of a secondary, from key-manager; asked once, so that name servers go on when it is away."""
+    if key_id not in _secrets:
+        _secrets[key_id] = key_client.fetch_passphrase(key_id)
+    return _secrets[key_id]
+
+
+def text_of(z: dict, name_servers: list[str], old: str) -> str:
+    """What goes into the file of a zone. `old`: what is there."""
+    if not z.get("file"):
+        if z.get("type") == "secondary":
+            raise LookupError("there is no copy of it")
+        return render_zone(z, z["recordsets"], name_servers, hostmaster_from_email(z["email"]))
+    head = f"; made by a worker, version {z['file']} {z.get('type')}\n"
+    if old.startswith(head):
+        return old
+    r = requests.get(f"{catalog.url('dns').rstrip('/')}/internal/files/{z['id']}", headers=internal_headers(), timeout=30)
+    r.raise_for_status()
+    body = r.json()
+    return f"; made by a worker, version {body['serial']} {z.get('type')}\n{body['content']}"
+
+
 def sync(role: str, state: dict) -> tuple[bool, dict[str, str], str | None]:
     """Write conf and zone files for one role. Returns (changed, zones that BIND refuses with the reason, why it refuses the conf)."""
     cfg = role_cfg(role)
@@ -76,21 +106,25 @@ def sync(role: str, state: dict) -> tuple[bool, dict[str, str], str | None]:
         run(["rndc-confgen", "-a", "-A", "hmac-sha256", "-k", "rndc-key", "-c", str(root / "rndc.key")], check=True, timeout=30)
     zones = [z for z in state["zones"] if role in roles_of(z)]
     changed, served, refused = False, set(), {}
+    name_servers = [f"{n}." for n in state.get("name_servers") or [f"ns1.{state['base']}"]]
     for z in zones:
         f = root / "zones" / f"{z['name']}.zone"
         tmp = f.with_suffix(".tmp")
         try:
-            body = render_zone(z, z["recordsets"], f"ns1.{state['base']}.", hostmaster_from_email(z["email"]))
-            if not (f.exists() and f.read_text() == body):
+            old = f.read_text() if f.exists() else ""
+            body = text_of(z, name_servers, old)
+            if body != old:
                 tmp.write_text(body)
                 r = run(["named-checkzone", "-k", "ignore", "-i", "local", z["name"], str(tmp)], check=False, timeout=30)
                 if r.returncode:
                     raise ValueError(why(r.stdout, z["name"]))
                 tmp.replace(f)
                 changed = True
-        except ValueError as exc:   # the version of before stays
+        except LookupError:   # copied never, or too long ago
+            continue
+        except (ValueError, requests.RequestException) as exc:   # the version of before stays
             tmp.unlink(missing_ok=True)
-            refused[z["name"]] = str(exc)
+            refused[z["name"]] = str(exc)[:500]
         if f.exists():
             served.add(z["name"])
     for old in (root / "zones").glob("*"):
@@ -98,10 +132,16 @@ def sync(role: str, state: dict) -> tuple[bool, dict[str, str], str | None]:
             old.unlink()
             changed = True
     conf, bad_conf = root / "named.conf", None
-    text = render_named_conf(role, [z for z in zones if z["name"] in served], cfg)
-    if not conf.exists() or conf.read_text() != text:
+    try:
+        ready = [{**z, "keyed": [{**k, "secret": secret(k["secret_id"])} for k in z.get("keyed", [])] if role == "auth" else []} for z in zones if z["name"] in served]
+        text = render_named_conf(role, ready, cfg)
+    except RuntimeError as exc:
+        text, bad_conf = None, f"the key of a secondary could not be read: {exc}"
+    if text and (not conf.exists() or conf.read_text() != text):
         tmp = root / "named.conf.tmp"
-        tmp.write_text(text)
+        tmp.unlink(missing_ok=True)
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:   # it can have keys
+            fh.write(text)
         r = run(["named-checkconf", str(tmp)], check=False, timeout=30)
         if r.returncode:
             bad_conf = f"the name server's configuration is refused: {why(r.stdout, '')}"
@@ -210,7 +250,9 @@ def collect_want(unavailable: set | None = None, reverse: list[str] = ()) -> lis
 
 def run_sweep() -> None:
     api = catalog.url("dns").rstrip("/")
-    known = requests.get(f"{api}/internal/records", headers=internal_headers(), timeout=10).json()
+    known = requests.get(f"{api}/internal/records", params={"host": HOST}, headers=internal_headers(), timeout=10).json()
+    if not known.get("leads", True):
+        return
     have = known["records"]
     unavailable: set = set()
     todo, gone = sweep(collect_want(unavailable, known.get("reverse", [])), have, keep_kinds=unavailable)
@@ -252,7 +294,8 @@ class Worker:
     def _role(self, role: str, state: dict) -> dict[str, str]:
         """zone -> what is wrong with it on this name server."""
         changed, refused, bad_conf = sync(role, state)
-        zones = {z["name"]: z["serial"] for z in state["zones"] if role in roles_of(z)}
+        # of a zone that another worker makes, the version that there is: the next one takes a moment
+        zones = {z["name"]: z.get("file") or z["serial"] for z in state["zones"] if role in roles_of(z) and not (z.get("type") == "secondary" and not z.get("file"))}
         wanted = {n: s for n, s in zones.items() if n not in refused}
         if not changed and wanted and ask_serial(role, next(iter(wanted))) is None:   # one question a round tells whether it still runs
             for key in [k for k in self.answers if k[0] == role]:
@@ -293,7 +336,7 @@ class Worker:
         self.said = wrong
         zones = {z["id"]: {"serial": min((self.answers.get((role, z["name"]), 0) for role in roles_of(z)), default=0), "error": wrong.get(z["name"])}
                  for z in state["zones"]}
-        requests.post(f"{api}/internal/served", json={"host": socket.gethostname(), "zones": zones}, headers=internal_headers(), timeout=20).raise_for_status()
+        requests.post(f"{api}/internal/served", json={"host": HOST, "zones": zones}, headers=internal_headers(), timeout=20).raise_for_status()
 
 
 def ask(name: str, rtype: str) -> list[str] | None:
@@ -312,7 +355,7 @@ def ask(name: str, rtype: str) -> list[str] | None:
 def find_proof(zone: dict) -> str:
     """Whether the domain is the zone's owner's: it points to our name server, or they wrote the text that we gave them in it."""
     servers_ = ask(zone["name"], "NS")
-    if servers_ and zone["name_server"].lower() in {x.lower().rstrip(".") for x in servers_}:
+    if servers_ and set(zone.get("name_servers") or [zone["name_server"]]) & {x.lower().rstrip(".") for x in servers_}:
         return "delegated"
     texts = ask(zone["txt_name"], "TXT")
     if texts and f'"{zone["txt_value"]}"' in texts:
@@ -322,7 +365,7 @@ def find_proof(zone: dict) -> str:
 
 def check_proofs() -> None:
     api = catalog.url("dns").rstrip("/")
-    r = requests.get(f"{api}/internal/proofs", headers=internal_headers(), timeout=10)
+    r = requests.get(f"{api}/internal/proofs", params={"host": HOST}, headers=internal_headers(), timeout=10)
     r.raise_for_status()
     for z in r.json()["zones"]:
         requests.post(f"{api}/internal/zones/{z['id']}/proof", json={"found": find_proof(z)}, headers=internal_headers(), timeout=10)
@@ -337,8 +380,53 @@ def watch_proofs() -> None:
         time.sleep(PROOF_INTERVAL)
 
 
+class Files:
+    """Makes the zones that dns-api asks this worker for. Copies wait for other servers, so they do not stand in line with the rest."""
+
+    def __init__(self):
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="copy")
+        self.busy: set[str] = set()
+
+    def _one(self, api: str, job: dict, name_servers: list[str]) -> None:
+        try:
+            r = requests.put(f"{api}/internal/files/{job['id']}", json=make(job, name_servers), headers=internal_headers(), timeout=60)
+            if r.status_code not in (404, 409):   # gone or changed meanwhile: it comes again if it is still wanted
+                r.raise_for_status()
+        except Exception as exc:
+            log.warning("zone %s was not made: %s", job["name"], exc)
+        finally:
+            self.busy.discard(job["id"])
+
+    def round(self) -> None:
+        api = catalog.url("dns").rstrip("/")
+        r = requests.get(f"{api}/internal/files/due", params={"host": HOST}, headers=internal_headers(), timeout=20)
+        r.raise_for_status()
+        body = r.json()
+        name_servers = [f"{n}." for n in body.get("name_servers", [])]
+        for job in body["zones"]:
+            if job["id"] in self.busy:
+                continue
+            self.busy.add(job["id"])
+            if job["type"] == "secondary":
+                self.pool.submit(self._one, api, job, name_servers)
+            else:
+                self._one(api, job, name_servers)
+
+
+def watch_files() -> None:
+    files = Files()
+    while True:
+        try:
+            files.round()
+        except Exception as exc:  # best-effort: an API of before does not have it, or it is down
+            log.warning("could not ask for zones to make: %s", exc)
+            time.sleep(10)
+        time.sleep(FILES_INTERVAL)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s  %(message)s")
+    threading.Thread(target=watch_files, daemon=True).start()
     threading.Thread(target=watch_proofs, daemon=True).start()   # the internet can be slow, and zones should not wait for it
     worker, last = Worker(), 0.0
     while True:

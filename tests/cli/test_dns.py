@@ -3,6 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cli"))
 
+import pytest  # noqa: E402
 from click.testing import CliRunner  # noqa: E402
 
 from cloudx_cli.commands import dns as dnscmd  # noqa: E402
@@ -36,8 +37,41 @@ def test_zone_show_prints_the_platform_name_server(monkeypatch):
     def reply(method, url):
         if url.endswith("/zones"):
             return {"zones": [{"name": "elb.cloud.lab", "kind": "platform"}, {"name": "cloud.lab", "kind": "platform"}]}
-        return {"name": "example.com", "kind": "user", "scope": "public"}
-    assert "NS: ns1.cloud.lab" in run(monkeypatch, ["zone", "show", "example.com"], reply)[1]
+        return {"name": "example.com", "kind": "user", "scope": "public", "name_servers": ["ns1.cloud.lab", "ns2.cloud.lab"], "dnssec": {"ds": "1 13 2 ab"}}
+    out = run(monkeypatch, ["zone", "show", "example.com"], reply)[1]
+    assert "NS: ns1.cloud.lab\nNS: ns2.cloud.lab\nDS: 1 13 2 ab" in out
+
+
+def test_copied_zones(monkeypatch, tmp_path):
+    f = tmp_path / "key"
+    f.write_text("c2VjcmV0\n")
+    key = {"name": "k1", "algorithm": "hmac-sha256", "secret": "c2VjcmV0"}
+    calls, out = run(monkeypatch, ["zone", "create", "partner.org", "--master", "192.0.2.1", "--master", "192.0.2.2", "--tsig-name", "k1", "--tsig-secret-file", str(f)],
+                     lambda m, u: {"name": "partner.org"})
+    assert calls[0][2] == {"name": "partner.org", "ttl": 300, "scope": "public", "type": "secondary", "masters": ["192.0.2.1", "192.0.2.2"], "tsig": key}
+    assert "c2VjcmV0" not in out
+    assert run(monkeypatch, ["zone", "update", "partner.org", "--no-tsig"])[0][0] == ("patch", "/zones/partner.org", {"tsig": None})
+    assert run(monkeypatch, ["zone", "update", "partner.org", "--master", "192.0.2.3"])[0][0][2] == {"masters": ["192.0.2.3"]}
+    assert run(monkeypatch, ["zone", "refresh", "partner.org"])[0][0][:2] == ("post", "/zones/partner.org/refresh")
+    monkeypatch.setattr(dnscmd, "_api", lambda *a, **k: pytest.fail("nothing should be sent"))
+    assert CliRunner().invoke(cli, ["dns", "zone", "create", "a.org", "--tsig-name", "k1"]).exit_code == 2
+
+
+def test_dnssec(monkeypatch):
+    z = {"name": "example.com", "dnssec": {"ds": "1 13 2 ab", "key_tag": 1}}
+    calls, out = run(monkeypatch, ["dnssec", "enable", "example.com"], lambda m, u: z)
+    assert calls[0][:2] == ("post", "/zones/example.com/dnssec") and "example.com. DS 1 13 2 ab" in out
+    assert "1 13 2 ab" in run(monkeypatch, ["dnssec", "show", "example.com"], lambda m, u: z)[1]
+    assert run(monkeypatch, ["dnssec", "disable", "example.com", "--yes"])[0][0][:2] == ("delete", "/zones/example.com/dnssec")
+    monkeypatch.setattr(dnscmd, "_api", lambda *a, **k: pytest.fail("not without a yes"))
+    r = CliRunner().invoke(cli, ["dns", "dnssec", "disable", "example.com"], input="n\n")
+    assert r.exit_code == 1 and "registrar" in r.output
+
+
+def test_a_secondary_with_a_key(monkeypatch):
+    calls, out = run(monkeypatch, ["secondary", "add", "z", "203.0.113.5", "--tsig"], lambda m, u: {"id": "s1", "address": "203.0.113.5", "key_name": "cloudx-1", "tsig": {
+        "name": "cloudx-1", "algorithm": "hmac-sha256", "secret": "S3"}})
+    assert calls[0][2] == {"address": "203.0.113.5", "tsig": True} and "S3" in out and "not shown again" in out
 
 
 UNPROVEN = {"name": "corp.example.com", "kind": "user", "scope": "internal", "proof": None,

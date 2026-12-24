@@ -2,9 +2,9 @@ import pytest
 
 from shared.dns_render import hostmaster_from_email, render_named_conf, render_zone
 
-CFG = {"root": "/var/lib/cloudx/dns/auth", "address": "172.20.0.120", "control_port": 953,
+CFG = {"root": "/var/lib/cloudx/dns/auth", "addresses": ["172.20.0.120"], "control_port": 953, "check_port": 5301,
        "forwarders": ["1.1.1.1", "8.8.8.8"], "clients": ["10.0.0.0/8"]}
-RCFG = {**CFG, "root": "/var/lib/cloudx/dns/resolver", "address": "172.20.0.118", "control_port": 954}
+RCFG = {**CFG, "root": "/var/lib/cloudx/dns/resolver", "addresses": ["172.20.0.118"], "control_port": 954, "check_port": 5302}
 
 
 def zone(name, scope="public", secondaries=()):
@@ -16,7 +16,7 @@ def test_render_zone():
         {"name": "@", "type": "A", "ttl": None, "records": ["1.2.3.4"]},
         {"name": "www", "type": "CNAME", "ttl": 60, "records": ["example.com."]},
         {"name": "@", "type": "TXT", "ttl": None, "records": ['v=spf1 "x" ; \\y']},
-    ], "ns1.cloud.lab.", "hostmaster.cloud.lab.")
+    ], ["ns1.cloud.lab."], "hostmaster.cloud.lab.")
     assert "$ORIGIN example.com." in out and "$TTL 300" in out
     assert "@ IN SOA ns1.cloud.lab. hostmaster.cloud.lab. 7 " in out
     assert "@ IN NS ns1.cloud.lab." in out
@@ -27,7 +27,7 @@ def test_render_zone():
 
 def test_txt_is_split_in_255_byte_strings_and_never_breaks_a_line():
     out = render_zone(zone("example.com"), [{"name": "@", "type": "TXT", "ttl": None, "records": ["a" * 600]}],
-                      "ns1.cloud.lab.", "h.cloud.lab.")
+                      ["ns1.cloud.lab."], "h.cloud.lab.")
     line = next(x for x in out.splitlines() if " TXT " in x)
     assert line.count('"') == 6 and "\n" not in line
 

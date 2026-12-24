@@ -31,3 +31,28 @@ export const withText = (items, text, fields) => {
 /** What an import did, in one line. */
 export const importText = (r) => [['created', 'added'], ['updated', 'changed'], ['deleted', 'deleted'], ['unchanged', 'the same']]
   .filter(([k]) => r[k]).map(([k, t]) => `${r[k]} ${t}`).join(', ') || 'The file has no records'
+
+export const ALGORITHMS = ['hmac-sha256', 'hmac-sha384', 'hmac-sha512', 'hmac-sha224', 'hmac-sha1'].map(value => ({ value, label: value }))
+
+/** Text with several values, on lines or with commas between them. */
+export const listOf = (text) => text.split(/[\s,]+/).filter(Boolean)
+
+export const zoneForm = (z) => ({
+  name: '', scope: 'public', email: z?.email || '', ttl: String(z?.ttl || 300), description: z?.description || '',
+  copy: z?.type === 'secondary', masters: (z?.masters || []).join('\n'),
+  key: z?.tsig ? 'keep' : 'none', keyName: '', algorithm: 'hmac-sha256', secret: '',
+})
+
+/** What the API takes to make a zone, or to change `zone`. A copy has its TTL and contact from the other server. */
+export const zoneBody = (f, zone) => {
+  const tsig = f.key === 'new' ? { name: f.keyName.trim(), algorithm: f.algorithm, secret: f.secret.trim() } : null
+  return {
+    ...(zone ? {} : { name: f.name.trim(), scope: f.scope }),
+    description: f.description.trim() || null,
+    ...(f.copy
+      ? { ...(zone ? {} : { type: 'secondary' }), masters: listOf(f.masters), ...(f.key === 'new' || (zone?.tsig && f.key === 'none') ? { tsig } : {}) }
+      : { ttl: Number(f.ttl), ...(f.email.trim() ? { email: f.email.trim() } : {}) }),
+  }
+}
+
+export const zoneReady = (f, zone) => Boolean((zone || f.name.trim()) && (!f.copy || (listOf(f.masters).length && (f.key !== 'new' || (f.keyName.trim() && f.secret.trim())))))

@@ -22,9 +22,29 @@ def _u(path: str) -> str:
     return f"{DEFAULT_URLS['dns']}{path}"
 
 
+ALGORITHMS = ("hmac-sha256", "hmac-sha384", "hmac-sha512", "hmac-sha224", "hmac-sha1")
+
+
+def _tsig(name: str | None, algorithm: str | None, secret_file) -> dict | None:
+    """The key that another server gave. Its secret comes from a file, so that it is not in the shell's history."""
+    if not name and not secret_file:
+        return None
+    if not (name and secret_file):
+        raise click.UsageError("--tsig-name and --tsig-secret-file go together")
+    return {"name": name, "algorithm": algorithm or "hmac-sha256", "secret": secret_file.read().strip()}
+
+
+def _tsig_options(f):
+    for option in (click.option("--tsig-secret-file", type=click.File("r"), default=None, help="File with the key's secret in base64 (- is the standard input)"),
+                   click.option("--tsig-algorithm", type=click.Choice(ALGORITHMS), default=None, help="hmac-sha256 when not given"),
+                   click.option("--tsig-name", default=None, help="Name of the key that the other server asks for")):
+        f = option(f)
+    return f
+
+
 def _show(ctx, z: dict) -> None:
     """A zone, and how to prove whose it is while nobody knows."""
-    _output({k: v for k, v in z.items() if k != "error" or v}, ctx.obj["fmt"])
+    _output({k: v for k, v in z.items() if k not in ("error", "dnssec", "tsig") or v}, ctx.obj["fmt"])
     v = z.get("verification")
     if v:
         served = "is from before there was a check" if z.get("proof") else "is not served to VMs by the platform's resolver yet"
@@ -51,7 +71,7 @@ def zone():
 def zone_list(ctx, proof, name):
     q = urlencode(_given(proof=proof, name=name))
     _output(_api("get", _u("/zones" + (f"?{q}" if q else "")), ctx.obj["profile"])["zones"], ctx.obj["fmt"],
-            ["id", "name", "project_id", "scope", "kind", "status", "error", "proof", "serial", "description"])
+            ["id", "name", "project_id", "scope", "kind", "type", "status", "error", "proof", "serial", "description"])
 
 
 @zone.command("create")
@@ -60,9 +80,14 @@ def zone_list(ctx, proof, name):
 @click.option("--ttl", type=int, default=300)
 @click.option("--internal", is_flag=True, help="Private zone: served to tenant VMs only, never to the internet")
 @click.option("--description", default=None)
+@click.option("--master", "masters", multiple=True, help="Copy the zone from the name server with this address (several: the first that answers)")
+@_tsig_options
 @click.pass_context
-def zone_create(ctx, name, email, ttl, internal, description):
-    body = {"name": name, "ttl": ttl, "scope": "internal" if internal else "public", **({"email": email} if email else {}), **_given(description=description)}
+def zone_create(ctx, name, email, ttl, internal, description, masters, tsig_name, tsig_algorithm, tsig_secret_file):
+    """Make a zone, or with --master a copy of one whose records are on another name server"""
+    key = _tsig(tsig_name, tsig_algorithm, tsig_secret_file)
+    body = {"name": name, "ttl": ttl, "scope": "internal" if internal else "public", **({"email": email} if email else {}), **_given(description=description),
+            **({"type": "secondary", "masters": list(masters)} if masters else {}), **({"tsig": key} if key else {})}
     _show(ctx, _api("post", _u("/zones"), ctx.obj["profile"], json=body))
 
 
@@ -72,11 +97,12 @@ def zone_create(ctx, name, email, ttl, internal, description):
 def zone_show(ctx, ref):
     """Show a zone and the name servers to enter at your registrar"""
     data = _api("get", _u(f"/zones/{ref}"), ctx.obj["profile"])
-    base = _api("get", _u("/zones"), ctx.obj["profile"])["zones"]
-    root = min((z["name"] for z in base if z["kind"] == "platform"), key=len, default=None)
     _show(ctx, data)
-    if data["kind"] == "user" and data["scope"] == "public" and root:
-        click.echo(f"NS: ns1.{root}")
+    if data["kind"] == "user":
+        for n in data.get("name_servers", []):
+            click.echo(f"NS: {n}")
+    if data.get("dnssec"):
+        click.echo(f"DS: {data['dnssec']['ds']}")
 
 
 @zone.command("update")
@@ -84,9 +110,13 @@ def zone_show(ctx, ref):
 @click.option("--email", default=None)
 @click.option("--ttl", type=int, default=None)
 @click.option("--description", default=None, help='"" takes it away')
+@click.option("--master", "masters", multiple=True, help="Of a copied zone: the name servers to copy it from, instead of those of before")
+@_tsig_options
+@click.option("--no-tsig", is_flag=True, help="Copy it without a key")
 @click.pass_context
-def zone_update(ctx, ref, email, ttl, description):
-    body = _given(email=email, ttl=ttl, description=description)
+def zone_update(ctx, ref, email, ttl, description, masters, tsig_name, tsig_algorithm, tsig_secret_file, no_tsig):
+    key = _tsig(tsig_name, tsig_algorithm, tsig_secret_file)
+    body = {**_given(email=email, ttl=ttl, description=description), **({"masters": list(masters)} if masters else {}), **({"tsig": key} if key or no_tsig else {})}
     _output(_api("patch", _u(f"/zones/{ref}"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
 
 
@@ -96,6 +126,14 @@ def zone_update(ctx, ref, email, ttl, description):
 def zone_verify(ctx, ref):
     """Look for the proof that the name is yours now, instead of at the next check"""
     _show(ctx, _api("post", _u(f"/zones/{ref}/verify"), ctx.obj["profile"]))
+
+
+@zone.command("refresh")
+@click.argument("ref")
+@click.pass_context
+def zone_refresh(ctx, ref):
+    """Ask the other name server now whether a copied zone has changed"""
+    _output(_api("post", _u(f"/zones/{ref}/refresh"), ctx.obj["profile"]), ctx.obj["fmt"])
 
 
 @zone.command("trust")
@@ -139,6 +177,44 @@ def zone_import(ctx, ref, file, replace, create):
     for n in r.pop("notes", []):
         click.echo(n, err=True)
     _output(r, ctx.obj["fmt"])
+
+
+@dns.group("dnssec")
+def dnssec():
+    """Sign a zone, so that others can check that its answers are real"""
+
+
+@dnssec.command("enable")
+@click.argument("ref")
+@click.pass_context
+def dnssec_enable(ctx, ref):
+    """Sign a public zone. Then enter the DS record at the registrar of the domain."""
+    z = _api("post", _u(f"/zones/{ref}/dnssec"), ctx.obj["profile"])
+    _output(z["dnssec"], ctx.obj["fmt"])
+    click.echo(f"Wait until `cloudx dns zone show {ref}` says ACTIVE, then enter this at the registrar of the domain: {z['name']}. DS {z['dnssec']['ds']}", err=True)
+
+
+@dnssec.command("show")
+@click.argument("ref")
+@click.pass_context
+def dnssec_show(ctx, ref):
+    """The DS record for the registrar, the public key, and until when the signatures are good"""
+    found = _api("get", _u(f"/zones/{ref}"), ctx.obj["profile"])["dnssec"]
+    if not found:
+        raise click.ClickException("the zone is not signed")
+    _output(found, ctx.obj["fmt"])
+
+
+@dnssec.command("disable")
+@click.argument("ref")
+@click.option("--yes", is_flag=True, help="Do not ask")
+@click.pass_context
+def dnssec_disable(ctx, ref, yes):
+    """Sign a zone no longer. First take the DS record away at the registrar and wait a day."""
+    if not yes:
+        click.confirm("While a DS record of this zone is at its registrar, or was until a day ago, the domain stops working for everyone who checks "
+                      "signatures. Its key is deleted and cannot be brought back. Go on?", abort=True)
+    _api("delete", _u(f"/zones/{ref}/dnssec"), ctx.obj["profile"])
 
 
 @dns.group("record")
@@ -215,16 +291,20 @@ def secondary():
 @secondary.command("add")
 @click.argument("zone_ref")
 @click.argument("address")
+@click.option("--tsig", is_flag=True, help="Make a key: whoever has it may copy the zone, from any address, and nobody without it")
 @click.pass_context
-def secondary_add(ctx, zone_ref, address):
-    _output(_api("post", _u(f"/zones/{zone_ref}/secondaries"), ctx.obj["profile"], json={"address": address}), ctx.obj["fmt"])
+def secondary_add(ctx, zone_ref, address, tsig):
+    s = _api("post", _u(f"/zones/{zone_ref}/secondaries"), ctx.obj["profile"], json={"address": address, **({"tsig": True} if tsig else {})})
+    _output({**{k: v for k, v in s.items() if k != "tsig"}, **s.get("tsig", {})}, ctx.obj["fmt"])
+    if s.get("tsig"):
+        click.echo("Enter the key's name, algorithm and secret at the other name server. The secret is not shown again.", err=True)
 
 
 @secondary.command("list")
 @click.argument("zone_ref")
 @click.pass_context
 def secondary_list(ctx, zone_ref):
-    _output(_api("get", _u(f"/zones/{zone_ref}/secondaries"), ctx.obj["profile"])["secondaries"], ctx.obj["fmt"], ["id", "address"])
+    _output(_api("get", _u(f"/zones/{zone_ref}/secondaries"), ctx.obj["profile"])["secondaries"], ctx.obj["fmt"], ["id", "address", "key_name"])
 
 
 @secondary.command("remove")

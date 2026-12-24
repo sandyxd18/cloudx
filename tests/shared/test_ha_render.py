@@ -370,3 +370,62 @@ def test_the_direct_service_wrapper_runs_against_the_launcher_it_ships_beside(tm
     argv = execs[0]
     assert argv[argv.index("--bind") + 1] == "10.0.0.11:8080"
     assert argv[argv.index("--certfile") + 1] == str(tmp_path / "node.crt")   # `tls enable` reaches a bound-address dashboard too
+
+
+# --- moving DNS addresses --------------------------------------------------------------------------------------------------
+
+DNS = '\n[dns]\npublic = ["203.0.113.10", "203.0.113.11"]\nresolver = "172.20.0.118"\nrouter_id = 171\ndomain = "cloud.example"\n'
+
+
+def instances(files, node):
+    text = files[f"{node}/etc/keepalived/keepalived.conf"][0]
+    out = {}
+    for block in text.split("vrrp_instance ")[1:]:
+        block = block.split("\n}\n")[0]
+        words = block.split()
+        out[words[0]] = {k: words[words.index(k) + 1] for k in ("priority", "virtual_router_id")} | {"text": block, "address": block.split("virtual_ipaddress {")[1].split()[0]}
+    return out
+
+
+def test_without_a_dns_table_nothing_about_dns_is_written(tmp_path):
+    files = ha_render.render(inventory(tmp_path), SECRETS)
+    assert not [p for p in files if "dns" in p] and "DNS" not in files["ctl01/etc/keepalived/keepalived.conf"][0]
+
+
+def test_each_dns_address_moves_alone_and_starts_on_another_controller(tmp_path):
+    files = ha_render.render(inventory(tmp_path, LAB + DNS), SECRETS)
+    by_node = {n: instances(files, n) for n in ("ctl01", "ctl02", "ctl03")}
+    names = {"DNS_NS1": ("203.0.113.10/16", "171"), "DNS_NS2": ("203.0.113.11/16", "172"), "DNS_RESOLVER": ("172.20.0.118/16", "173")}
+    first = []
+    for name, (address, router) in names.items():
+        for node in by_node:
+            i = by_node[node][name]
+            assert (i["address"], i["virtual_router_id"]) == (address, router)
+            assert "nopreempt" not in i["text"] and "preempt_delay" in i["text"]   # comes back, so that one controller does not end with all
+        ranks = {node: int(by_node[node][name]["priority"]) for node in by_node}
+        assert len(set(ranks.values())) == 3
+        first.append(max(ranks, key=ranks.get))
+    assert first == ["ctl01", "ctl02", "ctl03"]
+    assert "chk_dns_auth" in by_node["ctl01"]["DNS_NS1"]["text"] and "chk_dns_resolver" in by_node["ctl01"]["DNS_RESOLVER"]["text"]
+    assert "nopreempt" in by_node["ctl01"]["VI_1"]["text"] and "chk_dns" not in by_node["ctl01"]["VI_1"]["text"]
+
+
+def test_the_dns_check_asks_the_name_server_of_this_host(tmp_path):
+    from services.dns_worker.app.main import CHECK_PORTS
+    files = ha_render.render(inventory(tmp_path, LAB + DNS), SECRETS)
+    script, mode = files["ctl02/usr/local/sbin/cloudx-check-dns"]
+    assert mode == 0o755 and "@127.0.0.1" in script
+    conf = files["ctl02/etc/keepalived/keepalived.conf"][0]
+    for role, port in CHECK_PORTS.items():
+        assert f'script "/usr/local/sbin/cloudx-check-dns {port} cloud.example"' in conf, role
+    assert "usr/local/sbin/cloudx-check-dns" in files["README.txt"][0] and "dns_public_address = 203.0.113.10, 203.0.113.11" in files["README.txt"][0]
+
+
+@pytest.mark.parametrize("change, message", [
+    (("203.0.113.11", "203.0.113.10"), "appears twice"), (("203.0.113.10", "172.20.0.170"), "already"), (("172.20.0.118", "172.20.0.172"), "already"),
+    (("router_id = 171", "router_id = 168"), "170"), (("router_id = 171", "router_id = 254"), "router_id"), (('domain = "cloud.example"', 'domain = "a; reboot"'), "domain"),
+    (('public = ["203.0.113.10", "203.0.113.11"]', "public = []"), "public"), (("resolver =", "resolvers ="), "unknown key")])
+def test_a_wrong_dns_table_is_refused(tmp_path, change, message):
+    assert change[0] in DNS
+    with pytest.raises(ValueError, match=message):
+        inventory(tmp_path, LAB + DNS.replace(*change))

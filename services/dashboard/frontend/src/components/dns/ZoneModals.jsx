@@ -8,26 +8,28 @@ import FormField from '@cloudscape-design/components/form-field'
 import Input from '@cloudscape-design/components/input'
 import KeyValuePairs from '@cloudscape-design/components/key-value-pairs'
 import Modal from '@cloudscape-design/components/modal'
+import RadioGroup from '@cloudscape-design/components/radio-group'
 import Select from '@cloudscape-design/components/select'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Textarea from '@cloudscape-design/components/textarea'
 import { api } from '../../api.js'
 import { useToast } from '../../context.jsx'
-import { importText } from '../../utils/dns.js'
+import { ALGORITHMS, importText, zoneBody, zoneForm, zoneReady } from '../../utils/dns.js'
 import ActionModal from '../ActionModal.jsx'
 
 const SCOPES = [{ value: 'public', label: 'Public (served on the internet)' }, { value: 'internal', label: 'Internal (tenant VMs only)' }]
 
 /** Make a zone, or change the settings of `zone`. */
 export function ZoneModal({ zone, onDismiss, onDone }) {
-  const [f, setF] = useState({ name: '', scope: 'public', email: zone?.email || '', ttl: String(zone?.ttl || 300), description: zone?.description || '' })
+  const [f, setF] = useState(zoneForm(zone))
   const set = (k) => ({ detail }) => setF(x => ({ ...x, [k]: detail.value }))
   const submit = async () => {
-    const body = { ttl: Number(f.ttl), description: f.description.trim() || null, ...(f.email.trim() ? { email: f.email.trim() } : {}) }
-    onDone(zone ? await api.updateZone(zone.id, body) : await api.createZone({ ...body, name: f.name, scope: f.scope }))
+    const body = zoneBody(f, zone)
+    onDone(zone ? await api.updateZone(zone.id, body) : await api.createZone(body))
   }
+  const keys = [{ value: 'none', label: 'No key' }, ...(zone?.tsig ? [{ value: 'keep', label: `Keep the key ${zone.tsig.name}` }] : []), { value: 'new', label: zone?.tsig ? 'Another key' : 'With a key (TSIG)' }]
   return (
-    <ActionModal title={zone ? `Change ${zone.name}` : 'Create zone'} action={zone ? 'Save' : 'Create'} disabled={!zone && !f.name.trim()} submit={submit} onDismiss={onDismiss}>
+    <ActionModal title={zone ? `Change ${zone.name}` : 'Create zone'} action={zone ? 'Save' : 'Create'} disabled={!zoneReady(f, zone)} submit={submit} onDismiss={onDismiss}>
       {!zone && (
         <FormField label="Zone name" description="For example example.com. VMs get the zone when the name is proven to be yours, or is a private one such as corp.internal.">
           <Input value={f.name} onChange={set('name')} placeholder="example.com" />
@@ -38,12 +40,40 @@ export function ZoneModal({ zone, onDismiss, onDone }) {
           <Select selectedOption={SCOPES.find(s => s.value === f.scope)} options={SCOPES} onChange={({ detail }) => setF(x => ({ ...x, scope: detail.selectedOption.value }))} />
         </FormField>
       )}
-      <FormField label="TTL" constraintText="How long others may keep an answer, 60 to 604800 seconds">
-        <Input value={f.ttl} onChange={set('ttl')} type="number" inputMode="numeric" />
-      </FormField>
-      <FormField label={<span>Contact email <i>- optional</i></span>}>
-        <Input value={f.email} onChange={set('email')} placeholder="admin@example.com" />
-      </FormField>
+      {!zone && (
+        <FormField label="Records">
+          <RadioGroup value={f.copy ? 'copy' : 'here'} onChange={({ detail }) => setF(x => ({ ...x, copy: detail.value === 'copy' }))}
+            items={[{ value: 'here', label: 'Kept here' }, { value: 'copy', label: 'Copied from another name server', description: 'You change them there. CloudX looks for changes at least every hour.' }]} />
+        </FormField>
+      )}
+      {f.copy ? (
+        <>
+          <FormField label="Name servers to copy from" description="Addresses, one per line. The first that answers is used." constraintText="They must allow the platform's controllers, or a key, to copy the zone (AXFR).">
+            <Textarea value={f.masters} onChange={set('masters')} rows={2} placeholder="192.0.2.53" />
+          </FormField>
+          <FormField label="Key">
+            <Select selectedOption={keys.find(k => k.value === f.key)} options={keys} onChange={({ detail }) => setF(x => ({ ...x, key: detail.selectedOption.value }))} />
+          </FormField>
+          {f.key === 'new' && (
+            <>
+              <FormField label="Key name" description="As the other server calls it"><Input value={f.keyName} onChange={set('keyName')} /></FormField>
+              <FormField label="Algorithm">
+                <Select selectedOption={ALGORITHMS.find(a => a.value === f.algorithm)} options={ALGORITHMS} onChange={({ detail }) => setF(x => ({ ...x, algorithm: detail.selectedOption.value }))} />
+              </FormField>
+              <FormField label="Secret" description="In base64"><Input value={f.secret} onChange={set('secret')} type="password" autoComplete={false} /></FormField>
+            </>
+          )}
+        </>
+      ) : (
+        <>
+          <FormField label="TTL" constraintText="How long others may keep an answer, 60 to 604800 seconds">
+            <Input value={f.ttl} onChange={set('ttl')} type="number" inputMode="numeric" />
+          </FormField>
+          <FormField label={<span>Contact email <i>- optional</i></span>}>
+            <Input value={f.email} onChange={set('email')} placeholder="admin@example.com" />
+          </FormField>
+        </>
+      )}
       <FormField label={<span>Description <i>- optional</i></span>}>
         <Input value={f.description} onChange={set('description')} />
       </FormField>

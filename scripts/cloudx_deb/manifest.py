@@ -9,7 +9,7 @@ KINDS = ("api", "daemon", "unit", "retired")   # retired: an empty package that 
 FRONTENDS = ("nginx", "direct")
 ROLES = ("controller", "compute", "storage")
 FIELDS = {"name", "kind", "dir", "port", "workers", "frontend", "streaming", "catalog",
-          "roles", "depends", "recommends", "bundle_with", "user", "read_timeout"}
+          "roles", "depends", "recommends", "bundle_with", "user", "read_timeout", "max_body"}
 
 
 class ManifestError(ValueError):
@@ -32,6 +32,7 @@ class Unit:
     user: str | None = None
     recommends: tuple[str, ...] = ()   # apt packages a feature of the unit needs (auth-api: xmlsec1 for SAML)
     read_timeout: int | None = None    # seconds nginx waits for an answer, when its own 60 s are too short
+    max_body: str | None = None        # the largest request that nginx takes, when its own 1m is too small
 
     @property
     def package(self) -> str:
@@ -78,6 +79,7 @@ def _unit(raw: dict) -> Unit:
         user=raw.get("user"),
         recommends=tuple(raw.get("recommends", ())),
         read_timeout=raw.get("read_timeout"),
+        max_body=raw.get("max_body"),
     )
 
 

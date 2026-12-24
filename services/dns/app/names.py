@@ -7,7 +7,7 @@ from shared.domain import sees_all
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .db import BASE, NAME_SERVER
+from .db import BASE, NAME_SERVERS
 from .models import Blacklist, Zone
 
 
@@ -47,20 +47,28 @@ def proof_of(z: Zone, zones: dict[str, Zone]) -> str | None:
 
 def is_reverse(z: Zone) -> bool:
     """A reverse zone that an admin made: only there the platform writes the names of floating IPs."""
-    return z.kind == "user" and z.proof == "admin" and any(under(z.name, r) for r in REVERSE)
+    return z.kind == "user" and z.type == "primary" and z.proof == "admin" and any(under(z.name, r) for r in REVERSE)
 
 
 def text_proof(z: Zone) -> dict:
     return {"txt_name": f"_cloudx.{z.name}", "txt_value": f"cloudx-zone={z.id}"}
 
 
+def _iso(t) -> str | None:
+    return t.isoformat() if t else None
+
+
 def zone_view(z: Zone, zones: dict[str, Zone]) -> dict:
     proof = proof_of(z, zones)
     out = {"id": z.id, "name": z.name, "project_id": z.project_id, "kind": z.kind, "scope": z.scope, "email": z.email, "description": z.description,
            "ttl": z.ttl, "serial": z.serial, "status": z.status, "error": z.error, "proof": proof, "created_at": z.created_at.isoformat(),
-           "name_servers": [NAME_SERVER] if z.scope == "public" else []}
+           "name_servers": NAME_SERVERS if z.scope == "public" else [], "type": z.type, "dnssec": None}
+    if z.key:
+        out["dnssec"] = {"key_tag": z.key.tag, "ds": z.key.ds, "dnskey": f"257 3 13 {z.key.public_key}", "signed_until": _iso(z.file.expires_at if z.file else None)}
+    if z.type == "secondary":
+        out.update(masters=z.masters, tsig={k: z.master_key[k] for k in ("name", "algorithm")} if z.master_key else None, copied_at=_iso(z.file.made_at if z.file else None))
     if proof in (None, "legacy"):
-        out["verification"] = {**({"name_server": NAME_SERVER} if z.scope == "public" else {}), **text_proof(z)}
+        out["verification"] = {**({"name_server": NAME_SERVERS[0]} if z.scope == "public" else {}), **text_proof(z)}
     if proof is None and z.scope == "internal":
         out["status"] = "UNPROVEN"   # nobody serves it
     return out

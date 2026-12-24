@@ -4,7 +4,7 @@ from shared.dns_validate import check_record, normalize_name, problems
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .db import NAME_SERVER
+from .db import NAME_SERVERS
 from .models import RecordSet, Zone
 
 
@@ -25,8 +25,9 @@ def sets_of(db: Session, z: Zone) -> dict[tuple[str, str], list[str]]:
 
 def new_problems(z: Zone, before: dict, after: dict) -> list[str]:
     """Problems that a change makes. Those that are there already do not stand in its way."""
-    old = problems(z.name, before, NAME_SERVER + ".")
-    return [p for p in problems(z.name, after, NAME_SERVER + ".") if p not in old]
+    own = tuple(f"{n}." for n in NAME_SERVERS)
+    old = problems(z.name, before, own)
+    return [p for p in problems(z.name, after, own) if p not in old]
 
 
 def checked(db: Session, z: Zone, name: str, rtype: str, values: list[str], instead_of: RecordSet | None = None) -> tuple[str, str, list[str]]:

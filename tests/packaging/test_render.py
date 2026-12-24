@@ -180,6 +180,13 @@ def test_compute_api_may_take_longer_than_nginx_waits_by_default(by_name, auth):
     assert "proxy_read_timeout" not in render_nginx(auth)
 
 
+def test_dns_api_takes_whole_zones(by_name, auth):
+    """A worker brings zones that it signed or copied, 20 MB at most; nginx refuses more than 1 MB on its own."""
+    text = render_nginx(by_name["dns-api"])
+    assert "        client_max_body_size 32m;\n" in text and "proxy_request_buffering" not in text
+    assert "client_max_body_size" not in render_nginx(auth)
+
+
 def test_nginx_upstream_names_are_valid_identifiers(by_name):
     for u in (u for u in by_name.values() if u.kind == "api"):
         text = render_nginx(dataclasses.replace(u, frontend="nginx"))

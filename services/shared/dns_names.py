@@ -67,8 +67,14 @@ def base() -> str:
     return os.getenv("DNS_PLATFORM_DOMAIN", "cloud.lab").strip().lower().rstrip(".")
 
 
-def public_address() -> str:
-    return os.getenv("DNS_PUBLIC_ADDRESS", "172.20.0.120")
+def public_addresses() -> list[str]:
+    """Of the public name servers: ns1, ns2 and so on."""
+    return [str(ipaddress.IPv4Address(x.strip())) for x in os.getenv("DNS_PUBLIC_ADDRESS", "").split(",") if x.strip()] or ["172.20.0.120"]
+
+
+def bucket_address() -> str:
+    """Where the names of buckets lead to: the S3 endpoint."""
+    return os.getenv("DNS_S3_ADDRESS", "").strip() or public_addresses()[0]
 
 
 def _url() -> str:

@@ -43,7 +43,9 @@ SECRET_KEYS = ("replication_password", "superuser_password")
 
 _HOST = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
 _INTERFACE = re.compile(r"[A-Za-z0-9_.-]{1,15}")
-_TOP = {"vip", "prefix", "interface", "router_id", "clients", "apis", "controller"}
+_TOP = {"vip", "prefix", "interface", "router_id", "clients", "apis", "dns", "controller"}
+_DNS = {"public", "resolver", "router_id", "domain"}
+_DOMAIN = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
 _NODE = {"name", "address", "cluster_address", "cluster_host"}
 
 
@@ -56,6 +58,15 @@ class Controller:
 
 
 @dataclass(frozen=True)
+class DnsAddress:
+    """An address of a name server that moves between the controllers."""
+    name: str        # of its VRRP instance
+    role: str        # auth or resolver
+    address: str
+    router_id: int
+
+
+@dataclass(frozen=True)
 class Inventory:
     vip: str
     prefix: int
@@ -64,6 +75,8 @@ class Inventory:
     clients: tuple[str, ...]
     apis: tuple[str, ...]
     controllers: tuple[Controller, ...]
+    dns: tuple[DnsAddress, ...] = ()
+    dns_domain: str = ""
 
 
 def _only(table: dict, known: set[str], where: str) -> None:
@@ -123,6 +136,24 @@ def _toml(path: Path) -> dict:
             raise ValueError(f"{path}: {exc}") from None
 
 
+def _dns(table: dict, taken: set[str], vip_router: int) -> tuple[DnsAddress, ...]:
+    _only(table, _DNS, "[dns]")
+    public = _get(table, "public", "[dns]")
+    if not isinstance(public, list) or not 1 <= len(public) <= 9:
+        raise ValueError("dns.public: a list of one to nine addresses is needed")
+    rows = [(f"DNS_NS{i}", "auth", _address(a, "dns.public")) for i, a in enumerate(public, 1)]
+    if "resolver" in table:
+        rows.append(("DNS_RESOLVER", "resolver", _address(table["resolver"], "dns.resolver")))
+    _unique([a for _, _, a in rows], "dns address")
+    for _, _, a in rows:
+        if a in taken:
+            raise ValueError(f"dns address {a} is already the vip or a controller's address")
+    first = _number(_get(table, "router_id", "[dns]"), 1, 256 - len(rows), "dns.router_id")
+    if first <= vip_router < first + len(rows):
+        raise ValueError(f"dns.router_id: {first} to {first + len(rows) - 1} are used, one for each address, and {vip_router} is that of the vip")
+    return tuple(DnsAddress(name, role, a, first + i) for i, (name, role, a) in enumerate(rows))
+
+
 def load_inventory(path: Path) -> Inventory:
     data = _toml(path)
     _only(data, _TOP, "inventory")
@@ -135,21 +166,26 @@ def load_inventory(path: Path) -> Inventory:
     _unique([c.cluster_address for c in controllers], "cluster_address")
     _unique([c.cluster_host for c in controllers], "cluster_host")
     vip = _address(_get(data, "vip", "inventory"), "vip")
-    if vip in {a for c in controllers for a in (c.address, c.cluster_address)}:
+    own = {a for c in controllers for a in (c.address, c.cluster_address)}
+    if vip in own:
         raise ValueError(f"vip {vip} is already a controller's address")
     apis = tuple(data.get("apis", DEFAULT_APIS))
     unknown = [a for a in apis if a not in APIS]
     if unknown or not apis:
         raise ValueError(f"apis: unknown unit {', '.join(map(str, unknown))}" if unknown else "apis: the list is empty")
     _unique(list(apis), "api")
+    router_id = _number(_get(data, "router_id", "inventory"), 1, 255, "router_id")
+    dns = data.get("dns")
     return Inventory(
         vip=vip,
         prefix=_number(_get(data, "prefix", "inventory"), 1, 32, "prefix"),
         interface=_match(_get(data, "interface", "inventory"), _INTERFACE, "interface"),
-        router_id=_number(_get(data, "router_id", "inventory"), 1, 255, "router_id"),
+        router_id=router_id,
         clients=tuple(_address(a, "clients") for a in data.get("clients", [])),
         apis=apis,
         controllers=controllers,
+        dns=() if dns is None else _dns(dns, own | {vip}, router_id),
+        dns_domain="" if dns is None else _match(dns.get("domain", "cloud.lab"), _DOMAIN, "dns.domain"),
     )
 
 
@@ -388,14 +424,63 @@ vrrp_instance VI_1 {{
 """
 
 
+DNS_CHECK_PORTS = {"auth": 5301, "resolver": 5302}   # where the name servers of dns-worker answer on 127.0.0.1
+
+_DNS_CHECK = """#!/bin/sh
+# Written by `cloudx-manage ha render`. Whether the name server of this host answers for the platform's zone: only then may this host
+# have one of the DNS addresses. Usage: cloudx-check-dns PORT DOMAIN
+dig +short +norecurse +time=1 +tries=1 -p "$1" @127.0.0.1 "$2." SOA 2>/dev/null | grep -q '^[^;]'
+"""
+
+
+def _dns_instances(inv: Inventory, node: Controller) -> str:
+    """One VRRP instance for each address, each with another controller that is its first choice. Unlike the VIP they go back to it:
+    otherwise one controller has them all after some restarts, and ns1 and ns2 stop together."""
+    if not inv.dns:
+        return ""
+    out = "\n# DNS: every address moves alone, to a controller whose own name server answers.\n"
+    for role in sorted({d.role for d in inv.dns}):
+        out += f"""vrrp_script chk_dns_{role} {{
+    script "/usr/local/sbin/cloudx-check-dns {DNS_CHECK_PORTS[role]} {inv.dns_domain}"
+    interval 2
+    timeout 2
+    fall 2
+    rise 2
+}}
+
+"""
+    at = inv.controllers.index(node)
+    peers = "".join(f"        {c.address}\n" for c in inv.controllers if c != node)
+    return out + "\n".join(f"""vrrp_instance {d.name} {{
+    state BACKUP
+    preempt_delay 30
+    interface {inv.interface}
+    virtual_router_id {d.router_id}
+    priority {(150, 100, 90)[(at - i) % 3]}
+    advert_int 1
+    unicast_src_ip {node.address}
+    unicast_peer {{
+{peers}    }}
+    virtual_ipaddress {{
+        {d.address}/{inv.prefix} dev {inv.interface}
+    }}
+    track_script {{
+        chk_dns_{d.role}
+    }}
+}}
+""" for i, d in enumerate(inv.dns))
+
+
 def _entry_point(inv: Inventory, node: Controller) -> Files:
     files: Files = {
         "etc/haproxy/haproxy.cfg": (_haproxy(inv), 0o644),
         "etc/haproxy/conf.d/api.cfg": (_api_listeners(inv), 0o644),
         "etc/default/haproxy": (_HEAD + 'ENABLED=1\nCONFIG="/etc/haproxy/haproxy.cfg"\nEXTRAOPTS="-f /etc/haproxy/conf.d"\n', 0o644),
-        "etc/keepalived/keepalived.conf": (_keepalived(inv, node), 0o644),
+        "etc/keepalived/keepalived.conf": (_keepalived(inv, node) + _dns_instances(inv, node), 0o644),
         "etc/systemd/system/keepalived.service.d/restart.conf": (_HEAD + "[Service]\nRestart=on-failure\nRestartSec=2\n", 0o644),
     }
+    if inv.dns:
+        files["usr/local/sbin/cloudx-check-dns"] = (_DNS_CHECK, 0o755)
     for unit in inv.apis:
         directory, port, workers, frontend = APIS[unit]
         if frontend == "nginx":
@@ -424,6 +509,16 @@ _SECTIONS = (   # tutorial order; every rendered file of a node falls into the f
      "service that got an ha-bind.conf, before HAProxy)",
      ("etc/default/haproxy", "etc/haproxy/", "etc/keepalived/", "etc/systemd/", "etc/cloudx/", "usr/")),
 )
+
+
+def _dns_readme(inv: Inventory) -> str:
+    if not inv.dns:
+        return ""
+    public = ", ".join(d.address for d in inv.dns if d.role == "auth")
+    resolver = "".join(f"  dns_resolver_address = {d.address}\n" for d in inv.dns if d.role == "resolver")
+    return ("\nDNS: install cloudx-dns-worker on all three controllers, with the same addresses in /etc/cloudx/cloudx.conf of every controller:\n"
+            f"  dns_public_address = {public}\n{resolver}"
+            f"  dns_platform_domain = {inv.dns_domain}\nAn address comes to a controller only when its own name server answers (docs/dns.md).\n")
 
 
 def readme(files: Files) -> str:
@@ -476,5 +571,5 @@ def render(inv: Inventory, secrets: dict[str, str]) -> Files:
     for node in inv.controllers:
         for path, entry in {**_data_tier(inv, node, secrets), **_entry_point(inv, node)}.items():
             files[f"{node.name}/{path}"] = entry
-    files["README.txt"] = (readme(files), 0o644)
+    files["README.txt"] = (readme(files) + _dns_readme(inv), 0o644)
     return files

@@ -40,8 +40,17 @@ def zone_of(db: Session, ref: str, current: dict, write: bool = False) -> Zone:
     return z
 
 
+def own_records(z: Zone) -> Zone:
+    """Refuses a copy: its records are changed on the server that it comes from."""
+    if z.type == "secondary":
+        raise HTTPException(409, f"{z.name} is a copy of the zone on {', '.join(z.masters or [])}: change it there")
+    return z
+
+
 def bump(z: Zone) -> None:
-    """A new version of a zone that is locked."""
+    """A new version of a zone that is locked. That of a copy comes from the other server."""
+    if z.type == "secondary":
+        return
     z.serial = max(z.serial + 1, int(time.time()))
     z.status, z.error = "PENDING", None
 

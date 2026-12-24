@@ -88,7 +88,7 @@ def test_bind_units_are_bundled_with_dns_worker(units):
     for name in ("named-auth", "named-resolver"):
         assert by[name].kind == "unit"
         assert by[name].bundle_with == "dns-worker"
-    assert by["dns-worker"].depends == ("bind9", "bind9-dnsutils")
+    assert by["dns-worker"].depends == ("bind9", "bind9-utils", "bind9-dnsutils")
 
 
 def test_tools_of_optional_features_are_recommendations(units):
