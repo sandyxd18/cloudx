@@ -13,7 +13,7 @@ def volume(vid, sid="s1", host=None, backend="lvm"):
 def api(monkeypatch):
     a = monitor.Api()
     a.answers = {}
-    monkeypatch.setattr(a, "call", lambda svc, method, path, body=None: a.answers[(method, path)])
+    monkeypatch.setattr(a, "call", lambda svc, method, path, body=None, timeout=10: a.answers[(method, path)])
     return a
 
 
@@ -30,7 +30,7 @@ def sent(monkeypatch):
     a = monitor.Api()
     a.log, a.answers = [], {}
 
-    def call(svc, method, path, body=None):
+    def call(svc, method, path, body=None, timeout=10):
         a.log.append((method, path, body))
         return a.answers[(method, path)]
 
@@ -81,3 +81,16 @@ def test_refence_sends_the_address_and_returns_the_result(sent):
     assert sent.refence("172.20.0.178") == "no-client"
 
     assert sent.log == [("POST", "/internal/refence", {"address": "172.20.0.178"})]
+
+
+def test_a_fence_may_take_as_long_as_block_store_gives_its_workers(monkeypatch):
+    seen = []
+
+    class Answer:
+        status_code, content = 200, b"{}"
+        json = staticmethod(lambda: {"results": {}})
+
+    monkeypatch.setattr(monitor.catalog, "url", lambda name: "http://x")
+    monkeypatch.setattr(monitor.requests, "request", lambda method, url, timeout, **kw: seen.append(timeout) or Answer())
+    monitor.Api().fence("iqn.x", ["v1", "v2", "v3"])
+    assert seen == [100]
