@@ -309,6 +309,7 @@ class SecurityGroup(Base):
     name: Mapped[str] = mapped_column(String, index=True)
     description: Mapped[str | None] = mapped_column(String, nullable=True)
     project_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    managed_by: Mapped[str | None] = mapped_column(String, nullable=True)   # the service that keeps its rules (lb_ports.py); its project only sees it
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 

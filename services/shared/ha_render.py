@@ -212,7 +212,7 @@ def _patroni(inv: Inventory, node: Controller, secrets: dict[str, str]) -> str:
     rules = "".join(f"    - {rule}\n" for rule in hba)
     return _HEAD + f"""scope: cloudx
 name: {node.name}
-restapi: {{listen: {ip}:8008, connect_address: {ip}:8008}}
+restapi: {{listen: {ip}:{PATRONI}, connect_address: {ip}:{PATRONI}}}
 etcd3: {{hosts: "{_joined(inv, "{c.cluster_address}:2379")}"}}
 bootstrap:
   dcs:
@@ -317,7 +317,7 @@ def _haproxy(inv: Inventory) -> str:
         "option httpchk GET /primary",
         "http-check expect status 200",
         "default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions",
-        *_servers(inv, 5432, "check port 8008", cluster=True)])
+        *_servers(inv, 5432, f"check port {PATRONI}", cluster=True)])
     rabbitmq = _listen("rabbitmq", [
         f"bind {inv.vip}:5672 tcp-ut 30s",   # these three lines close the sessions of a compute node that lost power
         "option tcp-check",
@@ -326,6 +326,15 @@ def _haproxy(inv: Inventory) -> str:
         "default-server inter 3s fall 3 rise 2",
         *_servers(inv, 5672, cluster=True)])
     return _HEAD + _HAPROXY_BASE + "\n" + postgres + "\n" + rabbitmq
+
+
+PATRONI = 8008   # its REST API, on the cluster address of every controller
+
+
+def _node_port(inv: Inventory, port: int) -> int:
+    """Where nginx of a controller listens for an API. Patroni has 8008 when controllers have one address for everything: load-balancer-api
+    then moves to 18008 on the nodes. On the VIP it stays 8008."""
+    return port + 10000 if port == PATRONI and any(c.address == c.cluster_address for c in inv.controllers) else port
 
 
 def _api_listeners(inv: Inventory) -> str:
@@ -338,7 +347,7 @@ def _api_listeners(inv: Inventory) -> str:
             body.append("balance source")   # a session lives in the memcached of the controller that served the login
         if frontend == "nginx":
             body += ["option httpchk GET /health", "http-check expect status 200"]
-        body += ["default-server inter 3s fall 3 rise 2", *_servers(inv, port)]
+        body += ["default-server inter 3s fall 3 rise 2", *_servers(inv, _node_port(inv, port))]
         blocks.append(_listen(f"api_{port}_{unit.removesuffix('-api').replace('-', '_')}", body))
     return _HEAD + "\n".join(blocks)
 
@@ -390,7 +399,7 @@ def _entry_point(inv: Inventory, node: Controller) -> Files:
     for unit in inv.apis:
         directory, port, workers, frontend = APIS[unit]
         if frontend == "nginx":
-            files[f"etc/cloudx/tls/listen/{unit}.inc"] = (f"listen {node.address}:{port};\n", 0o644)
+            files[f"etc/cloudx/tls/listen/{unit}.inc"] = (f"listen {node.address}:{_node_port(inv, port)};\n", 0o644)
             continue
         files[f"etc/systemd/system/cloudx-{unit}.service.d/ha-bind.conf"] = (
             _HEAD + "[Service]\nExecStart=\n"

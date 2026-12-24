@@ -7,7 +7,7 @@ from shared.auth_middleware import CurrentUser, UserOrInternal, require_user_or_
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import ovn_cli
+from .. import lb_ports, ovn_cli
 from ..access import can_see, own, require_changeable, require_owned, scope
 from ..db import DB
 from ..quota import check_quota
@@ -98,6 +98,7 @@ def apply_security_group_preset(ref: str, payload: dict, current: CurrentUser, d
         raise HTTPException(status_code=400, detail=f"Invalid preset key '{preset_key}'. Allowed: {list(PRESET_SECURITY_GROUPS.keys())}")
 
     group = require_changeable(current, db, SecurityGroup, ref, "security-group")
+    lb_ports.require_unmanaged(group)
     preset = PRESET_SECURITY_GROUPS[preset_key]
     created_rules = []
 
@@ -132,6 +133,7 @@ def show_security_group(ref: str, current: UserOrInternal, db: DB):
 @router.delete("/security-groups/{ref}")
 def delete_security_group(ref: str, current: Annotated[dict, Depends(policy.require("networking:security-group:delete", require_user_or_internal))], db: DB):
     group = require_changeable(current, db, SecurityGroup, ref, "security-group")
+    lb_ports.require_unmanaged(group)
     seen, others = _ports_in(db, group, current)
     if seen or others:
         who = [p.name for p in seen] + ([f"{others} port{'s' if others > 1 else ''} of other projects"] if others else [])
@@ -151,6 +153,7 @@ def delete_security_group(ref: str, current: Annotated[dict, Depends(policy.requ
 @router.post("/security-groups/{ref}/rules", status_code=201)
 def create_security_group_rule(ref: str, payload: SecurityGroupRuleIn, current: Annotated[dict, Depends(policy.require("networking:security-group-rule:create", require_user_or_internal))], db: DB):
     group = require_changeable(current, db, SecurityGroup, ref, "security-group")
+    lb_ports.require_unmanaged(group)
     if payload.direction not in {"ingress", "egress"}:
         raise HTTPException(status_code=400, detail="direction must be ingress or egress")
     if payload.protocol not in {"tcp", "udp", "icmp", "any"}:
@@ -194,6 +197,7 @@ def delete_security_group_rule(rule_id: str, current: Annotated[dict, Depends(po
     if group:
         own(current, group, "security-group-rule")
         require_changeable(current, db, SecurityGroup, group.id, "security-group")
+        lb_ports.require_unmanaged(group)
     db.delete(rule)
     if group:
         group.updated_at = now()

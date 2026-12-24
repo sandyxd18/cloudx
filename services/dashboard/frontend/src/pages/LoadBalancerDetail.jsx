@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
+import Alert from '@cloudscape-design/components/alert'
 import Box from '@cloudscape-design/components/box'
 import Button from '@cloudscape-design/components/button'
 import ColumnLayout from '@cloudscape-design/components/column-layout'
@@ -14,11 +15,7 @@ import { api } from '../api.js'
 import { PageLoading, TableEmpty } from '../components/common.jsx'
 import ResourceMetrics from '../components/telemetry/ResourceMetrics.jsx'
 import L7Policies from '../components/L7Policies.jsx'
-
-const STATUS_MAP = {
-  ACTIVE: 'success', PENDING_CREATE: 'pending', ERROR: 'error',
-  ONLINE: 'success', OFFLINE: 'stopped',
-}
+import { STATUS, isPending } from '../utils/loadBalancers.js'
 
 function Val({ label, children }) {
   return <div><Box variant="awsui-key-label">{label}</Box><div>{children}</div></div>
@@ -34,7 +31,6 @@ export default function LoadBalancerDetailPage() {
   const [pools, setPools] = useState({})
 
   async function load() {
-    setLoading(true)
     try {
       const [lbData, lsData] = await Promise.all([
         api.getLoadBalancer(id),
@@ -57,7 +53,13 @@ export default function LoadBalancerDetailPage() {
     } catch { /* ignore */ } finally { setLoading(false) }
   }
 
-  useEffect(() => { load() }, [id])
+  useEffect(() => { setLoading(true); setLb(null); load() }, [id])
+
+  useEffect(() => {
+    if (!isPending(lb)) return undefined
+    const timer = setTimeout(load, 3000)
+    return () => clearTimeout(timer)
+  }, [lb])
 
   async function handleSync(poolId) {
     try {
@@ -84,18 +86,23 @@ export default function LoadBalancerDetailPage() {
       }
     >
       <SpaceBetween size="l">
+        {lb.status_reason && (
+          <Alert type={lb.provisioning_status === 'ERROR' ? 'error' : 'info'} header="The last change does not work yet">
+            {lb.status_reason}. It is tried again until it works; until then the load balancer runs as before the change.
+          </Alert>
+        )}
         <Container header={<Header variant="h2">Details</Header>}>
           <ColumnLayout columns={3} variant="text-grid">
             <Val label="Type">{lb.lb_type === 'ALB' ? 'Application (L7)' : 'Network (L4)'}</Val>
             <Val label="VIP Address">{lb.vip_address || '-'}</Val>
             <Val label="VIP Network">{lb.vip_network_id || '-'}</Val>
             <Val label="Provisioning">
-              <StatusIndicator type={STATUS_MAP[lb.provisioning_status] || 'info'}>
+              <StatusIndicator type={STATUS[lb.provisioning_status] || 'info'}>
                 {lb.provisioning_status}
               </StatusIndicator>
             </Val>
             <Val label="Operating">
-              <StatusIndicator type={STATUS_MAP[lb.operating_status] || 'info'}>
+              <StatusIndicator type={STATUS[lb.operating_status] || 'info'}>
                 {lb.operating_status}
               </StatusIndicator>
             </Val>
@@ -132,7 +139,7 @@ export default function LoadBalancerDetailPage() {
                     { id: 'weight', header: 'Weight', cell: m => m.weight },
                     { id: 'instance', header: 'Instance', cell: m => m.instance_id || '-' },
                     { id: 'status', header: 'Status', cell: m => (
-                      <StatusIndicator type={STATUS_MAP[m.operating_status] || 'info'}>
+                      <StatusIndicator type={STATUS[m.operating_status] || 'info'}>
                         {m.operating_status}
                       </StatusIndicator>
                     )},

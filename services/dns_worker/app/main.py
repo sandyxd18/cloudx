@@ -149,6 +149,8 @@ def collect_want(unavailable: set | None = None) -> list[dict]:
     if lbs is None and unavailable is not None:
         unavailable.update(("load_balancer", "load_balancer_internal"))
     for lb in lbs or []:
+        if not lb.get("vip_address") or lb.get("provisioning_status") == "PENDING_DELETE":
+            continue   # it has no address yet, or not much longer
         pname = names.get(lb["project_id"], lb["project_id"])
         want.append({"owner": f"load_balancer_internal:{lb['id']}", "project_id": lb["project_id"], "scope": "internal", "type": "A",
                      "fqdn": dns_names.internal_fqdn(lb["name"], pname, base), "records": [lb["vip_address"]]})

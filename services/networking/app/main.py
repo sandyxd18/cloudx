@@ -19,6 +19,7 @@ from .routers import (
     discovery,
     floating_ips,
     l3,
+    lb_ports,
     metadata,
     networks,
     port_forwarding,
@@ -119,6 +120,7 @@ app.include_router(l3.router)
 app.include_router(routing.router)
 app.include_router(vpn.router)
 app.include_router(ports.router)
+app.include_router(lb_ports.router)
 app.include_router(floating_ips.router)
 app.include_router(security_groups.router)
 app.include_router(qos.router)

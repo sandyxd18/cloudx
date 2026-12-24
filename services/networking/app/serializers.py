@@ -355,6 +355,7 @@ def sg_to_os_dict(db: Session, group: SecurityGroup, current: dict | None = None
         "created_at": _fmt_ts(group.created_at),
         "description": group.description or "",
         "id": group.id,
+        "managed_by": group.managed_by,
         "name": group.name,
         "project_id": group.project_id or (current.get("project_id") if current else None),
         "revision_number": 1,

@@ -19,7 +19,7 @@ from ..events import _publish_net_event
 from ..metadata_port import META_OWNER
 from ..ipam import allocate_eui64_address, allocate_fixed_ip, format_id_list, parse_id_list, uses_eui64
 from ..models import FloatingIP, Network, Port, QosPolicy, Router, SecurityGroup, Subnet, mac, new_id
-from .. import port_dns, port_security, qos_ovn, routed
+from .. import lb_ports, port_dns, port_security, qos_ovn, routed
 from ..ovn_cli import apply_security_groups, port_group_name
 from ..schemas import PortIn, PortSecurityGroupsIn, PortUpdate
 from ..serializers import get_by_ref, port_to_dict, require_by_ref
@@ -66,9 +66,9 @@ def create_port(payload: PortIn, current: Annotated[dict, Depends(policy.require
     # which segment each one reaches.
     if payload.host and not (is_admin(current) or is_service_call(request)):
         raise HTTPException(status_code=403, detail="only an administrator can name the host of a port")
-    # network:* ports (metadata, router, DHCP) are made by the services; a user's one would skip the port quota
-    if (payload.device_owner or "").startswith("network:") and not (is_admin(current) or is_service_call(request)):
-        raise HTTPException(status_code=403, detail="only an administrator can make a port owned by the network")
+    # these ports (metadata, load balancers, containers, file shares) are made by the services; a user's one would skip the port quota or the anti-spoofing
+    if (payload.device_owner or "").startswith(("network:", "cloudx:")) and not (is_admin(current) or is_service_call(request)):
+        raise HTTPException(status_code=403, detail="only an administrator can make a port owned by the network or a service")
     if get_by_ref(db, Port, payload.name, current=current):
         raise HTTPException(status_code=409, detail="port already exists")
     check_quota(db, current.get("project_id"), Port, "ports")
@@ -197,6 +197,7 @@ def show_port(ref: str, current: UserOrInternal, db: DB):
 @router.post("/ports/{ref}/security-groups")
 def set_port_security_groups(ref: str, payload: PortSecurityGroupsIn, current: CurrentUser, db: DB):
     port = require_owned(current, db, Port, ref, "port")
+    lb_ports.require_free(port)
     groups = [require_owned(current, db, SecurityGroup, item, "security-group") for item in payload.security_group_ids]
     port.security_group_ids = format_id_list([group.id for group in groups])
     db.commit()
@@ -216,6 +217,7 @@ def clear_port_security_groups(ref: str, current: CurrentUser, db: DB):
 @router.post("/ports/{ref}/security/enable")
 def enable_port_security(ref: str, current: CurrentUser, db: DB):
     port = require_owned(current, db, Port, ref, "port")
+    lb_ports.require_free(port)
     port.port_security_enabled = True
     if not parse_id_list(port.security_group_ids):
         # The group of the port's own project, else the installation's, whoever asks.
@@ -244,6 +246,8 @@ def disable_port_security(ref: str, current: CurrentUser, db: DB):
 @router.put("/ports/{ref}")
 def update_port(ref: str, payload: PortUpdate, current: Annotated[dict, Depends(policy.require("networking:port:update"))], db: DB):
     port = require_owned(current, db, Port, ref, "port")
+    if payload.allowed_address_pairs is not None:
+        lb_ports.require_free(port)
     if payload.allowed_address_pairs:   # an empty list, which clears them, is for the port's project too
         _require_network_owner(current, db.get(Network, port.network_id), "set allowed address pairs")
     if payload.name is not None:
@@ -289,12 +293,14 @@ def port_ovn_show(ref: str, current: CurrentUser, db: DB):
     }
 
 @router.delete("/ports/{ref}")
-def delete_port(ref: str, current: Annotated[dict, Depends(policy.require("networking:port:delete", require_user_or_internal))], db: DB):
+def delete_port(ref: str, current: Annotated[dict, Depends(policy.require("networking:port:delete", require_user_or_internal))], db: DB, request: Request):
     port = require_owned(current, db, Port, ref, "port")
     if port.device_owner == META_OWNER:
         raise HTTPException(status_code=409, detail="the metadata port of a network goes with its subnet")
     if port.device_id and (port.device_owner or "").startswith("compute:") and current.get("role") != "admin":
         raise HTTPException(status_code=409, detail="port is in use by a server")
+    if (port.device_owner or "").startswith("cloudx:") and not (is_admin(current) or is_service_call(request)):
+        raise HTTPException(status_code=409, detail=f"the port belongs to a service ({port.device_owner}) and goes with what it serves")
     return _delete_port_record(db, port)
 
 # ── Internal port management (service-to-service, no auth) ────────────────────
@@ -337,6 +343,7 @@ def _delete_port_record(db: Session, port: Port) -> dict:
     if qos_ovn.has_qos(db, port):
         qos_ovn.clear_port_qos(port)
     port_security.forget(port)
+    lb_ports.forget(db, port)
     ovn_cli.ovn("--if-exists", "lsp-del", port.ovn_name)
     deleted = {"status": "deleted", "id": port.id, "name": port.name}
     network, dns_name = db.get(Network, port.network_id), port.dns_name

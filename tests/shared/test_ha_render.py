@@ -235,6 +235,16 @@ def test_nginx_units_get_a_listen_include_and_direct_units_a_drop_in(files):
                     "ExecStart=/usr/local/sbin/cloudx-bind-direct metadata-api /opt/cloudx/services/metadata 8775 2 172.20.0.172"]
 
 
+@pytest.mark.parametrize("text, port", [(LAB, 18008), (split_net(), 8008)], ids=["one address", "two addresses"])
+def test_the_load_balancer_api_leaves_8008_to_patroni(tmp_path, text, port):
+    """nginx could not start next to it on the same address."""
+    text = text.replace('interface = "', 'apis = ["auth-api", "load-balancer-api"]\ninterface = "', 1)
+    rendered = ha_render.render(inventory(tmp_path, text), SECRETS)
+    assert body(rendered, "ctl01/etc/cloudx/tls/listen/load-balancer-api.inc") == f"listen 172.20.0.171:{port};\n"
+    block = listeners(rendered, "ctl01/etc/haproxy/conf.d/api.cfg")["api_8008_load_balancer"]
+    assert "bind 172.20.0.170:8008" in block and f"server ctl02 172.20.0.172:{port} check" in " ".join(block)
+
+
 def test_an_extra_api_gets_a_listener_and_an_include(tmp_path):
     inv = inventory(tmp_path, 'apis = ["auth-api", "k8s-engine-api"]\n' + LAB)
     rendered = ha_render.render(inv, SECRETS)

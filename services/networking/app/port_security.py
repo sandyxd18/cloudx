@@ -9,7 +9,7 @@ IP. `lsp-set-port-security` does, with the same entries. Which of the two things
   off      nothing is done here.
 
 A port with `port_security_enabled = false` is never restricted or audited. Ports owned by the network (`network:*`: metadata,
-router, DHCP) and the ports of routers, VPN, BGP and metadata, which forward for other addresses, are not touched.
+router, DHCP), the addresses of network load balancers and the ports of routers, VPN, BGP and metadata, which forward for other addresses, are not touched.
 """
 import ipaddress
 import json
@@ -25,6 +25,7 @@ log = logging.getLogger("networking-api")
 
 AUDIT_PRIORITY = "3000"
 GROUP_PREFIX = "pg_spoof_"
+LEG_OWNER = "cloudx:loadbalancer:l4"   # the leg of a router (lb_ports.py): it forwards for other addresses
 
 
 def lsp_addresses(port: Port) -> list[str]:
@@ -37,7 +38,7 @@ def lsp_addresses(port: Port) -> list[str]:
 
 
 def managed(port: Port) -> bool:
-    return bool(port.logical_port_name) and not (port.device_owner or "").startswith("network:")
+    return bool(port.logical_port_name) and port.device_owner != LEG_OWNER and not (port.device_owner or "").startswith("network:")
 
 
 def spoof_group(port_id: str) -> str:

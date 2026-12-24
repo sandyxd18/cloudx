@@ -1,28 +1,17 @@
 """Load balancers on a routed network: an ALB runs on a node that reaches the segment of its VIP and fails over only to
 such a node; an NLB's VIP needs a named subnet."""
-import importlib
 from datetime import datetime, timedelta
 
 import pytest
 import requests
-from fastapi.testclient import TestClient
-from shared.auth_middleware import require_auth
-from tests.networking_peer import OTHER, make_routed, net_ports, networking_peer
+from tests.networking_peer import make_routed, net_ports
 
 
 @pytest.fixture
-def env(monkeypatch, tmp_path):
-    monkeypatch.setenv("INTERNAL_TOKEN", "s3cret")
-    net, _ = networking_peer(monkeypatch, tmp_path)
-    make_routed(net, monkeypatch)
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'lb.sqlite'}")
-    import services.load_balancer.app.main as m
-    m = importlib.reload(m)
-    m.Base.metadata.create_all(bind=m.engine)
-    monkeypatch.setattr(m, "_apply_lb_state", lambda db, lb: None)
-    monkeypatch.setattr(m.dns_names, "register", lambda *a, **k: None)
-    m.app.dependency_overrides[require_auth] = lambda: dict(OTHER)
-    return type("Env", (), {"m": m, "net": net, "client": TestClient(m.app, raise_server_exceptions=False)})
+def env(lbs, monkeypatch):
+    make_routed(lbs.net, monkeypatch)
+    monkeypatch.setattr(lbs.m.peers, "compute_hosts", lambda: [])   # compute-api does not answer: every node with a live lb-worker
+    return lbs
 
 
 def alive(env, *hosts, stale=()):
@@ -83,7 +72,7 @@ def test_an_alb_fails_over_only_to_a_node_of_its_segment(env):
         db.add(env.m.LBAgentHost(host="node2", last_seen=datetime.utcnow()))
         db.commit()
 
-    env.m._sync_alb_failover()
+    env.m.controller.fail_over()
 
     with env.m.SessionLocal() as db:
         row = db.get(env.m.LoadBalancer, lb["id"])
@@ -93,7 +82,7 @@ def test_an_alb_fails_over_only_to_a_node_of_its_segment(env):
 def test_a_networking_api_without_segment_hosts_counts_as_nothing_routed(env, monkeypatch):
     """During a rolling upgrade networking-api may be older than load-balancer-api: no routed network there either."""
     alive(env, "node3")
-    real = env.m._net
+    real = env.m.peers.net
 
     def older(method, path, *a, **kw):
         if path.startswith("/internal/segment-hosts"):
@@ -101,7 +90,7 @@ def test_a_networking_api_without_segment_hosts_counts_as_nothing_routed(env, mo
             raise requests.HTTPError("404", response=response)
         return real(method, path, *a, **kw)
 
-    monkeypatch.setattr(env.m, "_net", older)
+    monkeypatch.setattr(env.m.peers, "net", older)
 
     r = env.client.post("/load-balancers", json={"name": "web", "lb_type": "ALB", "vip_network_id": "shared-net"})
 

@@ -13,6 +13,8 @@ AUTH_API_URL = os.getenv("AUTH_API_URL", "http://auth-api:8000").rstrip("/")
 
 def _counted(model):
     """What counts against a quota: a network's metadata port (device_owner network:distributed) belongs to the cloud."""
+    if hasattr(model, "managed_by"):   # the security group of a load balancer is not the user's
+        return model.managed_by.is_(None)
     owner = getattr(model, "device_owner", None)
     return or_(owner.is_(None), owner != "network:distributed") if owner is not None else True
 

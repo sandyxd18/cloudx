@@ -38,19 +38,19 @@ ADMIN = {"role": "admin"}
 MEMBER = {"role": "member"}
 
 
-def test_the_table_has_251_actions_64_admin_only_and_157_for_project_users():
+def test_the_table_has_289_actions_64_admin_only_and_195_for_project_users():
     assert len(NEW_ACTIONS) == 64
-    assert len(policy.DEFAULT_RULES) == 251
+    assert len(policy.DEFAULT_RULES) == 289
     for action in NEW_ACTIONS:
         assert policy.DEFAULT_RULES[action] == "role:admin", action
     users = {a for a, rule in policy.DEFAULT_RULES.items() if rule == "@"}
-    assert len(users) == 157 and not any(a.startswith("identity:") for a in users)
+    assert len(users) == 195 and not any(a.startswith("identity:") for a in users)
     new = set(policy.DEFAULT_RULES) - {a for a in policy.DEFAULT_RULES if a.startswith("identity:")} - users
     assert new == NEW_ACTIONS
     assert len([a for a in policy.DEFAULT_RULES if a.startswith("identity:")]) == 30
     assert not any(a.startswith("identity:") for a in NEW_ACTIONS)
     for action in policy.DEFAULT_RULES:
-        assert re.fullmatch(r"[a-z-]+:[a-z-]+:[a-z_-]+", action), action
+        assert re.fullmatch(r"[a-z-]+:[a-z0-9-]+:[a-z_-]+", action), action
 
 
 def test_the_table_is_read_only():

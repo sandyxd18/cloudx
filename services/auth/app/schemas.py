@@ -33,6 +33,7 @@ class QuotaUpdate(BaseModel):
     max_object_gb: int | None = Field(default=None, ge=0)
     max_queues: int | None = Field(default=None, ge=0)
     max_message_mb: int | None = Field(default=None, ge=0)
+    max_load_balancers: int | None = Field(default=None, ge=0)
 
 
 class DomainQuotaUpdate(QuotaUpdate):

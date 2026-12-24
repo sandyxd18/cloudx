@@ -232,8 +232,6 @@ def _add_member_to_pool(pool_id: str, server: dict, group: dict) -> bool:
             headers=headers,
             json={
                 "address": ip_address,
-                "protocol_port": 80,
-                "weight": 1,
                 "instance_id": server.get("id"),
             },
             timeout=30,

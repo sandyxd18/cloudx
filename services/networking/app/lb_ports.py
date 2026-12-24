@@ -1,0 +1,108 @@
+"""The VIP ports of load balancers, which load-balancer-api makes and asks for by /internal/ports/{id}/router-leg and .../ingress.
+
+NLB: OVN balances on the switches, and no node has the VIP. A client on the VIP's own subnet still sends to the MAC of the VIP, so
+the port is the leg of a small router: OVN answers for it on every node, and the router sends the packet, by then addressed to a
+member, back to the switch with the member's MAC. No router of the user's is needed for that.
+
+ALB: a node runs HAProxy behind the port. The port has a security group that load-balancer-api keeps equal to its listeners.
+"""
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from . import ovn_cli, port_security
+from .ipam import format_id_list, parse_id_list
+from .models import Port, SecurityGroup, SecurityGroupRule, Subnet, now
+
+OWNER = "cloudx:loadbalancer"
+LEG_OWNER = port_security.LEG_OWNER
+MANAGER = "load-balancer"
+
+
+def name_of(port: Port) -> str:
+    """Of the router of a leg, and of the security group of an ingress."""
+    return f"lb-{port.id}"
+
+
+def require_free(port: Port) -> None:
+    """A leg has no guest behind it: addresses, security groups and port security would only cut the load balancer off."""
+    if port.device_owner == LEG_OWNER:
+        raise HTTPException(status_code=409, detail="the port is the address of a network load balancer; its members' security groups decide who gets in")
+
+
+def require_unmanaged(group: SecurityGroup) -> None:
+    if group.managed_by:
+        raise HTTPException(status_code=409, detail=f"the security-group follows the listeners of a {group.managed_by}; add another group to the port instead")
+
+
+def make_leg(db: Session, port: Port) -> None:
+    subnet = db.get(Subnet, port.subnet_id)
+    address, name, lsp = port.fixed_ip or port.ipv6_address, name_of(port), port.ovn_name
+    port_security.forget(port)
+    port.security_group_ids, port.port_security_enabled, port.device_owner = None, False, LEG_OWNER
+    ovn_cli.refresh_port_group_membership(db, port)
+    ovn_cli.ovn("--may-exist", "lr-add", name,
+                "--", "--may-exist", "lrp-add", name, f"{name}-leg", port.mac_address, f"{address}/{subnet.cidr.split('/')[1]}",
+                "--", "set", "logical_router", name, "external_ids:cloudx=true", f"external_ids:cloudx_port={port.id}",
+                "--", "lsp-set-port-security", lsp, "--", "lsp-set-type", lsp, "router", "--", "lsp-set-addresses", lsp, "router",
+                "--", "set", "logical_switch_port", lsp, f"options:router-port={name}-leg")
+    db.commit()
+
+
+def _group(db: Session, port: Port) -> SecurityGroup | None:
+    return db.scalar(select(SecurityGroup).where(SecurityGroup.name == name_of(port), SecurityGroup.managed_by == MANAGER))
+
+
+def set_ingress(db: Session, port: Port, rules: list[tuple[str, int, str]]) -> None:
+    """Open the port for exactly these (protocol, port, prefix), besides what other groups of the port open."""
+    group, wanted = _group(db, port), sorted(set(rules))
+    if not group:
+        group = SecurityGroup(name=name_of(port), project_id=port.project_id, managed_by=MANAGER, description="Follows the listeners of a load balancer")
+        db.add(group)
+        db.flush()
+        ids, have = [group.id], None   # in place of the group that every new port gets
+    else:
+        ids = parse_id_list(port.security_group_ids)
+        ids += [] if group.id in ids else [group.id]
+        have = db.scalars(select(SecurityGroupRule).where(SecurityGroupRule.security_group_id == group.id)).all()
+    if have is None or sorted((r.protocol, int(r.port_min), r.remote_ip_prefix) for r in have) != wanted:
+        for rule in have or []:
+            db.delete(rule)
+        new = [SecurityGroupRule(security_group_id=group.id, direction="ingress", ethertype="IPv6" if ":" in prefix else "IPv4", protocol=protocol,
+                                 port_min=str(number), port_max=str(number), remote_ip_prefix=prefix, action="allow") for protocol, number, prefix in wanted]
+        db.add_all(new)
+        group.updated_at = now()
+        db.flush()
+        _replace_acls(group, new)
+    if parse_id_list(port.security_group_ids) != ids:
+        port.security_group_ids = format_id_list(ids)
+        ovn_cli.refresh_port_group_membership(db, port)
+    db.commit()
+
+
+def set_chassis(port: Port, chassis: str | None) -> None:
+    if chassis:
+        ovn_cli.ovn("set", "Logical_Switch_Port", port.ovn_name, f'options:requested-chassis="{chassis}"')
+    else:
+        ovn_cli.ovn("--if-exists", "remove", "Logical_Switch_Port", port.ovn_name, "options", "requested-chassis")
+
+
+def _replace_acls(group: SecurityGroup, rules: list[SecurityGroupRule]) -> None:
+    """In one transaction: there is no moment without rules, and a listener with many addresses takes one call."""
+    pg = ovn_cli.ensure_security_group_port_group(group)
+    args = ["--type=port-group", "acl-del", pg]
+    acls = [(ovn_cli.acl_priority(r), ovn_cli.acl_match(group.id, r), "allow-related") for r in rules]
+    for priority, match, action in [*acls, *(("1001", f"outport == @{pg} && {ip}", "drop") for ip in ("ip4", "ip6"))]:
+        args += ["--", "--type=port-group", "--may-exist", "acl-add", pg, "to-lport", priority, match, action]
+    ovn_cli.ovn(*args)
+
+
+def forget(db: Session, port: Port) -> None:
+    """The port goes: so do its router and its security group."""
+    if port.device_owner == LEG_OWNER:
+        ovn_cli.ovn("--if-exists", "lr-del", name_of(port))
+    if group := _group(db, port):
+        for rule in db.scalars(select(SecurityGroupRule).where(SecurityGroupRule.security_group_id == group.id)):
+            db.delete(rule)
+        ovn_cli.ovn("--if-exists", "destroy", "Port_Group", ovn_cli.port_group_name(group.id), check=False)
+        db.delete(group)

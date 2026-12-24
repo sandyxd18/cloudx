@@ -13,6 +13,7 @@ import Wizard from '@cloudscape-design/components/wizard'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { TableEmpty } from '../components/common.jsx'
+import { addressOf, algorithms, createAll, keep, monitors, protocols } from '../utils/loadBalancers.js'
 
 export default function LoadBalancerCreatePage() {
   const navigate = useNavigate()
@@ -28,17 +29,17 @@ export default function LoadBalancerCreatePage() {
   // Step 2: Listener
   const [listenerName, setListenerName] = useState('')
   const [listenerPort, setListenerPort] = useState('80')
-  const [listenerProtocol, setListenerProtocol] = useState({ label: 'TCP', value: 'TCP' })
+  const [listenerProtocol, setListenerProtocol] = useState(protocols('NLB')[0])
 
   // Step 3: Pool
   const [poolName, setPoolName] = useState('')
-  const [poolAlgorithm, setPoolAlgorithm] = useState({ label: 'Round Robin', value: 'ROUND_ROBIN' })
+  const [poolAlgorithm, setPoolAlgorithm] = useState(algorithms('NLB')[0])
   const [instances, setInstances] = useState([])
   const [selectedInstances, setSelectedInstances] = useState([])
   const [memberPort, setMemberPort] = useState('80')
 
   // Step 4: Health Monitor
-  const [healthType, setHealthType] = useState({ label: 'HTTP', value: 'HTTP' })
+  const [healthType, setHealthType] = useState(monitors('NLB', 'TCP')[0])
   const [healthDelay, setHealthDelay] = useState('5')
   const [healthTimeout, setHealthTimeout] = useState('5')
   const [healthMaxRetries, setHealthMaxRetries] = useState('3')
@@ -63,56 +64,42 @@ export default function LoadBalancerCreatePage() {
     }).catch(() => {})
   }, [])
 
+  const asksPath = ['HTTP', 'HTTPS'].includes(healthType.value)
+
   const submit = async () => {
     if (!name.trim()) { setError('Load balancer name is required.'); return }
     if (!selectedNetwork) { setError('VIP network is required.'); return }
     if (!selectedInstances.length) { setError('Select at least one instance for the load balancer pool.'); return }
 
+    const without = selectedInstances.filter(i => !addressOf(i))
+    if (without.length) { setError(`These instances have no address yet: ${without.map(i => i.name).join(', ')}.`); return }
+
     setLoading(true)
     setError('')
+    const port = parseInt(memberPort, 10) || 80
     try {
-      const lb = await api.createLoadBalancer({
-        name: name.trim(),
-        lb_type: lbType.value,
-        vip_network_id: selectedNetwork.value,
+      const lb = await createAll(api, {
+        lb: { name: name.trim(), lb_type: lbType.value, vip_network_id: selectedNetwork.value },
+        listener: {
+          name: listenerName.trim() || `${name.trim()}-listener`,
+          protocol: listenerProtocol.value,
+          protocol_port: parseInt(listenerPort, 10) || 80,
+        },
+        pool: {
+          name: poolName.trim() || `${name.trim()}-pool`,
+          lb_algorithm: poolAlgorithm.value,
+          protocol_port: port,
+          members: selectedInstances.map(i => ({ name: i.name, address: addressOf(i), instance_id: i.id, protocol_port: port })),
+        },
+        monitor: {
+          type: healthType.value,
+          delay: parseInt(healthDelay, 10) || 5,
+          timeout: parseInt(healthTimeout, 10) || 5,
+          max_retries: parseInt(healthMaxRetries, 10) || 3,
+          url_path: asksPath ? (healthPath.trim() || '/') : undefined,
+        },
       })
-
-      const listener = await api.createListener(lb.id, {
-        name: listenerName.trim() || `${name.trim()}-listener`,
-        protocol: listenerProtocol.value,
-        protocol_port: parseInt(listenerPort, 10) || 80,
-      })
-
-      const membersPayload = selectedInstances.map(inst => {
-        const ip = inst.ip_address || (inst.addresses && Object.values(inst.addresses)[0]?.[0]?.addr) || '192.168.12.10'
-        return {
-          name: inst.name,
-          address: ip,
-          instance_id: inst.id,
-          protocol_port: parseInt(memberPort, 10) || 80,
-        }
-      })
-
-      const pool = await api.createPool(listener.id, {
-        name: poolName.trim() || `${name.trim()}-pool`,
-        lb_algorithm: poolAlgorithm.value,
-        protocol_port: parseInt(memberPort, 10) || 80,
-        members: membersPayload,
-      })
-
-      if (healthType?.value) {
-        try {
-          await api.createHealthMonitor(pool.id, {
-            type: healthType.value,
-            delay: parseInt(healthDelay, 10) || 5,
-            timeout: parseInt(healthTimeout, 10) || 5,
-            max_retries: parseInt(healthMaxRetries, 10) || 3,
-            url_path: healthType.value === 'HTTP' ? (healthPath.trim() || '/') : undefined,
-          })
-        } catch { /* proceed even if monitor registration has warning */ }
-      }
-
-      toast('Load balancer created successfully', 'success')
+      toast('Load balancer created', 'success')
       navigate(`/load-balancers/${lb.id}`)
     } catch (e) {
       setError(e.message)
@@ -126,21 +113,13 @@ export default function LoadBalancerCreatePage() {
     { label: 'Application Load Balancer (L7)', value: 'ALB' },
   ]
 
-  const protocolOptions = lbType.value === 'ALB'
-    ? [{ label: 'HTTP', value: 'HTTP' }, { label: 'TCP', value: 'TCP' }]
-    : [{ label: 'TCP', value: 'TCP' }, { label: 'UDP', value: 'UDP' }]
-
-  const algorithmOptions = [
-    { label: 'Round Robin', value: 'ROUND_ROBIN' },
-    { label: 'Least Connections', value: 'LEAST_CONNECTIONS' },
-    { label: 'Source IP', value: 'SOURCE_IP' },
-  ]
-
-  const healthTypeOptions = [
-    { label: 'HTTP', value: 'HTTP' },
-    { label: 'TCP', value: 'TCP' },
-    { label: 'PING', value: 'PING' },
-  ]
+  const choose = (type, protocol) => {   // what the new type or protocol cannot do falls back to its default
+    const next = keep(protocols(type.value), protocol)
+    setLbType(type)
+    setListenerProtocol(next)
+    setPoolAlgorithm(a => keep(algorithms(type.value), a))
+    setHealthType(h => keep(monitors(type.value, next.value), h))
+  }
 
   return (
     <Wizard
@@ -182,12 +161,7 @@ export default function LoadBalancerCreatePage() {
                 <FormField label="Load balancer type" description="NLB uses OVN native L4 forwarding, ALB uses HAProxy L7.">
                   <Select
                     selectedOption={lbType}
-                    onChange={({ detail }) => {
-                      setLbType(detail.selectedOption)
-                      setListenerProtocol(detail.selectedOption.value === 'ALB'
-                        ? { label: 'HTTP', value: 'HTTP' }
-                        : { label: 'TCP', value: 'TCP' })
-                    }}
+                    onChange={({ detail }) => choose(detail.selectedOption)}
                     options={typeOptions}
                     controlId="lb-type"
                   />
@@ -226,8 +200,8 @@ export default function LoadBalancerCreatePage() {
                 >
                   <Select
                     selectedOption={listenerProtocol}
-                    onChange={({ detail }) => setListenerProtocol(detail.selectedOption)}
-                    options={protocolOptions}
+                    onChange={({ detail }) => choose(lbType, detail.selectedOption)}
+                    options={protocols(lbType.value)}
                     controlId="lb-listener-protocol"
                   />
                 </FormField>
@@ -263,7 +237,7 @@ export default function LoadBalancerCreatePage() {
                   <Select
                     selectedOption={poolAlgorithm}
                     onChange={({ detail }) => setPoolAlgorithm(detail.selectedOption)}
-                    options={algorithmOptions}
+                    options={algorithms(lbType.value)}
                     controlId="lb-pool-algo"
                   />
                 </FormField>
@@ -284,7 +258,7 @@ export default function LoadBalancerCreatePage() {
                     trackBy="id"
                     columnDefinitions={[
                       { id: 'name', header: 'Instance Name', cell: item => <Box fontWeight="bold">{item.name}</Box> },
-                      { id: 'ip', header: 'IP Address', cell: item => item.ip_address || (item.addresses && Object.values(item.addresses)[0]?.[0]?.addr) || '-' },
+                      { id: 'ip', header: 'IP Address', cell: item => addressOf(item) || '-' },
                       { id: 'status', header: 'Status', cell: item => item.status || 'ACTIVE' },
                     ]}
                     items={instances}
@@ -306,7 +280,7 @@ export default function LoadBalancerCreatePage() {
                   <Select
                     selectedOption={healthType}
                     onChange={({ detail }) => setHealthType(detail.selectedOption)}
-                    options={healthTypeOptions}
+                    options={monitors(lbType.value, listenerProtocol.value)}
                     controlId="lb-health-type"
                   />
                 </FormField>
@@ -337,7 +311,7 @@ export default function LoadBalancerCreatePage() {
                     controlId="lb-health-retries"
                   />
                 </FormField>
-                {healthType.value === 'HTTP' && (
+                {asksPath && (
                   <FormField label="HTTP URL path" description="Path requested during HTTP health check.">
                     <Input
                       value={healthPath}

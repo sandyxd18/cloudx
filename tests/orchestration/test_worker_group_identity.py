@@ -250,16 +250,13 @@ def env(monkeypatch, tmp_path):
         db.commit()
 
     # the real load-balancer-api, with a pool in each project
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'lb.sqlite'}")
-    import services.load_balancer.app.main as lb
-
-    lb = importlib.reload(lb)
-    lb.Base.metadata.create_all(lb.engine)
-    monkeypatch.setattr(lb, "_apply_lb_state", lambda db, load_balancer: None)
+    lb = fresh_service("load_balancer", monkeypatch, tmp_path)
+    monkeypatch.setattr(lb.apply, "one", lambda *a: True)
+    monkeypatch.setattr(lb.peers, "publish_event", lambda *a: None)
     with lb.SessionLocal() as db:
         for project in ("p1", "p2"):
             db.add(lb.LoadBalancer(id=f"lb-{project}", name=f"lb-{project}", project_id=project, lb_type="ALB",
-                                   vip_address="10.0.0.5", provisioning_status="ACTIVE"))
+                                   vip_address="10.0.0.5", vip_port_id="vip", provisioning_status="ACTIVE"))
             db.add(lb.Listener(id=f"ls-{project}", load_balancer_id=f"lb-{project}", name=f"ls-{project}",
                                protocol="HTTP", protocol_port=80))
             db.add(lb.Pool(id=f"pool-{project}", load_balancer_id=f"lb-{project}", listener_id=f"ls-{project}",

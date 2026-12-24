@@ -47,6 +47,7 @@ def test_a_tick_measures_every_thirty_seconds(monkeypatch):
     monkeypatch.setattr(lbw, "apply_lb", lambda lb, listeners: None)
     monkeypatch.setattr(lbw, "sh", lambda *a, **kw: "")
     monkeypatch.setattr(lbw, "_applied", {})
+    monkeypatch.setattr(lbw, "tell", lambda *a: None)
     monkeypatch.setattr(lbw, "_measured", float("-inf"))
 
     def read(lb_id):
@@ -65,7 +66,7 @@ def test_a_tick_measures_every_thirty_seconds(monkeypatch):
 
 @pytest.fixture
 def lbs(monkeypatch, tmp_path):
-    return fresh_service("load_balancer", monkeypatch, tmp_path).main
+    return fresh_service("load_balancer", monkeypatch, tmp_path).controller
 
 
 def test_an_nlb_once_in_thirty_seconds(lbs, monkeypatch):
@@ -82,6 +83,6 @@ def test_an_nlb_once_in_thirty_seconds(lbs, monkeypatch):
     monkeypatch.setattr(m.time, "time", lambda: now.t)
     for t in (6001, 6011, 6029, 6031):
         now.t = t
-        m._measure_nlbs()
+        m.measure()
     assert sorted((a[1], a[2], a[3]["lb_members_healthy"], a[3]["lb_members_total"], a[4]["at"]) for a in got) == [
         ("n1", "p1", 2, 3, 6000), ("n1", "p1", 2, 3, 6030), ("n2", "p2", 0, 0, 6000), ("n2", "p2", 0, 0, 6030)]

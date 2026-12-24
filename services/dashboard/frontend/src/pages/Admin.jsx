@@ -28,7 +28,7 @@ const ROLES = [
 
 // -- Domains ------------------------------------------------------------
 const DOMAIN_CAPS = ['max_instances', 'max_vcpus', 'max_ram_mb', 'max_volume_gb', 'max_networks', 'max_subnets', 'max_ports', 'max_routers', 'max_floating_ips', 'max_security_groups',
-  'max_zones', 'max_recordsets', 'max_buckets', 'max_object_gb', 'max_queues', 'max_message_mb']
+  'max_zones', 'max_recordsets', 'max_buckets', 'max_object_gb', 'max_queues', 'max_message_mb', 'max_load_balancers']
 
 function DomainModal({ onDismiss, onCreate }) {
   const [name, setName] = useState('')
