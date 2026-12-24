@@ -24,7 +24,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import (
     Boolean, DateTime, ForeignKey, Integer, String, create_engine, select
 )
@@ -159,8 +159,8 @@ def on_startup():
 class ScalingGroupIn(BaseModel):
     name: str
     description: str | None = None
-    min_instances: int = 1
-    max_instances: int = 10
+    min_instances: int = Field(1, ge=0)
+    max_instances: int = Field(10, ge=1)
     target_cpu_percent: int | None = 70   # null: no CPU target
     cooldown_seconds: int = 300
     scale_in_cooldown_seconds: int = 600
@@ -171,12 +171,18 @@ class ScalingGroupIn(BaseModel):
     subnet_id: str | None = None
     load_balancer_pool_id: str | None = None
 
+    @model_validator(mode="after")
+    def _limits(self):
+        if self.min_instances > self.max_instances:
+            raise ValueError("min_instances is more than max_instances")
+        return self
+
 
 class ScalingGroupUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
-    min_instances: int | None = None
-    max_instances: int | None = None
+    min_instances: int | None = Field(None, ge=0)
+    max_instances: int | None = Field(None, ge=1)
     target_cpu_percent: int | None = None
     cooldown_seconds: int | None = None
     scale_in_cooldown_seconds: int | None = None
@@ -250,7 +256,7 @@ def _compute(request: Request | None, method: str, path: str, body: dict | None 
     if not authorization:
         raise HTTPException(status_code=401, detail="Authorization header required")
     try:
-        return Api(authorization).call("compute", method, path, body, ok=(200, 201, 202, 204, 404))
+        return Api(authorization).call("compute", method, path, body, ok=(200, 201, 202, 204, *((404,) if method == "DELETE" else ())))
     except ResourceFailure as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -303,6 +309,8 @@ def update_scaling_group(user: CurrentUser, group_id: str, data: ScalingGroupUpd
     for field, val in data.model_dump(exclude_unset=True).items():
         if val is not None or field == "target_cpu_percent":
             setattr(group, field, val)
+    if group.min_instances > group.max_instances:
+        raise HTTPException(status_code=400, detail="min_instances is more than max_instances")
     db.commit()
     db.refresh(group)
     return group
@@ -419,7 +427,7 @@ def record_scaling_event(admin: UserOrInternal, group_id: str, data: ScalingEven
     now = datetime.now(timezone.utc)
     if data.action == "scale_out":
         group.last_scale_out_at = now
-        if data.server_id:
+        if data.server_id and data.server_id not in {i.server_id for i in group.instances}:   # the worker may tell it twice
             db.add(ScalingGroupInstance(group_id=group.id, server_id=data.server_id,
                                         server_name=data.server_name or data.server_id, status="active"))
     else:

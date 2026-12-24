@@ -162,7 +162,7 @@ def test_check_group_passes_the_group_to_every_action(monkeypatch):
     group = {**GROUP, "name": "web", "target_cpu_percent": 50, "cooldown_seconds": 0, "scale_in_cooldown_seconds": 0,
              "min_instances": 1, "max_instances": 3}
     seen = []
-    monkeypatch.setattr(w, "_record_history", lambda *a, **k: None)
+    monkeypatch.setattr(w, "_record_history", lambda *a, **k: True)
     monkeypatch.setattr(w, "_get_server", lambda sid: SERVER)
     monkeypatch.setattr(w, "_spawn_server", lambda g, name: seen.append(("spawn", g["project_id"])) or {"id": "srv9"})
     monkeypatch.setattr(w, "_add_member_to_pool", lambda pool, server, g: seen.append(("add", g["project_id"])) or True)
