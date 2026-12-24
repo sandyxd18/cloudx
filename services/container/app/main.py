@@ -134,13 +134,16 @@ def _check_subnet(network: str, subnet_id: str, caller: dict) -> None:
     if subnet.get("network_id") != net.get("id"):
         raise HTTPException(404, "subnet not found")
 
-def _release_port(port_id: str | None) -> None:
+def _release_port(port_id: str | None) -> bool:
     if not port_id:
-        return
+        return True
     try:
         _net("DELETE", f"/ports/{port_id}")
     except (requests.RequestException, catalog.CatalogError) as exc:
-        log.warning("failed to release port %s: %s", port_id, exc)
+        if getattr(getattr(exc, "response", None), "status_code", None) != 404:
+            log.warning("failed to release port %s: %s", port_id, exc)
+            return False
+    return True
 
 def _out(c: Container) -> dict:
     return {"id": c.id, "name": c.name, "project_id": c.project_id, "image": c.image, "command": c.command, "env": c.env,
@@ -237,11 +240,13 @@ def create_container(body: ContainerIn, current: CurrentUser, db: DB):
         payload["fixed_ips"] = [{"subnet_id": body.subnet_id}]
     if body.security_group_ids:
         payload["security_group_ids"] = body.security_group_ids
+    port = None
     try:
         port = _net("POST", "/ports", caller=current, json=payload)
         fixed = port["fixed_ips"][0]
         subnet = _net("GET", f"/subnets/{fixed['subnet_id']}")
     except (requests.RequestException, catalog.CatalogError, KeyError, IndexError, ValueError) as exc:
+        _release_port((port or {}).get("id"))
         if (refused := _refused(exc)) is not None:
             raise refused from None
         log.error("container port allocation failed: %s", exc)
@@ -280,7 +285,7 @@ def _set_want(cid: str, want: str, status: str, current: dict, db: Session) -> d
     c = _get(db, cid, current, write=True)
     if c.want == "deleting":
         raise HTTPException(409, "Container is being deleted")
-    c.want, c.status = want, status
+    c.want, c.status, c.error = want, status, None
     db.commit()
     return _out(c)
 
@@ -297,7 +302,7 @@ def restart_container(cid: str, current: CurrentUser, db: DB):
     c = _get(db, cid, current, write=True)
     if c.want == "deleting":
         raise HTTPException(409, "Container is being deleted")
-    c.want, c.status = "restart", "creating"
+    c.want, c.status, c.error = "restart", "creating", None
     db.commit()
     return _out(c)
 
@@ -319,12 +324,14 @@ def agent_state(host: str, db: DB):
     rows = db.scalars(select(Container).where(Container.host == host))
     return {"containers": [{"id": c.id, "image": c.image, "command": c.command, "env": c.env, "cpu": c.cpu,
                             "memory_mb": c.memory_mb, "port_name": c.port_name, "mac": c.mac, "ip": c.ip,
-                            "prefix": c.prefix, "gateway": c.gateway, "dns": c.dns, "data_path": c.data_path, "want": c.want} for c in rows]}
+                            "prefix": c.prefix, "gateway": c.gateway, "dns": c.dns, "data_path": c.data_path, "want": c.want,
+                            "status": c.status} for c in rows]}
 
 class ItemIn(BaseModel):
     state: str
     error: str | None = None
     logs: str | None = None
+    restarted: bool | None = None   # None: from a worker that does not say
 
 class ReportIn(BaseModel):
     containers: dict[str, ItemIn] = {}
@@ -336,8 +343,8 @@ def agent_report(host: str, body: ReportIn, db: DB):
         if not c or c.host != host:
             continue
         if it.state == "deleted":
-            _release_port(c.port_id)
-            db.delete(c)
+            if _release_port(c.port_id):   # else the worker says it again, and the address is not lost
+                db.delete(c)
             continue
         if it.logs is not None:
             c.logs = it.logs[-LOG_CAP:]
@@ -347,7 +354,7 @@ def agent_report(host: str, body: ReportIn, db: DB):
             c.status, c.error = it.state, it.error
             if it.state == "running" and not c.ready_at:
                 c.ready_at = now()
-            if it.state == "running" and c.want == "restart":  # the worker restarts before it reports
+            if c.want == "restart" and (it.restarted if it.restarted is not None else it.state == "running"):
                 c.want = "running"
     db.commit()
     return {"ok": True}
