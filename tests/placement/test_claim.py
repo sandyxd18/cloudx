@@ -50,3 +50,34 @@ def test_claim_answers_409_when_every_node_is_filtered_out_and_503_only_without_
     # anti-affinity excluded the only node: that is "no valid host", not "no inventory"
     assert c.post("/internal/claim", json={**body, "exclude_hosts": ["n1"]}).status_code == 409
     assert c.post("/internal/claim", json={**body, "only_hosts": ["elsewhere"]}).status_code == 409
+
+
+def test_whoever_claims_waits_for_the_one_before_it(monkeypatch, tmp_path):
+    """Servers that are made at the same moment were all given the same free memory. SQLite has no row locks, so this looks at what is
+    asked: the nodes are locked before anything is read of what is free on them."""
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'lock.sqlite'}")
+    import services.placement.app.main as m
+    from sqlalchemy import event
+
+    m = importlib.reload(m)
+    m.Base.metadata.create_all(bind=m.engine)
+    from shared.auth_middleware import require_internal
+    m.app.dependency_overrides[require_internal] = lambda: None
+    c = TestClient(m.app)
+    c.post("/internal/resource_providers", json={"name": "n1"})
+    c.put("/internal/resource_providers/n1/inventories", json={"inventories": {"MEMORY_MB": {"total": 4096, "max_unit": 4096, "allocation_ratio": 1.0}}})
+    asked = []
+
+    @event.listens_for(m.SessionLocal, "do_orm_execute")
+    def note(state):
+        asked.append((str(state.statement).split("FROM ")[1].split()[0], state.statement._for_update_arg is not None))
+
+    assert c.post("/internal/claim", json={"consumer_uuid": "a", "project_id": "p", "resources": {"MEMORY_MB": 1024}}).status_code == 200
+    assert asked[0] == ("placement_resource_providers", True), asked
+
+    asked.clear()
+    with m.SessionLocal() as db:
+        rp = db.scalar(m.select(m.ResourceProvider)).uuid
+        asked.clear()
+        m.create_allocations(m.AllocationIn(consumer_uuid="b", project_id="p", allocations={rp: {"resources": {"MEMORY_MB": 1024}}}), None, db)
+    assert asked[0] == ("placement_resource_providers", True), asked
