@@ -49,6 +49,12 @@ def test_a_share_needs_a_size_or_a_snapshot(monkeypatch):
     res = CliRunner().invoke(cli, ["file-store", "share", "create", "s", "--network", "n"])
     assert res.exit_code == 2 and "--size" in res.output
 
+def test_smb(monkeypatch):
+    calls = run(monkeypatch, ["network", "create", "win", "--network", "n1", "--protocol", "smb"])
+    assert calls == [("post", "/share-networks", {"name": "win", "network_id": "n1", "protocol": "smb"})]
+    assert run(monkeypatch, ["network", "password", "win"]) == [("post", "/share-networks/win/password", None)]
+
+
 def test_types_nodes_and_moves(monkeypatch):
     assert run(monkeypatch, ["network", "create", "sn", "--network", "n1", "--type", "ceph"]) == [
         ("post", "/share-networks", {"name": "sn", "network_id": "n1", "share_type": "ceph"})]

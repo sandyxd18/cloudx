@@ -33,7 +33,7 @@ def now() -> datetime:
     return datetime.utcnow()
 
 
-def heard(db: Session, host: str, chassis: str | None = None, room: dict | None = None) -> None:
+def heard(db: Session, host: str, chassis: str | None = None, room: dict | None = None, protocols: list[str] = ("nfs",)) -> None:
     """A worker spoke. Without `room` it only asked for its work: one of before says no more than that, and has lvm."""
     n = db.get(Node, host, with_for_update=True)
     if not n:
@@ -43,7 +43,7 @@ def heard(db: Session, host: str, chassis: str | None = None, room: dict | None 
         n.up_since = now()
     n.last_seen = now()
     if room is not None:
-        n.chassis, n.room = chassis or n.chassis, json.dumps(room)
+        n.chassis, n.room, n.protocols = chassis or n.chassis, json.dumps(room), ",".join(protocols)
     try:
         db.commit()
     except IntegrityError:   # its other call made the row
@@ -60,26 +60,26 @@ def steady(n: Node) -> bool:
     return n.last_seen > now() - BREAK and n.up_since <= now() - SILENT
 
 
-def pick(db: Session, share_type: str, reach: list[str] | None = None, exclude=(), usable=up) -> Node | None:
+def pick(db: Session, share_type: str, protocol: str, reach: list[str] | None = None, exclude=(), usable=up) -> Node | None:
     """The node for a share network. lvm: the one with the most room; the room of ceph is the same everywhere, so there the one with
     the fewest share networks. `reach`: on a routed network, the nodes that reach the segment."""
-    nodes = {n.host: n for n in db.scalars(select(Node).where(Node.enabled)) if n.host not in exclude and usable(n) and share_type in json.loads(n.room)}
+    nodes = {n.host: n for n in db.scalars(select(Node).where(Node.enabled)) if n.host not in exclude and usable(n) and share_type in json.loads(n.room) and protocol in n.protocols.split(",")}
     used = Counter(dict(db.execute(select(ShareNetwork.host, func.count()).group_by(ShareNetwork.host)).all()))
     def order(host):
         return (-json.loads(nodes[host].room)["lvm"] if share_type == "lvm" else 0, used[host], host)
     return nodes.get(min(segments.reaching(list(nodes), reach), key=order, default=None))
 
 
-def place(db: Session, share_type: str, reach: list[str] | None) -> str:
+def place(db: Session, share_type: str, protocol: str, reach: list[str] | None) -> str:
     """The node of a new share network."""
     free = lambda n: up(n) and n.host not in drained   # noqa: E731
     drained = peers.draining() if db.scalar(select(func.count()).select_from(Node)) else set()
-    node = pick(db, share_type, reach, usable=free) or pick(db, share_type, usable=free)   # networking says why a segment is not reached
+    node = pick(db, share_type, protocol, reach, usable=free) or pick(db, share_type, protocol, usable=free)   # networking says why a segment is not reached
     if node:
         return node.host
-    if share_type == "lvm" and settings.HOST and not db.scalar(select(func.count()).select_from(Node)):
+    if (share_type, protocol) == ("lvm", "nfs") and settings.HOST and not db.scalar(select(func.count()).select_from(Node)):
         return settings.HOST
-    raise HTTPException(409, f"no file store node can take shares of the type {share_type} now")
+    raise HTTPException(409, f"no file store node can take {protocol.upper()} shares of the type {share_type} now")
 
 
 # --- moves
@@ -123,9 +123,9 @@ def ask_to_move(db: Session, n: ShareNetwork, host: str | None = None, exclude=(
     known, reach = _reach(n)
     if not known:
         raise HTTPException(503, "networking-api does not say which nodes reach it; try again")
-    node = pick(db, "ceph", reach, {n.host, *exclude}, usable=lambda x: up(x) and host in (None, x.host))
+    node = pick(db, "ceph", n.protocol, reach, {n.host, *exclude}, usable=lambda x: up(x) and host in (None, x.host))
     if not node:
-        raise HTTPException(409, f"{host or 'no other file store node'} cannot take it: it has to be up, enabled, have the type ceph and reach the network")
+        raise HTTPException(409, f"{host or 'no other file store node'} cannot take it: it has to be up, enabled, have the type ceph{' and Samba' if n.protocol == 'smb' else ''}, and reach the network")
     here = db.get(Node, n.host)
     if here and not up(here):
         return _hand_over(db, n, node.host)
@@ -161,7 +161,7 @@ def fail_over() -> None:
             node = None
             if n and n.share_type == "ceph":
                 known, reach = _reach(n)
-                node = pick(db, "ceph", reach, dead, usable=steady) if known else None
+                node = pick(db, "ceph", n.protocol, reach, dead, usable=steady) if known else None
             n = db.get(ShareNetwork, nid, with_for_update=True, populate_existing=True)
             if not n or n.host not in dead:
                 db.rollback()

@@ -127,12 +127,14 @@ if systemctl cat postgresql.service >/dev/null 2>&1; then
     fi
 fi
 
-# File store (worker node only): NFS-Ganesha runs inside a network namespace per share network, without rpcbind.
+# File store (worker node only): NFS-Ganesha (without rpcbind) or Samba runs inside a network namespace per share network.
 FS_HOST="$(grep -E '^file_store_host *=' "${CONF_FILE}" | cut -d= -f2- | tr -d ' ')"
 if [[ -n "${FS_HOST}" && ( "${FS_HOST}" == "$(hostname)" || "${FS_HOST}" == "$(grep -E '^node_name *=' "${CONF_FILE}" | cut -d= -f2- | tr -d ' ')" ) ]]; then
-    echo "===> Installing NFS-Ganesha for the file store service..."
+    echo "===> Installing NFS-Ganesha and Samba for the file store service..."
     DEBIAN_FRONTEND=noninteractive apt-get install -y nfs-ganesha nfs-ganesha-vfs >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends samba >/dev/null
     systemctl disable --now nfs-ganesha 2>/dev/null || true   # the distro instance would fight for port 2049
+    systemctl mask --now smbd nmbd winbind samba-ad-dc 2>/dev/null || true   # and these for port 445
     mkdir -p /var/lib/cloudx/fs /var/lib/cloudx/fs-state
 fi
 

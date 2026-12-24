@@ -42,7 +42,7 @@ def agent_state(host: str, db: DB, tasks: BackgroundTasks):
             tasks.add_task(peers.sync_port, n.id)   # after the answer: the worker does not wait for networking-api
     sources = {x.id: x.share_id for x in db.scalars(select(Snapshot).where(Snapshot.id.in_([s.snapshot_id for s in shares if s.snapshot_id])))} if shares else {}
     return {
-        "share_networks": [{"id": n.id, "share_type": n.share_type, "leave": n.move_to is not None, "port_name": n.port_name, "mac": n.mac, "ip": n.ip, "prefix": n.prefix,
+        "share_networks": [{"id": n.id, "share_type": n.share_type, "protocol": n.protocol, **({"smb_hash": n.smb_hash} if n.protocol == "smb" else {}), "leave": n.move_to is not None, "port_name": n.port_name, "mac": n.mac, "ip": n.ip, "prefix": n.prefix,
                             "gateway": n.gateway, "status": n.status, "status_reason": n.status_reason} for n in nets],
         "shares": [{"id": s.id, "share_network_id": s.share_network_id, "size_gb": s.size_gb, "status": s.status, "status_reason": s.status_reason,
                     "ready": s.ready_at is not None, "snapshot_id": s.snapshot_id, "snapshot_of": sources.get(s.snapshot_id), "revert_to": s.revert_to, "task": s.task,
@@ -55,11 +55,12 @@ def agent_state(host: str, db: DB, tasks: BackgroundTasks):
 class AliveIn(BaseModel):
     chassis: str | None = None
     room: dict[Literal["lvm", "ceph"], int]   # GB, for each type that the node can hold now
+    protocols: list[Literal["nfs", "smb"]] = ["nfs"]
 
 
 @router.post("/internal/fs-agent/{host}/alive", dependencies=[InternalAuth])
 def agent_alive(host: str, body: AliveIn, db: DB):
-    nodes.heard(db, host, body.chassis, body.room)
+    nodes.heard(db, host, body.chassis, body.room, body.protocols)
     return {"ok": True}
 
 

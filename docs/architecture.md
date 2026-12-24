@@ -74,8 +74,8 @@ Package names are `cloudx-<service>`. APIs marked *nginx* listen on a unix socke
 | `image-api`, `image-worker` | 8002 nginx | C | Image catalog and storage (files or MinIO) |
 | `object-store-api` | 8007 direct | C | S3-style buckets and objects |
 | `key-manager-api` | 8014 nginx | C | Secrets and secret containers |
-| `file-store-api` | 8017 nginx | C | NFS shares |
-| `file-store-worker` | - | file store nodes | A disk per share, on thin LVM or in Ceph, and an NFS-Ganesha server per share network (needs `nfs-ganesha`); share networks in Ceph go to another node when theirs is down |
+| `file-store-api` | 8017 nginx | C | NFS and SMB shares |
+| `file-store-worker` | - | file store nodes | A disk per share, on thin LVM or in Ceph, and an NFS-Ganesha or Samba server per share network (needs `nfs-ganesha`, and `samba` for SMB); share networks in Ceph go to another node when theirs is down |
 | `orchestration-api`, `orchestration-worker` | 8013 nginx | C | Stacks and auto-scaling groups |
 | `k8s-engine-api`, `k8s-engine-worker` | 8015 nginx | C | K3s clusters on CloudX VMs |
 | `container-api` | 8018 nginx | C | Single containers with a tenant IP |
@@ -102,7 +102,7 @@ Package names are `cloudx-<service>`. APIs marked *nginx* listen on a unix socke
 | 6081/udp | Geneve tunnels between nodes (OVN default) |
 | 3260 | iSCSI portal on an LVM storage node |
 | 53 | DNS: the authoritative and resolver BIND instances on two separate addresses |
-| 2049 | NFS from the file-store worker |
+| 2049, 445 | NFS and SMB from the file-store worker, each in the namespace of its share network |
 
 ## State and failure
 

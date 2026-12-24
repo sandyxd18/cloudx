@@ -1,8 +1,12 @@
 """Share networks: the address on a tenant network that shares are mounted from."""
+import secrets
+import string
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+from shared.nt_hash import nt_hash
+from shared.smb_cfg import user_of
 from sqlalchemy import func, select
 
 from .. import db as settings
@@ -19,6 +23,7 @@ class ShareNetworkIn(BaseModel):
     network_id: str
     subnet_id: str | None = None
     share_type: Literal["lvm", "ceph"] | None = None
+    protocol: Literal["nfs", "smb"] = "nfs"
 
 
 class MoveIn(BaseModel):
@@ -31,7 +36,7 @@ class RenameIn(BaseModel):
 
 def out(n: ShareNetwork) -> dict:
     return {"id": n.id, "name": n.name, "project_id": n.project_id, "network_id": n.network_id, "subnet_id": n.subnet_id,
-            "share_type": n.share_type, "ip": n.ip, "host": n.host, "status": n.status, "status_reason": n.status_reason, "created_at": n.created_at.isoformat()}
+            "share_type": n.share_type, "protocol": n.protocol, "username": user_of(n.id) if n.protocol == "smb" else None, "ip": n.ip, "host": n.host, "status": n.status, "status_reason": n.status_reason, "created_at": n.created_at.isoformat()}
 
 
 def _free_name(db, project_id: str, name: str) -> None:
@@ -39,16 +44,24 @@ def _free_name(db, project_id: str, name: str) -> None:
         raise HTTPException(409, "Share network name already exists")
 
 
+def _new_password(n: ShareNetwork) -> str:
+    """Shown in this one answer. Made at random, because its hash protects no other."""
+    password = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(28))
+    n.smb_hash = nt_hash(password)
+    return password
+
+
 @router.post("/share-networks", status_code=201)
 def create_share_network(body: ShareNetworkIn, current: Caller("share-network:create"), db: DB):
     project = project_of(current)
     _free_name(db, project, body.name)
     kind = body.share_type or settings.DEFAULT_TYPE
-    host = nodes.place(db, kind, peers.reach_of_new(body.network_id, body.subnet_id, current))
-    n = ShareNetwork(name=body.name, project_id=project, share_type=kind, host=host, **peers.allocate(body.network_id, body.subnet_id, host, current))
+    host = nodes.place(db, kind, body.protocol, peers.reach_of_new(body.network_id, body.subnet_id, current))
+    n = ShareNetwork(name=body.name, project_id=project, share_type=kind, protocol=body.protocol, host=host, **peers.allocate(body.network_id, body.subnet_id, host, current))
+    password = _new_password(n) if n.protocol == "smb" else None
     db.add(n)
     db.commit()
-    return out(n)
+    return {**out(n), **({"password": password} if password else {})}
 
 
 @router.get("/share-networks")
@@ -69,6 +82,17 @@ def rename_share_network(ref: str, body: RenameIn, current: Caller("share-networ
     n.name = body.name
     db.commit()
     return out(n)
+
+
+@router.post("/share-networks/{ref}/password")
+def new_password(ref: str, current: Caller("share-network:reset-password"), db: DB):
+    """Instead of the one before, whose connections end."""
+    n = find(db, ShareNetwork, ref, current, write=True)
+    if n.protocol != "smb":
+        raise HTTPException(409, "NFS has no password: who may mount a share is in its access rules")
+    password = _new_password(n)
+    db.commit()
+    return {"username": user_of(n.id), "password": password}
 
 
 @router.post("/share-networks/{ref}/move", status_code=202)

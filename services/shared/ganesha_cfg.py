@@ -39,7 +39,7 @@ def render(bind_ip: str, shares: list[dict], recovery: str, scope: str) -> str:
             "    SecType = sys;",
             "    FSAL { Name = VFS; }",
         ]
-        for r in sorted(s["rules"], key=lambda r: r["to"]):
+        for r in sorted(s["rules"], key=lambda r: (-int(r["to"].split("/")[1]), r["to"])):   # the narrowest first: ganesha takes the first that fits
             out += [
                 "    CLIENT {",
                 f"        Clients = {r['to']};",

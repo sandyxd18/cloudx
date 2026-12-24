@@ -50,6 +50,7 @@ import BucketCreatePage from './pages/BucketCreate.jsx'
 import BucketDetailPage from './pages/BucketDetail.jsx'
 import DnsPage from './pages/Dns.jsx'
 import FileStorePage from './pages/FileStore.jsx'
+import FileShareDetailPage from './pages/FileShareDetail.jsx'
 import ContainersPage from './pages/Containers.jsx'
 import QueuesPage from './pages/Queues.jsx'
 import QueueDetailPage from './pages/QueueDetail.jsx'
@@ -252,6 +253,7 @@ function AppRoutes() {
           <Route path="object-store/buckets/:name" element={<BucketDetailPage />} />
           <Route path="dns" element={<DnsPage />} />
           <Route path="file-store" element={<FileStorePage />} />
+          <Route path="file-store/:id" element={<FileShareDetailPage />} />
           <Route path="containers" element={<ContainersPage />} />
           <Route path="queues" element={<QueuesPage />} />
           <Route path="queues/:id" element={<QueueDetailPage />} />

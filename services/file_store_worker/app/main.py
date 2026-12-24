@@ -1,9 +1,10 @@
-"""file-store-worker: serves the NFS shares of this node.
+"""file-store-worker: serves the file shares of this node.
 
 Per share network it keeps (network.py):
   netns qfs-<id>   holding an OVS internal port on br-int whose iface-id is the share network's OVN port, so the port IP
                    (the mount target) answers from inside the namespace and OVN ACLs see the real client address;
-  ganesha.nfsd     NFSv4 only, no rpcbind, bound to that IP, config rendered by shared.ganesha_cfg.
+  ganesha.nfsd     NFSv4 only, no rpcbind, bound to that IP, config rendered by shared.ganesha_cfg; or
+  smbd             SMB3 only, encrypted, for a share network of the protocol smb (smb.py).
 Per share: a disk with ext4, in the volume group of this node (disks.py) or in Ceph (ceph.py), mounted under the mount root and
 exported at its UUID.
 It polls file-store-api (/internal/fs-agent/<host>) and reconciles idempotently: what plan.py says that a share needs. What the API
@@ -18,6 +19,7 @@ load_service_config("file-store-worker")
 
 import logging
 import os
+import shutil
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -157,7 +159,8 @@ def reconcile_network(n: dict, shares: list[dict], snaps: list[dict], have: dict
         return
     if store is ceph:
         have = ceph.have(shares)
-        ceph.open_recovery(nid)
+        if not network.speaks_smb(n):   # samba remembers nothing that a client asks for after a move
+            ceph.open_recovery(nid)
     if up:
         network.ensure_netns(n)
     opened = open_all(store, shares, have)
@@ -165,7 +168,7 @@ def reconcile_network(n: dict, shares: list[dict], snaps: list[dict], have: dict
     away = {s["id"] for s in shares if s["id"] in _jobs or plan(s, have.get(f"fs-{s['id']}")) in OFFLINE}
     if up and any(disks.options(sid) for sid in away):   # ganesha has to let go of them first
         network.hold(n, [s for s in shares if s["id"] in away and s["status"] != "deleting"])
-        network.apply_ganesha(n, [s for s in shares if s["id"] not in away and disks.options(s["id"])])
+        network.serve(n, [s for s in shares if s["id"] not in away and disks.options(s["id"])])
     failed: dict[str, str] = {}
     kept: dict[str, str] = {}
     busy, serving, held = set(), [], []
@@ -208,12 +211,12 @@ def reconcile_network(n: dict, shares: list[dict], snaps: list[dict], have: dict
             return   # a server that starts without a share tells its clients that their files are gone; so they wait for all of them
         network.ensure_netns(n)
         network.hold(n, held)
-    bad = network.apply_ganesha(n, serving)
+    bad = network.serve(n, serving)
     network.hold(n, held)
     for s in serving:
         sid = s["id"]
         if sid in bad:
-            report.say("shares", s, "error", "the NFS server refuses to export it; it is asked again")
+            report.say("shares", s, "error", "the server refuses to export it; it is asked again")
         elif sid in failed or sid in busy:
             continue
         elif sid in kept:
@@ -283,13 +286,17 @@ def measure() -> None:
     _measured = time.monotonic()
 
 
+def protocols() -> list[str]:
+    return ["nfs", *(["smb"] if shutil.which("smbd") else [])]
+
+
 def say_alive() -> None:
     """In a thread of its own: a node that is busy with a disk is not dead."""
     chassis = ""
     while True:
         try:
             chassis = chassis or sh("ovs-vsctl", "--if-exists", "get", "Open_vSwitch", ".", "external_ids:system-id").strip().strip('"')
-            requests.post(f"{catalog.url('file-store').rstrip('/')}/internal/fs-agent/{HOST}/alive", json={"chassis": chassis or None, "room": dict(_room)},
+            requests.post(f"{catalog.url('file-store').rstrip('/')}/internal/fs-agent/{HOST}/alive", json={"chassis": chassis or None, "room": dict(_room), "protocols": protocols()},
                           headers=internal_headers(), timeout=5).raise_for_status()
         except Exception as exc:  # best-effort: the next one is in a moment
             log.warning("could not say that this node is alive: %s", exc)
