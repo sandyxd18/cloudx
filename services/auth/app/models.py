@@ -231,11 +231,13 @@ class RoleAssignment(Base):
 
 
 class Trust(Base):
-    """A trustor delegates some of their roles in one project to a trustee, who redeems it for a token."""
+    """A trustor delegates some of their roles in one project to a trustee, who redeems it for a token. The trustee is a user, or
+    a service that goes on with a job of the trustor when their own token is gone."""
     __tablename__ = "auth_trusts"
     id:              Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
     trustor_user_id: Mapped[str] = mapped_column(String, ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
-    trustee_user_id: Mapped[str] = mapped_column(String, ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
+    trustee_user_id: Mapped[str | None] = mapped_column(String, ForeignKey("auth_users.id", ondelete="CASCADE"), index=True, nullable=True)
+    service:         Mapped[str | None] = mapped_column(String(64), nullable=True)
     project_id:      Mapped[str] = mapped_column(String, ForeignKey("auth_projects.id", ondelete="CASCADE"))
     roles:           Mapped[str] = mapped_column(String)                    # csv, in order; the first is the primary role
     expires_at:      Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

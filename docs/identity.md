@@ -287,3 +287,15 @@ cloudx auth idp set ks --metadata-url https://sso.example.org/realms/acme/protoc
 **What is checked:** the metadata must describe the registered entity ID with a redirect sign-on service; the answer must be signed with a certificate of that metadata, come from that issuer, answer this login's AuthnRequest (`InResponseTo`; unsolicited answers are refused), be addressed to CloudX's entity ID (audience), arrive at the ACS the login started with, be within its validity time (60 s skew) and carry a persistent or username NameID. The NameID is the user's subject; the attributes are the claims (one value as a string, several as a list). The answer and the code work once; a refused answer ends the login. The metadata is fetched by auth-api and kept 5 minutes.
 
 **Upgrade.** Migration `auth_0015` (a `claims` column on pending logins); `apt install xmlsec1` on the controllers if Recommends are not installed.
+
+## Trusts to a service
+
+A job that lasts longer than its process, such as a stack, goes on in another process. That one has no token of the user, so the service holds a trust while the job runs. You see it in the list of your trusts, with `service` instead of `trustee_user_id`, and can revoke it; the job then ends at the next takeover.
+
+| Route (services only, with `X-Internal-Token`) | |
+|---|---|
+| `POST /internal/trusts` `{"service": "orchestration"}`, with the user's token as well | a trust with the project and the roles of that token, for 24 hours |
+| `POST /internal/trusts/{id}/token` | a token of the user, with the roles of the trust that the user still holds; 401 when the user, the project or the role is gone |
+| `DELETE /internal/trusts/{id}` | the job is done; tokens of the trust die with it |
+
+An admin token does not open these routes. A token that came from a trust gives no further trust.

@@ -9,7 +9,8 @@ class Api:
 
     def call(self, svc, method, path, body=None, ok=(200, 201, 202, 204)):
         self.calls.append((method, path))
-        return {"status": self.status} if method == "GET" else {}
+        asked = ("POST", f"{path}/resize") in self.calls
+        return {"status": self.status if asked else "ACTIVE", "flavor": "tiny"} if method == "GET" else {}
 
 
 def _update(status):
@@ -21,7 +22,7 @@ def _update(status):
 def test_a_resized_server_in_verify_resize_is_confirmed():
     calls = _update("VERIFY_RESIZE")
 
-    assert calls == [("POST", "/servers/srv-1/resize"), ("GET", "/servers/srv-1"), ("POST", "/servers/srv-1/confirmResize")]
+    assert calls == [("GET", "/servers/srv-1"), ("POST", "/servers/srv-1/resize"), ("GET", "/servers/srv-1"), ("POST", "/servers/srv-1/confirmResize")]
 
 
 def test_a_server_that_is_already_active_is_not_confirmed_again():

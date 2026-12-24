@@ -154,6 +154,11 @@ def on_startup():
     log.info("Orchestration API started")
 
 
+@app.on_event("shutdown")
+def on_shutdown():
+    stacks.stop_runs()
+
+
 # ── Pydantic models ───────────────────────────────────────────────────────────
 
 class ScalingGroupIn(BaseModel):

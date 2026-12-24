@@ -23,3 +23,10 @@ def test_every_field_is_in_the_table(monkeypatch, args, answer):
     [[row]] = answer.values()
     text = "".join(res.output.split())
     assert all(v in text for v in row.values()), res.output
+
+
+def test_cancel(monkeypatch):
+    sent = []
+    monkeypatch.setattr(stack, "_api", lambda method, url, profile, json=None: sent.append((method, url.rsplit("/stacks", 1)[1], json)))
+    assert CliRunner().invoke(cli, ["stack", "cancel", "web"]).exit_code == 0
+    assert sent == [("post", "/web/actions", {"cancel": None})]

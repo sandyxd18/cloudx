@@ -375,7 +375,7 @@ def _vol_d(api, vid):
 def _vol_u(api, pid, old_p, new_p):
     if old_p.get("size") != new_p.get("size"):
         old_size, new_size = _gb(old_p), _gb(new_p)
-        if new_size > old_size:
+        if new_size > old_size and _gb(api.call("block", "GET", f"/volumes/{pid}") or {}) < new_size:   # a run that died may have done it
             api.call("block", "POST", f"/volumes/{pid}/extend", {"new_size": new_size})
             _wait(api, "block", f"/volumes/{pid}", ("available",))
             return pid, {"size": new_size}
@@ -408,8 +408,10 @@ def _server_u(api, pid, old_p, new_p):
     if old_p.get("user_data") != new_p.get("user_data"):
         api.call("compute", "PUT", f"/servers/{pid}/user-data", {"user_data": new_p.get("user_data", "")})
     if old_p.get("flavor") != new_p.get("flavor") and new_p.get("flavor"):
-        api.call("compute", "POST", f"/servers/{pid}/resize", {"flavor": new_p["flavor"]})
-        server = _wait(api, "compute", f"/servers/{pid}", ("ACTIVE", "VERIFY_RESIZE"))
+        server = _wait(api, "compute", f"/servers/{pid}", ("ACTIVE", "VERIFY_RESIZE", "SHUTOFF"))   # a run that died may have done it
+        if server["status"] != "VERIFY_RESIZE" and new_p["flavor"] not in (server.get("flavor"), server.get("flavor_id"), server.get("flavor_name")):
+            api.call("compute", "POST", f"/servers/{pid}/resize", {"flavor": new_p["flavor"]})
+            server = _wait(api, "compute", f"/servers/{pid}", ("ACTIVE", "VERIFY_RESIZE"))
         if server.get("status") == "VERIFY_RESIZE":  # the template asked for this size: nobody else is going to confirm it
             api.call("compute", "POST", f"/servers/{pid}/confirmResize")
     return pid, {}
@@ -503,9 +505,7 @@ def _nested_stack_c(api, props, depth=1):
         )
         db.add(s)
         db.commit()
-        child_rec = _recorder(db, child_id)
-        if getattr(api, "running", None) is not None:
-            api.running.add(child_id)
+        child_rec = _recorder(db, child_id, api)
         _made(api, child_id)
 
     orig_parent = getattr(api, "parent_id", None)
@@ -548,7 +548,7 @@ def _nested_stack_d(api, pid):
         from .stacks import Stack, _forget, _made_by, _recorder
         child_stack = db.get(Stack, pid)
         if child_stack:
-            failed = destroy(_made_by(db, child_stack), api, _recorder(db, pid))
+            failed = destroy(_made_by(db, child_stack), api, _recorder(db, pid, api))
             if failed:   # it stays, with what is left in it, for the next attempt
                 child_stack.status, child_stack.status_reason = "DELETE_FAILED", "; ".join(failed)[:255]
                 db.commit()
@@ -578,7 +578,7 @@ def _nested_stack_u(api, pid, old_p, new_p, depth=1):
 
     if db:
         from .stacks import Stack, _recorder, _state
-        child_rec = _recorder(db, pid)
+        child_rec = _recorder(db, pid, api)
         child_state, made, leftovers = _state(db, pid)
         child = db.get(Stack, pid)
         old_t, old_p_merged = json.loads(child.template), json.loads(child.parameters)
@@ -670,8 +670,9 @@ def _attempt(api, name, rtype, record, verb: str, fn, done):
         done(pid, attrs)
         return pid, None
     except Exception as exc:  # best-effort: any handler failure fails the stack, never the worker
-        record(name, rtype, f"{verb}_FAILED", str(exc)[:250])
-        return (seen or [None])[-1], f"{name}: {exc}"
+        pid = (seen or [None])[-1]
+        record(name, rtype, f"{verb}_FAILED", str(exc)[:250], pid=pid)
+        return pid, f"{name}: {exc}"
     finally:
         api.made = outer
 
