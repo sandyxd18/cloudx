@@ -14,6 +14,7 @@ load_service_config("dns-worker")
 import logging
 import os
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -21,12 +22,13 @@ import requests
 from shared import catalog, dns_names, servers
 from shared.dns_render import hostmaster_from_email, render_named_conf, render_zone
 from shared.internal import internal_headers
-from shared.proc import run
+from shared.proc import NOT_FOUND, run
 
 log = logging.getLogger("dns-worker")
 ROOT = Path(os.getenv("DNS_STATE_DIR", "/var/lib/cloudx/dns"))
 INTERVAL = int(os.getenv("DNS_WORKER_INTERVAL", "5"))
 SWEEP_INTERVAL = int(os.getenv("DNS_SWEEP_INTERVAL", "60"))
+PROOF_INTERVAL = 20
 PORTS = {"auth": 953, "resolver": 954}
 
 
@@ -55,7 +57,10 @@ def sync(role: str, state: dict) -> tuple[bool, set[str]]:
     if not (root / "rndc.key").exists():
         run(["rndc-confgen", "-a", "-A", "hmac-sha256", "-k", "rndc-key", "-c", str(root / "rndc.key")], check=True, timeout=30)
     ns = f"ns1.{state['base']}."
-    zones = [z for z in state["zones"] if not (role == "auth" and z["scope"] == "internal")]
+    if role == "auth":
+        zones = [z for z in state["zones"] if z["scope"] != "internal"]
+    else:   # all tenants ask the resolver: only names that are proven to be their zone's owner's
+        zones = [z for z in state["zones"] if z.get("trusted", True)]
     changed, served = False, set()
     for z in zones:
         f = root / "zones" / f"{z['name']}.zone"
@@ -195,8 +200,50 @@ def tick() -> None:
             requests.post(f"{api}/internal/zones/{z['id']}/status", json={"serial": z["serial"]}, headers=internal_headers(), timeout=10)
 
 
+def ask(name: str, rtype: str) -> list[str] | None:
+    """The records of a name as the internet has them, or None when nobody could say."""
+    for server in csv("DNS_UPSTREAM"):
+        r = run(["dig", "+noall", "+comments", "+answer", "+time=3", "+tries=1", f"@{server}", f"{name}.", rtype], check=False, timeout=10)
+        if r.returncode == NOT_FOUND:
+            raise RuntimeError("dig is not installed (package bind9-dnsutils)")
+        lines = (r.stdout or "").splitlines()
+        if r.returncode == 0 and any("status: NOERROR" in x or "status: NXDOMAIN" in x for x in lines):
+            rows = [x.split(None, 4) for x in lines if x and not x.startswith(";")]
+            return [x[4] for x in rows if len(x) == 5 and x[3] == rtype]
+    return None
+
+
+def find_proof(zone: dict) -> str:
+    """Whether the domain is the zone's owner's: it points to our name server, or they wrote the text that we gave them in it."""
+    servers_ = ask(zone["name"], "NS")
+    if servers_ and zone["name_server"].lower() in {x.lower().rstrip(".") for x in servers_}:
+        return "delegated"
+    texts = ask(zone["txt_name"], "TXT")
+    if texts and f'"{zone["txt_value"]}"' in texts:
+        return "txt"
+    return "unknown" if servers_ is None or texts is None else "none"
+
+
+def check_proofs() -> None:
+    api = catalog.url("dns").rstrip("/")
+    r = requests.get(f"{api}/internal/proofs", headers=internal_headers(), timeout=10)
+    r.raise_for_status()
+    for z in r.json()["zones"]:
+        requests.post(f"{api}/internal/zones/{z['id']}/proof", json={"found": find_proof(z)}, headers=internal_headers(), timeout=10)
+
+
+def watch_proofs() -> None:
+    while True:
+        try:
+            check_proofs()
+        except Exception as exc:  # best-effort: an API of before does not have it, or it is down
+            log.warning("could not look for the proofs of zones: %s", exc)
+        time.sleep(PROOF_INTERVAL)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s  %(message)s")
+    threading.Thread(target=watch_proofs, daemon=True).start()   # the internet can be slow, and zones should not wait for it
     last = 0.0
     while True:
         if time.monotonic() - last > SWEEP_INTERVAL:

@@ -117,7 +117,7 @@ chown -R "${CLOUDX_USER}:${CLOUDX_GROUP}" /var/lib/cloudx
 # DNS (controller only): BIND runs from /var/lib/cloudx/dns/<role>, rendered by cloudx-dns-worker (root).
 if systemctl cat postgresql.service >/dev/null 2>&1; then
     echo "===> Installing BIND9 for the DNS service..."
-    DEBIAN_FRONTEND=noninteractive apt-get install -y bind9 bind9utils >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y bind9 bind9utils bind9-dnsutils >/dev/null
     systemctl disable --now named bind9 2>/dev/null || true   # the distro instance would fight for port 53
     mkdir -p /var/lib/cloudx/dns/auth /var/lib/cloudx/dns/resolver
     chown -R root:root /var/lib/cloudx/dns

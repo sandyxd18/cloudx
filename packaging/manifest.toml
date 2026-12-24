@@ -131,7 +131,7 @@ name = "dns-worker"
 kind = "daemon"
 dir = "dns_worker"
 roles = ["controller"]
-depends = ["bind9"]
+depends = ["bind9", "bind9-dnsutils"]
 
 [[unit]]
 name = "event-api"

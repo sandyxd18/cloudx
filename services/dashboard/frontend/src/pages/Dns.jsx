@@ -115,7 +115,7 @@ export default function DnsPage() {
             id: 'status',
             header: 'Status',
             cell: item => (
-              <StatusIndicator type={item.status === 'ACTIVE' ? 'success' : 'pending'}>{item.status}</StatusIndicator>
+              <StatusIndicator type={item.status === 'ACTIVE' ? 'success' : item.status === 'UNPROVEN' ? 'warning' : 'pending'}>{item.status}</StatusIndicator>
             ),
           },
           { id: 'serial', header: 'Serial', cell: item => item.serial },
@@ -139,7 +139,7 @@ export default function DnsPage() {
           }
         >
           <SpaceBetween size="m">
-            <FormField label="Zone name" description="For example example.com. Names under the platform domain are reserved.">
+            <FormField label="Zone name" description="For example example.com. VMs get the zone when the name is proven to be yours, or is a private one such as corp.internal.">
               <Input value={name} onChange={({ detail }) => setName(detail.value)} placeholder="example.com" />
             </FormField>
             <FormField label="Scope">

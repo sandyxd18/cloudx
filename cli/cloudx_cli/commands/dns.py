@@ -8,6 +8,17 @@ def _u(path: str) -> str:
     return f"{DEFAULT_URLS['dns']}{path}"
 
 
+def _show(ctx, z: dict) -> None:
+    """A zone, and how to prove whose it is while nobody knows."""
+    _output(z, ctx.obj["fmt"])
+    v = z.get("verification")
+    if v:
+        served = "is from before there was a check" if z.get("proof") else "is not served to VMs by the platform's resolver yet"
+        ways = [f"point the domain to {v['name_server']}"] if v.get("name_server") else []
+        ways += [f"add this record to the domain: {v['txt_name']} TXT \"{v['txt_value']}\"", "ask an admin to trust it"]
+        click.echo(f"This zone {served}. To prove that the name is yours, {', or '.join(ways)}.", err=True)
+
+
 @cli.group("dns")
 def dns():
     """Manage DNS zones, records and secondary servers"""
@@ -19,9 +30,12 @@ def zone():
 
 
 @zone.command("list")
+@click.option("--proof", type=click.Choice(["delegated", "txt", "admin", "parent", "private", "legacy", "none"]), default=None,
+              help="Only zones whose name is proven like this; legacy: from before there was a check, none: not proven")
 @click.pass_context
-def zone_list(ctx):
-    _output(_api("get", _u("/zones"), ctx.obj["profile"])["zones"], ctx.obj["fmt"], ["id", "name", "scope", "kind", "status", "serial"])
+def zone_list(ctx, proof):
+    _output(_api("get", _u("/zones" + (f"?proof={proof}" if proof else "")), ctx.obj["profile"])["zones"], ctx.obj["fmt"],
+            ["id", "name", "project_id", "scope", "kind", "status", "proof", "serial"])
 
 
 @zone.command("create")
@@ -32,7 +46,7 @@ def zone_list(ctx):
 @click.pass_context
 def zone_create(ctx, name, email, ttl, internal):
     body = {"name": name, "ttl": ttl, "scope": "internal" if internal else "public", **({"email": email} if email else {})}
-    _output(_api("post", _u("/zones"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
+    _show(ctx, _api("post", _u("/zones"), ctx.obj["profile"], json=body))
 
 
 @zone.command("show")
@@ -43,7 +57,7 @@ def zone_show(ctx, ref):
     data = _api("get", _u(f"/zones/{ref}"), ctx.obj["profile"])
     base = _api("get", _u("/zones"), ctx.obj["profile"])["zones"]
     root = min((z["name"] for z in base if z["kind"] == "platform"), key=len, default=None)
-    _output(data, ctx.obj["fmt"])
+    _show(ctx, data)
     if data["kind"] == "user" and data["scope"] == "public" and root:
         click.echo(f"NS: ns1.{root}")
 
@@ -56,6 +70,23 @@ def zone_show(ctx, ref):
 def zone_update(ctx, ref, email, ttl):
     body = {k: v for k, v in (("email", email), ("ttl", ttl)) if v is not None}
     _output(_api("patch", _u(f"/zones/{ref}"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+
+@zone.command("verify")
+@click.argument("ref")
+@click.pass_context
+def zone_verify(ctx, ref):
+    """Look for the proof that the name is yours now, instead of at the next check"""
+    _show(ctx, _api("post", _u(f"/zones/{ref}/verify"), ctx.obj["profile"]))
+
+
+@zone.command("trust")
+@click.argument("ref")
+@click.option("--off", is_flag=True, help="Trust it no longer; it then needs a proof")
+@click.pass_context
+def zone_trust(ctx, ref, off):
+    """Say that a zone's name is its project's (admin)"""
+    _show(ctx, _api("patch", _u(f"/zones/{ref}"), ctx.obj["profile"], json={"trusted": not off}))
 
 
 @zone.command("delete")
