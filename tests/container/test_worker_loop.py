@@ -23,6 +23,9 @@ class Node:
         self.want, self.have, self.images, self.cmds, self.reports = {}, {}, {"nginx:1.27"}, [], []
         self.exits, self.hold, self.time, self.refuse, self.nope, self.limits = {}, {}, 1000.0, False, None, {}
 
+    def after_ps(self):
+        pass
+
     def add(self, cid, **k):
         self.want[cid] = {**C, "id": cid, **k}
 
@@ -48,6 +51,8 @@ class Node:
         elif cmd[1] == "update":
             self.limits[name] = (cmd[3], cmd[5])
         elif cmd[1] in ("start", "restart"):
+            if gate := self.hold.get(f"start {name}"):
+                assert gate.wait(5)
             if "bad" in name:
                 raise RuntimeError("docker start failed: no such file")
             self.have[name] = ["exited", self.exits[name]] if name in self.exits else ["running", 0]
@@ -58,7 +63,9 @@ class Node:
         elif cmd[1] == "rm":
             self.have.pop(name, None)
         elif cmd[1] == "ps":
-            return "".join(f"ct-{c} {s}\n" for c, (s, _) in self.have.items())
+            out = "".join(f"ct-{c} {s}\n" for c, (s, _) in self.have.items())
+            self.after_ps()
+            return out
         elif cmd[1] == "inspect":
             if "NanoCpus" in cmd[3]:
                 return "".join(f"/{a} {int(float(self.limits[a[3:]][0]) * 1e9)} {int(self.limits[a[3:]][1][:-1]) * 2 ** 20}\n" for a in cmd[4:] if a[3:] in self.limits)
@@ -132,8 +139,28 @@ def test_a_slow_stop_holds_up_nobody(node):
     node.tick(settle=False)
     finish("web")
     node.tick(settle=False)
-    assert node.reports[-1]["web"]["state"] == "running" and len(node.did("docker stop")) == 1
+    assert node.reports[-1]["web"]["state"] == "running" 
     gate.set()
+    finish()
+    assert len(node.did("docker stop")) == 1
+
+
+def test_what_ends_while_the_node_is_looked_at_is_told_the_next_time(node):
+    gate, asked = threading.Event(), []
+    node.hold["start web"] = gate
+
+    def after_ps():
+        asked.append(1)
+        if len(asked) == 2:   # the list for the report is there, with `web` as it was before its start
+            gate.set()
+            finish("web")
+    node.after_ps = after_ps
+    node.add("web", want="restart")
+    node.have["web"] = ["exited", 3]
+    node.tick()
+    assert node.reports == []
+    node.tick()
+    assert node.reports[-1]["web"]["state"] == "running"
 
 
 def test_an_image_that_does_not_exist(node):

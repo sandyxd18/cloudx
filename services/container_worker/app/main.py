@@ -257,12 +257,13 @@ def tick() -> None:
     for cid, state in there.items():
         if cid not in want and cid not in _busy and state == "running" and OURS.match(cid):
             _busy[cid] = _hands.submit(_do, "unknown", {"id": cid, "want": None})
+    acting = {cid for cid, f in _busy.items() if not f.done()}   # asked first: what ends after this was not seen as it is now
     have = docker_state()
     report: dict = {}
     for cid, c in want.items():
         if cid in _gone:
             report[cid] = {"state": "deleted"}
-        elif (cid in _busy and not _busy[cid].done()) or c["want"] == "deleting":
+        elif cid in acting or c["want"] == "deleting":
             continue
         elif cid in _failed:
             report[cid] = {"state": "error", "error": _failed[cid][1]}
