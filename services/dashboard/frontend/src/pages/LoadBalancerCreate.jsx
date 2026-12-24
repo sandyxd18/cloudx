@@ -127,7 +127,7 @@ export default function LoadBalancerCreatePage() {
   ]
 
   const protocolOptions = lbType.value === 'ALB'
-    ? [{ label: 'HTTP', value: 'HTTP' }, { label: 'HTTPS', value: 'HTTPS' }, { label: 'TCP', value: 'TCP' }]
+    ? [{ label: 'HTTP', value: 'HTTP' }, { label: 'TCP', value: 'TCP' }]
     : [{ label: 'TCP', value: 'TCP' }, { label: 'UDP', value: 'UDP' }]
 
   const algorithmOptions = [
@@ -220,7 +220,10 @@ export default function LoadBalancerCreatePage() {
                     controlId="lb-listener-name"
                   />
                 </FormField>
-                <FormField label="Frontend protocol">
+                <FormField
+                  label="Frontend protocol"
+                  constraintText={lbType.value === 'ALB' ? 'HTTPS needs a certificate: add it, and then the HTTPS listener, with the cloudx command after the load balancer exists.' : undefined}
+                >
                   <Select
                     selectedOption={listenerProtocol}
                     onChange={({ detail }) => setListenerProtocol(detail.selectedOption)}

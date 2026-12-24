@@ -4,6 +4,21 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.36 (2026-12-24)
+
+A security release for clouds that use load balancers. No schema change. A listener that uses the certificate of another load balancer is not served
+any more; see `docs/releases/v1.0.36.md` for how to find them.
+
+### Security
+- `SSL_DN_FIELD` rules of a listener with optional client certificates also looked at certificates that its CA had not signed.
+- A new CRL, CA or certificate did not take effect until haproxy was loaded again for another reason.
+- A listener accepted a certificate of another load balancer, also of another project.
+- OVN's health checks of an NLB could go to a server of another project with the same address. Existing NLBs are corrected after the upgrade.
+
+### Fixed
+- `pool sync` emptied the pool when compute-api did not answer, and set the port of every member to 80.
+- An HTTPS listener of an ALB without a certificate answered plain HTTP. It is now refused (400).
+
 ## 1.0.35 (2026-12-23)
 
 For clouds that use billing: the monthly invoices were never made, and usage was deleted after 90 days although it was on no invoice. After the

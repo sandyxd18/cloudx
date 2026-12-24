@@ -21,6 +21,7 @@ import re
 import threading
 import time
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
@@ -408,14 +409,14 @@ def _sync_nlb_status():
     """
     from .drivers.ovn_l4 import service_monitor_status
 
-    status = service_monitor_status()  # {(ip, port): "online"|"offline"}
+    status = service_monitor_status()  # {(listener id, ip, port): "online"|"offline"}
     if not status:
         return
     with SessionLocal() as db:
         lb_ids = [r.id for r in db.query(LoadBalancer.id).filter_by(lb_type="NLB")]
-        rows = db.query(Member).join(Pool, Member.pool_id == Pool.id).filter(Pool.load_balancer_id.in_(lb_ids)).all()
-        for m in rows:
-            s = status.get((m.address, m.protocol_port))
+        rows = db.query(Member, Pool.listener_id).join(Pool, Member.pool_id == Pool.id).filter(Pool.load_balancer_id.in_(lb_ids)).all()
+        for m, listener_id in rows:
+            s = status.get((listener_id, m.address, m.protocol_port))
             if s and m.operating_status != s.upper():
                 m.operating_status = s.upper()
         db.commit()
@@ -479,9 +480,42 @@ def _sync_alb_failover(db_session: Session | None = None):
             db.close()
 
 
+_repaired = False
+
+
+def _repair_nlbs() -> None:
+    """Once after the start: health checks that an older version pointed at a port of the same address in another project."""
+    global _repaired
+    if _repaired:
+        return
+    with SessionLocal() as db:
+        nlbs = db.query(LoadBalancer).filter_by(lb_type="NLB").all()
+        ports = _ports_by_ip() if nlbs else {}
+        for lb in nlbs:
+            _get_driver(lb).repair_health_checks(_lb_to_dict(lb), lb_state(db, lb, ports=ports))
+    _repaired = True
+
+
+def _warn_about_listeners() -> None:
+    """Listeners of older versions that this one would refuse: an operator has to tell their owners."""
+    with SessionLocal() as db:
+        rows = db.query(Listener, LBCertificate.load_balancer_id).join(LoadBalancer, LoadBalancer.id == Listener.load_balancer_id) \
+            .outerjoin(LBCertificate, LBCertificate.id == Listener.certificate_id) \
+            .filter(LoadBalancer.lb_type == "ALB", Listener.protocol == "HTTPS").all()
+        for ls, owner in rows:
+            if not ls.certificate_id:
+                log.warning("listener %s of load balancer %s is HTTPS without a certificate: it answers plain HTTP", ls.id, ls.load_balancer_id)
+            elif owner != ls.load_balancer_id:
+                log.warning("listener %s of load balancer %s uses a certificate that is not its own: it is not served", ls.id, ls.load_balancer_id)
+
+
 def _status_loop():
     while True:
         time.sleep(10)
+        try:
+            _repair_nlbs()
+        except Exception as exc:
+            log.warning("health checks of the NLBs not verified yet, trying again: %s", exc)
         try:
             _sync_nlb_status()
             _sync_alb_failover()
@@ -492,6 +526,7 @@ def _status_loop():
 @app.on_event("startup")
 def startup():
     require_schema(engine, "load_balancer")
+    _warn_about_listeners()
     threading.Thread(target=_status_loop, daemon=True).start()
 
 
@@ -579,14 +614,24 @@ def _allocate_vip(network_id: str, subnet_id: str | None, current: dict, host: s
         raise HTTPException(status_code=502, detail=f"VIP allocation failed: {exc}")
 
 
-def _port_names() -> dict[str, str]:
-    """fixed ip -> OVN logical port name, so OVN health checks know which port a backend lives on."""
-    try:
-        items = _net("GET", "/ports").get("items", [])
-        return {p["fixed_ip"]: p["logical_port_name"] for p in items if p.get("fixed_ip") and p.get("logical_port_name")}
-    except Exception as exc:
-        log.warning("port lookup failed: %s", exc)
-        return {}
+def _ports_by_ip() -> dict[str, list[dict]]:
+    """fixed ip -> the ports of every project that have it."""
+    out: dict[str, list[dict]] = {}
+    for p in _net("GET", "/ports").get("items", []):
+        if p.get("fixed_ip") and p.get("logical_port_name"):
+            out.setdefault(p["fixed_ip"], []).append(p)
+    return out
+
+
+def _logical_port(lb: LoadBalancer, m: Member, ports: dict[str, list[dict]]) -> str | None:
+    """The OVN port that a member lives on, which is what OVN's health checks probe: the one with its address on the VIP's network, else
+    the only one of the load balancer's project. None when that is not clear: such a member is not checked."""
+    vip_network = next((p.get("network_id") for p in ports.get(lb.vip_address or "", []) if p.get("id") == lb.vip_port_id), lb.vip_network_id)
+    found = ports.get(m.address, [])
+    near = [p for p in found if p.get("network_id") == vip_network] or [p for p in found if p.get("project_id") == lb.project_id]
+    if len(near) > 1 and m.instance_id:
+        near = [p for p in near if p.get("device_id") == m.instance_id]
+    return near[0]["logical_port_name"] if len(near) == 1 else None
 
 
 def _release_vip(lb: LoadBalancer):
@@ -601,7 +646,7 @@ def _release_vip(lb: LoadBalancer):
 
 
 def _fetch_server_group_members(server_group_id: str, project_id: str) -> list[dict]:
-    """Fetch instances from compute-api belonging to a server group."""
+    """The servers of a server group that belong to `project_id`. 503 when compute-api does not answer: "none" would empty the pool."""
     try:
         resp = requests.get(
             f"{catalog.url('compute').rstrip('/')}/servers",
@@ -625,7 +670,7 @@ def _fetch_server_group_members(server_group_id: str, project_id: str) -> list[d
         return members
     except Exception as exc:
         log.error("Failed to fetch server group members: %s", exc)
-        return []
+        raise HTTPException(status_code=503, detail="compute-api did not list the servers of the group, nothing was changed; try again") from None
 
 
 def _lb_to_dict(lb: LoadBalancer) -> dict:
@@ -651,11 +696,15 @@ def _lb_to_dict(lb: LoadBalancer) -> dict:
     }
 
 
+def _certificate(db: Session, lb_id: str, cert_id: str) -> LBCertificate | None:
+    return db.query(LBCertificate).filter_by(id=cert_id, load_balancer_id=lb_id).first()
+
+
 def _listener_to_dict(ls: Listener, db: Session | None = None, with_pem: bool = False) -> dict:
     # ssl_cert_path is where lb-worker keeps the PEM on its own node; the PEM itself only leaves through /internal/lb-agent
     ssl_cert_path = pem = None
     if ls.certificate_id and db:
-        cert = db.get(LBCertificate, ls.certificate_id)
+        cert = _certificate(db, ls.load_balancer_id, ls.certificate_id)
         if cert:
             ssl_cert_path = f"/var/lib/cloudx/lb/{ls.load_balancer_id}/{cert.id}.pem"
             if with_pem:
@@ -736,13 +785,21 @@ def _pick_host(db: Session | None = None, exclude_host: str | None = None, reach
     return candidates[0] if candidates else None
 
 
-def lb_state(db: Session, lb: LoadBalancer, with_pem: bool = False) -> list[dict]:
-    """The whole desired state of one LB as a tree (see drivers/base.py); drivers and lb-worker both consume it."""
+def lb_state(db: Session, lb: LoadBalancer, with_pem: bool = False, ports: dict[str, list[dict]] | None = None) -> list[dict]:
+    """The whole desired state of one LB as a tree (see drivers/base.py); drivers and lb-worker both consume it. `ports`: see _ports_by_ip."""
     out = []
     pools = {p.id: p for p in db.query(Pool).filter_by(load_balancer_id=lb.id)}
-    names = _port_names() if lb.lb_type == "NLB" else {}
+    if ports is None:
+        ports = {}
+        if lb.lb_type == "NLB":
+            try:
+                ports = _ports_by_ip()
+            except Exception as exc:
+                log.warning("port lookup failed: %s", exc)
     for ls in db.query(Listener).filter_by(load_balancer_id=lb.id).order_by(Listener.created_at):
         d = {**_listener_to_dict(ls, db, with_pem), "pools": [], "policies": []}
+        if lb.lb_type == "ALB" and ls.protocol == "HTTPS" and ls.certificate_id and not d["ssl_cert_path"]:
+            continue   # its certificate is not this load balancer's: neither that key nor plain HTTP on this port
         wanted = {p for p in [ls.default_pool_id] if p}
         for pol in db.query(L7Policy).filter_by(listener_id=ls.id, admin_state_up=True):
             rules = [{"type": r.type, "compare_type": r.compare_type, "value": r.value, "key": r.key, "invert": r.invert}
@@ -757,7 +814,7 @@ def lb_state(db: Session, lb: LoadBalancer, with_pem: bool = False) -> list[dict
             if not p:
                 continue
             hm = db.query(HealthMonitor).filter_by(pool_id=p.id).first()
-            members = [{**_member_to_dict(m), "port_name": names.get(m.address)}
+            members = [{**_member_to_dict(m), "port_name": _logical_port(lb, m, ports)}
                        for m in db.query(Member).filter_by(pool_id=p.id)]
             d["pools"].append({**_pool_to_dict(p), "members": members, "health_monitor": _hm_to_dict(hm) if hm else None})
         out.append(d)
@@ -920,7 +977,7 @@ def delete_certificate(lb_ref: str, cert_id: str, current: CurrentUser, db: DB):
     cert = db.query(LBCertificate).filter_by(id=cert_id, load_balancer_id=lb.id).first() if lb else None
     if not cert:
         raise HTTPException(status_code=404, detail="certificate not found")
-    if db.query(Listener).filter_by(certificate_id=cert.id).first():
+    if db.query(Listener).filter_by(certificate_id=cert.id, load_balancer_id=lb.id).first():
         raise HTTPException(status_code=409, detail="certificate is used by a listener")
     db.delete(cert)
     db.commit()
@@ -932,6 +989,10 @@ def create_listener(lb_ref: str, payload: ListenerIn, current: CurrentUser, db: 
     lb = _lb_q(db, current).filter_by(id=lb_ref).first()
     if not lb:
         raise HTTPException(status_code=404, detail="load balancer not found")
+    if payload.certificate_id and not _certificate(db, lb.id, payload.certificate_id):
+        raise HTTPException(status_code=404, detail="certificate not found on this load balancer")
+    if lb.lb_type == "ALB" and payload.protocol == "HTTPS" and not payload.certificate_id:
+        raise HTTPException(status_code=400, detail="an HTTPS listener of an ALB needs certificate_id")
 
     ls = Listener(
         load_balancer_id=lb.id,
@@ -970,13 +1031,13 @@ def list_listeners(lb_ref: str, current: CurrentUser, db: DB):
 
 @app.post("/listeners/{ls_ref}/pools", status_code=201)
 def create_pool(ls_ref: str, payload: PoolIn, current: CurrentUser, db: DB):
-    project_id = _project_id(current)
     ls = db.query(Listener).filter_by(id=ls_ref).first()
     if not ls:
         raise HTTPException(status_code=404, detail="listener not found")
     lb = _lb_q(db, current).filter_by(id=ls.load_balancer_id).first()
     if not lb:
         raise HTTPException(status_code=404, detail="load balancer not found")
+    servers = _fetch_server_group_members(payload.server_group_id, lb.project_id) if payload.server_group_id and not payload.members else []
 
     pool = Pool(
         load_balancer_id=lb.id,
@@ -1004,9 +1065,8 @@ def create_pool(ls_ref: str, payload: PoolIn, current: CurrentUser, db: DB):
             db.add(m)
             members.append(_member_to_dict(m))
         db.commit()
-    elif payload.server_group_id:
-        raw = _fetch_server_group_members(payload.server_group_id, project_id)
-        for item in raw:
+    elif servers:
+        for item in servers:
             item["protocol_port"] = payload.protocol_port
             m = Member(pool_id=pool.id, **item)
             db.add(m)
@@ -1130,18 +1190,22 @@ def remove_pool_member(pool_ref: str, instance_id: str, current: UserOrInternal,
 def sync_pool_members(pool_ref: str, current: CurrentUser, db: DB):
     pool, lb = _own_pool(db, current, pool_ref)
     if pool.server_group_id:
-        project_id = _project_id(current)
-        raw = _fetch_server_group_members(pool.server_group_id, project_id)
-        db.query(Member).filter_by(pool_id=pool.id).delete()
-        members = []
-        for item in raw:
-            item["protocol_port"] = pool.protocol_port if hasattr(pool, "protocol_port") else 80
-            m = Member(pool_id=pool.id, **item)
-            db.add(m)
-            members.append(_member_to_dict(m))
+        servers = _fetch_server_group_members(pool.server_group_id, lb.project_id)
+        have = db.query(Member).filter_by(pool_id=pool.id).all()
+        port = Counter(m.protocol_port for m in have).most_common(1)[0][0] if have else 80   # what a server that is new gets
+        kept = set()
+        for s in servers:
+            mine = [m for m in have if m.instance_id == s["instance_id"] or (not m.instance_id and m.address == s["address"])]
+            for m in mine:   # port and weight are the user's
+                m.instance_id, m.address = s["instance_id"], s["address"]
+                kept.add(m.id)
+            if not mine:
+                db.add(Member(pool_id=pool.id, **{**s, "protocol_port": port}))
+        for m in have:
+            if m.id not in kept:
+                db.delete(m)
         db.commit()
-    else:
-        members = [_member_to_dict(m) for m in db.query(Member).filter_by(pool_id=pool.id).all()]
+    members = [_member_to_dict(m) for m in db.query(Member).filter_by(pool_id=pool.id).all()]
 
     try:
         _apply_lb_state(db, lb)
