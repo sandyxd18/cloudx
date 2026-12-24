@@ -26,7 +26,7 @@ cloudx file-store share extend <share-id> 10
 mount -t nfs4 -o vers=4.1 <ip>:/<share-id> /mnt
 ```
 
-Without an access rule, nobody can mount. Addresses/CIDRs wider than /8 are rejected (`0.0.0.0/0` is not possible). Root is always squashed.
+Without an access rule, nobody can mount. Addresses/CIDRs wider than /8 are rejected (`0.0.0.0/0` is not possible). Root is always squashed. When several rules fit an address, the narrowest one counts.
 
 ## When something fails
 

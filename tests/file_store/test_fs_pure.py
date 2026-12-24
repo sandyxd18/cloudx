@@ -60,3 +60,11 @@ def test_plan_rules():
     assert plan({"a": {"status": "available", "size_gb": 1}}, {"a": {"size_gb": 1}}) == []
     for half_done in ("extending", "error"):
         assert plan({"a": {"status": half_done, "size_gb": 1}}, {"a": {"size_gb": 1}}) == [("extend", "a", 1)]
+
+
+def test_the_narrowest_rule_comes_first():
+    """Ganesha goes by the first one that fits."""
+    rules = [{"to": "10.0.0.0/24", "level": "rw"}, {"to": "10.0.0.5/32", "level": "ro"}, {"to": "10.0.0.0/16", "level": "ro"}, {"to": "10.0.0.4/30", "level": "rw"}]
+    for order in (rules, rules[::-1]):
+        cfg = render("10.0.0.9", [{"id": "a", "path": "/m/a", "rules": order, "export_id": 1}])
+        assert [ln.split()[2] for ln in cfg.splitlines() if "Clients =" in ln] == ["10.0.0.5/32;", "10.0.0.4/30;", "10.0.0.0/24;", "10.0.0.0/16;"]
