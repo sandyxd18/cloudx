@@ -105,6 +105,16 @@ def test_a_name_server_that_lost_its_zones_gets_them_again(bind):
     assert bind.loaded["resolver"] == {"example.com": 5} and bind.sent[-1][1]["zones"]["example.com"]["serial"] == 5
 
 
+def test_a_name_server_that_stopped_is_seen_in_the_next_round(bind):
+    bind.zones = [zone(), zone("other.org")]
+    bind.tick()
+    del bind.loaded["resolver"]
+    bind.broken = True
+    assert all(serial == 0 and "name server" in error for serial, error in bind.tick().values())
+    bind.broken = False
+    assert bind.tick() == {"example.com": (5, None), "other.org": (5, None)}
+
+
 def test_a_configuration_that_is_refused_does_not_replace_the_old_one(bind, monkeypatch):
     bind.zones = [zone()]
     bind.tick()

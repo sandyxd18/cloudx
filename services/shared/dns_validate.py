@@ -86,6 +86,8 @@ def _one(rtype: str, v: str) -> str:
 def _structured(rtype: str, v: str) -> str:
     if not v.strip() or len(v) > 4000 or not all(32 <= ord(c) < 127 for c in v):
         raise ValueError(f"{rtype} must be 1-4000 printable ASCII characters")
+    if ";" in re.sub(r'"(\\.|[^"\\])*"|\\.', "", v):   # a comment for the library, which would leave it out without a word
+        raise ValueError(f"{rtype}: put a text with ; in quotes")
     import dns.name   # here, because services that only check a name do not need the library
     import dns.rdata
     try:

@@ -254,6 +254,9 @@ class Worker:
         changed, refused, bad_conf = sync(role, state)
         zones = {z["name"]: z["serial"] for z in state["zones"] if role in roles_of(z)}
         wanted = {n: s for n, s in zones.items() if n not in refused}
+        if not changed and wanted and ask_serial(role, next(iter(wanted))) is None:   # one question a round tells whether it still runs
+            for key in [k for k in self.answers if k[0] == role]:
+                del self.answers[key]
         loaded = reload(role) if changed else True
         missing = self._ask(role, wanted, 5 if changed and loaded else 1)
         if missing and not changed:   # the last time did not work, or it lost them

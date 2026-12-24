@@ -53,3 +53,11 @@ def test_records_that_do_not_go_together():
                  {("@", "NS"): ["ns.example.com."]}, {("@", "NS"): ["example.com."]}, {("@", "NS"): ["ns1.cloud.lab."]}, {("a" * 250, "A"): a}):
         assert len(problems("example.com", sets, "ns1.cloud.lab.")) == 1, sets
     assert problems("example.com", {("@", "NS"): ["ns.example.com.", "ns.other.net."], ("ns", "AAAA"): ["::1"]}, "ns1.cloud.lab.") == []
+
+
+def test_a_value_is_never_cut_at_a_semicolon():
+    """The library takes what follows as a comment."""
+    with pytest.raises(ValueError, match="quotes"):
+        check_record("CAA", "@", ["0 issue letsencrypt.org; accounturi=https://a.example/1"])
+    assert check_record("CAA", "@", ['0 issue "letsencrypt.org; accounturi=https://a.example/1"']) == ['0 issue "letsencrypt.org; accounturi=https://a.example/1"']
+    assert check_record("HTTPS", "@", ['1 . alpn="h2"']) == ['1 . alpn="h2"']

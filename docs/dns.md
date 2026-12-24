@@ -33,12 +33,12 @@ cloudx dns secondary add example.com 203.0.113.5
 - Types: A, AAAA, CNAME, MX, TXT, SRV, NS, PTR, CAA, SSHFP, NAPTR, TLSA, SVCB, HTTPS, DS. The SOA and the platform's NS at the apex are managed by the
   system; an NS record named `@` adds further name servers, for example a secondary.
 - The API checks a record together with the others of its zone, as the name server does: a CNAME shares its name with nothing and cannot be at
-  the apex, a name server inside the zone needs an address. What the name server would refuse is refused here, with the reason.
+  the apex, a name server at the apex whose name is in the zone needs an address there. What the name server would refuse is refused here, with the reason.
 - At most 100 values per record; TTL from 60 to 604800 seconds.
 - Names under `cloud.lab` are reserved for the platform. Only an admin can create a domain above it, a reverse zone (`in-addr.arpa`,
   `ip6.arpa`), and a zone above or below a zone of another project.
-- `ACTIVE`: every name server answers with the last version of the zone. `PENDING`: not yet. `ERROR`: one of them does not take it; `error`
-  says which and why. The version before stays served, other zones are not affected, and the worker tries again by itself.
+- `ACTIVE`: every name server answers with the last version of the zone. `PENDING`: not yet. `ERROR`: one of them does not take it, or does not run; `error`
+  says why. The version before stays served, other zones are not affected, and the worker tries again by itself.
 - Per-project quotas: `max_zones` (10) and `max_recordsets` (200); automatic records are not counted.
 
 ```
