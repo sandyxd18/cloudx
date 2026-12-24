@@ -27,7 +27,7 @@ class Cloud:
             self.n += 1
             tid = f"{parts[0]}-{self.n}"
             state = {"servers": "ACTIVE", "volumes": "available"}.get(parts[0], "ACTIVE")
-            body = {("size" if k == "size_gb" else k): v for k, v in body.items()}   # as block-store answers
+            body = {("size" if k == "size_gb" and parts[0] == "volumes" else k): v for k, v in body.items()}   # as block-store answers
             self.things[tid] = {"id": tid, **body, "status": "ERROR" if body.get("name") in self.sick else state}
             return self.things[tid]
         tid = parts[1]

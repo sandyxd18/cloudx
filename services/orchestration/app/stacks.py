@@ -629,7 +629,7 @@ def _check(db, stack_id: str, api) -> list[dict]:
                     diff.append({"property": c["resource_name"], "expected": "exists", "actual": "deleted"})
                 diff += [{**d, "property": f"{c['resource_name']}.{d['property']}"} for d in c["differences"]]
         else:
-            drift, diff = eng.look(api, r.type, _pid(r), json.loads(r.properties))
+            drift, diff = eng.look(api, r.type, _pid(r), json.loads(r.properties), json.loads(r.attributes or "{}"))
         if drift == "DELETED" and r.status != GONE:
             r.status, r.status_reason = GONE, "deleted outside of the stack"
             db.add(StackEvent(stack_id=stack_id, resource_name=r.name, status=GONE, reason=r.status_reason))
