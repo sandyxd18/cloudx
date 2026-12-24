@@ -9,8 +9,8 @@ import ipaddress
 import logging
 import time
 import uuid
-from datetime import datetime
-from typing import Annotated
+from datetime import datetime, timedelta
+from typing import Annotated, Literal
 
 import requests
 from fastapi import Depends, FastAPI, HTTPException
@@ -22,7 +22,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 
 from shared.auth_middleware import CurrentUser, InternalAuth
 from shared.cors import cors_origins
-from shared.domain import can_see, check_domain_caps, owns, visible_projects
+from shared.domain import can_see, check_domain_caps, owns, sees_all, visible_projects
 from shared.dns_validate import check_cname_rules, check_record, normalize_name, normalize_zone_name
 from shared.internal import internal_headers
 from shared.request_id_middleware import RequestIDMiddleware
@@ -34,6 +34,16 @@ BASE = os.getenv("DNS_PLATFORM_DOMAIN", "cloud.lab").strip().lower().rstrip(".")
 PUBLIC_ADDRESS = os.getenv("DNS_PUBLIC_ADDRESS", "172.20.0.120")
 ADMIN_EMAIL = os.getenv("DNS_ADMIN_EMAIL", f"hostmaster@{BASE}")
 log = logging.getLogger("dns-api")
+
+
+def _suffixes(text: str) -> tuple[str, ...]:
+    return tuple(s for x in text.split(",") if (s := x.strip().lower().strip(".")))
+
+
+# Names that nobody can own on the internet, so a zone there takes nothing from anybody.
+PRIVATE_SUFFIXES = _suffixes(os.getenv("DNS_PRIVATE_SUFFIXES", "internal,lan,home.arpa,corp,home,private,intranet,local,localdomain,test"))
+REVERSE = ("in-addr.arpa", "ip6.arpa")
+PROOF_LOST = timedelta(days=7)   # how long a proof may be missing before it does not count any more
 
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine)
@@ -58,6 +68,10 @@ class Zone(Base):
     ttl: Mapped[int] = mapped_column(Integer, default=300)
     serial: Mapped[int] = mapped_column(Integer, default=1)
     status: Mapped[str] = mapped_column(String, default="PENDING")
+    # Whose name it is, see _proof: delegated | txt | admin | legacy (from before there was a check), None when nobody knows.
+    proof: Mapped[str | None] = mapped_column(String, nullable=True)
+    proof_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    proof_failed_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
@@ -140,9 +154,48 @@ def _pid(current: dict) -> str:
     return current.get("project_id") or current.get("tenant_id") or "default"
 
 
-def _zone_out(z: Zone) -> dict:
-    return {"id": z.id, "name": z.name, "project_id": z.project_id, "kind": z.kind, "scope": z.scope, "email": z.email,
-            "ttl": z.ttl, "serial": z.serial, "status": z.status, "created_at": z.created_at.isoformat()}
+def _under(name: str, suffix: str) -> bool:
+    return name == suffix or name.endswith("." + suffix)
+
+
+def _above(name: str) -> list[str]:
+    """The names above a name, without the top level: a.b.example.com has b.example.com and example.com."""
+    labels = name.split(".")
+    return [".".join(labels[i:]) for i in range(1, len(labels) - 1)]
+
+
+def _proof(z: Zone, zones: dict[str, Zone]) -> str | None:
+    """Why the name of a zone may be answered to all tenants, or None. The resolver serves every VM of the cloud, so without a
+    reason a zone called like somebody else's domain would send them all to the wrong place.
+
+    `zones`: by name, at least those above `z`. A zone below a proven one of the same project is proven with it."""
+    if z.kind == "platform":
+        return "platform"
+    if any(z.name.endswith("." + s) for s in PRIVATE_SUFFIXES):
+        return "private"
+    if z.proof:
+        return z.proof
+    over = (zones.get(n) for n in _above(z.name))
+    return "parent" if any(p and p.kind == "user" and p.project_id and p.project_id == z.project_id and _proof(p, {}) for p in over) else None
+
+
+def _zone_view(z: Zone, zones: dict[str, Zone]) -> dict:
+    proof = _proof(z, zones)
+    out = {"id": z.id, "name": z.name, "project_id": z.project_id, "kind": z.kind, "scope": z.scope, "email": z.email,
+           "ttl": z.ttl, "serial": z.serial, "status": z.status, "proof": proof, "created_at": z.created_at.isoformat()}
+    if proof in (None, "legacy"):
+        out["verification"] = {**({"name_server": f"ns1.{BASE}"} if z.scope == "public" else {}), **_text(z)}
+    if proof is None and z.scope == "internal":
+        out["status"] = "UNPROVEN"   # nobody serves it
+    return out
+
+
+def _text(z: Zone) -> dict:
+    return {"txt_name": f"_cloudx.{z.name}", "txt_value": f"cloudx-zone={z.id}"}
+
+
+def _zone_out(db: Session, z: Zone) -> dict:
+    return _zone_view(z, {x.name: x for x in db.scalars(select(Zone).where(Zone.name.in_(_above(z.name))))})
 
 
 def _rs_out(r: RecordSet, z: Zone) -> dict:
@@ -204,11 +257,24 @@ class ZoneIn(BaseModel):
 
 class ZoneUpdate(BaseModel):
     email: str | None = None
+    trusted: bool | None = None   # admins only: whether the name is the project's, whatever the internet says
     ttl: int | None = Field(default=None, ge=60, le=86400)
 
 
 def _overlaps_platform(name: str) -> bool:
-    return name == BASE or name.endswith("." + BASE)
+    return _under(name, BASE)
+
+
+def _check_name(db: Session, name: str, project_id: str, current: dict) -> None:
+    """The names around a zone are part of what its owner has: below it one could take names over, above it all others."""
+    if sees_all(current):
+        return
+    if _under(BASE, name) or name in PRIVATE_SUFFIXES or any(_under(name, r) for r in REVERSE):
+        raise HTTPException(403, f"only an admin can create the zone {name}")
+    db.execute(select(Zone.id).where(Zone.name == BASE).with_for_update())   # one at a time: two new zones can be near each other
+    near = select(Zone.id).where(Zone.kind == "user", Zone.project_id.is_distinct_from(project_id), Zone.name.in_(_above(name)) | Zone.name.endswith("." + name, autoescape=True))
+    if db.scalar(near.limit(1)):
+        raise HTTPException(409, "a zone above or below this name belongs to another project; ask an admin")
 
 
 @app.post("/zones", status_code=201)
@@ -217,42 +283,60 @@ def create_zone(body: ZoneIn, current: CurrentUser, db: DB):
         raise HTTPException(400, f"Names under {BASE} are reserved for the platform")
     pid = _pid(current)
     _check_quota(db, pid, "zones", Zone, (Zone.kind == "user",))
+    _check_name(db, body.name, pid, current)
     z = Zone(name=body.name, project_id=pid, scope=body.scope, ttl=body.ttl, serial=_tick(),
-             email=body.email or f"hostmaster@{body.name}")
+             email=body.email or f"hostmaster@{body.name}", proof="admin" if sees_all(current) else None)
     db.add(z)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "Zone already exists") from None
-    return _zone_out(z)
+    return _zone_out(db, z)
 
 
 @app.get("/zones")
-def list_zones(current: CurrentUser, db: DB):
+def list_zones(current: CurrentUser, db: DB, proof: str | None = None):
+    """`proof`: only the zones of users with this proof, `none` for those without."""
     ids = visible_projects(current)
     q = select(Zone).order_by(Zone.name)
     if ids is not None:
         q = q.where((Zone.kind == "platform") | Zone.project_id.in_(ids or [_pid(current)]))
-    return {"zones": [_zone_out(z) for z in db.scalars(q)]}
+    zones = {z.name: z for z in db.scalars(q)}   # with all of a project, so also what is above its zones
+    out = [_zone_view(z, zones) for z in zones.values()]
+    return {"zones": [z for z in out if proof is None or (z["kind"] == "user" and (z["proof"] or "none") == proof)]}
 
 
 @app.get("/zones/{ref}")
 def get_zone(ref: str, current: CurrentUser, db: DB):
-    return _zone_out(_zone(db, ref, current))
+    return _zone_out(db, _zone(db, ref, current))
 
 
 @app.patch("/zones/{ref}")
 def update_zone(ref: str, body: ZoneUpdate, current: CurrentUser, db: DB):
     z = _zone(db, ref, current, write=True)
+    if body.trusted is not None:
+        if not sees_all(current):
+            raise HTTPException(403, "only an admin can say whether a zone is trusted")
+        z.proof, z.proof_failed_since = "admin" if body.trusted else None, None
     if body.email is not None:
         ZoneIn(name=z.name, email=body.email)
         z.email = body.email
     if body.ttl is not None:
         z.ttl = body.ttl
-    _bump(z)
+    if body.model_fields_set - {"trusted"}:
+        _bump(z)
     db.commit()
-    return _zone_out(z)
+    return _zone_out(db, z)
+
+
+@app.post("/zones/{ref}/verify", status_code=202)
+def verify_zone(ref: str, current: CurrentUser, db: DB):
+    """Look for the proof now, instead of at the next check."""
+    z = _zone(db, ref, current, write=True)
+    z.proof_checked_at = None
+    db.commit()
+    return _zone_out(db, z)
 
 
 @app.delete("/zones/{ref}", status_code=204)
@@ -314,7 +398,11 @@ def create_recordset(ref: str, body: RecordSetIn, current: CurrentUser, db: DB):
 @app.get("/zones/{ref}/recordsets")
 def list_recordsets(ref: str, current: CurrentUser, db: DB):
     z = _zone(db, ref, current)
-    rows = db.scalars(select(RecordSet).where(RecordSet.zone_id == z.id).order_by(RecordSet.name, RecordSet.type))
+    q = select(RecordSet).where(RecordSet.zone_id == z.id).order_by(RecordSet.name, RecordSet.type)
+    ids = visible_projects(current)
+    if z.kind == "platform" and ids is not None:   # names and private addresses of all projects are in there
+        q = q.where(RecordSet.project_id.in_(ids) | RecordSet.managed_by.like("platform:%"))
+    rows = db.scalars(q)
     return {"recordsets": [_rs_out(r, z) for r in rows]}
 
 
@@ -458,10 +546,12 @@ def list_managed(db: DB):
 @app.get("/internal/state", dependencies=[InternalAuth])
 def state(db: DB):
     out = []
-    for z in db.scalars(select(Zone).order_by(Zone.name)):
+    zones = {z.name: z for z in db.scalars(select(Zone).order_by(Zone.name))}
+    for z in zones.values():
         rs = db.scalars(select(RecordSet).where(RecordSet.zone_id == z.id).order_by(RecordSet.name, RecordSet.type))
         sec = db.scalars(select(Secondary).where(Secondary.zone_id == z.id))
-        out.append({**_zone_out(z), "recordsets": [{"name": r.name, "type": r.type, "ttl": r.ttl, "records": r.records} for r in rs],
+        view = _zone_view(z, zones)
+        out.append({**view, "trusted": view["proof"] is not None, "recordsets": [{"name": r.name, "type": r.type, "ttl": r.ttl, "records": r.records} for r in rs],
                     "secondaries": [s.address for s in sec]})
     return {"base": BASE, "hostmaster_default": ADMIN_EMAIL, "zones": out}
 
@@ -476,5 +566,46 @@ def zone_status(zid: str, body: StatusIn, db: DB):
     z = db.get(Zone, zid)
     if z and z.serial == body.serial:  # a newer change landed meanwhile: stay PENDING
         z.status = body.status
+        db.commit()
+    return {"ok": True}
+
+
+# ── internal: whose a zone's name is ───────────────────────────────────────────
+
+def _next_check(z: Zone) -> datetime:
+    if z.proof_checked_at is None:
+        return datetime.min
+    if z.proof in ("delegated", "txt"):
+        return z.proof_checked_at + timedelta(days=1)
+    young = z.proof_checked_at - z.created_at < timedelta(hours=1)
+    return z.proof_checked_at + (timedelta(seconds=55) if young else timedelta(hours=1))
+
+
+@app.get("/internal/proofs", dependencies=[InternalAuth])
+def due_proofs(db: DB):
+    """The zones whose proof the worker should look for now, the longest waiting first."""
+    now = datetime.utcnow()
+    zones = [z for z in db.scalars(select(Zone).where(Zone.kind == "user", Zone.proof.is_distinct_from("admin"))) if _proof(z, {}) != "private" and _next_check(z) <= now]
+    zones.sort(key=lambda z: z.proof_checked_at or datetime.min)
+    return {"zones": [{"id": z.id, "name": z.name, "name_server": f"ns1.{BASE}", **_text(z)} for z in zones[:50]]}
+
+
+class ProofIn(BaseModel):
+    found: Literal["delegated", "txt", "none", "unknown"]   # unknown: the internet did not answer
+
+
+@app.post("/internal/zones/{zid}/proof", dependencies=[InternalAuth])
+def zone_proof(zid: str, body: ProofIn, db: DB):
+    z = db.get(Zone, zid)
+    if z and z.kind == "user" and z.proof != "admin":
+        now = datetime.utcnow()
+        z.proof_checked_at = now
+        if body.found in ("delegated", "txt"):
+            z.proof, z.proof_failed_since = body.found, None
+        elif body.found == "none" and z.proof in ("delegated", "txt"):
+            z.proof_failed_since = z.proof_failed_since or now
+            if now - z.proof_failed_since >= PROOF_LOST:
+                log.warning("zone %s is not proven any more: the resolver stops serving it", z.name)
+                z.proof, z.proof_failed_since = None, None
         db.commit()
     return {"ok": True}

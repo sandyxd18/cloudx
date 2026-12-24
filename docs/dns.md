@@ -32,9 +32,40 @@ cloudx dns secondary add example.com 203.0.113.5
 
 - Types: A, AAAA, CNAME, MX, TXT, SRV, NS, PTR. The SOA and the NS at the apex are managed by the system.
 - CNAME rules are enforced (it cannot share a name with another record, and cannot be at the apex).
-- Names under `cloud.lab` are reserved for the platform.
+- Names under `cloud.lab` are reserved for the platform. Only an admin can create a domain above it, a reverse zone (`in-addr.arpa`,
+  `ip6.arpa`), and a zone above or below a zone of another project.
 - A zone is `PENDING` until the worker loads it, then `ACTIVE`.
 - Per-project quotas: `max_zones` (10) and `max_recordsets` (200); automatic records are not counted.
+
+## Whose name it is
+
+All VMs of the cloud ask the same resolver. It serves a zone only when the name is known to be its project's, so that nobody can
+send the VMs of others to a wrong address by making a zone called like somebody else's domain. `proof` of a zone says why:
+
+| `proof` | Why |
+|---|---|
+| `private` | the name ends in one that nobody owns on the internet: `internal`, `lan`, `home.arpa`, `corp`, `home`, `private`, `intranet`, `local`, `localdomain`, `test` (`dns_private_suffixes`) |
+| `delegated` | the domain points to the platform's name server |
+| `txt` | the domain has the TXT record `_cloudx.<zone>` with the text that `cloudx dns zone show` prints |
+| `parent` | it is below a zone of the same project that has a proof |
+| `admin` | an admin made it, or said so with `cloudx dns zone trust ZONE` |
+| `legacy` | it was there before 1.0.37, which brought this check |
+| none | nobody knows |
+
+A public zone without a proof is served by the public server, but VMs get the answer of the internet. An internal zone without one
+is served by nobody and shows as `UNPROVEN`. Records can be added in the meantime.
+
+`dns-worker` looks for proofs through `dns_upstream`: every minute in the first hour of a zone, then every hour, and once a day for a
+zone that has one. `cloudx dns zone verify ZONE` asks for it now. A proof that is gone for 7 days no longer counts. A cloud without
+internet uses private names, or an admin trusts the zones.
+
+`legacy` zones are served as before. An admin should look at them once: `cloudx dns zone list --proof legacy`, then
+`zone trust ZONE`, or `zone trust ZONE --off` for a name that is not the project's.
+
+Take the name server out at the registrar **before** you delete the zone. While a domain points here without a zone, another project
+can make one with its name.
+
+Everybody can read the records of their own projects in the platform's zones; an admin reads all.
 
 ## Automatic names
 
@@ -54,6 +85,9 @@ A new subnet without `dns_nameservers` uses the platform resolver.
 A public zone can have a secondary registered by IP: that server may AXFR and receives NOTIFY. CloudX is primary only. Loopback, unspecified and multicast addresses are rejected.
 
 ## Limits
+
+A VM of another project that knows a name in an internal zone, or an automatic name, gets its address: the resolver sees the address of
+the router, not whose VM asks.
 
 No TSIG, DNSSEC, secondary-type zones, zone import, floating IP PTR, or pools/blacklists. The resolver has `dnssec-validation no`. Full details in `docs/releases/v0.8.0.md`.
 

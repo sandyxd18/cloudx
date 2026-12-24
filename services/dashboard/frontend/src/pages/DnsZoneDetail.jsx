@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from 'react'
 import { useParams } from 'react-router-dom'
+import Alert from '@cloudscape-design/components/alert'
 import Badge from '@cloudscape-design/components/badge'
 import Button from '@cloudscape-design/components/button'
 import ColumnLayout from '@cloudscape-design/components/column-layout'
@@ -14,7 +15,7 @@ import StatusIndicator from '@cloudscape-design/components/status-indicator'
 import Table from '@cloudscape-design/components/table'
 import Textarea from '@cloudscape-design/components/textarea'
 import { api } from '../api.js'
-import { useToast } from '../context.jsx'
+import { useAuth, useToast } from '../context.jsx'
 import { PageLoading, TableEmpty } from '../components/common.jsx'
 
 const TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'NS', 'PTR'].map(t => ({ value: t, label: t }))
@@ -22,6 +23,7 @@ const TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'NS', 'PTR'].map(t => (
 export default function DnsZoneDetailPage() {
   const { id } = useParams()
   const toast = useToast()
+  const { user } = useAuth()
   const [zone, setZone] = useState(null)
   const [records, setRecords] = useState([])
   const [secondaries, setSecondaries] = useState([])
@@ -49,10 +51,28 @@ export default function DnsZoneDetailPage() {
 
   if (!zone) return <PageLoading text="Loading zone" />
   const editable = zone.kind === 'user'
+  const proof = zone.verification
+  const isAdmin = user?.role === 'admin'
 
   return (
     <ContentLayout header={<Header variant="h1" actions={<Button iconName="refresh" onClick={load} ariaLabel="Refresh" />}>{zone.name}</Header>}>
       <SpaceBetween size="l">
+        {proof && (
+          <Alert
+            type={zone.proof ? 'info' : 'warning'}
+            header={zone.proof ? 'This zone is from before names were checked' : 'VMs do not get this zone from the resolver yet'}
+            action={
+              <SpaceBetween direction="horizontal" size="xs">
+                <Button onClick={() => act(async () => { await api.verifyZone(id); toast('The proof is looked for within a minute', 'info') })}>Check now</Button>
+                {isAdmin && <Button onClick={() => act(() => api.trustZone(id, true))}>Trust this zone</Button>}
+                {isAdmin && zone.proof && <Button onClick={() => act(() => api.trustZone(id, false))}>Do not trust it</Button>}
+              </SpaceBetween>
+            }
+          >
+            To prove that the name is yours, {proof.name_server && <>point the domain to <b>{proof.name_server}</b> at your registrar, or </>}
+            add this TXT record to the domain where it is now: <b>{proof.txt_name}</b> with the text <b>{proof.txt_value}</b>. An admin can also trust the zone.
+          </Alert>
+        )}
         <Container header={<Header variant="h2">Details</Header>}>
           <ColumnLayout columns={4} variant="text-grid">
             <div><Header variant="h3">Scope</Header>{zone.scope}</div>
@@ -60,7 +80,7 @@ export default function DnsZoneDetailPage() {
             <div><Header variant="h3">Serial</Header>{zone.serial}</div>
             <div>
               <Header variant="h3">Status</Header>
-              <StatusIndicator type={zone.status === 'ACTIVE' ? 'success' : 'pending'}>{zone.status}</StatusIndicator>
+              <StatusIndicator type={zone.status === 'ACTIVE' ? 'success' : zone.status === 'UNPROVEN' ? 'warning' : 'pending'}>{zone.status}</StatusIndicator>
             </div>
           </ColumnLayout>
         </Container>

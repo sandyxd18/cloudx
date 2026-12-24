@@ -88,7 +88,7 @@ def test_bind_units_are_bundled_with_dns_worker(units):
     for name in ("named-auth", "named-resolver"):
         assert by[name].kind == "unit"
         assert by[name].bundle_with == "dns-worker"
-    assert by["dns-worker"].depends == ("bind9",)
+    assert by["dns-worker"].depends == ("bind9", "bind9-dnsutils")
 
 
 def test_package_and_unit_file_names(units):
