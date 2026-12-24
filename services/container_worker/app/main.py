@@ -208,12 +208,13 @@ def tick() -> None:
             continue
         _heard.discard(cid)
         _busy[cid] = _hands.submit(_do, kind, c)
+    acting = {cid for cid, f in _busy.items() if not f.done()}   # asked first: what ends after this was not seen as it is now
     have = docker_state()
     report: dict = {}
     for cid, c in want.items():
         if cid in _gone:
             report[cid] = {"state": "deleted"}
-        elif (cid in _busy and not _busy[cid].done()) or c["want"] == "deleting":
+        elif cid in acting or c["want"] == "deleting":
             continue
         elif cid in _failed:
             report[cid] = {"state": "error", "error": _failed[cid][1]}
