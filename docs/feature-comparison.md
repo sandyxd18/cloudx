@@ -739,7 +739,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Network detail tabs (Details/Subnets/Ports) | ✅ |
 | Network topology graph + node inspector panel | ✅ |
 | VPC peering, VPN gateways, BGP peers | ✅ |
-| Load balancers (create, detail) | ✅ |
+| Load balancers: create (HTTPS with a certificate, one or two nodes, floating IP), change and delete every part (listeners, pools, members, health checks, L7 policies, certificates), statistics, move to another node (admin) | ✅ |
 | DNS zones and records | ✅ |
 | Trunks (create with VLAN-tagged sub-ports, add and remove sub-ports, delete) | ✅ |
 | QoS policies (create, add a bandwidth rule and a DSCP rule, attach to a port, delete) | ✅ |

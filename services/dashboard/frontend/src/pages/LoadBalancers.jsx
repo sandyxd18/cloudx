@@ -66,7 +66,7 @@ export default function LoadBalancersPage() {
         <Header
           variant="h1"
           counter={counterText(items.length, selected.length)}
-          description="High-availability traffic distribution using OVN L4 and HAProxy L7 backends"
+          description="One address for several servers: network load balancers in OVN, application load balancers in HAProxy"
           actions={
             <SpaceBetween direction="horizontal" size="xs">
               <Button iconName="refresh" onClick={load} ariaLabel="Refresh load balancers" />
@@ -117,6 +117,8 @@ export default function LoadBalancersPage() {
             ),
           },
           { id: 'vip', header: 'VIP Address', cell: item => item.vip_address || '-' },
+          { id: 'fip', header: 'Floating IP', cell: item => item.vip_floating_ip || '-' },
+          { id: 'nodes', header: 'Nodes', cell: item => (item.lb_type !== 'ALB' ? 'All' : item.sides?.length ? item.sides.map(s => s.host).join(', ') : item.host || '-') },
           {
             id: 'status',
             header: 'Provisioning status',

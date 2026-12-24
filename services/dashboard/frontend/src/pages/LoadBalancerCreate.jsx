@@ -13,7 +13,11 @@ import Wizard from '@cloudscape-design/components/wizard'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { TableEmpty } from '../components/common.jsx'
-import { addressOf, algorithms, createAll, keep, monitors, protocols } from '../utils/loadBalancers.js'
+import { FieldList } from '../components/Fields.jsx'
+import { TOPOLOGIES, addressOf, algorithms, bodyOf, certificateFields, createAll, initial, keep, missing, monitors, protocols } from '../utils/loadBalancers.js'
+
+const AUTOMATIC = { value: '', label: 'Two nodes when possible' }
+const NO_FLOATING_IP = { value: '', label: 'None' }
 
 export default function LoadBalancerCreatePage() {
   const navigate = useNavigate()
@@ -25,11 +29,18 @@ export default function LoadBalancerCreatePage() {
   const [lbType, setLbType] = useState({ label: 'Network Load Balancer (L4)', value: 'NLB' })
   const [networks, setNetworks] = useState([])
   const [selectedNetwork, setSelectedNetwork] = useState(null)
+  const [topology, setTopology] = useState(AUTOMATIC)
+  const [external, setExternal] = useState([])
+  const [floating, setFloating] = useState(NO_FLOATING_IP)
 
   // Step 2: Listener
   const [listenerName, setListenerName] = useState('')
   const [listenerPort, setListenerPort] = useState('80')
   const [listenerProtocol, setListenerProtocol] = useState(protocols('NLB')[0])
+
+  const [containers, setContainers] = useState([])
+  const certificate = certificateFields({ containers })
+  const [certificateValues, setCertificateValues] = useState(() => initial(certificate))
 
   // Step 3: Pool
   const [poolName, setPoolName] = useState('')
@@ -53,6 +64,7 @@ export default function LoadBalancerCreatePage() {
       const allNets = r?.items || []
       const tenantNets = allNets.filter(n => !n.external && n['router:external'] !== 'External')
       setNetworks(tenantNets)
+      setExternal(allNets.filter(n => !tenantNets.includes(n)))
       if (tenantNets.length) {
         setSelectedNetwork({ label: tenantNets[0].name, value: tenantNets[0].id })
       }
@@ -62,6 +74,8 @@ export default function LoadBalancerCreatePage() {
       const srvs = r?.items || []
       setInstances(srvs)
     }).catch(() => {})
+
+    api.getSecretContainers().then(r => setContainers(Array.isArray(r) ? r : r?.containers || r?.items || [])).catch(() => {})
   }, [])
 
   const asksPath = ['HTTP', 'HTTPS'].includes(healthType.value)
@@ -74,12 +88,21 @@ export default function LoadBalancerCreatePage() {
     const without = selectedInstances.filter(i => !addressOf(i))
     if (without.length) { setError(`These instances have no address yet: ${without.map(i => i.name).join(', ')}.`); return }
 
+    const https = listenerProtocol.value === 'HTTPS'
+    const lacks = https ? missing(certificate, certificateValues) : []
+    if (lacks.length) { setError(`The certificate of the listener needs: ${lacks.join(', ')}.`); return }
+
     setLoading(true)
     setError('')
     const port = parseInt(memberPort, 10) || 80
     try {
       const lb = await createAll(api, {
-        lb: { name: name.trim(), lb_type: lbType.value, vip_network_id: selectedNetwork.value },
+        lb: {
+          name: name.trim(), lb_type: lbType.value, vip_network_id: selectedNetwork.value,
+          ...(lbType.value === 'ALB' && topology.value ? { topology: topology.value } : {}),
+          ...(floating.value ? { floating_network: floating.value } : {}),
+        },
+        certificate: https ? bodyOf(certificate, certificateValues) : undefined,
         listener: {
           name: listenerName.trim() || `${name.trim()}-listener`,
           protocol: listenerProtocol.value,
@@ -176,6 +199,24 @@ export default function LoadBalancerCreatePage() {
                     controlId="lb-vip-net"
                   />
                 </FormField>
+                <FormField label="Floating IP" description="An address from this external network, for clients outside.">
+                  <Select
+                    selectedOption={floating}
+                    onChange={({ detail }) => setFloating(detail.selectedOption)}
+                    options={[NO_FLOATING_IP, ...external.map(n => ({ label: n.name, value: n.id }))]}
+                    controlId="lb-floating-net"
+                  />
+                </FormField>
+                {lbType.value === 'ALB' && (
+                  <FormField label="Topology" description="On two nodes the standby takes over in 3 to 4 seconds. That takes two more addresses of the network.">
+                    <Select
+                      selectedOption={topology}
+                      onChange={({ detail }) => setTopology(detail.selectedOption)}
+                      options={[AUTOMATIC, ...TOPOLOGIES]}
+                      controlId="lb-topology"
+                    />
+                  </FormField>
+                )}
               </SpaceBetween>
             </Container>
           ),
@@ -194,10 +235,7 @@ export default function LoadBalancerCreatePage() {
                     controlId="lb-listener-name"
                   />
                 </FormField>
-                <FormField
-                  label="Frontend protocol"
-                  constraintText={lbType.value === 'ALB' ? 'HTTPS needs a certificate: add it, and then the HTTPS listener, with the cloudx command after the load balancer exists.' : undefined}
-                >
+                <FormField label="Frontend protocol">
                   <Select
                     selectedOption={listenerProtocol}
                     onChange={({ detail }) => choose(lbType, detail.selectedOption)}
@@ -214,6 +252,7 @@ export default function LoadBalancerCreatePage() {
                     controlId="lb-listener-port"
                   />
                 </FormField>
+                {listenerProtocol.value === 'HTTPS' && <FieldList fields={certificate} values={certificateValues} onChange={setCertificateValues} />}
               </SpaceBetween>
             </Container>
           ),
@@ -250,21 +289,22 @@ export default function LoadBalancerCreatePage() {
                     controlId="lb-member-port"
                   />
                 </FormField>
-                <FormField label="Target instances" description="Select instance(s) to add as members to this load balancer pool.">
-                  <Table
-                    selectionType="multi"
-                    selectedItems={selectedInstances}
-                    onSelectionChange={({ detail }) => setSelectedInstances(detail.selectedItems)}
-                    trackBy="id"
-                    columnDefinitions={[
-                      { id: 'name', header: 'Instance Name', cell: item => <Box fontWeight="bold">{item.name}</Box> },
-                      { id: 'ip', header: 'IP Address', cell: item => addressOf(item) || '-' },
-                      { id: 'status', header: 'Status', cell: item => item.status || 'ACTIVE' },
-                    ]}
-                    items={instances}
-                    empty={<TableEmpty title="No active instances" subtitle="Launch instances first to add them to load balancer pool." />}
-                  />
-                </FormField>
+                <Table
+                  variant="embedded"
+                  header={<Header variant="h3" description="Select instance(s) to add as members to this load balancer pool.">Target instances</Header>}
+                  selectionType="multi"
+                  ariaLabels={{ selectionGroupLabel: 'Target instances', allItemsSelectionLabel: () => 'All instances', itemSelectionLabel: (_, item) => item.name }}
+                  selectedItems={selectedInstances}
+                  onSelectionChange={({ detail }) => setSelectedInstances(detail.selectedItems)}
+                  trackBy="id"
+                  columnDefinitions={[
+                    { id: 'name', header: 'Instance Name', cell: item => <Box fontWeight="bold">{item.name}</Box> },
+                    { id: 'ip', header: 'IP Address', cell: item => addressOf(item) || '-' },
+                    { id: 'status', header: 'Status', cell: item => item.status || 'ACTIVE' },
+                  ]}
+                  items={instances}
+                  empty={<TableEmpty title="No active instances" description="Launch instances first to add them to the pool." />}
+                />
               </SpaceBetween>
             </Container>
           ),
