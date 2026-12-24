@@ -8,64 +8,30 @@ load_service_config("ha-api")
 import logging
 import threading
 import time
-import uuid
 from datetime import datetime
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import Boolean, DateTime, Integer, String, create_engine, false, select, text
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from pydantic import BaseModel, Field
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import Session, sessionmaker
 
 from shared import policy
-from shared.auth_middleware import CurrentUser, InternalAuth
+from shared.auth_middleware import InternalAuth
 from shared.cors import cors_origins
 from shared.domain import can_see, owns, visible_projects
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 
-from . import monitor
+from . import monitor, recovery
+from .models import Base, Host, Notification, Protected, Recovery  # noqa: F401  (Base: the tests)
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/cloudx")
 log = logging.getLogger("ha-api")
 
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine)
-
-class Base(DeclarativeBase):
-    pass
-
-def new_id() -> str:
-    return str(uuid.uuid4())
-
-class Host(Base):
-    __tablename__ = "ha_hosts"
-    host: Mapped[str] = mapped_column(String, primary_key=True)
-    initiator_iqn: Mapped[str | None] = mapped_column(String, nullable=True)
-    address: Mapped[str | None] = mapped_column(String, nullable=True)  # the node's IPv4 as the NFS server sees it
-    nfs_blocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # fenced at the NFS server: its block is kept in place until `ha reset`
-    last_seen: Mapped[datetime] = mapped_column(DateTime)
-    state: Mapped[str] = mapped_column(String, default="up")  # up | suspect | recovering | fenced
-    fails: Mapped[int] = mapped_column(Integer, default=0)
-    suspect_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    watchdog_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-
-class Protected(Base):
-    __tablename__ = "ha_protected"
-    server_id: Mapped[str] = mapped_column(String, primary_key=True)
-    project_id: Mapped[str] = mapped_column(String, index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-
-class Recovery(Base):
-    __tablename__ = "ha_recoveries"
-    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
-    host: Mapped[str] = mapped_column(String)
-    server_id: Mapped[str | None] = mapped_column(String, nullable=True)
-    project_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
-    status: Mapped[str] = mapped_column(String)  # pending | running | done | failed | skipped
-    message: Mapped[str | None] = mapped_column(String, nullable=True)
-    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 app = FastAPI(title="cloudx ha-api", version="1.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=cors_origins(), allow_methods=["*"], allow_headers=["*"])
@@ -80,6 +46,7 @@ def get_db():
         db.close()
 
 DB = Annotated[Session, Depends(get_db)]
+Caller = lambda action: Annotated[dict, Depends(policy.require(action))]   # noqa: E731
 
 def make_api():  # tests replace this with a fake
     return monitor.Api()
@@ -110,21 +77,28 @@ def is_leader() -> bool:
         return False
     _lock_conn = conn
     log.warning("ha leader lock taken: this instance now runs the monitor")
-    with SessionLocal() as db:  # hosts were judged by the previous leader; give each a fresh 60 s
-        for h in db.scalars(select(Host)):
-            h.last_seen = datetime.utcnow()
-        db.commit()
+    with SessionLocal() as db:
+        fresh_start(db)
     return True
+
+def fresh_start(db) -> None:
+    """Hosts were judged by the previous leader: each gets a fresh 60 s. Not one that is known to be down, which would
+    look as if it had been heard."""
+    for h in db.scalars(select(Host).where(Host.state.in_(("up", "suspect")))):
+        h.last_seen = datetime.utcnow()
+    db.commit()
 
 def start_monitor():  # tests replace this with a no-op
     def loop():
+        busy = False
         while True:
-            time.sleep(monitor.POLL)
+            time.sleep(monitor.BUSY if busy else monitor.POLL)
+            busy = False
             try:
                 if not is_leader():
                     continue
                 with SessionLocal() as db:
-                    monitor.cycle(db, make_api(), datetime.utcnow(), is_leader)
+                    busy = monitor.cycle(db, make_api(), datetime.utcnow(), is_leader)
             except Exception:  # best-effort: one bad cycle must not kill the monitor thread
                 log.exception("ha monitor cycle failed")
     threading.Thread(target=loop, daemon=True).start()
@@ -182,20 +156,28 @@ def watchdog_seen(host: str, db: DB):
     return {"ok": True}
 
 @app.get("/hosts")
-def list_hosts(current: CurrentUser, db: DB):
+def list_hosts(current: Caller("ha:host:list"), db: DB):
     return {"items": [{"host": h.host, "state": h.state, "last_seen": _iso(h.last_seen), "fails": h.fails,
                        "has_iqn": bool(h.initiator_iqn), "address": h.address} for h in db.scalars(select(Host).order_by(Host.host))]}
 
 @app.post("/hosts/{host}/reset")
-def reset_host(host: str, _: Annotated[dict, Depends(policy.require("ha:host:reset"))], db: DB):
+def reset_host(host: str, _: Caller("ha:host:reset"), db: DB):
+    """Return a host to service: its block at the NFS server is lifted, and it takes servers again."""
     h = db.get(Host, host)
     if not h:
         raise HTTPException(404, "Host not found")
+    if h.state == "recovering":
+        raise HTTPException(409, "the recovery of this host is under way; see GET /notifications")
+    api = make_api()
     if h.address:  # the node may be blocked at the NFS server; only when that is undone is it safe to call it up again
         try:
-            make_api().unfence(h.address)
+            api.unfence(h.address)
         except Exception as exc:
             raise HTTPException(502, f"could not unfence {h.address} at the NFS server: {exc}"[:300])
+    try:
+        api.force_up(h.host)
+    except Exception as exc:
+        raise HTTPException(502, f"compute-api did not take the host back: {exc}"[:300])
     h.state, h.fails, h.suspect_at, h.last_seen, h.nfs_blocked = "up", 0, None, datetime.utcnow(), False
     db.commit()
     return {"host": h.host, "state": h.state}
@@ -204,7 +186,7 @@ def _prot(p: Protected) -> dict:
     return {"server_id": p.server_id, "project_id": p.project_id, "created_at": _iso(p.created_at)}
 
 @app.get("/protected")
-def list_protected(current: CurrentUser, db: DB):
+def list_protected(current: Caller("ha:protected:list"), db: DB):
     q = select(Protected).order_by(Protected.created_at)
     ids = visible_projects(current)
     if ids is not None:
@@ -212,7 +194,7 @@ def list_protected(current: CurrentUser, db: DB):
     return {"items": [_prot(p) for p in db.scalars(q)]}
 
 @app.put("/protected/{server_id}")
-def protect(server_id: str, current: CurrentUser, db: DB):
+def protect(server_id: str, current: Caller("ha:protected:create"), db: DB):
     api = make_api()
     try:
         srv = api.server(server_id)
@@ -236,7 +218,7 @@ def protect(server_id: str, current: CurrentUser, db: DB):
     return _prot(p)
 
 @app.delete("/protected/{server_id}", status_code=204)
-def unprotect(server_id: str, current: CurrentUser, db: DB):
+def unprotect(server_id: str, current: Caller("ha:protected:delete"), db: DB):
     p = db.get(Protected, server_id)
     if not p:  # a name: resolve it to the id the row is keyed by
         try:
@@ -251,10 +233,52 @@ def unprotect(server_id: str, current: CurrentUser, db: DB):
     db.commit()
 
 @app.get("/recoveries")
-def list_recoveries(current: CurrentUser, db: DB):
+def list_recoveries(current: Caller("ha:recovery:list"), db: DB):
     q = select(Recovery).order_by(Recovery.started_at.desc()).limit(200)
     ids = visible_projects(current)
     if ids is not None:
         q = q.where(Recovery.project_id.in_(ids or [_pid(current)]))
-    return {"items": [{"id": r.id, "host": r.host, "server_id": r.server_id, "status": r.status, "message": r.message,
-                       "started_at": _iso(r.started_at), "finished_at": _iso(r.finished_at)} for r in db.scalars(q)]}
+    return {"items": [_rec(r) for r in db.scalars(q)]}
+
+def _rec(r: Recovery) -> dict:
+    return {"id": r.id, "notification_id": r.notification_id, "host": r.host, "server_id": r.server_id, "status": r.status, "message": r.message,
+            "attempts": r.attempts, "next_at": _iso(r.next_at) if r.status == "pending" else None,
+            "started_at": _iso(r.started_at), "finished_at": _iso(r.finished_at)}
+
+@app.post("/recoveries/{recovery_id}/retry", status_code=202)
+def retry_recovery(recovery_id: str, _: Caller("ha:recovery:retry"), db: DB):
+    """Try a server once more whose recovery had failed."""
+    r = db.get(Recovery, recovery_id)
+    if not r:
+        raise HTTPException(404, "Recovery not found")
+    h = db.get(Host, r.host)
+    if r.status != "failed" or not r.notification_id or not r.server_id:
+        raise HTTPException(409, f"only a server whose recovery failed can be tried again (this one is {r.status})")
+    if not h or h.state not in ("fenced", "down", "recovering"):
+        raise HTTPException(409, "the host is in service again; the server is not moved off it")
+    newer = select(Recovery.id).where(Recovery.server_id == r.server_id, Recovery.id != r.id, Recovery.started_at > r.started_at)
+    if db.scalar(newer.limit(1)):
+        raise HTTPException(409, "there is a newer recovery of this server")
+    recovery.again(db, r, datetime.utcnow())
+    return _rec(r)
+
+class NotificationIn(BaseModel):
+    host: str = Field(max_length=255)
+    source: str = Field("admin", min_length=1, max_length=200)
+    payload: str | None = Field(None, max_length=2000)
+
+def _note(n: Notification) -> dict:
+    return {"id": n.id, "host": n.host, "source": n.source, "payload": n.payload, "status": n.status, "message": n.message,
+            "created_at": _iso(n.created_at), "finished_at": _iso(n.finished_at)}
+
+@app.get("/notifications")
+def list_notifications(_: Caller("ha:notification:list"), db: DB):
+    return {"items": [_note(n) for n in db.scalars(select(Notification).order_by(Notification.created_at.desc()).limit(200))]}
+
+@app.post("/notifications", status_code=202)
+def create_notification(body: NotificationIn, _: Caller("ha:notification:create"), db: DB):
+    """Say that a host is down, so that its recovery starts without the 90 seconds of silence. A host that is still heard keeps its servers."""
+    h = db.get(Host, body.host, with_for_update=True)
+    if not h:
+        raise HTTPException(404, "Host not found")
+    return _note(recovery.report(db, h, body.source, datetime.utcnow(), body.payload))

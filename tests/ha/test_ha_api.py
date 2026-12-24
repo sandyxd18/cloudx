@@ -22,6 +22,13 @@ class FakeApi:
         self.unfenced.append(address)
         return "ok"
 
+    up_error = None
+
+    def force_up(self, host):
+        if self.up_error:
+            raise RuntimeError(self.up_error)
+        self.up = host
+
     names = {"web": "s9"}  # compute-api resolves a server name as well as an id
 
     def server(self, sid):
@@ -274,3 +281,64 @@ def test_reset_whose_unfence_fails_keeps_the_host_marked_as_blocked(ha):
 
     with ha.m.SessionLocal() as db:
         assert db.get(ha.m.Host, "h1").nfs_blocked is True
+
+
+def test_reset_makes_the_host_take_servers_again(ha):
+    fenced_host(ha, "172.20.0.178")
+    ha.fake.up_error = "compute-api is away"
+    assert ha.post("/hosts/h1/reset").status_code == 502 and ha.get("/hosts").json()["items"][0]["state"] == "fenced"
+    ha.fake.up_error = None
+    assert ha.post("/hosts/h1/reset").status_code == 200 and ha.fake.up == "h1"
+
+
+def test_a_host_cannot_be_reset_in_the_middle_of_its_recovery(ha):
+    fenced_host(ha, "172.20.0.178")
+    with ha.m.SessionLocal() as db:
+        db.get(ha.m.Host, "h1").state = "recovering"
+        db.commit()
+    assert ha.post("/hosts/h1/reset").status_code == 409
+
+
+def test_a_new_leader_does_not_take_a_dead_host_for_one_that_was_heard(ha):
+    old = datetime.utcnow() - timedelta(hours=1)
+    with ha.m.SessionLocal() as db:
+        for state in ("up", "suspect", "recovering", "down", "fenced"):
+            db.add(ha.m.Host(host=state, last_seen=old, state=state, fails=0))
+        db.commit()
+        ha.m.fresh_start(db)
+        assert {h.host for h in db.query(ha.m.Host) if h.last_seen > old} == {"up", "suspect"}
+
+
+def test_an_admin_reports_a_host(ha, monkeypatch):
+    told = []
+    monkeypatch.setattr(ha.m.recovery, "publish_event", lambda kind, payload: told.append(kind))
+    ha.post("/internal/heartbeat/h1", json={}, headers=HB)
+    body = {"host": "h1", "source": "pacemaker", "payload": "node h1 is offline"}
+    assert ha.post("/notifications", json=body).status_code == 403 and ha.get("/notifications").status_code == 403
+    ha.who["role"] = "admin"
+    assert ha.post("/notifications", json={"host": "nobody"}).status_code == 404
+    n = ha.post("/notifications", json=body)
+    assert n.status_code == 202 and (n.json()["status"], n.json()["source"]) == ("running", "pacemaker") and told == ["host.down"]
+    assert ha.post("/notifications", json=body).json()["status"] == "ignored"
+    assert [(x["status"], x["payload"]) for x in ha.get("/notifications").json()["items"]] == [("ignored", body["payload"]), ("running", body["payload"])]
+    assert ha.get("/hosts").json()["items"][0]["state"] == "recovering"
+
+
+def test_only_a_failed_recovery_of_a_host_that_is_down_is_tried_again(ha):
+    fenced_host(ha, "172.20.0.178")
+    ha.who["role"] = "admin"
+    m, now = ha.m, datetime.utcnow()
+    with m.SessionLocal() as db:
+        db.add(m.Notification(id="n", host="h1", source="monitor", status="failed", created_at=now, finished_at=now))
+        db.add(m.Recovery(id="old", host="h1", server_id="s1", project_id="p1", status="failed", started_at=now))
+        db.add(m.Recovery(id="r", notification_id="n", host="h1", server_id="s1", project_id="p1", status="failed", attempts=9, started_at=now + timedelta(seconds=1)))
+        db.add(m.Recovery(id="ok", notification_id="n", host="h1", server_id="s2", project_id="p1", status="done", started_at=now))
+        db.commit()
+    assert [ha.post(f"/recoveries/{r}/retry").status_code for r in ("none", "old", "ok")] == [404, 409, 409]
+    r = ha.post("/recoveries/r/retry")
+    assert r.status_code == 202 and (r.json()["status"], r.json()["attempts"]) == ("pending", 0)
+    assert ha.get("/hosts").json()["items"][0]["state"] == "recovering"
+    with m.SessionLocal() as db:
+        db.get(m.Recovery, "r").status, db.get(m.Host, "h1").state = "failed", "up"
+        db.commit()
+    assert ha.post("/recoveries/r/retry").status_code == 409

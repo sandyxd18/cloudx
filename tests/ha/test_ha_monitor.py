@@ -20,24 +20,35 @@ class Fake:
         self.unfence_fails = False
         self.refence_fails = False
         self.status = "ACTIVE"
+        self.fence_errors = {}  # volume -> why it cannot be cut off
+        self.evacuate_error = self.down_error = None
+        self.deleted = set()
 
     def servers(self):
         return self.srv
 
-    def server_volume_hosts(self, sid):
-        return self.vh.get(sid, [])
-
-    def server_volume_ids(self, sid):
-        return [f"vol-{sid}"]
+    def volumes(self):
+        return {sid: [(f"vol-{sid}", h) for h in hosts] for sid, hosts in self.vh.items()}
 
     def force_down(self, host):
+        if self.down_error:
+            raise RuntimeError(self.down_error)
         self.calls.append(("force_down", host))
+
+    def force_up(self, host):
+        self.calls.append(("force_up", host))
+
+    def is_gone(self, sid):
+        return sid in self.deleted
 
     def fence(self, iqn, ids, address=None):
         self.calls.append(("fence", iqn, tuple(ids)))
         self.addresses.append(address)
         if self.fence_fails:
             raise RuntimeError("fence boom")
+        for i in ids:
+            if i in self.fence_errors:
+                raise RuntimeError(self.fence_errors[i])
         return ({i: "no-watcher" for i in self.unfenced} | {i: "no-fence" for i in self.nofence}
                 | {i: "no-client" for i in self.noclient})
 
@@ -55,6 +66,8 @@ class Fake:
 
     def evacuate(self, sid):
         self.calls.append(("evacuate", sid))
+        if self.evacuate_error:
+            raise RuntimeError(self.evacuate_error)
 
     def server_status(self, sid):
         return self.status
@@ -67,7 +80,7 @@ def env(monkeypatch, tmp_path):
     m = importlib.reload(m)
     mon = importlib.reload(importlib.import_module("services.ha.app.monitor"))
     m.monitor = mon
-    mon.VERIFY, mon.CONFIRM, mon.WAIT = 0, 30, 0
+    monkeypatch.setattr(mon.recovery, "publish_event", lambda kind, payload: None)
     m.Base.metadata.create_all(bind=m.engine)
     db = m.SessionLocal()
     db.add(m.Host(host="h1", initiator_iqn="iqn.h1", last_seen=T0 - timedelta(seconds=120), state="up", fails=0))
@@ -81,6 +94,11 @@ def env(monkeypatch, tmp_path):
 def state(m, db):
     db.expire_all()
     return db.get(m.Host, "h1").state
+
+
+def recover(m, mon, db, api, now=T0):
+    mon.recovery.report(db, db.get(m.Host, "h1"), "monitor", now, None)
+    mon.recovery.step(db, api, db.get(m.Host, "h1"), now)
 
 
 def kinds(api):
@@ -110,7 +128,7 @@ def test_dead_host_no_protected_only_force_down(env):
     db.commit()
     mon.cycle(db, api, T0)
     mon.cycle(db, api, T0 + timedelta(seconds=31))
-    assert api.calls == [("force_down", "h1")] and state(m, db) == "fenced"
+    assert api.calls == [("force_down", "h1")] and state(m, db) == "down"
 
 
 def test_mixed_partition_evacuates_safe_only(env):
@@ -151,17 +169,6 @@ def test_force_down_before_fence_before_evacuate(env):
     assert api.calls[1] == ("fence", "iqn.h1", ("vol-ok",))
 
 
-def test_fence_failure_no_evacuate_and_stops_after_3(env):
-    m, mon, db, api = env
-    api.fence_fails = True
-    mon.cycle(db, api, T0)
-    for i in range(1, 7):
-        mon.cycle(db, api, T0 + timedelta(seconds=30 + i))
-    assert "evacuate" not in kinds(api)
-    assert kinds(api).count("fence") == 3
-    assert state(m, db) == "suspect" and db.get(m.Host, "h1").fails == 3
-
-
 def test_no_iqn_skipped(env):
     m, mon, db, api = env
     db.get(m.Host, "h1").initiator_iqn = None
@@ -170,7 +177,7 @@ def test_no_iqn_skipped(env):
     mon.cycle(db, api, T0 + timedelta(seconds=31))
     assert "evacuate" not in kinds(api) and "fence" not in kinds(api)
     assert db.query(m.Recovery).one().status == "skipped"
-    assert state(m, db) == "fenced"
+    assert state(m, db) == "down"
 
 
 def test_evacuate_not_active_marks_failed(env):
@@ -194,8 +201,7 @@ def test_fenced_host_ignored_after_heartbeat_returns(env):
 
 def test_recovery_notes_missing_watchdog(env):
     m, mon, db, api = env
-    h = db.get(m.Host, "h1")
-    mon.recover(db, api, h)
+    recover(m, mon, db, api)
     r = db.scalars(m.select(m.Recovery).where(m.Recovery.server_id == "ok")).one()
     assert r.status == "done" and "no watchdog seen" in r.message
 
@@ -242,7 +248,7 @@ def test_a_ceph_volume_with_no_client_to_cut_off_is_noted_and_the_server_still_m
     m, mon, db, api = env
     api.vh["ok"] = [SHARED_CEPH]
     api.unfenced = ["vol-ok"]
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     r = db.scalars(m.select(m.Recovery).where(m.Recovery.server_id == "ok")).one()
     assert r.status == "done" and "no Ceph client" in r.message and "vol-ok" in r.message
     assert "evacuate" in kinds(api)
@@ -264,7 +270,7 @@ def test_an_nfs_volume_has_no_fence_and_the_recovery_says_so(env):
     m, mon, db, api = env
     api.vh["ok"] = [SHARED_NFS]
     api.nofence = ["vol-ok"]
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     r = db.scalars(m.select(m.Recovery).where(m.Recovery.server_id == "ok")).one()
     assert r.status == "done" and "no NFS fence for vol-ok" in r.message and "image lock" in r.message
     assert "no Ceph client" not in r.message
@@ -276,7 +282,7 @@ def test_recover_passes_the_host_address_to_the_fence(env):
     api.vh["ok"] = [SHARED_NFS]
     db.get(m.Host, "h1").address = "172.20.0.178"
     db.commit()
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     assert api.addresses == ["172.20.0.178"]
 
 
@@ -284,7 +290,7 @@ def test_a_host_that_never_reported_an_address_is_fenced_with_none(env):
     m, mon, db, api = env
     api.vh["ok"] = [SHARED_NFS]
     api.nofence = ["vol-ok"]
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     assert api.addresses == [None]
     assert "no NFS fence for vol-ok" in db.scalars(m.select(m.Recovery)).one().message
 
@@ -293,7 +299,7 @@ def test_the_nfs_note_is_only_for_no_fence(env):
     m, mon, db, api = env
     api.vh["ok"] = [SHARED_NFS]
     api.noclient = ["vol-ok"]  # cut off at the server, it just had no client: nothing to warn about
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     r = db.scalars(m.select(m.Recovery)).one()
     assert r.status == "done" and "NFS fence" not in (r.message or "") and "no Ceph client" not in (r.message or "")
     assert "evacuate" in kinds(api)
@@ -303,23 +309,22 @@ def test_a_fence_error_for_an_nfs_volume_means_no_evacuation(env):
     m, mon, db, api = env
     api.vh["ok"] = [SHARED_NFS]
     api.fence_fails = True
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     assert "evacuate" not in kinds(api)
-    assert state(m, db) == "suspect"
-    assert "fencing attempt 1 failed" in db.scalars(m.select(m.Recovery)).one().message
+    assert state(m, db) == "recovering"
+    assert "could not be cut off" in db.scalars(m.select(m.Recovery)).one().message
 
 
 def test_a_failed_fence_lifts_the_nfs_block_so_a_returning_node_is_not_left_frozen(env):
-    # the block at the NFS server may be in place although another volume's fence failed; the host goes back to
-    # `suspect`, and a node that answers again becomes `up` without any reset
+    # the block at the NFS server may be in place although another volume's fence failed, and a node that answers again
+    # becomes `up` without any reset
     m, mon, db, api = env
     api.vh["ok"] = [SHARED_NFS]
     db.get(m.Host, "h1").address = "172.20.0.178"
     db.commit()
     api.fence_fails = True
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     assert kinds(api) == ["force_down", "fence", "unfence"] and api.calls[-1] == ("unfence", "172.20.0.178")
-    assert state(m, db) == "suspect"
 
 
 def test_a_failing_unfence_after_a_failed_fence_changes_nothing_else(env):
@@ -328,15 +333,15 @@ def test_a_failing_unfence_after_a_failed_fence_changes_nothing_else(env):
     db.get(m.Host, "h1").address = "172.20.0.178"
     db.commit()
     api.fence_fails = api.unfence_fails = True
-    mon.recover(db, api, db.get(m.Host, "h1"))
-    assert state(m, db) == "suspect"
-    assert "fencing attempt 1 failed: fence boom" in db.scalars(m.select(m.Recovery)).one().message
+    recover(m, mon, db, api)
+    assert state(m, db) == "recovering"
+    assert "fence boom" in db.scalars(m.select(m.Recovery)).one().message
 
 
 def test_a_failed_fence_of_a_host_without_an_address_asks_for_no_unfence(env):
     m, mon, db, api = env
     api.fence_fails = True
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     assert "unfence" not in kinds(api)
 
 
@@ -358,7 +363,7 @@ def test_a_stopped_server_is_done_when_it_is_shutoff_again_on_the_new_node(env):
     m, mon, db, api = env
     api.srv[0]["status"] = "SHUTOFF"
     api.status = "SHUTOFF"
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     r = db.scalars(m.select(m.Recovery).where(m.Recovery.server_id == "ok")).one()
     assert r.status == "done"
 
@@ -367,7 +372,7 @@ def test_a_stopped_server_that_ends_in_error_is_failed_with_the_status_it_should
     m, mon, db, api = env
     api.srv[0]["status"] = "SHUTOFF"
     api.status = "ERROR"
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     r = db.scalars(m.select(m.Recovery).where(m.Recovery.server_id == "ok")).one()
     assert r.status == "failed" and "SHUTOFF" in r.message
 
@@ -375,7 +380,8 @@ def test_a_stopped_server_that_ends_in_error_is_failed_with_the_status_it_should
 def test_a_running_server_that_comes_back_stopped_is_still_failed(env):
     m, mon, db, api = env
     api.status = "SHUTOFF"  # the server was ACTIVE: ending SHUTOFF is not what was asked
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
+    mon.cycle(db, api, T0 + timedelta(seconds=301))
     r = db.scalars(m.select(m.Recovery).where(m.Recovery.server_id == "ok")).one()
     assert r.status == "failed" and "ACTIVE" in r.message
 
@@ -384,7 +390,7 @@ def test_an_errored_server_is_expected_to_come_back_active(env):
     m, mon, db, api = env
     api.srv[0]["status"] = "ERROR"
     api.status = "ACTIVE"
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     r = db.scalars(m.select(m.Recovery).where(m.Recovery.server_id == "ok")).one()
     assert r.status == "done"
 
@@ -399,7 +405,7 @@ def test_a_host_cut_off_at_the_nfs_server_is_marked_blocked(env):
     api.vh["ok"] = [SHARED_NFS]
     db.get(m.Host, "h1").address = "172.20.0.178"
     db.commit()
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     assert blocked(m, db) is True
 
 
@@ -409,7 +415,7 @@ def test_a_host_whose_nfs_volume_had_no_client_is_still_marked_blocked(env):
     api.noclient = ["vol-ok"]
     db.get(m.Host, "h1").address = "172.20.0.178"
     db.commit()
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     assert blocked(m, db) is True
 
 
@@ -419,7 +425,7 @@ def test_an_nfs_volume_with_no_fence_leaves_the_host_unmarked(env):
     api.nofence = ["vol-ok"]
     db.get(m.Host, "h1").address = "172.20.0.178"
     db.commit()
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     assert blocked(m, db) is False
 
 
@@ -428,7 +434,7 @@ def test_a_host_with_no_nfs_volume_to_fence_is_never_marked(env):
     api.vh["ok"] = [SHARED_CEPH]
     db.get(m.Host, "h1").address = "172.20.0.178"
     db.commit()
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     assert blocked(m, db) is False
 
 
@@ -438,7 +444,7 @@ def test_a_failed_fence_leaves_the_host_unmarked(env):
     api.fence_fails = True
     db.get(m.Host, "h1").address = "172.20.0.178"
     db.commit()
-    mon.recover(db, api, db.get(m.Host, "h1"))
+    recover(m, mon, db, api)
     assert blocked(m, db) is False
 
 
@@ -556,7 +562,7 @@ def test_a_recovery_that_was_cut_short_goes_on(env):
     mon.cycle(db, api, T0 + timedelta(seconds=60))
     assert {c[1] for c in api.calls if c[0] == "evacuate"} == {"ok", "two"} and kinds(api).index("fence") < kinds(api).index("evacuate")
     assert state(m, db) == "fenced"
-    assert sorted((r.server_id, r.status) for r in db.query(m.Recovery)) == [("ok", "done"), ("ok", "failed"), ("two", "done")]
+    assert sorted((r.server_id, r.status) for r in db.query(m.Recovery)) == [("ok", "done"), ("two", "done")]
 
 
 def test_a_server_that_had_moved_when_the_recovery_was_cut_short_is_done(env):
@@ -573,10 +579,9 @@ def test_an_instance_that_lost_the_lead_stops_moving_servers(env):
     api.vh["two"] = ["h2"]
     db.add(m.Protected(server_id="two", project_id="p1"))
     db.commit()
-    lead = iter([True, False])
     mon.cycle(db, api, T0)
-    mon.cycle(db, api, T0 + timedelta(seconds=31), lambda: next(lead))
-    assert kinds(api).count("evacuate") == 1 and state(m, db) == "recovering"   # the one that leads now goes on
+    mon.cycle(db, api, T0 + timedelta(seconds=31), lambda: False)
+    assert "evacuate" not in kinds(api) and state(m, db) == "recovering"   # the one that leads now goes on
 
 
 def test_failed_fences_of_an_earlier_outage_do_not_count(env):
@@ -605,4 +610,14 @@ def test_each_server_is_fenced_with_a_request_of_its_own(env):
     db.commit()
     mon.cycle(db, api, T0)
     mon.cycle(db, api, T0 + timedelta(seconds=31))
-    assert kinds(api) == ["force_down", "fence", "fence", "evacuate", "evacuate"]
+    assert kinds(api)[0] == "force_down" and kinds(api).count("fence") == 2
+    for sid in ("ok", "two"):   # they go side by side; each is cut off before it moves
+        assert api.calls.index(("fence", "iqn.h1", (f"vol-{sid}",))) < api.calls.index(("evacuate", sid))
+
+
+def test_a_host_that_comes_back_after_ha_api_stopped_in_the_middle_of_a_fence_is_not_trusted(env):
+    m, mon, db, api = env
+    stopped_halfway(env)
+    host(m, db, "h1", T0 + timedelta(seconds=55))
+    mon.cycle(db, api, T0 + timedelta(seconds=60))
+    assert ("evacuate", "ok") in api.calls and state(m, db) == "fenced"   # its disks may be cut off

@@ -1,10 +1,10 @@
 # Instance HA (Masakari-like)
 
-Automatically recovers protected VMs when a compute node dies. It covers the basic Masakari features (host monitor and host recovery), not 1:1.
+Automatically recovers protected VMs when a compute node dies. It covers the basic Masakari features (host monitor, notifications and host recovery), not 1:1.
 
 ## Architecture
 
-- `ha-api` (controller, port 8020, one process with one monitor thread). Tables `ha_hosts`, `ha_protected`, `ha_recoveries`. No new worker.
+- `ha-api` (controller, port 8020, one process with one monitor thread). Tables `ha_hosts`, `ha_protected`, `ha_notifications`, `ha_recoveries`. No new worker.
 - `cloudx-compute-worker` sends a heartbeat every 10 seconds to `POST /internal/heartbeat/{host}`, together with that node's `initiator_iqn`. A failed send is only logged.
 - block-store has a new internal endpoint `POST /internal/fence`: it asks the block-store-worker that owns each LVM volume to run `unexport_volume` (revoking the iSCSI ACL), and any block-store-worker to run `fence_volume` for each Ceph volume (blocklisting the clients that have the image open, see "Servers on Ceph"). The result comes back per volume (`ok`, `no-watcher` or an error).
 - compute: `PUT /os-services/{host}` and `POST /servers/{id}/evacuate` now accept the internal token as well as admin.
@@ -14,19 +14,22 @@ Automatically recovers protected VMs when a compute node dies. It covers the bas
 1. The monitor checks every 10 seconds. A host that is `up` with a heartbeat older than 60 seconds becomes `suspect`.
 2. If it is still silent after 30 more seconds, the host is considered dead. A heartbeat that comes back before then cancels everything (no fencing, no evacuate).
    When no host at all is heard, it is ha-api that nobody reaches (its network, the load balancer, the database), and nothing is fenced: the servers still run. Hosts stay `suspect`, and once the first one is heard again the others have 20 to 30 seconds to report. It follows that a cloud with one compute node never fences it.
-3. Only VMs in `ha_protected` are handled. With no protected VMs, the host is just marked `forced_down`.
-4. Pre-check: a VM whose root or data volume is on the dead host, or whose location is unknown, is recorded as `skipped` and not evacuated.
-5. Required order: `forced_down=true`, revoke the iSCSI ACL of every LVM volume and blocklist the clients of every Ceph volume of the VMs that passed, and only then `evacuate`. The node's `initiator_iqn` is needed only for a VM that has an LVM volume. If fencing fails there is no evacuate; the host stays `suspect` and is retried, at most 3 times, then it stops until an operator steps in or the host is heard again. Each server is fenced with a request of its own, because one volume takes 1 to 2 seconds.
-6. Each VM is verified within 300 seconds: `ACTIVE`, or `SHUTOFF` for a VM that was stopped (evacuate keeps the status it had; a VM in `ERROR` comes back `ACTIVE`). The result is in `GET /recoveries` (`done`, `failed`, `skipped`). Up to 1.0.15 only `ACTIVE` counted, so a stopped VM was recorded `failed` after 300 seconds although it had moved, and the VMs after it on the same host waited those 300 seconds. Found by reading the code; run on the lab on 2026-11-28 (hand-patched files on the 1.0.15-1 packages): with a protected `SHUTOFF` server and a protected `ACTIVE` one on the node that was cut off from ha-api, both recoveries were `done` (the stopped one `SHUTOFF` on the other node, with the note that no Ceph client was found, as nothing had its image open), and the host was `fenced` about 70 seconds after the recovery started.
-7. The host becomes `fenced`. A heartbeat that returns changes nothing.
+3. That is a *notification* (`GET /notifications`, admins): who says that which host is down, and what came of it. An admin or a tool of theirs (Pacemaker, a script of the BMC) can make one as well, and the recovery starts within 10 seconds instead of after 90: `cloudx ha notify HOST --source NAME`. A host that ha-api still hears afterwards keeps its servers, so power the node off, or stop its `cloudx-compute-worker`, first. A second report of a host that is known to be down is `ignored`.
+4. The host is marked `forced_down`, and the protected VMs on it are listed once in `GET /recoveries`. A VM whose root or data volume is on the dead host, or whose location is unknown, is `skipped` and not evacuated. The node's `initiator_iqn` is needed only for a VM that has an LVM volume.
+5. Up to five VMs are moved at a time, while the other hosts are still watched. Required order for each of them: revoke the iSCSI ACL of its LVM volumes and blocklist the clients of its Ceph volumes, and only then `evacuate`. A VM whose disks cannot be cut off is not evacuated, and does not hold up the others.
+6. What did not work is tried again after 10 seconds, then after 20, 40 and so on up to 5 minutes, for half an hour (`pending`, with the reason). After that the recovery is `failed`; `cloudx ha recovery retry ID` starts another half hour, for example after a node was added.
+7. Each VM is verified within 300 seconds: `ACTIVE`, or `SHUTOFF` for a VM that was stopped (evacuate keeps the status it had; a VM in `ERROR` comes back `ACTIVE`). The result is `done`, `failed` or `skipped`.
+8. When nothing is left to do the host becomes `fenced`, if disks were cut off from it, and a heartbeat that returns changes nothing. It becomes `down` if nothing was, for example because it had no protected VM: such a host is in service again by itself, with `forced_down` taken back, as soon as it is heard.
+   A host that is heard again in the middle of its recovery keeps the VMs whose disks were not touched yet; the others go on moving.
 
-When ha-api stops in the middle of a recovery, the instance that leads next goes on with it (the same one after a restart, or the second one). A server that had moved is recorded as `done`; one that had not is recorded as `failed` with the reason, and moved under a new record. An instance that loses the lead during a recovery stops after the server it is at.
+Everything is in the database: when ha-api stops in the middle of a recovery, the instance that leads next goes on with it (the same one after a restart, or the second one). When compute-api or block-store does not answer, the recovery waits, and the notification says for what.
+
+Events: `server.recover` and `server.recover_error` for the owner of the VM, `host.down` and `host.recovered` for admins ([telemetry-billing-events.md](telemetry-billing-events.md)). A VM that is deleted leaves the list of protected ones within 10 minutes.
 
 ## Recovering a node (manual)
 
 1. Make sure the node is healthy; old VMs on that node may still be running and must be cleaned up (`virsh destroy` and `undefine`, iSCSI logout). A Ceph client that was blocklisted stays blocked for a year; a new qemu process connects with a new address and is not affected.
-2. `PUT /os-services/{host}` with `{"forced_down": false}`.
-3. `cloudx ha reset HOST`.
+2. `cloudx ha reset HOST`. It lifts the block at the NFS server, takes `forced_down` back and marks the host `up`; when one of these fails the host stays `fenced`, and the command can be run again. Up to 1.0.x `PUT /os-services/{host}` with `{"forced_down": false}` was a step of its own, before the reset. It is refused while the recovery is under way.
 
 ## Watchdog (self-fencing)
 
@@ -37,7 +40,7 @@ With no BMC in the lab, an isolated node shuts down its own protected VMs. The `
 - no peers configured, or an empty list: no action;
 - a protected VM that has a live-migration job running (`virsh domjobinfo` shows a migration) is left alone, because ha-api does not evacuate a `MIGRATING` server and destroying it would kill the guest in the middle of the move. The watchdog looks again every 5 seconds and destroys the VM on the first pass after the job has ended. A job that lasts longer than `ha_watchdog_migration_grace` (1800 seconds, the default `live_migration_timeout`) no longer protects the VM. Other jobs (a snapshot, for example) do not count.
 
-Before `destroy`, the watchdog writes `/var/lib/cloudx/ha-watchdog/fenced`; while that file exists, compute-worker does not restart VMs that were shut down. The watchdog deletes the file after the operator returns the host to `up` (`forced_down=false`, then `cloudx ha reset HOST`). Any HTTP response from ha-api (including 5xx) counts as reachable. `ha_watchdog_dry_run = true` only writes to the log.
+Before `destroy`, the watchdog writes `/var/lib/cloudx/ha-watchdog/fenced`; while that file exists, compute-worker does not restart VMs that were shut down. The watchdog deletes the file after the operator returns the host to `up` (`cloudx ha reset HOST`). Any HTTP response from ha-api (including 5xx) counts as reachable. `ha_watchdog_dry_run = true` only writes to the log.
 
 Configuration in `/etc/cloudx/ha-watchdog/ha-watchdog.conf` (`[DEFAULT]`): `ha_watchdog_host` (node name), `ha_watchdog_peers` (peer URLs, comma-separated), `ha_watchdog_timeout`, `ha_watchdog_migration_grace` (1800), `ha_watchdog_dry_run`, `ha_watchdog_port` (8021). A node that runs the watchdog must also have `ha_api_url` in the same conf, comma-separated when there are several ha-api instances (`ha_api_url = http://a:8020,http://b:8020`). This override beats the service catalog, so the fencing decision does not depend on a catalog lookup. Without the override, the watchdog saves the last ha-api URL that resolved to `/var/lib/cloudx/ha-watchdog/ha_api_url` and uses it when the catalog is unreachable; only a watchdog that starts cold while auth is unreachable and has never saved a URL counts that failed lookup as "ha-api silent". The catalog also keeps only the first URL of a comma-separated list, so failover between instances needs this override. Migration `cloudx-db-migrate ha` (`ha_0002`). ha-api puts "no watchdog seen" in the recovery note when the host sent no watchdog signal in the last 120 seconds.
 
@@ -45,7 +48,8 @@ For comparison: Masakari detects failures through Pacemaker/Corosync and uses ST
 
 ## Using it
 
-- CLI: `cloudx ha hosts | protect SERVER | unprotect SERVER | protected | recoveries | reset HOST`.
+- CLI: `cloudx ha hosts | protect SERVER | unprotect SERVER | protected | recoveries | reset HOST | notifications | notify HOST | recovery retry ID`.
+- Policy: nine actions `ha:*` ([policy.md](policy.md)); by default members use their own servers and see the state of the hosts, and the rest is for admins.
 - Dashboard: High availability.
 - A VM can only be protected when none of its volumes is on its own node and every volume's location is known (422 otherwise). A Ceph RBD volume counts as known: it is on no compute node. Up to 1.0.15 a server with a Ceph volume was refused with `422 server volumes could not be located`.
 - A server that is `MIGRATING` is never evacuated automatically: it is recorded as `skipped` (`live migration in progress; check the target before evacuating`) and an operator decides (`docs/live-migration.md`). The watchdog leaves a domain alone while it has a migration job running (see above). Up to 1.0.15 it did not, and on the lab it destroyed the source domain in the middle of a migration: no copy of the guest ran, and the server stayed `MIGRATING` (message `... it is unclear where the guest runs`) until an operator settled it with the steps in `docs/live-migration.md`. Lab, 2026-11-27 (1.0.15-1 packages with the changed watchdog file, a protected server with a Ceph root volume migrating from the node that was cut off from ha-api, the migration held at 1 MiB/s): from 45 s to 105 s the watchdog logged `not destroying [...] yet: a live migration is running` every 10 s and destroyed nothing; ha-api marked the host `suspect`, recorded the recovery as `skipped` and `fenced` the host at 107 s, as designed. When the speed limit was lifted the migration completed, the server was `ACTIVE` on the target with its guest running, and the watchdog's next pass found the source domain gone (`rc=1`) and wrote the fence flag; the flag was removed after `forced_down` false and `cloudx ha reset`. Before the change the same scenario ended with no running guest.
@@ -149,6 +153,14 @@ Run again on 2026-11-30 with the 1.0.16 packages (the two compute nodes of the 8
 - A protected CirrOS server with a Ceph root volume, stopped (`SHUTOFF`) on `comp01`, and `comp01` powered off (`qm stop`): the host went `suspect` at 76 s, `recovering` at 107 s, the server was on `comp02` and `SHUTOFF` at 184 s and the recovery was `done`. Before the fix the recovery was recorded as `failed` after 300 seconds.
 - A protected server with a Ceph root migrating from `comp01` to `comp02` (migration held at 1 MiB/s with `virsh migrate-setspeed`, checked running for 18 seconds before the cut), `comp01` cut off from ha-api (`iptables -I OUTPUT -p tcp --dport 8020 -j DROP`): at 45, 55 and 65 s the watchdog logged `not destroying [...] yet: a live migration is running` and did not destroy the domain. The migration finished by itself 77 s after the cut (the workers talk over RabbitMQ, which was not cut) and the server was `ACTIVE` on `comp02`. At 75 s of silence (80 s after the cut) the watchdog used its cached list, tried to destroy a domain that was no longer on the node (`rc=1`), and nothing was lost. The host was `fenced` by ha-api afterwards and was returned with `forced_down` false and `cloudx ha reset comp01`.
 - A first attempt of the migration case did not count: the migration failed 10 seconds after it started (`ssh: Could not resolve hostname comp01`, cloud-init had rewritten `/etc/hosts` of the lab nodes after a power cycle and dropped the lines for the other node), so no job was running when the watchdog looked and it destroyed the domain, as it should. A live migration needs the compute nodes to resolve each other's names.
+
+Run on 2026-12-25 with notifications and recoveries side by side (the 8-node lab, servers with a Ceph root volume, `cloudx-compute-worker` on `comp01` stopped and its guests running on, no watchdog):
+
+- `cloudx ha notify comp01` with three protected servers: all three `ACTIVE` on `comp02` after 21 seconds. Without a notification the recovery started 91 seconds after the worker had stopped.
+- The same report while the worker ran: nothing was moved or cut off, and the host was `up` again after 10 seconds.
+- `comp02` disabled, so that no node could take the servers: both were `pending` with `No valid host was found`; 11 seconds after `comp02` was enabled both were `ACTIVE` there.
+- The leading ha-api killed (`SIGKILL`) 1.2 seconds after it had started a recovery: another instance took the lead 9 seconds later and went on; both servers were `ACTIVE` on `comp02` 17 seconds after the start, each with one domain there, and the old guests wrote no more.
+- `cloudx ha reset comp01` alone returned the host, and servers could be migrated back right after its worker had started: the worker now removes guests that run elsewhere before it takes work. Before that change such a build failed with `domain already exists`.
 
 ## Two ha-api instances
 

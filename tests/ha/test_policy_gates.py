@@ -1,4 +1,4 @@
-"""The admin-only host reset of ha is gated by the central policy; the other routes are not."""
+"""Every route of ha is gated by the central policy."""
 import importlib
 
 import pytest
@@ -7,8 +7,11 @@ from fastapi.testclient import TestClient
 from shared.auth_middleware import require_auth
 from tests.gates import assert_gated, route_actions
 
-EXPECTED = {("POST", "/hosts/{host}/reset"): "ha:host:reset"}
-ROUTES = [(method, path, action) for (method, path), action in EXPECTED.items()]
+ADMIN = {("POST", "/hosts/{host}/reset"): "ha:host:reset", ("GET", "/notifications"): "ha:notification:list",
+         ("POST", "/notifications"): "ha:notification:create", ("POST", "/recoveries/{recovery_id}/retry"): "ha:recovery:retry"}
+EXPECTED = ADMIN | {("GET", "/hosts"): "ha:host:list", ("GET", "/protected"): "ha:protected:list", ("PUT", "/protected/{server_id}"): "ha:protected:create",
+                    ("DELETE", "/protected/{server_id}"): "ha:protected:delete", ("GET", "/recoveries"): "ha:recovery:list"}
+ROUTES = [(method, path, action) for (method, path), action in ADMIN.items()]
 HB = {"X-Internal-Token": "tok"}
 
 
@@ -20,6 +23,7 @@ def ha(monkeypatch, tmp_path, pfile):
     m = importlib.reload(m)
     m.Base.metadata.create_all(bind=m.engine)
     monkeypatch.setattr(m, "start_monitor", lambda: None)
+    monkeypatch.setattr(m, "make_api", lambda: type("Api", (), {"force_up": lambda self, host: None})())
     who = {"sub": "u", "project_id": "p1", "role": "admin", "domain_admin": False}
     m.app.dependency_overrides[require_auth] = lambda: who
     c = TestClient(m.app, raise_server_exceptions=False)

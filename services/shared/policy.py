@@ -106,6 +106,9 @@ _NEW_ADMIN_ACTIONS = (
     "telemetry:alarm:evaluate",
     # ha
     "ha:host:reset",
+    "ha:notification:list",
+    "ha:notification:create",
+    "ha:recovery:retry",
     # load-balancer: which node has the address
     "load-balancer:load-balancer:failover",
     # file-store: which node has the shares
@@ -358,6 +361,11 @@ _PROJECT_USER_ACTIONS = (
     "messaging:subscription:delete",
     "messaging:delivery:list",
     # event
+    "ha:host:list",
+    "ha:protected:list",
+    "ha:protected:create",
+    "ha:protected:delete",
+    "ha:recovery:list",
     "event:log:list",
     "event:log:show",
     "event:log:emit",

@@ -1389,6 +1389,7 @@ def main():
         log.error("Could not connect to RabbitMQ after 30 attempts")
         sys.exit(1)
 
+    reconcile_stale_domains()   # before a build of the same server can arrive: ha-api may have moved it and an admin wants it back
     recover_migrating_servers()
     resume_volume_migrations()
 

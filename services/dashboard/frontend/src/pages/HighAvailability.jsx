@@ -10,8 +10,8 @@ import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { PageLoading, TableEmpty } from '../components/common.jsx'
 
-const hostType = s => (s === 'up' ? 'success' : s === 'fenced' ? 'error' : 'pending')
-const recType = s => (s === 'done' ? 'success' : s === 'failed' ? 'error' : s === 'skipped' ? 'warning' : 'in-progress')
+const hostType = s => (s === 'up' ? 'success' : ['fenced', 'down'].includes(s) ? 'error' : 'pending')
+const recType = s => (s === 'done' ? 'success' : s === 'failed' ? 'error' : s === 'skipped' ? 'warning' : s === 'pending' ? 'pending' : 'in-progress')
 
 export default function HighAvailabilityPage() {
   const toast = useToast()
@@ -60,7 +60,7 @@ export default function HighAvailabilityPage() {
         <Table variant="container" selectionType="single" trackBy="host" selectedItems={selHost}
           onSelectionChange={({ detail }) => setSelHost(detail.selectedItems)}
           header={<Header variant="h2" actions={
-            <Button disabled={!selHost.length || selHost[0].state === 'up'}
+            <Button disabled={!selHost.length || ['up', 'recovering'].includes(selHost[0].state)}
               onClick={() => act(() => api.resetHaHost(selHost[0].host))}>Reset host</Button>}>Hosts</Header>}
           columnDefinitions={[
             { id: 'host', header: 'Host', cell: h => h.host },

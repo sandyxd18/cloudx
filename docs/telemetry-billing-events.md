@@ -413,6 +413,10 @@ cloudx billing summary [project_id]
 | `share.error` | share | A file share does not work; `reason` says why. Sent once, it is tried again |
 | `share.delete` | share | A file share is gone |
 | `share_network.move` | share_network | A file share network went to another node, with its shares and its address; `old_host` and `new_host` |
+| `host.down` | host | A compute node is down, and its protected servers are moved; `source` is who said so (`monitor` is ha-api). No project: for admins |
+| `host.recovered` | host | The recovery of that node has ended; `done`, `failed` and `skipped` count its servers. No project: for admins |
+| `server.recover` | server | A protected server was moved off a node that was down; `old_host` |
+| `server.recover_error` | server | A protected server could not be moved; `reason` says why |
 | `telemetry.alarm.state_changed` | alarm | An alarm changed its state |
 
 CLI:

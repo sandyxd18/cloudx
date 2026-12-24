@@ -75,6 +75,10 @@ TYPES: dict[str, EventType] = {
     "share.error": _share("A file share does not work; the reason is in the payload, and it is tried again"),
     "share.delete": _share("A file share was deleted", ends_resource=True),
     "share_network.move": EventType("share_network", "share_network_id", "A file share network, with its shares and its address, went to another node"),
+    "host.down": EventType("host", "host", "A compute node is down, and its protected servers are moved; `source` is who said so"),
+    "host.recovered": EventType("host", "host", "The recovery of a compute node that was down has ended; `done`, `failed` and `skipped` count its servers"),
+    "server.recover": _server("A protected server was moved off a compute node that was down"),
+    "server.recover_error": _server("A protected server could not be moved off a compute node that was down; `reason` says why"),
     "telemetry.alarm.state_changed": EventType("alarm", "alarm_id", "An alarm changed its state"),
 }
 

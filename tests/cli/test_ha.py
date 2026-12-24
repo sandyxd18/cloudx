@@ -25,6 +25,9 @@ def test_calls(monkeypatch):
     assert run(monkeypatch, ["hosts"]) == [("get", "/hosts")]
     assert run(monkeypatch, ["reset", "h1"]) == [("post", "/hosts/h1/reset")]
     assert run(monkeypatch, ["recoveries"]) == [("get", "/recoveries")]
+    assert run(monkeypatch, ["recovery", "retry", "r1"]) == [("post", "/recoveries/r1/retry")]
+    assert run(monkeypatch, ["notifications"]) == [("get", "/notifications")]
+    assert run(monkeypatch, ["notify", "h1", "--source", "pacemaker"]) == [("post", "/notifications")]
 
 def test_hosts_table_shows_the_node_address(monkeypatch):
     item = {"host": "comp02", "state": "up", "last_seen": "t", "fails": 0, "has_iqn": True, "address": "172.20.0.178"}
