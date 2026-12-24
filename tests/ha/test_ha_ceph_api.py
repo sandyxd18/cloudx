@@ -13,7 +13,7 @@ def volume(vid, sid="s1", host=None, backend="lvm"):
 def api(monkeypatch):
     a = monitor.Api()
     a.answers = {}
-    monkeypatch.setattr(a, "call", lambda svc, method, path, body=None: a.answers[(method, path)])
+    monkeypatch.setattr(a, "call", lambda svc, method, path, body=None, timeout=10: a.answers[(method, path)])
     return a
 
 
