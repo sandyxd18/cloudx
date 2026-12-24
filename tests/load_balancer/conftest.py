@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.key_manager_peer import KeyManager
 from tests.networking_peer import OTHER, networking_peer
 from tests.stack import fresh_service
 
@@ -134,6 +135,7 @@ def lbs(monkeypatch, tmp_path):
     monkeypatch.setenv("INTERNAL_TOKEN", "s3cret")
     monkeypatch.setenv("CORS_ORIGINS", "*")
     net, seen = networking_peer(monkeypatch, tmp_path)
+    km = KeyManager(monkeypatch, tmp_path)
     m = fresh_service("load_balancer", monkeypatch, tmp_path)
     ovn, events, who, limits, legs, chassis = FakeOvn(), [], dict(OTHER), {}, [], []
     monkeypatch.setattr(m.ovn_l4, "run", ovn.run)
@@ -193,7 +195,7 @@ def lbs(monkeypatch, tmp_path):
 
     def works(host="node1"):
         """lb-worker on `host` does all that it is told."""
-        state = agent(host, what="?reports=true")
+        state = agent(host, what="?reports=true&certificates=fetch")
         agent(host, "POST", "/report", json={"applied": {x["lb"]["id"]: {"revision": x["lb"]["revision"]} for x in state["load_balancers"]},
                                              "running": [x["lb"]["id"] for x in state["load_balancers"]]})
         return state["load_balancers"]
@@ -207,7 +209,7 @@ def lbs(monkeypatch, tmp_path):
         for i, subnet in enumerate(("sub-net-p1", "sub-net-p2")):
             db.add(n.RouterInterface(router_id="r", subnet_id=subnet, router_port_name=f"rp{i}", switch_port_name=f"sp{i}", mac_address=f"02:00:00:00:01:0{i}", ip_address="x"))
         db.commit()
-    return SimpleNamespace(m=m, net=net, seen=seen, ovn=ovn, events=events, client=client, as_=as_, limits=limits, names=names, legs=legs,
+    return SimpleNamespace(m=m, net=net, km=km, seen=seen, ovn=ovn, events=events, client=client, as_=as_, limits=limits, names=names, legs=legs,
                            nlb=nlb, alb=alb, chassis=chassis, alive=alive, ok=ok, agent=agent, works=works)
 
 

@@ -1,6 +1,8 @@
 """The regular work, done by one process of all controllers: what failed is tried again, load balancers of a node that died move, OVN is
 compared with the database, and the health of the members of NLBs is read."""
 import logging
+import math
+import os
 import threading
 import time
 from collections import Counter
@@ -12,13 +14,16 @@ from shared.samples import Samples
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import apply, peers
+from . import apply, keys, peers, state
 from .db import SessionLocal, controller
 from .drivers import ovn_l4
 from .models import HealthMonitor, LBCertificate, Listener, LoadBalancer, Member, Pool, now
 
 log = logging.getLogger("load-balancer-api")
 INTERVAL, COMPARE, UNFINISHED = 10, 30, 300   # seconds: between two rounds, between two comparisons with OVN, until a request that makes one is dead
+KEY_MOVE_DELAY = int(os.getenv("LB_KEY_MOVE_DELAY", "3600"))   # seconds: by then no other controller runs a version that looks for keys in the database
+WARN_DAYS = (30, 7, 1)
+_started = time.monotonic()
 _samples = Samples()
 _measured = 0
 _failing: dict[str, str] = {}   # step -> why it failed last time
@@ -134,6 +139,52 @@ def measure() -> None:
     _samples.flush()
 
 
+# ── Certificates ──────────────────────────────────────────────────────────────
+
+def move_keys() -> None:
+    """Private keys that an older version left in the database go to key-manager."""
+    if time.monotonic() - _started < KEY_MOVE_DELAY:
+        return
+    with SessionLocal() as db:
+        for cert_id in db.scalars(select(LBCertificate.id).where(LBCertificate.container_id.is_(None))).all():
+            cert = db.get(LBCertificate, cert_id)
+            project = cert and db.scalar(select(LoadBalancer.project_id).where(LoadBalancer.id == cert.load_balancer_id))
+            if not project or not (columns := keys.move(cert, project)):
+                continue
+            db.rollback()
+            cert = db.get(LBCertificate, cert_id, with_for_update=True, populate_existing=True)
+            if cert and not cert.container_id:
+                for field, value in columns.items():
+                    setattr(cert, field, value)
+                db.commit()
+                log.info("the key of certificate %s is in key-manager now", cert_id)
+            else:   # renewed or deleted meanwhile
+                db.rollback()
+                keys.let_go(cert_id, columns["container_id"], True)
+
+
+def expiring() -> None:
+    """An event 30, 7 and 1 days before a certificate that a listener serves expires."""
+    with SessionLocal() as db:
+        used: dict[str, list[str]] = {}
+        for ls in db.scalars(select(Listener).where(Listener.certificate_id.is_not(None))):
+            for cert_id in state.certificate_ids(ls):
+                used.setdefault(cert_id, []).append(ls.id)
+        for cert in db.scalars(select(LBCertificate).where(LBCertificate.id.in_(used))).all() if used else []:
+            if not (ends := keys.facts(cert)["not_after"]):
+                continue
+            left = (ends - now()) / timedelta(days=1)
+            stage = min((d for d in WARN_DAYS if left <= d), default=None)
+            if stage is None or (cert.warned is not None and cert.warned <= stage):
+                continue
+            lb = db.get(LoadBalancer, cert.load_balancer_id)
+            event = {"id": lb.id, "name": lb.name, "certificate_id": cert.id, "certificate_name": cert.name, "not_after": ends.isoformat(), "days": max(math.ceil(left), 0),
+                     "listeners": used[cert.id], **about(lb.project_id, None)}
+            cert.warned = stage
+            db.commit()
+            peers.publish_event("load_balancer.certificate_expiring", event)
+
+
 # ── The loop ──────────────────────────────────────────────────────────────────
 
 def warn_about_listeners() -> None:
@@ -154,7 +205,7 @@ def round_(compared: float) -> float:
         if not mine:
             return compared
         due = time.monotonic() - compared >= COMPARE
-        for step in (fail_over, unfinished, *([compare] if due else []), read_health, measure):
+        for step in (fail_over, unfinished, *([compare] if due else []), read_health, measure, move_keys, expiring):
             try:
                 step()
                 if _failing.pop(step.__name__, None):

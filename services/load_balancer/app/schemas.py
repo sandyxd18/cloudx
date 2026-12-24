@@ -5,9 +5,9 @@ from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 from cryptography import x509
-from cryptography.exceptions import UnsupportedAlgorithm
-from cryptography.hazmat.primitives import serialization
 from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
+
+from . import pem
 
 NAME_PATTERN = r"^[\w .-]{1,128}$"
 NAME = Field(..., pattern=NAME_PATTERN)
@@ -45,21 +45,36 @@ class LoadBalancerUpdate(BaseModel):
     managed_security_group: Literal[True] | None = None   # there is no way back: the group goes with the address
 
 
-def check_ca(pem: str) -> None:
+def check_ca(text: str, field: str = "client_ca_pem") -> None:
     try:
-        x509.load_pem_x509_certificates(pem.encode())
+        x509.load_pem_x509_certificates(text.encode())
     except ValueError:
-        raise ValueError("client_ca_pem is not a PEM certificate bundle") from None
+        raise ValueError(f"{field} is not a PEM certificate bundle") from None
 
 
-def check_crl(pem: str) -> None:
+def check_crl(text: str) -> None:
     try:
-        crl = x509.load_pem_x509_crl(pem.encode())
+        crl = x509.load_pem_x509_crl(text.encode())
     except ValueError:
         raise ValueError("client_crl_pem is not a PEM CRL") from None
     # haproxy rejects every client certificate of the CA once its CRL has expired
     if crl.next_update_utc and crl.next_update_utc < datetime.now(timezone.utc):
         raise ValueError("client_crl_pem has expired (next_update is in the past)")
+
+
+TLS13 = ("TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256")
+TLS12 = tuple(f"ECDHE-{k}-{c}" for k in ("ECDSA", "RSA") for c in ("AES128-GCM-SHA256", "AES256-GCM-SHA384", "CHACHA20-POLY1305", "AES128-SHA256", "AES256-SHA384")) \
+    + ("AES128-GCM-SHA256", "AES256-GCM-SHA384")   # the last two: for clients without ECDHE
+
+
+def _cipher(value: str) -> str:
+    if value not in TLS13 + TLS12:
+        raise ValueError(f"not one of {', '.join(TLS13 + TLS12)}")
+    return value
+
+
+Cipher = Annotated[str, AfterValidator(_cipher)]
+Unique = AfterValidator(lambda values: list(dict.fromkeys(values)) or None)   # an empty list is none
 
 
 class ListenerOptions(BaseModel):
@@ -73,6 +88,10 @@ class ListenerOptions(BaseModel):
     timeout_server: Seconds | None = None
     insert_headers: list[Literal["X-Forwarded-Proto", "X-Forwarded-Port"]] | None = Field(default=None, max_length=2)
     allowed_cidrs: list[Cidr] | None = Field(default=None, min_length=1, max_length=40)
+    sni_certificate_ids: Annotated[list[str], Field(max_length=50), Unique] | None = None
+    tls_min_version: Literal["1.2", "1.3"] | None = None
+    tls_ciphers: Annotated[list[Cipher], Unique] | None = None
+    http2: bool | None = None
 
 
 class ListenerIn(ListenerOptions):
@@ -101,24 +120,33 @@ class ListenerUpdate(ListenerOptions):
     default_pool_id: str | None = None
 
 
-class CertificateIn(BaseModel):
-    name: str = NAME
-    certificate_pem: str = Field(max_length=262144)
-    private_key_pem: str = Field(max_length=65536)
+class CertificateUpdate(BaseModel):
+    """A pair in PEM, the certificate first and its chain after it, or a certificate container of key-manager."""
+    name: Name | None = None
+    container_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{1,64}$")
+    certificate_pem: str | None = Field(default=None, max_length=262144)
+    private_key_pem: str | None = Field(default=None, max_length=65536)
+
+    def pair(self) -> pem.Pair:
+        return pem.read(self.certificate_pem, self.private_key_pem)
 
     @model_validator(mode="after")
-    def _pair(self):
-        """One file that haproxy cannot load keeps every other change of the load balancer out."""
-        try:
-            certificate = x509.load_pem_x509_certificates(self.certificate_pem.encode())[0]
-        except ValueError:
-            raise ValueError("certificate_pem is not a PEM certificate") from None
-        try:
-            key = serialization.load_pem_private_key(self.private_key_pem.encode(), password=None)
-        except (ValueError, TypeError, UnsupportedAlgorithm):
-            raise ValueError("private_key_pem is not a PEM private key without a password") from None
-        if key.public_key() != certificate.public_key():
-            raise ValueError("the private key does not belong to the (first) certificate")
+    def _source(self):
+        given = (self.certificate_pem is not None, self.private_key_pem is not None)
+        if any(given) and self.container_id:
+            raise ValueError("give container_id, or certificate_pem and private_key_pem")
+        if any(given) and not all(given):
+            raise ValueError("certificate_pem and private_key_pem go together")
+        if any(given):
+            self.pair()
+        return self
+
+
+class CertificateIn(CertificateUpdate):
+    @model_validator(mode="after")
+    def _whole(self):
+        if not self.container_id and not (self.certificate_pem and self.name):
+            raise ValueError("give container_id, or name, certificate_pem and private_key_pem")
         return self
 
 
@@ -157,6 +185,16 @@ class PoolOptions(BaseModel):
     lb_algorithm: Algorithm = "ROUND_ROBIN"
     session_persistence: PersistenceIn | None = None
     proxy_protocol: Literal["V1", "V2"] | None = None
+    member_tls: bool = False
+    member_ca_pem: str | None = Field(default=None, max_length=262144)
+    member_tls_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+
+    @field_validator("member_ca_pem")
+    @classmethod
+    def _ca(cls, value):
+        if value is not None:
+            check_ca(value, "member_ca_pem")
+        return value
 
 
 class PoolIn(PoolOptions):
@@ -170,6 +208,7 @@ class PoolUpdate(PoolOptions):
     name: Name | None = None
     lb_algorithm: Algorithm | None = None
     protocol_port: Port | None = None
+    member_tls: bool | None = None
 
 
 class HealthMonitorIn(BaseModel):

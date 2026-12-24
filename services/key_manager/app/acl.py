@@ -11,7 +11,7 @@ from shared.domain import owns
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from .models import Acl, Consumer
+from .models import Acl, Consumer, SecretContainer
 
 MAX_USERS = 100
 MAX_CONSUMERS = 100
@@ -54,8 +54,12 @@ def count_consumers(db: Session, entity_type: str, entity_id: str) -> int:
 
 def guard_delete(db: Session, user: dict, entity_type: str, entity_id: str, force: bool) -> None:
     """409 while something uses the entity; an admin may force it (the policy action key-manager:<type>:force-delete)."""
-    if not (n := count_consumers(db, entity_type, entity_id)):
+    n = count_consumers(db, entity_type, entity_id)
+    within = db.scalar(select(SecretContainer.id).join(Consumer, (Consumer.entity_type == "container") & (Consumer.entity_id == SecretContainer.id))
+                       .where(SecretContainer.secret_refs_json.contains(entity_id)).limit(1)) if entity_type == "secret" else None
+    if not n and not within:
         return
     if not force:
-        raise HTTPException(status_code=409, detail=f"the {entity_type} has {n} consumer(s); remove them, or an admin deletes it with force=true")
+        why = f"the {entity_type} has {n} consumer(s)" if n else f"the secret is part of the container {within}, which has consumers"
+        raise HTTPException(status_code=409, detail=f"{why}; remove them, or an admin deletes it with force=true")
     policy.check(f"key-manager:{entity_type}:force-delete", user)

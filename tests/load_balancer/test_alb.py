@@ -58,6 +58,19 @@ def test_a_configuration_that_its_node_refuses(lbs):
     assert status(lbs, lb) == ("ACTIVE", None)
 
 
+def test_what_ran_before_and_does_not_start_again(lbs):
+    """The node lost its files, and cannot get the key: the controller, which has nothing to do for it, does not call it active."""
+    from services.load_balancer.app import apply
+    lb = lbs.alb()
+    lbs.works()
+    now = row(lbs, lb)["revision"]
+    report = lambda error=None: lbs.agent("node1", "POST", "/report", json={"applied": {lb["id"]: {"revision": now, "error": error}}, "running": [lb["id"]]})   # noqa: E731
+    report("no key")
+    assert apply.one(lb["id"]) and status(lbs, lb) == ("ERROR", "node1: no key")
+    report()
+    assert status(lbs, lb) == ("ACTIVE", None)
+
+
 def test_a_worker_of_an_older_version_is_taken_at_its_word(lbs):
     lb = lbs.alb()
     lbs.agent("node1")

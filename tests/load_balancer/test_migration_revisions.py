@@ -1,4 +1,4 @@
-"""load_balancer_0007: load balancers that work stay as they are, and monitors say what they always did."""
+"""The migrations of 2.0: load balancers that work stay as they are, monitors say what they always did, and certificates keep their key."""
 import importlib.util
 from pathlib import Path
 
@@ -59,3 +59,14 @@ def test_a_second_run_changes_nothing():
         conn.execute(sa.text("update lb_load_balancers set revision = 5, provisioning_status = 'ACTIVE'"))
     run(engine, "load_balancer_0007")
     assert rows(engine, "select id, applied_revision from lb_load_balancers") == {"n": 1, "a": 1, "e": 0}
+
+
+def test_a_certificate_keeps_its_key_until_key_manager_has_it():
+    engine = old_db()
+    with engine.begin() as conn:
+        insert(conn, "lb_certificates", id="c", load_balancer_id="a", name="c", certificate_pem="CERT", private_key_pem="KEY", created_at="2026-12-01 00:00:00")
+    run(engine, "load_balancer_0007", "load_balancer_0008", "load_balancer_0008")
+    assert rows(engine, "select id, certificate_pem, private_key_pem, container_id, stored from lb_certificates") == {"c": ("CERT", "KEY", None, 0)}
+    assert set(rows(engine, "select id, member_tls from lb_pools").values()) == {0}
+    with engine.begin() as conn:
+        conn.execute(sa.text("update lb_certificates set certificate_pem = null, private_key_pem = null, container_id = 'ctr'"))

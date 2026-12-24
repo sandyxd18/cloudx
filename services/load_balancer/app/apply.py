@@ -13,7 +13,7 @@ from shared.events import about
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from . import peers, state
+from . import keys, peers, state
 from .db import SessionLocal, turn
 from .drivers import ovn_l4
 from .models import (CheckPort, HealthMonitor, L7Policy, L7Rule, LBAgentHost, LBCertificate, Listener, LoadBalancer, Member, Pool, now)
@@ -168,8 +168,8 @@ def reported(host: str, applied: dict, running: list[str]) -> None:
         for lb_id, what in applied.items():
             lb = _locked(db, lb_id)
             if lb and lb.host == host and lb.lb_type == "ALB" and what.revision >= (lb.revision if what.error else lb.applied_revision):
-                if not what.error:
-                    lb.applied_revision = min(what.revision, lb.revision)
+                # an error can be about what ran before: a node that lost its files. It is not applied any more, or the next round calls it active
+                lb.applied_revision = min(lb.applied_revision, lb.revision - 1) if what.error else min(what.revision, lb.revision)
                 _settle(lb, f"{host}: {what.error}" if what.error else None)
             db.commit()
         done = [i for i in db.scalars(select(LoadBalancer.id).where(LoadBalancer.provisioning_status == "PENDING_DELETE", LoadBalancer.host == host)) if i not in running]
@@ -193,6 +193,8 @@ def _remove(db: Session, lb: LoadBalancer, gone: bool) -> bool:
     peers.release(lb)
     for owner in ("load_balancer", "load_balancer_internal"):
         dns_names.unregister(f"{owner}:{lb.id}")
+    for cert in db.scalars(select(LBCertificate).where(LBCertificate.load_balancer_id == lb.id).with_for_update()):
+        keys.let_go(cert.id, cert.container_id, cert.stored)
     event = lb.deleted_by and {"id": lb.id, "name": lb.name, **lb.deleted_by}
     listeners, pools = select(Listener.id).where(Listener.load_balancer_id == lb.id), select(Pool.id).where(Pool.load_balancer_id == lb.id)
     policies = select(L7Policy.id).where(L7Policy.listener_id.in_(listeners))

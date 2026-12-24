@@ -83,28 +83,76 @@ def pid_of(d: Path) -> int | None:
         return None
 
 
+def _write(path: str, text: str) -> None:
+    """Whole or not at all, and for root only: some of them have a private key."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    new = p.with_name(p.name + ".new")
+    new.unlink(missing_ok=True)
+    with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
+        fh.write(text)
+    new.replace(p)
+
+
+def fetch_certificate(cert: dict) -> None:
+    """A file that this node does not have yet. Its name has the digest, so one that is there is the right one."""
+    def right(text: str) -> bool:
+        return hashlib.sha256(text.encode()).hexdigest() == cert["digest"]
+    p = Path(cert["path"])
+    if p.exists() and right(p.read_text()):
+        return
+    r = requests.get(f"{catalog.url('load-balancer').rstrip('/')}/internal/lb-agent/{HOST}/certificates/{cert['id']}", headers=internal_headers(), timeout=30)
+    if r.status_code >= 400:
+        try:
+            why = r.json().get("detail")
+        except ValueError:
+            why = None
+        raise RuntimeError(f"certificate {cert['id']}: {why or f'load-balancer-api answered {r.status_code}'}")
+    if not right(text := r.json()["pem"]):
+        raise RuntimeError(f"certificate {cert['id']} was changed a moment ago")
+    _write(cert["path"], text)
+
+
+def pem_files(listeners: list[dict]) -> dict[str, str | None]:
+    """path -> content of the files that go with the configuration; None: a certificate, which fetch_certificate gets."""
+    out: dict[str, str | None] = {}
+    for ls in listeners:
+        out.update({c["path"]: None for c in ls.get("certificates") or []})
+        out.update({ls[path]: ls[text] for path, text in (("ssl_cert_path", "ssl_pem"), ("client_ca_path", "client_ca_pem"), ("client_crl_path", "client_crl_pem")) if ls.get(text)})
+        out.update({p["member_ca_path"]: p["member_ca_pem"] for p in ls["pools"] if p.get("member_ca_pem")})
+    return out
+
+
+def with_crt_lists(d: Path, listeners: list[dict]) -> tuple[list[dict], dict[str, str]]:
+    """haproxy takes 64 words on a line, so several certificates of a listener go in a file. (the listeners with it, path -> content)"""
+    out, files = [], {}
+    for ls in listeners:
+        paths = [c["path"] for c in ls.get("certificates") or []]
+        if len(paths) > 1:
+            text = "".join(f"{p}\n" for p in paths)
+            path = str(d / f"{ls['id']}-{hashlib.sha256(text.encode()).hexdigest()[:12]}.list")
+            ls, files[path] = {**ls, "crt_list_path": path}, text
+        out.append(ls)
+    return out, files
+
+
 def apply_lb(lb: dict, listeners: list[dict]) -> None:
     d = ROOT / lb["id"]
     d.mkdir(parents=True, exist_ok=True)
-    for ls in listeners:  # the API names the path and sends the PEM; the key never touches the controller disk
-        if ls.get("ssl_pem"):
-            p = Path(ls["ssl_cert_path"]); p.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as fh:
-                fh.write(ls["ssl_pem"])
-        if ls.get("client_ca_pem"):
-            p = Path(ls["client_ca_path"]); p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(ls["client_ca_pem"])  # public CA certificates only
-        if ls.get("client_crl_pem"):
-            p = Path(ls["client_crl_path"]); p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(ls["client_crl_pem"])
+    listeners, lists = with_crt_lists(d, listeners)
+    files = {**pem_files(listeners), **lists}
     cfg = render(lb, listeners, stats_socket=str(d / "stats.sock"), state_file=str(d / "servers.state"))
-    # haproxy reads the PEM files only when it starts, and their paths stay the same: a new CRL has to change the digest too
-    files = [ls.get(k) or "" for ls in listeners for k in ("ssl_pem", "client_ca_pem", "client_crl_pem")]
-    digest = hashlib.sha256("\0".join([cfg, *files]).encode()).hexdigest()
+    # haproxy reads the PEM files only when it starts, and the path of a CRL stays the same: a new one has to change the digest too
+    digest = hashlib.sha256("\0".join([cfg, *(text or path for path, text in files.items())]).encode()).hexdigest()
     pid = pid_of(d)
     if _applied.get(lb["id"]) == digest and pid:
         return
+    for ls in listeners:
+        for cert in ls.get("certificates") or []:
+            fetch_certificate(cert)
+    for path, text in files.items():
+        if text is not None:
+            _write(path, text)
     ensure_netns(lb)
     try:
         (d / "servers.state").write_text(keep_state(ask(lb["id"], "show servers state") if pid else "", listeners))
@@ -120,6 +168,9 @@ def apply_lb(lb: dict, listeners: list[dict]) -> None:
     cmd = ["ip", "netns", "exec", ns, "haproxy", "-D", "-f", str(d / "haproxy.cfg"), "-p", str(d / "haproxy.pid")]
     sh(*cmd, *(["-sf", str(pid)] if pid else []))
     _applied[lb["id"]] = digest
+    for old in (*d.glob("*.pem"), *d.glob("*.list")):   # no key stays longer than it is used
+        if str(old) not in files and str(old) not in cfg:
+            old.unlink(missing_ok=True)
     log.info("lb %s: haproxy %s", lb["id"], "reloaded" if pid else "started")
 
 
@@ -230,7 +281,7 @@ def tell(api: str, applied: dict[str, dict], asked: list[str]) -> None:
 
 def tick() -> None:
     api = catalog.url("load-balancer").rstrip("/")
-    r = requests.get(f"{api}/internal/lb-agent/{HOST}", params={"reports": "true", "chassis": chassis_name()}, headers=internal_headers(), timeout=10)
+    r = requests.get(f"{api}/internal/lb-agent/{HOST}", params={"reports": "true", "certificates": "fetch", "chassis": chassis_name()}, headers=internal_headers(), timeout=10)
     r.raise_for_status()
     state = r.json()
     want = {x["lb"]["id"]: x for x in state["load_balancers"]}

@@ -73,3 +73,41 @@ def test_a_pool_of_two_listeners_is_there_once():
     policy = {"action": "REDIRECT_TO_POOL", "redirect_pool_id": "shared", "position": 1, "rules": []}
     got = lines(listener("a", pools=[pool("own", "a"), p], policies=[policy]), listener("b", 81, pools=[p], timeout_server=99))
     assert got.count("backend be_shared") == 1 and "timeout server 99s" in got[got.index("backend be_shared"):]
+
+
+# ── TLS ───────────────────────────────────────────────────────────────────────
+
+def _bind(**ls):
+    text = render({"vip_address": "10.0.0.5"}, [{"id": "l1", "protocol": "HTTPS", "protocol_port": 443, "ssl_cert_path": "/a.pem", "pools": [], "policies": [], "default_pool_id": None, **ls}])
+    return next(ln.strip() for ln in text.splitlines() if ln.startswith("    bind"))
+
+
+@pytest.mark.parametrize("ls, end", [
+    ({}, "crt /a.pem ssl-min-ver TLSv1.2 alpn h2,http/1.1"),
+    ({"tls_min_version": "1.3", "http2": False}, "crt /a.pem ssl-min-ver TLSv1.3 alpn http/1.1"),
+    ({"tls_ciphers": ["ECDHE-RSA-AES128-GCM-SHA256", "TLS_AES_128_GCM_SHA256", "AES256-GCM-SHA384"]},
+     "crt /a.pem ssl-min-ver TLSv1.2 ciphers ECDHE-RSA-AES128-GCM-SHA256:AES256-GCM-SHA384 ciphersuites TLS_AES_128_GCM_SHA256 alpn h2,http/1.1"),
+    ({"crt_list_path": "/l.list"}, "crt-list /l.list ssl-min-ver TLSv1.2 alpn h2,http/1.1")])
+def test_what_a_listener_speaks(ls, end):
+    assert _bind(**ls) == f"bind 10.0.0.5:443 ssl {end}"
+
+
+@pytest.mark.parametrize("pool, kind, want", [
+    ({"member_tls": True}, "TCP", "check inter 5s fall 3 ssl verify none"),
+    ({"member_tls": True}, "HTTPS", "check inter 5s fall 3 check-ssl ssl verify none"),
+    ({"member_tls": True, "member_ca_path": "/ca.pem"}, "HTTPS", "check inter 5s fall 3 check-ssl ssl verify required ca-file /ca.pem"),
+    ({"member_tls": True, "member_ca_path": "/ca.pem", "member_tls_name": "a.test", "proxy_protocol": "V2"}, None,
+     "ssl verify required ca-file /ca.pem sni str(a.test) check-sni a.test verifyhost a.test send-proxy-v2"),
+    ({"member_tls": True, "member_tls_name": "a.test"}, None, "ssl verify none sni str(a.test) check-sni a.test")])
+def test_tls_to_the_members(pool, kind, want):
+    hm = {"type": kind, "delay": 5, "timeout": 5, "max_retries": 3, "url_path": "/"} if kind else None
+    text = render({"vip_address": "10.0.0.5"}, [{"id": "l1", "protocol": "HTTP", "protocol_port": 80, "policies": [], "default_pool_id": "p", "pools": [
+        {"id": "p", "lb_algorithm": "ROUND_ROBIN", "members": [{"id": "m", "address": "10.0.0.9", "protocol_port": 443, "weight": 1}], "health_monitor": hm, **pool}]}])
+    line = next(ln.strip() for ln in text.splitlines() if ln.startswith("    server"))
+    assert line == f"server m_m 10.0.0.9:443 weight 1 {want}"
+
+
+def test_a_reload_tells_a_kept_connection_before_it_closes_it():
+    """Without it the old haproxy closes idle connections at once, and the next request of a client fails."""
+    assert "option idle-close-on-response" in lines(listener(protocol="HTTP"))
+    assert "option idle-close-on-response" not in lines(listener(protocol="TCP"))

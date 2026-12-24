@@ -5,6 +5,7 @@ import ipaddress
 from fastapi import HTTPException
 
 from .models import Listener, LoadBalancer, Pool
+from .schemas import TLS13
 
 HTTP = ("HTTP", "HTTPS")
 ALB_ONLY = {
@@ -14,6 +15,7 @@ ALB_ONLY = {
     "timeout_client": "OVN has no timeouts", "timeout_connect": "OVN has no timeouts", "timeout_server": "OVN has no timeouts",
     "insert_headers": "it does not read what it passes on",
     "allowed_cidrs": "its members see the address of the client, so their security groups decide",
+    "member_tls": "it passes on what the client sends",
     "proxy_protocol": "its members see the address of the client anyway",
     "session_persistence": "use lb_algorithm SOURCE_IP, which keeps a client on its member",
     "backup": "OVN has no backup members",
@@ -31,6 +33,17 @@ def _alb_only(lb: LoadBalancer, values: dict) -> None:
             raise bad(f"{field} needs an ALB. An NLB cannot do it: {why}")
 
 
+def _tls(lb: LoadBalancer, v: dict) -> None:
+    for field in ("sni_certificate_ids", "tls_min_version", "tls_ciphers", "http2"):
+        if v.get(field) is not None and (lb.lb_type == "NLB" or v["protocol"] != "HTTPS"):
+            raise bad(f"{field} needs an HTTPS listener of an ALB")
+    for_12 = [c for c in v.get("tls_ciphers") or [] if c not in TLS13]
+    if v.get("tls_min_version") == "1.3" and for_12:
+        raise bad(f"tls_ciphers: {', '.join(for_12)} is for TLS 1.2, and tls_min_version is 1.3")
+    if v.get("tls_min_version") != "1.3" and v.get("tls_ciphers") and not for_12:
+        raise bad("tls_ciphers has none for TLS 1.2: add one, or set tls_min_version 1.3")
+
+
 def listener(lb: LoadBalancer, v: dict) -> None:
     """`v`: the listener as it will be."""
     _alb_only(lb, v)
@@ -40,6 +53,7 @@ def listener(lb: LoadBalancer, v: dict) -> None:
         raise bad("an HTTPS listener of an ALB needs certificate_id")
     if v["protocol"] != "HTTPS" and v.get("certificate_id"):
         raise bad("certificate_id needs protocol HTTPS")
+    _tls(lb, v)
     if v.get("insert_headers") and v["protocol"] not in HTTP:
         raise bad("insert_headers needs protocol HTTP or HTTPS")
     if any(ipaddress.ip_network(c).version != _version(lb) for c in v.get("allowed_cidrs") or []):
@@ -52,6 +66,8 @@ def pool(lb: LoadBalancer, protocol: str, v: dict) -> None:
         raise bad("LEAST_CONNECTIONS needs an ALB: OVN counts no connections")
     if (v.get("session_persistence") or {}).get("type") == "COOKIE" and protocol not in HTTP:
         raise bad("session_persistence COOKIE needs an HTTP or HTTPS listener")
+    if not v.get("member_tls") and (v.get("member_ca_pem") or v.get("member_tls_name")):
+        raise bad("member_ca_pem and member_tls_name need member_tls")
 
 
 def _version(lb: LoadBalancer) -> int:

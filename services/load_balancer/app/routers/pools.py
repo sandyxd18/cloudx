@@ -72,9 +72,11 @@ def show_pool(ref: str, current: Caller("pool:show"), db: DB):
 @router.put("/pools/{ref}")
 def update_pool(ref: str, payload: PoolUpdate, current: Caller("pool:update"), db: DB):
     """A new protocol_port is for members that come later."""
-    given = changes(payload, "name", "lb_algorithm", "protocol_port")
+    given = changes(payload, "name", "lb_algorithm", "protocol_port", "member_tls")
     pool, lb = pool_of(db, current, ref, change=True)
-    checks.pool(lb, pool.protocol, given)
+    if given.get("member_tls") is False:
+        given = {"member_ca_pem": None, "member_tls_name": None, **given}
+    checks.pool(lb, pool.protocol, {"member_tls": pool.member_tls, **given})
     for field, value in given.items():
         setattr(pool, field, value)
     save(db, lb, current)

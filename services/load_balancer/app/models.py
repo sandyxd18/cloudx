@@ -68,6 +68,10 @@ class Listener(Base):
     timeout_server:    Mapped[int | None] = mapped_column(Integer, nullable=True)
     insert_headers:    Mapped[list | None] = mapped_column(JSON, nullable=True)
     allowed_cidrs:     Mapped[list | None] = mapped_column(JSON, nullable=True)     # empty: everybody
+    sni_certificate_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)   # besides certificate_id, for other names
+    tls_min_version:   Mapped[str | None] = mapped_column(String, nullable=True)    # empty: 1.2
+    tls_ciphers:       Mapped[list | None] = mapped_column(JSON, nullable=True)     # empty: those of OpenSSL
+    http2:             Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # empty: yes
     created_at:        Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
@@ -84,6 +88,9 @@ class Pool(Base):
     protocol_port:    Mapped[int | None] = mapped_column(Integer, nullable=True)   # of a member that does not say; empty: made before 2.0
     session_persistence: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {type, cookie_name, timeout}
     proxy_protocol:   Mapped[str | None] = mapped_column(String, nullable=True)    # V1 | V2
+    member_tls:       Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    member_ca_pem:    Mapped[str | None] = mapped_column(String, nullable=True)    # empty: any certificate will do
+    member_tls_name:  Mapped[str | None] = mapped_column(String, nullable=True)    # what their certificate must be for
     created_at:       Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
@@ -155,8 +162,14 @@ class LBCertificate(Base):
     id:               Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
     load_balancer_id: Mapped[str] = mapped_column(String, ForeignKey("lb_load_balancers.id"))
     name:             Mapped[str] = mapped_column(String)
-    certificate_pem:  Mapped[str] = mapped_column(String)
-    private_key_pem:  Mapped[str] = mapped_column(String)
+    container_id:     Mapped[str | None] = mapped_column(String, nullable=True)     # in key-manager (keys.py); empty: made before 2.0
+    stored:           Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))   # this service made the container
+    digest:           Mapped[str | None] = mapped_column(String, nullable=True)     # of the file that haproxy loads
+    not_after:        Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    dns_names:        Mapped[list | None] = mapped_column(JSON, nullable=True)
+    warned:           Mapped[int | None] = mapped_column(Integer, nullable=True)    # the last warning before it expires, in days
+    certificate_pem:  Mapped[str | None] = mapped_column(String, nullable=True)     # these two: only without a container
+    private_key_pem:  Mapped[str | None] = mapped_column(String, nullable=True)
     created_at:       Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
