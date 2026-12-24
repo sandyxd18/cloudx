@@ -103,7 +103,7 @@ export default function DnsZoneDetailPage() {
         <Container header={<Header variant="h2">Details</Header>}>
           <ColumnLayout columns={4} variant="text-grid">
             <div><Header variant="h3">Scope</Header>{zone.scope}</div>
-            <div><Header variant="h3">TTL</Header>{zone.ttl}</div>
+            <div><Header variant="h3">TTL</Header>{copied ? 'From the other server' : zone.ttl}</div>
             <div><Header variant="h3">{zone.name_servers?.length ? 'Name servers' : 'Version'}</Header>{zone.name_servers?.length ? zone.name_servers.join(', ') : zone.serial}</div>
             <div>
               <Header variant="h3">Status</Header>
