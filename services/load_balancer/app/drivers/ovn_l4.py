@@ -8,6 +8,7 @@ ponytail: delete + re-add on every change (a flap of a few ms); in-place `set vi
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 
@@ -27,12 +28,37 @@ def _nb(*args: str, check: bool = True) -> str:
     return p.stdout.strip()
 
 
-def service_monitor_status() -> dict[tuple[str, int], str]:
-    """(backend ip, port) -> online|offline|error, as measured by ovn-controller's health checks."""
-    p = run(["ovn-sbctl", f"--db={SB_DB}", "--timeout=8", "--bare", "--columns=ip,port,status", "find", "service_monitor"],
+def _rows(out: str) -> list[dict]:
+    """The rows of ovn-nbctl/ovn-sbctl --format=json. An empty optional column is None, a map is a dict."""
+    def value(v):
+        if isinstance(v, list) and v[0] == "map":
+            return dict(v[1])
+        return None if v == ["set", []] else v
+    table = json.loads(out or '{"headings": [], "data": []}')
+    return [dict(zip(table["headings"], map(value, row))) for row in table["data"]]
+
+
+def _balancers() -> dict[str, dict]:
+    """The load balancers of listeners in OVN: name -> {protocol, ip_port_mappings}."""
+    rows = _rows(_nb("--format=json", "--columns=name,protocol,ip_port_mappings", "list", "load_balancer"))
+    return {r["name"]: r for r in rows if r["name"].startswith(_name(""))}
+
+
+def service_monitor_status() -> dict[tuple[str, str, int], str]:
+    """(listener id, backend ip, port) -> online|offline|error, as measured by ovn-controller's health checks.
+
+    Two projects may use the same address, so a check belongs to the listener whose ip_port_mappings name its logical port."""
+    p = run(["ovn-sbctl", f"--db={SB_DB}", "--timeout=8", "--format=json", "--columns=ip,port,protocol,logical_port,status", "list", "service_monitor"],
             check=False, timeout=20)
-    rows = [r.split("\n") for r in p.stdout.strip().split("\n\n") if r.strip()]
-    return {(r[0], int(r[1])): r[2] for r in rows if len(r) == 3 and r[2] in ("online", "offline", "error")}
+    checks: dict[tuple, list] = {}
+    for r in _rows(p.stdout.strip()):
+        if r["status"] in ("online", "offline", "error"):
+            checks.setdefault((r["logical_port"], r["ip"], r["protocol"] or "tcp"), []).append((int(r["port"]), r["status"]))
+    if not checks:
+        return {}
+    return {(name.removeprefix(_name("")), ip, port): status
+            for name, lb in _balancers().items() for ip, source in (lb["ip_port_mappings"] or {}).items()
+            for port, status in checks.get((source.rsplit(":", 1)[0], ip, lb["protocol"] or "tcp"), [])}
 
 
 def _name(listener_id: str) -> str:
@@ -69,6 +95,21 @@ class OVNL4Driver(LoadBalancerDriver):
                 if lrp in lrps and _nb("get", "logical_router_port", lrp, "gateway_chassis") == "[]" \
                         and _nb("get", "logical_router_port", lrp, "ha_chassis_group") == "[]":
                     _nb("--may-exist", "ls-lb-add", sw, lb_name)
+
+    def repair_health_checks(self, lb: dict, listeners: list[dict]) -> None:
+        """Point the health checks of an NLB that exists at the ports of its members. Nothing else of it is touched, so no connection breaks."""
+        have = _balancers()
+        for ls in listeners:
+            name = _name(ls["id"])
+            pool = next((p for p in ls["pools"] if p["id"] == ls["default_pool_id"]), None)
+            if name not in have or not pool or not pool.get("health_monitor"):
+                continue
+            want = {m["address"]: f"{m['port_name']}:{lb['vip_address']}" for m in pool["members"] if m.get("port_name")}
+            if (have[name]["ip_port_mappings"] or {}) != want:
+                _nb("clear", "load_balancer", name, "ip_port_mappings",
+                    *(["--", "set", "load_balancer", name, *(f"ip_port_mappings:{ip}={source}" for ip, source in want.items())] if want else []))
+                log.info("health checks of %s corrected", name)
+
     def reconcile_attachments(self, lb: dict, listeners: list[dict]) -> None:
         if not lb.get("vip_switch"):
             return
