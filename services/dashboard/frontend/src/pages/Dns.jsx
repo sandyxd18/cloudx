@@ -83,6 +83,7 @@ export default function DnsPage() {
       columnDefinitions={[
         { id: 'name', header: 'Zone', isRowHeader: true, cell: z => <Link href={`/dns/${z.id}`} onFollow={(e) => { e.preventDefault(); open(z) }}>{z.name}</Link> },
         { id: 'scope', header: 'Scope', cell: z => z.scope },
+        { id: 'type', header: 'Records', cell: z => (z.type === 'secondary' ? 'Copied' : z.dnssec ? 'Kept here, signed' : 'Kept here') },
         { id: 'kind', header: 'Owner', cell: z => (z.kind === 'platform' ? 'Platform' : z.project_id === user?.project_id ? 'This project' : z.project_id) },
         { id: 'status', header: 'Status', cell: z => <ZoneStatus zone={z} /> },
         { id: 'serial', header: 'Version', cell: z => z.serial },

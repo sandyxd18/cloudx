@@ -6,7 +6,7 @@ from shared.domain import visible_projects
 from sqlalchemy import String, cast, select
 
 from .. import access
-from ..access import Caller, bump, check_quota, event, project_of, zone_of
+from ..access import Caller, bump, check_quota, event, own_records, project_of, zone_of
 from ..db import DB
 from ..models import RecordSet, Zone
 from ..records import check_without, checked, record_out, relative
@@ -90,7 +90,7 @@ def _delete(db, z: Zone, r: RecordSet, current: dict) -> None:
 
 @router.post("/zones/{ref}/recordsets", status_code=201)
 def create_recordset(ref: str, body: RecordSetIn, current: Caller("recordset:create"), db: DB):
-    z = zone_of(db, ref, current, write=True)
+    z = own_records(zone_of(db, ref, current, write=True))
     if _find(db, z, body.name, body.type):
         raise HTTPException(409, "Recordset already exists")
     return _create(db, z, body.name, body.type, body, current)
@@ -123,13 +123,13 @@ def search_recordsets(current: Caller("recordset:list"), db: DB, q: str = "", ty
 
 @router.put("/zones/{ref}/recordsets/{rid}")
 def update_recordset(ref: str, rid: str, body: RecordSetUpdate, current: Caller("recordset:update"), db: DB):
-    z = zone_of(db, ref, current, write=True)
+    z = own_records(zone_of(db, ref, current, write=True))
     return _update(db, z, _found(db.get(RecordSet, rid), z, change=True), body, current)
 
 
 @router.delete("/zones/{ref}/recordsets/{rid}", status_code=204)
 def delete_recordset(ref: str, rid: str, current: Caller("recordset:delete"), db: DB):
-    z = zone_of(db, ref, current, write=True)
+    z = own_records(zone_of(db, ref, current, write=True))
     _delete(db, z, _found(db.get(RecordSet, rid), z, change=True), current)
 
 
@@ -143,7 +143,7 @@ def get_named(ref: str, name: str, rtype: str, current: Caller("recordset:list")
 @router.put("/zones/{ref}/recordsets/{name}/{rtype}", status_code=200)
 def set_named(ref: str, name: str, rtype: str, body: RecordSetUpdate, current: Caller("recordset:update"), db: DB, response: Response):
     """Make the record, or change the one that is there."""
-    z = zone_of(db, ref, current, write=True)
+    z = own_records(zone_of(db, ref, current, write=True))
     r = _find(db, z, name, rtype)
     if r:
         return _update(db, z, _found(r, z, change=True), body, current)
@@ -153,5 +153,5 @@ def set_named(ref: str, name: str, rtype: str, body: RecordSetUpdate, current: C
 
 @router.delete("/zones/{ref}/recordsets/{name}/{rtype}", status_code=204)
 def delete_named(ref: str, name: str, rtype: str, current: Caller("recordset:delete"), db: DB):
-    z = zone_of(db, ref, current, write=True)
+    z = own_records(zone_of(db, ref, current, write=True))
     _delete(db, z, _found(_find(db, z, name, rtype), z, change=True), current)

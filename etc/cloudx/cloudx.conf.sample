@@ -103,9 +103,12 @@ database_public_url = http://127.0.0.1:8019
 # ha_watchdog_dry_run = false
 # ha_watchdog_migration_grace = 1800   # seconds a VM with a live-migration job running is left alone
 dns_platform_domain = cloud.lab
-# Set both to two IPs of the node that runs cloudx-dns-worker (see docs/dns.md). Without dns_resolver_address,
-# new subnets hand dns_upstream to VMs instead of the platform resolver.
+# Set both to IPs of the node that runs cloudx-dns-worker, or to IPs that move between several such nodes (see docs/dns.md). Without
+# dns_resolver_address, new subnets hand dns_upstream to VMs instead of the platform resolver.
+# The public name servers: one address or several with commas between them, which become ns1, ns2 and so on.
 # dns_public_address = 172.20.0.120
+# Where the names of buckets lead to: the S3 endpoint. Without it the first dns_public_address.
+# dns_s3_address =
 # dns_resolver_address = 172.20.0.118
 dns_upstream = 1.1.1.1,8.8.8.8
 # Equal answers per second that the public name server gives to one network (/24); 0 is no limit. It keeps others from using it to flood a victim.

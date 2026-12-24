@@ -51,8 +51,8 @@ def test_records_that_do_not_go_together():
     assert problems("example.com", {("www", "CNAME"): ["x.net."], ("www2", "A"): a, ("www2", "AAAA"): ["::1"]}) == []
     for sets in ({("@", "CNAME"): ["x.net."]}, {("www", "A"): a, ("www", "CNAME"): ["x.net."]}, {("x", "DS"): ["1 13 2 ab"]},
                  {("@", "NS"): ["ns.example.com."]}, {("@", "NS"): ["example.com."]}, {("@", "NS"): ["ns1.cloud.lab."]}, {("a" * 250, "A"): a}):
-        assert len(problems("example.com", sets, "ns1.cloud.lab.")) == 1, sets
-    assert problems("example.com", {("@", "NS"): ["ns.example.com.", "ns.other.net."], ("ns", "AAAA"): ["::1"]}, "ns1.cloud.lab.") == []
+        assert len(problems("example.com", sets, ("ns1.cloud.lab.",))) == 1, sets
+    assert problems("example.com", {("@", "NS"): ["ns.example.com.", "ns.other.net."], ("ns", "AAAA"): ["::1"]}, ("ns1.cloud.lab.",)) == []
 
 
 def test_a_value_is_never_cut_at_a_semicolon():

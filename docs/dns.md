@@ -2,22 +2,40 @@
 
 The CloudX DNS service: user-owned zones and records, plus automatic names for platform resources. It covers Designate's features, not 1:1 (see the limits).
 
-## Components (controller only)
+## Components (controllers only)
 
 | Unit | Purpose |
 |---|---|
 | `cloudx-dns-api` | API (port 8016), stores zones and records in PostgreSQL |
 | `cloudx-dns-worker` | writes zone files and `named.conf`, reloads BIND, sweeps automatic names every 60 seconds |
-| `cloudx-named-auth` | authoritative BIND, no recursion, `172.20.0.120` |
-| `cloudx-named-resolver` | recursive BIND for tenants: internal zones + forwarder, `172.20.0.118` |
+| `cloudx-named-auth` | authoritative BIND, no recursion, on `dns_public_address` |
+| `cloudx-named-resolver` | recursive BIND for tenants: internal zones + forwarder, on `dns_resolver_address` |
 
 The BIND files are in `/var/lib/cloudx/dns/{auth,resolver}`. BIND must not bind `0.0.0.0` because `systemd-resolved` uses port 53 on localhost.
 
 ## Configuration (`/etc/cloudx/cloudx.conf`)
 
-`dns_platform_domain`, `dns_public_address`, `dns_resolver_address`, `dns_upstream`, `dns_resolver_clients`, `dns_rate_limit`. An example is in `etc/cloudx/cloudx.conf.sample`.
+`dns_platform_domain`, `dns_public_address` (one or several), `dns_s3_address`, `dns_resolver_address`, `dns_upstream`, `dns_resolver_clients`, `dns_rate_limit`. An example is in `etc/cloudx/cloudx.conf.sample`.
 
 `dns_resolver_clients` must include the compute/gateway nodes' network: VM traffic is SNATed to the node address (seen in the lab, where the source was `172.20.0.117`, not the VM's IP).
+
+## Several name servers
+
+With one address in `dns_public_address` the public zones have one name server, `ns1`. With several (`dns_public_address = 203.0.113.10, 203.0.113.11`)
+they are `ns1`, `ns2` and so on; every zone names them all, and `cloudx dns zone show` prints them for your registrar.
+
+`dns-api` and `dns-worker` can run on all three controllers of an HA cloud, with the same addresses in every `cloudx.conf`. Each controller then has
+all zones, and the addresses move: a `[dns]` table in the inventory of `cloudx-manage ha render`
+([tutorial](tutorials/ha-control-plane.md#30-write-the-configuration-files)) gives each address, also that of the resolver, its own keepalived instance with
+another controller as its first choice. An address goes to a controller only while the name server there answers for the platform's zone, which
+keepalived asks every 2 seconds, and goes back to its first choice 30 seconds after that one is well again. BIND takes an address when it arrives, without a restart.
+
+Each name server also answers on `127.0.0.1`, port 5301 (public) and 5302 (resolver): `dig @127.0.0.1 -p 5301 example.com SOA` shows what a
+controller has that has none of the addresses now. A zone is `ACTIVE` when all of them have its last version.
+
+Signing, copying zones, the proofs and the sweep are done by one of the workers. When it is gone for 20 seconds the next one does it.
+
+Changing the list of addresses makes a new version of every zone. Before you take one out, take it out at the registrars.
 
 ## Zones and records
 
@@ -59,7 +77,7 @@ cloudx dns zone import example.com other.zone --create          # makes the zone
 ```
 
 The file is a zone file as BIND and most DNS providers write it. When one line is wrong, every wrong line is named and nothing changes.
-The SOA, the NS at the apex and the records of DNSSEC are left out, and listed in the answer. `$INCLUDE` and `$GENERATE` are refused. Automatic records are
+A signed zone is exported without its signatures. The SOA, the NS at the apex and the records of DNSSEC are left out, and listed in the answer. `$INCLUDE` and `$GENERATE` are refused. Automatic records are
 never changed by an import.
 
 ## Handing a zone to another project
@@ -105,7 +123,7 @@ send the VMs of others to a wrong address by making a zone called like somebody 
 | `proof` | Why |
 |---|---|
 | `private` | the name ends in one that nobody owns on the internet: `internal`, `lan`, `home.arpa`, `corp`, `home`, `private`, `intranet`, `local`, `localdomain`, `test` (`dns_private_suffixes`) |
-| `delegated` | the domain points to the platform's name server |
+| `delegated` | the domain points to one of the platform's name servers |
 | `txt` | the domain has the TXT record `_cloudx.<zone>` with the text that `cloudx dns zone show` prints |
 | `parent` | it is below a zone of the same project that has a proof |
 | `admin` | an admin made it, or said so with `cloudx dns zone trust ZONE` |
@@ -166,9 +184,55 @@ cloudx port set-dns-name <port> db                   # db.example.com
 
 `dns_name` also works without a domain: OVN answers the bare name to the machines on the same network.
 
-## Secondary
+## Secondary servers
 
-A public zone can have a secondary registered by IP: that server may AXFR and receives NOTIFY. CloudX is primary only. Loopback, unspecified and multicast addresses are rejected.
+A name server elsewhere can copy a public zone (AXFR), and is told when it changes (NOTIFY):
+
+```
+cloudx dns secondary add example.com 203.0.113.5 --tsig         # prints a key, its secret only this once
+cloudx dns secondary add example.com 203.0.113.6                # without a key: its address is enough
+```
+
+With `--tsig` whoever has the key may copy the zone, from any address, and nobody without it. Prefer it: addresses can be faked, or belong to
+somebody else later. The key is hmac-sha256, is kept in key-manager, and goes with the secondary. Loopback, unspecified and multicast addresses are
+refused. NOTIFY comes from the first `dns_public_address`.
+
+## Copies of zones from elsewhere
+
+When the records of a zone are kept on another name server, CloudX can serve a copy:
+
+```
+cloudx dns zone create partner.org --master 192.0.2.53 --master 192.0.2.54
+cloudx dns zone create partner.org --master 192.0.2.53 --tsig-name k1 --tsig-secret-file key.txt    # --tsig-algorithm: hmac-sha256
+cloudx dns zone refresh partner.org                             # look for changes now
+```
+
+- A worker asks for the zone's version as often as its SOA says (refresh), at least every hour and at most every minute, and copies all of it when it is
+  another one. The first server that gives it is used. NOTIFY from the other server is not read: use `zone refresh`.
+- The other server must allow the copy to the addresses of all controllers, or to the key.
+- `ERROR` with the reason of each server when none gives it. The last copy stays served until the time in its SOA (expire) is over; then the zone is no longer served.
+- Records, import, DNSSEC and secondaries are for the other server: here they are refused (409). A zone that is signed there stays signed.
+- Whose name it is counts as for every zone, see below. With `--internal` only VMs get it.
+- The other server must have a public address. An admin allows private ones with `outbound_allowed_networks` in `cloudx.conf` of the controllers.
+- At most 100,000 records.
+
+## DNSSEC
+
+Signs a public zone, so that others can check that its answers are real:
+
+```
+cloudx dns dnssec enable example.com                            # prints the DS record
+cloudx dns zone show example.com                                # when it is ACTIVE, enter the DS at the registrar of the domain
+cloudx dns dnssec disable example.com                           # first take the DS away at the registrar and wait a day
+```
+
+- One ECDSA P-256 key (algorithm 13) signs everything in the zone, and names that do not exist are denied with NSEC3, so that the zone cannot be listed. The
+  key is made by CloudX and its secret part is kept in key-manager. A worker that signs has it in memory only.
+- Signatures are good for 14 days and made again when 7 are left. That needs dns-api, dns-worker and key-manager; when it fails the zone shows `ERROR` with the reason, a week before anything breaks.
+- A zone below a signed one (`shop.example.com` as a zone of its own) needs its DS as a `DS` record beside its `NS` records in the zone above.
+- While a DS is at the registrar and the zone is not signed with that key, the domain does not work for everyone who checks. That is so after `dnssec disable`, after the zone is
+  deleted and made again, and when it goes to another cloud. A zone that is handed to another project keeps its key.
+- Not there: another algorithm, a change of the key without a break, keys of your own.
 
 ## Limits
 
@@ -178,7 +242,7 @@ the router, not whose VM asks.
 The public server gives one network (/24) at most `dns_rate_limit` (20) equal answers per second, so that it cannot be used to flood somebody else. A client
 that is told to slow down asks again over TCP and gets its answer.
 
-No TSIG, DNSSEC, secondary-type zones, pools or second name server. The resolver has `dnssec-validation no`.
+No pools or zones shared between projects, and no NOTIFY from other servers. The resolver has `dnssec-validation no`: it does not check the signatures of others.
 
 ## Testing
 

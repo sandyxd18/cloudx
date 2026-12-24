@@ -11,10 +11,11 @@ from sqlalchemy import select, update
 
 from .. import access
 from ..access import bump, event
-from ..db import ADMIN_EMAIL, BASE, DB, NAME_SERVER
+from ..db import ADMIN_EMAIL, BASE, DB, NAME_SERVERS
 from ..models import Node, RecordSet, Secondary, Served, Zone
 from ..names import is_reverse, proof_of, text_proof, zone_view
 from ..records import checked
+from .files import leads
 
 log = logging.getLogger("dns-api")
 router = APIRouter(prefix="/internal", dependencies=[InternalAuth])
@@ -33,7 +34,7 @@ class RegisterIn(BaseModel):
 
 def _zones_for(db, body: RegisterIn) -> list[Zone]:
     if body.scope == "user":   # a port's name: only ever in a zone of the port's own project
-        return db.scalars(select(Zone).where(Zone.kind == "user", Zone.project_id == body.project_id)).all() if body.project_id else []
+        return db.scalars(select(Zone).where(Zone.kind == "user", Zone.type == "primary", Zone.project_id == body.project_id)).all() if body.project_id else []
     if body.scope == "reverse":
         return [z for z in db.scalars(select(Zone).where(Zone.kind == "user", Zone.proof == "admin")) if is_reverse(z)]
     return db.scalars(select(Zone).where(Zone.kind == "platform")).all()
@@ -86,11 +87,11 @@ def unregister_record(owner: str, db: DB):
 
 
 @router.get("/records")
-def list_managed(db: DB):
-    """What there is, and the reverse zones that can take the names of floating IPs."""
+def list_managed(db: DB, host: str | None = None):
+    """What there is, the reverse zones that can take the names of floating IPs, and whether this worker is the one to compare."""
     rows = db.scalars(select(RecordSet).where(RecordSet.managed_by.isnot(None), ~RecordSet.managed_by.like("platform:%"))).all()
     zones = {z.id: z for z in db.scalars(select(Zone))}
-    return {"owners": [r.managed_by for r in rows], "reverse": sorted(z.name for z in zones.values() if is_reverse(z)),
+    return {"leads": leads(db, host), "owners": [r.managed_by for r in rows], "reverse": sorted(z.name for z in zones.values() if is_reverse(z)),
             "records": {r.managed_by: {"fqdn": f"{r.name}.{zones[r.zone_id].name}", "type": r.type, "records": r.records} for r in rows}}
 
 
@@ -98,14 +99,20 @@ def list_managed(db: DB):
 def state(db: DB):
     # the zones first: records that are newer than their zone's serial come again with the next one
     zones = {z.name: z for z in db.scalars(select(Zone).order_by(Zone.name))}
-    records, secondaries = {}, {}
+    now, records, secondaries, keyed = datetime.utcnow(), {}, {}, {}
     for r in db.scalars(select(RecordSet).order_by(RecordSet.name, RecordSet.type)):
         records.setdefault(r.zone_id, []).append({"name": r.name, "type": r.type, "ttl": r.ttl, "records": r.records})
     for s in db.scalars(select(Secondary).order_by(Secondary.address)):
-        secondaries.setdefault(s.zone_id, []).append(s.address)
+        if s.key_name:   # apart, so that a worker of before does not take it for one without a key
+            keyed.setdefault(s.zone_id, []).append({"address": s.address, "name": s.key_name, "secret_id": s.secret_id})
+        else:
+            secondaries.setdefault(s.zone_id, []).append(s.address)
     views = [zone_view(z, zones) for z in zones.values()]
-    return {"base": BASE, "hostmaster_default": ADMIN_EMAIL,
-            "zones": [{**v, "trusted": v["proof"] is not None, "recordsets": records.get(v["id"], []), "secondaries": secondaries.get(v["id"], [])} for v in views]}
+    # the version that a worker made, for zones that are signed or copied; 0 when there is none that may be used
+    made = {z.id: z.file.serial if z.file and z.file.serial is not None and z.file.expires_at > now else 0 for z in zones.values() if z.key or z.type == "secondary"}
+    return {"base": BASE, "hostmaster_default": ADMIN_EMAIL, "name_servers": NAME_SERVERS,
+            "zones": [{**v, "trusted": v["proof"] is not None, "recordsets": records.get(v["id"], []), "secondaries": secondaries.get(v["id"], []),
+                       "keyed": keyed.get(v["id"], []), "file": made.get(v["id"])} for v in views]}
 
 
 class ServedIn(BaseModel):
@@ -144,8 +151,9 @@ def served(body: ReportIn, db: DB):
     failed = []
     for z in zones.values():
         seen = reports.get(z.id, {})
-        error = next((s.error for _, s in sorted(seen.items()) if s.error), None)
-        status = "ERROR" if error else "ACTIVE" if live and all(h in seen and seen[h].serial >= z.serial for h in live) else "PENDING"
+        error = (z.file.error if z.file else None) or next((s.error for _, s in sorted(seen.items()) if s.error), None)
+        good = (lambda have: have == z.serial and z.file is not None) if z.type == "secondary" else (lambda have: have >= z.serial and (not z.key or (z.file is not None and z.file.serial == z.serial)))   # noqa: B023
+        status = "ERROR" if error else "ACTIVE" if live and all(h in seen and good(seen[h].serial) for h in live) else "PENDING"
         if (z.status, z.error) == (status, error):
             continue
         if error and z.error != error:
@@ -169,12 +177,14 @@ def _next_check(z: Zone) -> datetime:
 
 
 @router.get("/proofs")
-def due_proofs(db: DB):
+def due_proofs(db: DB, host: str | None = None):
     """The zones whose proof the worker should look for now, the longest waiting first."""
+    if not leads(db, host):
+        return {"zones": []}
     now = datetime.utcnow()
     zones = [z for z in db.scalars(select(Zone).where(Zone.kind == "user", Zone.proof.is_distinct_from("admin"))) if proof_of(z, {}) != "private" and _next_check(z) <= now]
     zones.sort(key=lambda z: z.proof_checked_at or datetime.min)
-    return {"zones": [{"id": z.id, "name": z.name, "name_server": NAME_SERVER, **text_proof(z)} for z in zones[:50]]}
+    return {"zones": [{"id": z.id, "name": z.name, "name_server": NAME_SERVERS[0], "name_servers": NAME_SERVERS, **text_proof(z)} for z in zones[:50]]}
 
 
 class ProofIn(BaseModel):

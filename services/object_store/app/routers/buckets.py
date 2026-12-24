@@ -105,7 +105,7 @@ def create_bucket(payload: BucketIn, current: Caller("object-store:bucket:create
     b = Bucket(id=bucket_id, name=payload.name, backend_name=f"cx-{bucket_id}", project_id=project_id, bucket_type_id=bt.id, visibility=payload.visibility)
     db.add(b)
     db.commit()
-    dns_names.register(f"bucket:{b.id}", project_id, dns_names.bucket_fqdn(b.name, project_id, dns_names.base()), "A", [dns_names.public_address()])
+    dns_names.register(f"bucket:{b.id}", project_id, dns_names.bucket_fqdn(b.name, project_id, dns_names.base()), "A", [dns_names.bucket_address()])
     return bucket_out(b, bt)
 
 

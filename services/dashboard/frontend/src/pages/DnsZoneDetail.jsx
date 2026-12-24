@@ -8,7 +8,6 @@ import ColumnLayout from '@cloudscape-design/components/column-layout'
 import Container from '@cloudscape-design/components/container'
 import ContentLayout from '@cloudscape-design/components/content-layout'
 import Header from '@cloudscape-design/components/header'
-import Input from '@cloudscape-design/components/input'
 import SpaceBetween from '@cloudscape-design/components/space-between'
 import Table from '@cloudscape-design/components/table'
 import TextFilter from '@cloudscape-design/components/text-filter'
@@ -19,6 +18,7 @@ import DeleteModal from '../components/DeleteModal.jsx'
 import { downloadTextFile } from '../components/FormPage.jsx'
 import RecordModal from '../components/dns/RecordModal.jsx'
 import { ImportModal, TransferModal, ZoneModal } from '../components/dns/ZoneModals.jsx'
+import { CopySource, Dnssec, Secondaries } from '../components/dns/ZonePanels.jsx'
 import ZoneStatus from '../components/dns/ZoneStatus.jsx'
 import { withText } from '../utils/dns.js'
 
@@ -32,14 +32,13 @@ export default function DnsZoneDetailPage() {
   const [filter, setFilter] = useState('')
   const [modal, setModal] = useState(null)   // 'record', 'zone', 'import', 'transfer', or the record to change
   const [deleting, setDeleting] = useState(null)
-  const [address, setAddress] = useState('')
 
   const load = useCallback(async () => {
     try {
       const z = await api.getZone(id)
       setZone(z)
-      setRecords((await api.getRecordsets(id)).recordsets || [])
-      if (z.kind === 'user' && z.scope === 'public') setSecondaries((await api.getSecondaries(id)).secondaries || [])
+      if (z.type !== 'secondary') setRecords((await api.getRecordsets(id)).recordsets || [])
+      if (z.kind === 'user' && z.type !== 'secondary' && z.scope === 'public') setSecondaries((await api.getSecondaries(id)).secondaries || [])
     } catch (e) {
       toast(e.message, 'error')
     }
@@ -52,7 +51,8 @@ export default function DnsZoneDetailPage() {
   }
 
   if (!zone) return <PageLoading text="Loading zone" />
-  const editable = zone.kind === 'user'
+  const copied = zone.type === 'secondary'
+  const editable = zone.kind === 'user' && !copied
   const proof = zone.verification
   const isAdmin = user?.role === 'admin'
 
@@ -69,8 +69,8 @@ export default function DnsZoneDetailPage() {
                 items={[
                   { id: 'export', text: 'Export zone file' },
                   { id: 'import', text: 'Import zone file', disabled: !editable },
-                  { id: 'zone', text: 'Change settings', disabled: !editable },
-                  { id: 'transfer', text: 'Hand over to another project', disabled: !editable },
+                  { id: 'zone', text: 'Change settings', disabled: zone.kind !== 'user' },
+                  { id: 'transfer', text: 'Hand over to another project', disabled: zone.kind !== 'user' },
                 ]}
                 onItemClick={({ detail }) => (detail.id === 'export' ? act(async () => downloadTextFile(`${zone.name}.zone`, await api.exportZone(id))) : setModal(detail.id))}
               >
@@ -103,7 +103,7 @@ export default function DnsZoneDetailPage() {
         <Container header={<Header variant="h2">Details</Header>}>
           <ColumnLayout columns={4} variant="text-grid">
             <div><Header variant="h3">Scope</Header>{zone.scope}</div>
-            <div><Header variant="h3">TTL</Header>{zone.ttl}</div>
+            <div><Header variant="h3">TTL</Header>{copied ? 'From the other server' : zone.ttl}</div>
             <div><Header variant="h3">{zone.name_servers?.length ? 'Name servers' : 'Version'}</Header>{zone.name_servers?.length ? zone.name_servers.join(', ') : zone.serial}</div>
             <div>
               <Header variant="h3">Status</Header>
@@ -112,7 +112,9 @@ export default function DnsZoneDetailPage() {
           </ColumnLayout>
         </Container>
 
-        <Table
+        {copied && <CopySource zone={zone} act={act} />}
+
+        {!copied && <Table
           trackBy="id"
           header={
             <Header variant="h2" counter={`(${records.length})`} actions={editable && <Button variant="primary" onClick={() => setModal('record')}>Add record</Button>}>Records</Header>
@@ -139,33 +141,10 @@ export default function DnsZoneDetailPage() {
                 )),
             },
           ]}
-        />
+        />}
 
-        {editable && zone.scope === 'public' && (
-          <Table
-            trackBy="id"
-            header={
-              <Header
-                variant="h2"
-                description="Servers that may copy (AXFR) this zone. So that others ask them too, add them as NS records named @."
-                actions={
-                  <SpaceBetween direction="horizontal" size="xs">
-                    <Input value={address} onChange={({ detail }) => setAddress(detail.value)} placeholder="203.0.113.5" />
-                    <Button disabled={!address} onClick={() => act(async () => { await api.addSecondary(id, { address }); setAddress('') })}>Add secondary</Button>
-                  </SpaceBetween>
-                }
-              >
-                Secondary servers
-              </Header>
-            }
-            items={secondaries}
-            empty={<TableEmpty title="No secondaries" description="Copies of the zone are refused until you add one." />}
-            columnDefinitions={[
-              { id: 'address', header: 'Address', cell: s => s.address },
-              { id: 'actions', header: '', cell: s => <Button variant="inline-link" onClick={() => act(() => api.deleteSecondary(id, s.id))}>Remove</Button> },
-            ]}
-          />
-        )}
+        {editable && zone.scope === 'public' && <Dnssec zone={zone} act={act} />}
+        {editable && zone.scope === 'public' && <Secondaries zone={zone} items={secondaries} act={act} />}
         {(modal === 'record' || modal?.id) && <RecordModal zone={zone} record={modal.id ? modal : null} onDismiss={() => setModal(null)} onDone={() => { setModal(null); load() }} />}
         {modal === 'zone' && <ZoneModal zone={zone} onDismiss={() => setModal(null)} onDone={() => { setModal(null); load() }} />}
         {modal === 'import' && <ImportModal zone={zone} onDismiss={() => setModal(null)} onDone={load} />}

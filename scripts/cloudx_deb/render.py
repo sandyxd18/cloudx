@@ -70,8 +70,11 @@ def render_nginx(u: Unit) -> str:
         streaming = ("        client_max_body_size 0;\n"
                      "        proxy_request_buffering off;\n"
                      "        proxy_read_timeout 3600;\n")
-    elif u.read_timeout:
-        streaming = f"        proxy_read_timeout {u.read_timeout};\n"
+    else:
+        if u.max_body:
+            streaming += f"        client_max_body_size {u.max_body};\n"
+        if u.read_timeout:
+            streaming += f"        proxy_read_timeout {u.read_timeout};\n"
     return f"""upstream {upstream} {{
     server unix:/run/cloudx/{u.name}.sock;
 }}

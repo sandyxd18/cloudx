@@ -124,6 +124,7 @@ workers = 2
 frontend = "nginx"
 user = "cloudx"
 catalog = "dns"
+max_body = "32m"   # whole zones, from dns-worker
 roles = ["controller"]
 
 [[unit]]
@@ -131,7 +132,7 @@ name = "dns-worker"
 kind = "daemon"
 dir = "dns_worker"
 roles = ["controller"]
-depends = ["bind9", "bind9-dnsutils"]
+depends = ["bind9", "bind9-utils", "bind9-dnsutils"]
 
 [[unit]]
 name = "event-api"

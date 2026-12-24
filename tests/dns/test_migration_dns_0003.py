@@ -6,7 +6,7 @@ from tests.dns.test_migration_dns_0002 import run
 
 def test_the_tables_are_those_of_the_models(tmp_path, dns):
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'm.sqlite'}")
-    for step in ("dns_0001", "dns_0002", "dns_0003", "dns_0003"):
+    for step in ("dns_0001", "dns_0002", "dns_0003", "dns_0003", "dns_0004", "dns_0004"):
         run(engine, step)
     insp = sa.inspect(engine)
     for table in dns.m.Base.metadata.sorted_tables:

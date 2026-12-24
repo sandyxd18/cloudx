@@ -141,8 +141,8 @@ def ns_without_address(target: str, zone: str, sets: dict[tuple[str, str], list[
     return name is not None and not ({(name, "A"), (name, "AAAA")} & sets.keys())
 
 
-def problems(zone: str, sets: dict[tuple[str, str], list[str]], own_ns: str = "") -> list[str]:
-    """What is wrong with the records of a zone together. `sets`: (name, type) -> values; `own_ns`: the platform's name server."""
+def problems(zone: str, sets: dict[tuple[str, str], list[str]], own_ns: tuple[str, ...] = ()) -> list[str]:
+    """What is wrong with the records of a zone together. `sets`: (name, type) -> values; `own_ns`: the platform's name servers."""
     out = []
     for name, rtype in sorted(sets):
         if name != "@" and len(name) + 1 + len(zone) > 253:
@@ -155,7 +155,7 @@ def problems(zone: str, sets: dict[tuple[str, str], list[str]], own_ns: str = ""
             out.append(f"{name} has a DS record, which belongs to NS records of a name below the zone")
         if rtype == "NS" and name == "@":
             for target in sets[name, rtype]:
-                if target == own_ns:
+                if target in own_ns:
                     out.append(f"{target} is always a name server of the zone and cannot be added")
                 elif ns_without_address(target, zone, sets):
                     out.append(f"the name server {target} needs an A or AAAA record in the zone")

@@ -21,6 +21,9 @@ jobs:
       # The checks of uploaded images are tested on real files made with qemu-img; without it those tests skip
       - name: Install qemu-img
         run: sudo apt-get install -y qemu-utils
+      # Zones are signed and checked with the tools of BIND; without them those tests skip
+      - name: Install bind9-utils
+        run: sudo apt-get install -y bind9-utils
       - name: Lint (undefined names, unused and redefined imports)
         run: ruff check services cli tests --select F401,F811,F821,F841 --exclude "node_modules,migrations/versions"
       # Unit tests only: tests/live needs a running CloudX lab and is skipped without --live.

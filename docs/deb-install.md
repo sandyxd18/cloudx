@@ -368,7 +368,7 @@ The CLI uses the `public` endpoint from the catalog in the login response. `CLOU
 | `block-store-worker` | the node where the volumes live (node name in `block_store_host`, node list in `BLOCK_STORE_LVM_HOSTS` on the controller, see `two-node-lvm-lab.md`) |
 | `file-store-worker` | the node whose name equals `file_store_host`; needs NFS-Ganesha |
 | `container-worker` | every node that sets `container_host`; needs Docker |
-| `dns-worker` and BIND | one node with two IPs: `dns_public_address` (auth) and `dns_resolver_address` (resolver) |
+| `dns-worker` and BIND | one node with two IPs, `dns_public_address` (auth) and `dns_resolver_address` (resolver), or all three controllers with addresses that move ([dns.md](dns.md#several-name-servers)) |
 | `compute-worker` and the other compute workers | one per compute node, unique node name |
 | OVN Central, PostgreSQL, RabbitMQ | a single instance, not managed by the packages; their HA is out of scope |
 
@@ -730,7 +730,7 @@ sudo apparmor_parser -r /etc/apparmor.d/usr.sbin.named
 sudo apt install cloudx-dns-worker
 ```
 
-Set `dns_public_address` (authoritative BIND) and `dns_resolver_address` (resolver BIND) in `cloudx.conf` to two IPs that are configured on that node's interface; BIND must not bind `0.0.0.0` because `systemd-resolved` uses port 53 on localhost (`dns.md`).
+Set `dns_public_address` (authoritative BIND) and `dns_resolver_address` (resolver BIND) in `cloudx.conf` to two IPs that are configured on that node's interface (on three controllers: to addresses that move, `dns.md`); BIND must not bind `0.0.0.0` because `systemd-resolved` uses port 53 on localhost (`dns.md`).
 
 **Prometheus (controller).** Prometheus reads `/metrics` with the token from `metrics_token`. If Prometheus is installed on the same node:
 
