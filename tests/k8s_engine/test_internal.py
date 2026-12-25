@@ -157,3 +157,43 @@ def test_delete_cluster_removes_nodes_first_with_foreign_keys_enforced(ctx):
     node(c, cid, "master", "srv-m"); node(c, cid, "worker", "srv-w")
     assert c.delete(f"/internal/k8s-engine/clusters/{cid}", headers=IH).status_code == 204
     assert c.get("/internal/k8s-engine/clusters", headers=IH).json() == []
+
+
+def set_status(c, cid, **body):
+    return c.post(f"/internal/k8s-engine/clusters/{cid}/status", json=body, headers=IH)
+
+
+def test_the_worker_does_not_take_a_delete_back(ctx):
+    c, _, cid = ctx
+    assert c.delete(f"/clusters/{cid}", headers=AUTH).status_code == 202
+    for status in ("ACTIVE", "ERROR"):
+        assert set_status(c, cid, status=status, status_reason="x").status_code == 200
+        assert c.get(f"/clusters/{cid}", headers=AUTH).json()["status"] == "DELETING"
+
+
+def test_a_failed_scale_counts_the_workers_that_are_there(ctx):
+    c, _, cid = ctx
+    set_status(c, cid, status="ACTIVE")
+    node(c, cid, "master", "srv-m"), node(c, cid, "worker", "srv-w")
+    assert c.post(f"/clusters/{cid}/scale", json={"worker_count": 5}, headers=AUTH).status_code == 200
+    set_status(c, cid, status="ACTIVE", status_reason="scaling failed: no", count_workers=True)
+    got = c.get(f"/clusters/{cid}", headers=AUTH).json()
+    assert (got["status"], got["worker_count"], got["status_reason"]) == ("ACTIVE", 1, "scaling failed: no")
+    assert c.post(f"/clusters/{cid}/scale", json={"worker_count": 0}, headers=AUTH).json()["status_reason"] is None
+
+
+@pytest.mark.parametrize("count", [-1, 101])
+def test_the_number_of_workers(ctx, count):
+    c, _, cid = ctx
+    set_status(c, cid, status="ACTIVE")
+    assert c.post(f"/clusters/{cid}/scale", json={"worker_count": count}, headers=AUTH).status_code == 422
+    tpl = c.get("/cluster-templates", headers=AUTH).json()[0]["id"]
+    assert c.post("/clusters", json={"name": "c", "template_id": tpl, "worker_count": count, "network_id": "n1"}, headers=AUTH).status_code == 422
+
+
+def test_a_template_that_is_used_stays(ctx):
+    c, _, cid = ctx
+    tpl = c.get("/cluster-templates", headers=AUTH).json()[0]["id"]
+    assert c.delete(f"/cluster-templates/{tpl}", headers=AUTH).status_code == 409
+    c.delete(f"/internal/k8s-engine/clusters/{cid}", headers=IH)
+    assert c.delete(f"/cluster-templates/{tpl}", headers=AUTH).status_code == 204

@@ -153,6 +153,7 @@ def create_group(payload: GroupIn, current: Annotated[dict, Depends(policy.requi
     db.commit()
     for item in items:
         try:
+            check_volume_quota(db, project, 1, item.size_gb)   # again: the commit before let others in
             _create_volume_record(db, item, project_id=project, current=current, group=group)
         except HTTPException as exc:
             group.status, group.error_message = "error", f"volume {item.name}: {exc.detail}"
