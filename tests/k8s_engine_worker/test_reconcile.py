@@ -28,6 +28,7 @@ class Env:
         self.busy = set()  # servers compute-api answers 409 for (MIGRATING, e.g. during `host drain`)
         self.sgs = {}  # security groups networking-api knows: name -> id
         self.sg_rules_fail = False  # networking-api answers 500 for a rule
+        self.named, self.server_status, self.answer = {}, "BUILD", None  # servers by name; what POST /servers answers instead
         self.sg_in_use = False  # networking-api answers 409 for a delete (ports still use the group)
         mp.setenv("INTERNAL_TOKEN", IT)
         mp.setenv("NETWORKING_API_URL", "http://networking.test:8001")
@@ -54,6 +55,9 @@ class Env:
             self.calls.append(("GET", url, None))
         if url.endswith("/networks/net-1"):
             return self._r(200, {"id": "net-1", "subnets": ["sub-4", "sub-6"]})
+        if "/servers/" in url:
+            sid = self.named.get(url.rsplit("/", 1)[-1])
+            return self._r(200, {"id": sid, "status": self.server_status}) if sid else self._r(404)
         if url.endswith("/subnets/sub-4"):
             return self._r(200, {"cidr": "10.0.0.0/24", "ip_version": 4})
         if url.endswith("/subnets/sub-6"):
@@ -72,6 +76,8 @@ class Env:
         if url.endswith("/rules"):
             return self._r(500) if self.sg_rules_fail else self._r(201, {})
         if url.endswith("/servers"):
+            if self.answer:
+                return self.answer()
             if self.fail_create:
                 return self._r(500)
             self.seq += 1
@@ -100,6 +106,7 @@ class Env:
 
 @pytest.fixture
 def env(monkeypatch):
+    monkeypatch.setattr(w, "_unanswered", set())
     return Env(monkeypatch)
 
 
@@ -366,3 +373,64 @@ def test_a_cluster_without_a_project_skips_the_security_group(env):
     assert any(u.endswith("/cls-1234567890ab") for m, u, _ in env.calls if m == "DELETE")
 
 
+# ---- what fails for a moment, and what is refused ----
+
+def _http(code, detail=None):
+    def answer():
+        r = w.requests.Response()
+        r.status_code, r._content = code, b'{"detail": "%s"}' % (detail or "").encode()
+        return r
+    return answer
+
+
+def _away(kind):
+    def answer():
+        raise kind("away")
+    return answer
+
+
+@pytest.mark.parametrize("answer", [_http(503), _http(502), _http(504), _away(w.requests.ConnectionError), _away(w.requests.Timeout)])
+@pytest.mark.parametrize("status", ["CREATING", "SCALING"])
+def test_a_service_that_is_away_for_a_moment_does_not_end_a_cluster(env, answer, status):
+    env.clusters = [cluster(status, nodes=[n("master", "srv-1", True, "10.0.0.5")], master_ip="10.0.0.5")]
+    env.answer = answer
+    w.tick()
+    assert env.of("POST", "/status") == [] and [c for c in env.calls if c[0] == "DELETE"] == []
+    env.answer = None
+    w.tick()
+    assert len(env.of("POST", "/nodes")) == 1
+
+
+def test_a_server_that_was_made_although_the_answer_got_lost_is_taken(env):
+    env.clusters = [cluster()]
+    env.answer = _away(w.requests.Timeout)
+    w.tick()
+    env.answer, env.named = None, {"c1-7890ab-master": "srv-9"}
+    w.tick()
+    assert len(env.servers()) == 1 and env.of("POST", "/nodes")[0][2] == {"server_id": "srv-9", "role": "master"}
+
+
+@pytest.mark.parametrize("known,status", [(True, "ACTIVE"), (False, "DELETED"), (False, "ERROR"), (False, "DELETING")])
+def test_a_server_that_goes_or_is_known_is_not_taken(env, monkeypatch, known, status):
+    env.clusters = [cluster("SCALING", nodes=[n("master", "srv-1", True, "10.0.0.5"), *([n("worker", "srv-9", True)] if known else [])], master_ip="10.0.0.5", workers=2 if known else 1)]
+    monkeypatch.setattr(w, "_unanswered", {f"c1-7890ab-worker-{2 if known else 1}"})
+    env.named, env.server_status = {f"c1-7890ab-worker-{2 if known else 1}": "srv-9"}, status
+    w.tick()
+    assert len(env.servers()) == 1
+
+
+def test_a_creation_that_is_refused_says_why(env):
+    env.clusters = [cluster()]
+    env.answer = _http(413, "Quota exceeded: max_instances")
+    w.tick()
+    [(_, _, body)] = env.of("POST", "/status")
+    assert body["status"] == "ERROR" and "Quota exceeded: max_instances" in body["status_reason"]
+
+
+def test_a_scale_that_is_refused_goes_back_to_what_there_is(env):
+    env.clusters = [cluster("SCALING", nodes=[n("master", "srv-1", True, "10.0.0.5"), n("worker", "srv-2", True)], master_ip="10.0.0.5", workers=5)]
+    env.answer = _http(413, "Quota exceeded: max_instances")
+    w.tick()
+    [(_, _, body)] = env.of("POST", "/status")
+    assert body == {"status": "ACTIVE", "status_reason": "scaling failed: 413 Quota exceeded: max_instances", "count_workers": True}
+    assert [c for c in env.calls if c[0] == "DELETE"] == []

@@ -22,6 +22,7 @@ MASTER_FLAVOR = os.getenv("MASTER_FLAVOR", "m1.medium")
 WORKER_FLAVOR = os.getenv("WORKER_FLAVOR", "m1.small")
 INTERVAL = int(os.getenv("K8S_ENGINE_WORKER_INTERVAL", "5"))
 READY_TIMEOUT = int(os.getenv("READY_TIMEOUT", "900"))
+_unanswered: set[str] = set()   # names of servers that were asked for without an answer: they can exist
 
 
 def _api() -> str:
@@ -105,12 +106,38 @@ def _delete_cluster_sg(cluster: dict) -> bool:
     return True
 
 
+def _passes(exc: Exception) -> bool:
+    """A service that is away for a moment, for example while a controller goes: tried again until READY_TIMEOUT."""
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return exc.response.status_code in (502, 503, 504)
+    return isinstance(exc, (requests.ConnectionError, requests.Timeout, catalog.CatalogError))
+
+
+def _made_before(cluster: dict, name: str) -> str | None:
+    """A server that compute-api made for this cluster although its answer did not arrive."""
+    r = requests.get(f"{_compute()}/servers/{name}", headers=_cluster_headers(cluster), timeout=10)
+    if r.status_code == 404:
+        return None
+    r.raise_for_status()
+    s = r.json()
+    known = {n["server_id"] for n in cluster.get("nodes", [])}
+    return s["id"] if s["id"] not in known and s["status"] not in ("ERROR", "DELETING", "DELETED") else None
+
+
 def _create_vm(cluster: dict, name: str, flavor: str, user_data: str, security_groups: list[str] | None = None) -> str:
     """Create a VM on the cluster's network, as a member of the cluster's project."""
     payload = {"name": name, "image": VM_IMAGE, "flavor": flavor, "network": cluster["network_id"], "user_data": user_data}
     if security_groups:
         payload["security_groups"] = security_groups
+    if name in _unanswered and (there := _made_before(cluster, name)):
+        _unanswered.discard(name)
+        return there
+    _unanswered.add(name)
     r = requests.post(f"{_compute()}/servers", json=payload, headers=_cluster_headers(cluster), timeout=30)
+    if r.status_code not in (502, 504):   # those can come from the load balancer, while compute-api goes on
+        _unanswered.discard(name)
+    if 400 <= r.status_code < 500:   # say what is wrong, such as a quota
+        raise requests.HTTPError(f"{r.status_code} {(r.json() or {}).get('detail', '')}"[:200], response=r)
     r.raise_for_status()
     return r.json()["id"]
 
@@ -141,8 +168,8 @@ def _delete_node_record(cluster_id: str, node_id: str) -> None:
         r.raise_for_status()
 
 
-def _set_status(cluster_id: str, status: str, reason: str | None = None) -> None:
-    payload = {"status": status}
+def _set_status(cluster_id: str, status: str, reason: str | None = None, **more) -> None:
+    payload = {"status": status, **more}
     if reason is not None:
         payload["status_reason"] = reason
     r = requests.post(f"{_api()}/internal/k8s-engine/clusters/{cluster_id}/status", json=payload, headers=internal_headers(), timeout=10)
@@ -228,6 +255,13 @@ def tick() -> None:
                 reconcile_cluster(cls)
             except Exception as exc:  # best-effort: one cluster failing must not block the others
                 log.error("reconcile failed for cluster %s: %s", cls.get("id"), exc)
+                if _passes(exc):
+                    continue
+                if cls.get("status") == "SCALING":   # the cluster works as it was: it can be used and scaled again
+                    try:
+                        _set_status(cls["id"], "ACTIVE", f"scaling failed: {exc}"[:200], count_workers=True)
+                    except Exception:  # best-effort: tried again at the next pass
+                        pass
                 if cls.get("status") == "CREATING":
                     try:
                         _set_status(cls["id"], "ERROR", str(exc)[:200])
