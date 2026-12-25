@@ -124,3 +124,45 @@ def test_ready_at_and_stale_errors(ct):
         s.commit()
     assert ct.get("/internal/stale-errors?hours=24").json()["items"] == [{"id": b["id"], "kind": "container"}]
     assert ct.get("/internal/stale-errors?hours=48").json()["items"] == []
+
+
+def test_a_restart_is_over_when_the_worker_says_so(ct):
+    beat(ct)
+    cid = ct.post("/containers", json=BODY).json()["id"]
+    say = lambda **k: (ct.post("/internal/ct-agent/node1/report", json={"containers": {cid: k}}), beat(ct)["containers"][0]["want"])[1]   # noqa: E731
+    ct.post(f"/containers/{cid}/restart")
+    assert say(state="running", restarted=False) == "restart"      # it was asked after the worker had looked
+    assert say(state="stopped", restarted=True) == "running"
+
+
+def test_start_takes_the_old_error_away_and_the_worker_sees_it(ct):
+    beat(ct)
+    cid = ct.post("/containers", json=BODY).json()["id"]
+    ct.post("/internal/ct-agent/node1/report", json={"containers": {cid: {"state": "error", "error": "pull failed"}}})
+    assert beat(ct)["containers"][0]["status"] == "error"
+    assert ct.post(f"/containers/{cid}/start").json()["error"] is None and beat(ct)["containers"][0]["status"] == "creating"
+
+
+def test_no_port_is_left_behind(ct, monkeypatch):
+    m = importlib.import_module("services.container.app.main")
+    beat(ct)
+    real, broken = m._net, {"/subnets/s1"}
+
+    def net(method, path, **kw):
+        if path in broken:
+            ct.calls.append((method, path, None))
+            raise m.requests.ConnectionError("away")
+        return real(method, path, **kw)
+    monkeypatch.setattr(m, "_net", net)
+    assert ct.post("/containers", json=BODY).status_code == 502
+    assert ("DELETE", "/ports/port1", None) in ct.calls and ct.get("/containers").json()["items"] == []
+    broken.clear()
+    cid = ct.post("/containers", json=BODY).json()["id"]
+    broken.add("/ports/port1")
+    ct.delete(f"/containers/{cid}")
+    gone = lambda: ct.post("/internal/ct-agent/node1/report", json={"containers": {cid: {"state": "deleted"}}})   # noqa: E731
+    gone()
+    assert ct.get(f"/containers/{cid}").json()["status"] == "deleting"
+    broken.clear()
+    gone()
+    assert ct.get(f"/containers/{cid}").status_code == 404

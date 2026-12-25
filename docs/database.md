@@ -5,7 +5,7 @@ PostgreSQL and MariaDB as a VM or a container, created with one call. It covers 
 ## Architecture
 
 - `database-api` (controller, port 8019): table `db_instances`. No new worker; the service calls compute, block-store, file-store, container and networking through their APIs with the caller's token.
-- Create and delete run in a background thread. Statuses: `building`, `active`, `stopped`, `deleting`, `error`. A `building`/`deleting` row left behind when the API restarts is marked `error` (delete it again to clean up).
+- Create and delete run in a background thread. Statuses: `building`, `active`, `stopped`, `deleting`, `error`. The thread says every 15 seconds that it is there. A `building`/`deleting` row that nobody has worked on for 2 minutes, because its database-api was restarted, is marked `error` (delete it again to clean up); what the database-api of another controller works on goes on. A backup is followed by another database-api. An instance can be deleted while it is being built: the build stops at its next step, and the delete then removes what it made.
 - Every instance gets its own security group: ingress on the engine port from `allowed_cidr` (default: the CIDR of the network's first subnet), egress allow-all. `0.0.0.0/0`, IPv6 and prefixes wider than /8 are rejected.
 - The admin password is randomised when not given (`A-Za-z0-9_-`, 12-64 characters), returned once at create, and not stored.
 

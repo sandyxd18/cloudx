@@ -107,6 +107,8 @@ def test_k8s_engine_crud(monkeypatch, tmp_path: Path):
     # 8. Delete Cluster & Template
     res = client.delete(f"/clusters/{cls_id}", headers=AUTH)
     assert res.status_code == 202
+    assert client.delete(f"/cluster-templates/{tpl_id}", headers=AUTH).status_code == 409  # until the worker has removed the cluster
+    assert client.delete(f"/internal/k8s-engine/clusters/{cls_id}", headers={"X-Internal-Token": "t" * 32}).status_code == 204
 
     res = client.delete(f"/cluster-templates/{tpl_id}", headers=AUTH)
     assert res.status_code == 204

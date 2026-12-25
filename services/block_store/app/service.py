@@ -20,24 +20,21 @@ from .lookups import (
     require_volume,
     snapshot_host,
 )
-from shared.domain import check_domain_caps, visible_projects
+from shared.domain import check_domain_caps, lock_domain, visible_projects
 from .models import Snapshot, Volume, VolumeBackup, VolumeQuota, new_id
 from .schemas import VolumeInternalIn
 from .serializers import obj_to_dict
 
 
-def _check_auth_volume_quota(project_id: str, size: int, db: Session):
+def _check_auth_volume_quota(project_id: str, size: int, db: Session, grows: Volume | None = None):
+    others = (Volume.status.not_in(["deleting", "error"]), *([Volume.id != grows.id] if grows else []))
     try:
         quota_resp = requests.get(f"{AUTH_API_URL}/internal/projects/{project_id}/quota", headers=internal_headers(), timeout=5)
         if quota_resp.status_code == 200:
             auth_quota = quota_resp.json()
             max_vol_gb = auth_quota.get("max_volume_gb", 100)
-            current_vols = db.scalars(
-                select(Volume).where(
-                    Volume.project_id == project_id,
-                    Volume.status.not_in(["deleting", "error"]),
-                )
-            ).all()
+            lock_domain(db, f"block-store:{project_id}")
+            current_vols = db.scalars(select(Volume).where(Volume.project_id == project_id, *others)).all()
             used_gb = sum(v.size_gb for v in current_vols)
             if used_gb + size > max_vol_gb:
                 raise HTTPException(
@@ -46,27 +43,57 @@ def _check_auth_volume_quota(project_id: str, size: int, db: Session):
                 )
             check_domain_caps(db, auth_quota.get("domain"), {"max_volume_gb": (lambda ids: db.scalar(
                 select(func.coalesce(func.sum(Volume.size_gb), 0)).where(
-                    Volume.project_id.in_(ids), Volume.status.not_in(["deleting", "error"]))), size)})
+                    Volume.project_id.in_(ids), *others)), size)})
     except HTTPException:
         raise
     except Exception as exc:
         log.warning("Auth project volume quota check skipped: %s", exc)
 
 
-def check_volume_quota(db: Session, project_id: str | None, count: int, size_gb: int) -> None:
+def check_volume_quota(db: Session, project_id: str | None, count: int, size_gb: int, grows: Volume | None = None) -> None:
     """413 when `count` more volumes of `size_gb` GB in all would pass the project's quota (auth-api's GB limit, then the
-    block-store quota row when the project has one)."""
-    _check_auth_volume_quota(project_id, size_gb, db)
+    block-store quota row when the project has one). For a volume that `grows`, `size_gb` is what it will have.
+    Until the commit nobody else gets room in the project."""
+    _check_auth_volume_quota(project_id, size_gb, db, grows)
     quota = db.get(VolumeQuota, project_id) if project_id else None
     if not quota:
         return
-    current_vols = db.scalars(select(Volume).where(Volume.project_id == project_id,
-                                                   Volume.status.not_in(["deleting", "error"]))).all()
+    lock_domain(db, f"block-store:{project_id}")   # also when auth-api did not answer
+    current_vols = db.scalars(select(Volume).where(Volume.project_id == project_id, Volume.status.not_in(["deleting", "error"]),
+                                                   *([Volume.id != grows.id] if grows else []))).all()
     if len(current_vols) + count > quota.volumes:
         raise HTTPException(status_code=413, detail=f"Volume quota exceeded: {len(current_vols)}/{quota.volumes} volumes used")
     used_gb = sum(v.size_gb for v in current_vols)
     if used_gb + size_gb > quota.gigabytes:
         raise HTTPException(status_code=413, detail=f"Volume GB quota exceeded: {used_gb + size_gb}/{quota.gigabytes} GB would be used")
+
+
+def start_extend(db: Session, volume: Volume, new_size) -> dict:
+    """Have the worker make a volume larger. The new size counts from now on; the worker gives the old one back when it fails."""
+    refuse_while_moving(volume, "extend")
+    if volume.status == "in-use":
+        raise HTTPException(status_code=409, detail="cannot extend an attached volume")
+    if volume.status not in ("available", "error"):
+        raise HTTPException(status_code=409, detail=f"cannot extend a volume that is {volume.status}")
+    old, status = volume.size_gb, volume.status
+    if not isinstance(new_size, int) or isinstance(new_size, bool) or new_size <= old:
+        raise HTTPException(status_code=400, detail=f"new_size must be > current size ({old} GB)")
+    check_volume_quota(db, volume.project_id, 1, new_size, grows=volume)
+    volume.status, volume.size_gb = "extending", new_size
+    db.commit()
+    try:
+        clients.cast_to_worker("extend_volume", {
+            "volume_id": volume.id, "name": volume.name, "path": volume.path, "backend": volume.backend,
+            "new_size_gb": new_size, "old_size_gb": old,
+            **({"encryption_key_id": volume.encryption_key_id} if volume.encryption_key_id else {}),
+        })
+    except Exception as exc:
+        log.error("extend of volume %s was not sent: %s", volume.id, exc)
+        volume.status, volume.size_gb = status, old
+        db.commit()
+        raise HTTPException(status_code=502, detail="the storage worker cannot be asked now; the volume is as it was") from exc
+    db.refresh(volume)
+    return obj_to_dict(volume)
 
 
 def resolve_readable_image(ref: str, current: dict) -> dict:
