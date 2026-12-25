@@ -57,6 +57,33 @@ cloudx scaling-group history <asg_id>
 
 ---
 
+## Stacks (`cloudx stack`)
+
+A stack is a template in the style of Heat (HOT): resources, the references between them, parameters and outputs. `cloudx stack create NAME -t FILE -p KEY=VALUE`; nested stacks (`OS::Heat::Stack`) go three levels deep. A template has at most 512 KiB.
+
+**An update** compares the new template with what the stack made:
+
+| Resource | Changes in place | Everything else |
+|---|---|---|
+| `OS::Nova::Server` | `user_data`, `flavor` | replaced, except a new `name`, which is refused |
+| `OS::Cinder::Volume` | `size`, upwards | refused: a new volume would not have the data |
+| `OS::Neutron::Router` | `routes` | replaced |
+| `OS::Neutron::SecurityGroup` | `rules` | replaced |
+| `OS::Neutron::FloatingIPAssociation` | all | |
+| `Cloudx::AutoScalingGroup` | `size`; `name`, `image`, `flavor` and `network` for the servers that come later | replaced |
+| nested stack | its template and parameters | |
+| networks, subnets, router interfaces, floating IPs | | replaced |
+
+- What uses a replaced resource changes with it. When that would replace a server, the update is refused, because the data on its disk would go.
+- A refused update answers 400 and changes nothing. To replace a volume, or to rename a server, give the resource another name in the template: the old one is then deleted because you removed it.
+- An update that fails stops there (`UPDATE_FAILED`). What it made stays with the stack: the next update goes on from it, or removes it when you go back to the old template, and deleting the stack deletes it.
+
+**A creation that fails** is rolled back (`ROLLBACK_COMPLETE`), the resource that failed included. `ROLLBACK_FAILED` means that something could not be deleted; `cloudx stack resources` shows what, and deleting the stack tries again. With `--no-rollback` everything stays (`CREATE_FAILED`) until you delete the stack.
+
+A run works with the token of the user who started it, inside one orchestration-api. When that process ends, another instance marks the stack `*_FAILED` within four minutes.
+
+---
+
 ## 3. VPC Peering & BGP Dynamic Routing (`networking-api` - Port 8001)
 
 Extends the OVN/OVS networking capabilities to connect two separate VPCs/routers without NAT, and to coordinate dynamic route advertisement through the BGP protocol.
