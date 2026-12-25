@@ -228,7 +228,7 @@ def test_restart_marks_stale_rows(db):
     m = db.m
     with m.SessionLocal() as s:
         s.add(m.Instance(id="x", name="x", project_id="p1", engine="postgresql", backend="vm", storage="local",
-                         network_id="n", status="building"))
+                         network_id="n", status="building", beat_at=m.datetime.utcnow() - m.timedelta(minutes=5)))
         s.commit()
     with m.engine.begin() as cx:
         cx.exec_driver_sql("create table alembic_version_database (version_num varchar)")
@@ -324,18 +324,19 @@ def test_restore_refuses_unfinished_backup_and_duplicate_name(db):
         s.commit()
     assert db.post(f"/backups/{bid}/restore", json={**RESTORE, "name": "d1"}).status_code == 409
 
-def test_backup_in_use_cannot_be_deleted_and_restart_marks_creating_as_error(db):
+def test_backup_in_use_cannot_be_deleted_and_a_restart_goes_on_with_what_is_creating(db):
     iid = active_block(db)
     bid = db.post(f"/instances/{iid}/backups", json={}).json()["id"]
     db.m.RESTORING.add(bid)
     assert db.delete(f"/backups/{bid}").status_code == 409
     db.m.RESTORING.clear()
     with db.m.SessionLocal() as s:
-        s.get(db.m.Backup, bid).status = "creating"
+        b = s.get(db.m.Backup, bid)
+        b.status, b.beat_at = "creating", None
         s.commit()
     db.m.require_schema = lambda *a: None  # sqlite test db has no alembic version table
     db.m.startup()
-    assert db.get(f"/backups/{bid}").json()["status"] == "error"
+    assert db.get(f"/backups/{bid}").json()["status"] == "available"
 
 
 # ── reaper support: ready_at + stale-errors ───────────────────────────────────
