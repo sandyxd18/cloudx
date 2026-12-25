@@ -122,6 +122,7 @@ export default function StacksPage() {
                   <Button iconName="refresh" onClick={load} ariaLabel="Refresh stacks" />
                   <Button disabled={!one} onClick={() => act('suspend')}>Suspend</Button>
                   <Button disabled={!one} onClick={() => act('resume')}>Resume</Button>
+                  <Button disabled={!one || !['CREATE_IN_PROGRESS', 'UPDATE_IN_PROGRESS'].includes(one.stack_status)} onClick={() => act('cancel')}>Cancel</Button>
                   <Button disabled={!selected.length} onClick={() => setShowDelete(true)}>Delete</Button>
                   <Button disabled={!one} onClick={openUpdate}>Update</Button>
                   <Button variant="primary" onClick={openCreate}>Create stack</Button>

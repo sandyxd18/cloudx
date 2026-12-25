@@ -1,14 +1,15 @@
 """Heat-like stacks: /stacks CRUD, preview, resources, events, outputs, suspend/resume.
 
 Create/update/delete answer 202 and run in a background thread of the API process, using the caller's own token.
-A run shows every ALIVE seconds that it is there; one that is SILENT for longer died with its process, and any instance
-marks its stack *_FAILED.
-ponytail: a token that expires mid-run fails the stack; move to orchestration-worker + a service token if long stacks matter.
+A run shows every ALIVE seconds that it is there; one that is SILENT for longer died with its process, and another instance
+goes on with it: what is complete stays, what is half made is deleted and made again. For that it gets a token of the user from
+auth-api, through a trust that lives as long as the run.
 """
 from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -16,13 +17,15 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
+import requests
 from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, delete, func, select, update
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, delete, false, func, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from shared.domain import owns, visible_projects
 from shared.auth_middleware import CurrentUser
+from shared.internal import internal_headers
 
 from . import engine as eng
 from .main import DB, Base, SessionLocal
@@ -30,6 +33,9 @@ from .main import DB, Base, SessionLocal
 router = APIRouter()
 log = logging.getLogger("orchestration-api")
 ALIVE, SILENT = 30, 150   # seconds
+TRIES = 3   # instances that one run may outlive, with the first
+SERVICE = {"service": "orchestration"}
+AUTH_API_URL = os.getenv("AUTH_API_URL", "http://auth-api:8000").rstrip("/")
 ID_WIDTH = 128
 now = lambda: datetime.now(timezone.utc)  # noqa: E731
 
@@ -46,6 +52,11 @@ class Stack(Base):
     parameters: Mapped[str] = mapped_column(Text, default="{}")
     outputs: Mapped[str] = mapped_column(Text, default="{}")
     disable_rollback: Mapped[bool] = mapped_column(default=False)
+    run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    run_tries: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    run_input: Mapped[str | None] = mapped_column(Text, nullable=True)   # JSON: verb, and the template and parameters of an update
+    run_cancel: Mapped[bool] = mapped_column(default=False, server_default=false())
+    trust_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
@@ -107,54 +118,154 @@ def _busy(s):
         raise HTTPException(status_code=409, detail=f"Stack is {s.status}")
 
 
-def _claim(db, s, status) -> None:
+# ---- runs ----
+# A run is one create, update, delete, suspend or resume. It is a thread of an instance of this service, and has a number
+# (Stack.run_id). What it was asked is stored (run_input), so another instance can go on with it when this one dies.
+
+RUNNING: set[str] = set()      # the runs of this process
+STOPPING = threading.Event()   # this process is about to end: its runs stop, others take them
+
+
+class Taken(BaseException):   # no handler of the engine takes it for a failure
+    """This run is not ours any more: another instance has it, or this process ends. Nothing more is done or written."""
+
+
+class Refused(Exception):
+    """auth-api gives no token for the user any more."""
+
+
+class Run:
+    """What the engine works with: the API of the other services, and the state of the run."""
+
+    def __init__(self, inner, db, stack: Stack):
+        self.inner, self.db, self.parent_id, self.project_id = inner, db, stack.id, stack.project_id
+        self.root, self.run_id, self.cancellable = stack.id, stack.run_id, True
+
+    def check_mine(self) -> bool:
+        """Taken when it is not; else whether a user cancelled it."""
+        with SessionLocal() as db:
+            row = db.execute(select(Stack.run_id, Stack.run_cancel).where(Stack.id == self.root)).first()
+        if not row or row.run_id != self.run_id:
+            raise Taken
+        return row.run_cancel
+
+    def call(self, *a, **k):
+        if STOPPING.is_set():   # not in check_mine: what was done just now is still recorded
+            raise Taken
+        if self.check_mine() and self.cancellable:
+            raise eng.ResourceFailure("cancelled by a user")
+        return self.inner.call(*a, **k)
+
+
+def _auth(method: str, path: str, **kw) -> dict:
+    r = requests.request(method, f"{AUTH_API_URL}{path}", timeout=10, **kw)
+    if r.status_code in (401, 403, 404):
+        raise Refused(r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else r.text[:100])
+    r.raise_for_status()
+    return r.json() if r.content else {}
+
+
+def _trust(authorization: str) -> str | None:
+    """So that another instance can go on in the name of the user: this one has their token only in its memory."""
+    try:
+        return _auth("POST", "/internal/trusts", json=SERVICE, headers={**internal_headers(), "Authorization": authorization})["id"]
+    except Exception as exc:  # best-effort: the run goes on without, and ends with this process
+        log.warning("no trust for the run of a stack: %s", exc)
+        return None
+
+
+def _end_trust(trust_id: str | None) -> None:
+    if trust_id:
+        try:
+            _auth("DELETE", f"/internal/trusts/{trust_id}", json=SERVICE, headers=internal_headers())
+        except Exception as exc:  # best-effort: it ends by itself after a day
+            log.warning("trust %s was not ended: %s", trust_id, exc)
+
+
+def _claim(db, s, verb: str, **asked) -> str:
     """Take the stack for one run; of two requests at once only one gets it."""
-    if not db.execute(update(Stack).where(Stack.id == s.id, Stack.status == s.status).values(status=status, updated_at=now())).rowcount:
+    run_id = str(uuid.uuid4())
+    if not db.execute(update(Stack).where(Stack.id == s.id, Stack.status == s.status).values(
+            status=f"{verb}_IN_PROGRESS", updated_at=now(), run_id=run_id, run_tries=1, run_cancel=False, trust_id=None,
+            run_input=eng.dumps({"verb": verb, **asked}))).rowcount:
         db.rollback()
         raise HTTPException(status_code=409, detail="Another request is changing the stack")
-    db.add(StackEvent(stack_id=s.id, status=status))
+    db.add(StackEvent(stack_id=s.id, status=f"{verb}_IN_PROGRESS"))
     db.commit()
+    return run_id
 
 
-def _touch(ids) -> None:
+def _touch(run_id: str) -> None:
     with SessionLocal() as db:
-        db.execute(update(Stack).where(Stack.id.in_(ids)).values(updated_at=now()))
+        db.execute(update(Stack).where(Stack.run_id == run_id).values(updated_at=now()))
         db.commit()
 
 
 @contextmanager
-def _alive(ids: set):
+def _alive(run_id: str):
     stop = threading.Event()
 
     def beat():
         while not stop.wait(ALIVE):
             try:
-                _touch(list(ids))
+                _touch(run_id)
             except Exception as exc:  # best-effort: tried again in a moment
-                log.warning("stack %s: %s", ids, exc)
+                log.warning("run %s: %s", run_id, exc)
     threading.Thread(target=beat, daemon=True).start()
+    RUNNING.add(run_id)
     try:
         yield
     finally:
         stop.set()
+        RUNNING.discard(run_id)
 
 
-def _job(sid: str, verb: str, api, work):
-    """A run of `work(db, stack)`. Whatever happens in it, the stack does not stay in progress."""
+def _job(sid: str, run_id: str, api=None):
+    """The run `run_id` of a stack: with the caller's own `api`, or taken over from an instance that died. Whatever happens in
+    it, the stack does not stay in progress."""
     def job():
-        api.running = {sid}   # with the nested stacks that it makes
-        with _alive(api.running), SessionLocal() as db:
-            api.db, api.parent_id = db, sid
+        with _alive(run_id), SessionLocal() as db:
+            s = db.get(Stack, sid)
+            if not s or s.run_id != run_id:
+                return
+            verb, trust_id = json.loads(s.run_input)["verb"], s.trust_id
             try:
-                s = db.get(Stack, sid)
-                api.project_id = s.project_id
-                work(db, s)
+                if api:
+                    trust_id = s.trust_id = _trust(api.headers["Authorization"]) if getattr(api, "headers", None) else None
+                    db.commit()
+                    inner = api
+                else:
+                    try:
+                        inner = eng.Api("Bearer " + _auth("POST", f"/internal/trusts/{trust_id}/token", json=SERVICE, headers=internal_headers())["token"])
+                    except Refused as exc:
+                        raise Refused(f"interrupted by service restart, and not continued: {exc}") from exc
+                    except requests.RequestException as exc:
+                        log.warning("stack %s: no token to go on with, tried again later: %s", sid, exc)
+                        return
+                WORK[verb](db, s, Run(inner, db, s))
+            except Taken:
+                db.rollback()
+                log.info("stack %s: run %s stops here", sid, run_id)
+                return
             except Exception as exc:  # best-effort: the reason goes to the owner
                 log.exception("stack %s", sid)
                 db.rollback()
                 if s := db.get(Stack, sid):
-                    _set(db, s, f"{verb}_FAILED", str(exc) or type(exc).__name__)
+                    _done(db, s, f"{verb}_FAILED", str(exc) or type(exc).__name__)
+            _end_trust(trust_id)
     return job
+
+
+def stop_runs(wait: float = 10) -> None:
+    """This process ends: its runs stop at their next step, and the other instances need not wait until they look dead."""
+    STOPPING.set()
+    mine, until = set(RUNNING), time.monotonic() + wait
+    while RUNNING and time.monotonic() < until:
+        time.sleep(0.2)
+    if mine:
+        with SessionLocal() as db:
+            db.execute(update(Stack).where(Stack.run_id.in_(mine), Stack.status.like("%_IN_PROGRESS")).values(updated_at=now() - timedelta(seconds=SILENT + 1)))
+            db.commit()
 
 
 def _api(request: Request) -> eng.Api:
@@ -185,8 +296,10 @@ def _pid(r: StackResource) -> str:
     return json.loads(r.attributes or "{}").get("id") or r.physical_id
 
 
-def _recorder(db, stack_id):
+def _recorder(db, stack_id, run: Run | None = None):
     def record(name, rtype, status, reason=None, pid=None, props=None, attrs=None):
+        if mine := getattr(run, "check_mine", None):
+            mine()
         r = db.scalar(select(StackResource).where(StackResource.stack_id == stack_id, StackResource.name == name))
         news = not r or r.status != status   # an id that is noted is no event
         if status == "DELETE_COMPLETE" and r:
@@ -222,7 +335,7 @@ def _state(db, stack_id):
     """What exists: (state, {name: type and properties}, leftovers). A resource whose update or deletion failed still exists;
     one that was never finished is a leftover."""
     rows = db.scalars(select(StackResource).where(StackResource.stack_id == stack_id, StackResource.physical_id.is_not(None))).all()
-    half = [r for r in rows if r.status in ("CREATE_FAILED", "CREATE_IN_PROGRESS")]
+    half = [r for r in rows if r.status in ("CREATE_FAILED", "CREATE_IN_PROGRESS", "DELETE_IN_PROGRESS")]
     there = [r for r in rows if r not in half]
     return ({r.name: {**json.loads(r.attributes), "id": _pid(r)} for r in there},
             {r.name: {"type": r.type, "properties": json.loads(r.properties)} for r in there},
@@ -248,16 +361,59 @@ def _made_by(db, s) -> list[tuple]:
     return [(n, rows[n].type, _pid(rows[n])) for n in [*extra, *known]]
 
 
-def _create(api):
-    def work(db, s):
-        t, p = json.loads(s.template), json.loads(s.parameters)
-        err, state = eng.create(t, p, s.name, api, _recorder(db, s.id), rollback=not s.disable_rollback)
-        if err:
-            _set(db, s, "CREATE_FAILED" if s.disable_rollback else "ROLLBACK_FAILED" if _made_by(db, s) else "ROLLBACK_COMPLETE", err)
-        else:
-            s.outputs = eng.dumps(eng.outputs(t, p, state))
-            _set(db, s, "CREATE_COMPLETE")
+def _done(db, s, status, reason=None) -> None:
+    s.run_id = s.run_input = s.trust_id = None
+    _set(db, s, status, reason)
+
+
+def _create(db, s, run):
+    t, p, rec, asked = json.loads(s.template), json.loads(s.parameters), _recorder(db, s.id, run), json.loads(s.run_input)
+    err = asked.get("failed")   # it died while it rolled back
+    if not err:
+        state, _, leftovers = _state(db, s.id)
+        err = "; ".join(eng.destroy(leftovers, run, rec))
+        if not err:
+            err, state = eng.create(t, p, s.name, run, rec, rollback=False, state=state)
+    if not err:
+        s.outputs = eng.dumps(eng.outputs(t, p, state))
+        return _done(db, s, "CREATE_COMPLETE")
+    if s.disable_rollback:
+        return _done(db, s, "CREATE_FAILED", err)
+    s.run_input = eng.dumps({**asked, "failed": err})
+    db.commit()
+    run.cancellable = False
+    eng.destroy(_made_by(db, s), run, rec)
+    _done(db, s, "ROLLBACK_FAILED" if _made_by(db, s) else "ROLLBACK_COMPLETE", err)
+
+
+def _update(db, s, run):
+    asked = json.loads(s.run_input)
+    new, p = asked["template"], asked["parameters"]
+    state, made, leftovers = _state(db, s.id)
+    err, state = eng.update(json.loads(s.template), json.loads(s.parameters), new, p, s.name, run, _recorder(db, s.id, run), state=state, made=made, leftovers=leftovers)
+    if err:
+        return _done(db, s, "UPDATE_FAILED", err)
+    db.execute(delete(StackResource).where(StackResource.stack_id == s.id, StackResource.physical_id.is_(None), StackResource.name.not_in(new["resources"])))
+    s.template, s.parameters, s.outputs = eng.dumps(new), eng.dumps(p), eng.dumps(eng.outputs(new, p, state))
+    _done(db, s, "UPDATE_COMPLETE")
+
+
+def _delete(db, s, run):
+    if failed := eng.destroy(_made_by(db, s), run, _recorder(db, s.id, run)):
+        return _done(db, s, "DELETE_FAILED", "; ".join(failed))
+    _forget(db, s.id)
+
+
+def _power(verb: str, there: str):
+    def work(db, s, run):
+        for r in db.scalars(select(StackResource).where(StackResource.stack_id == s.id, StackResource.type == "OS::Nova::Server")).all():
+            if (run.call("compute", "GET", f"/servers/{_pid(r)}") or {}).get("status") != there:
+                run.call("compute", "POST", f"/servers/{_pid(r)}/{verb.lower()}", {})
+        _done(db, s, f"{verb}_COMPLETE")
     return work
+
+
+WORK = {"CREATE": _create, "UPDATE": _update, "DELETE": _delete, "SUSPEND": _power("SUSPEND", "SUSPENDED"), "RESUME": _power("RESUME", "ACTIVE")}
 
 
 @router.post("/stacks", status_code=201)
@@ -267,13 +423,14 @@ def create_stack(user: CurrentUser, data: StackIn, request: Request, db: DB):
     pid = user.get("project_id") or ""   # a domain token has no project: the create is refused
     if db.scalar(select(Stack).where(Stack.project_id == pid, Stack.name == data.name)):
         raise HTTPException(status_code=409, detail="Stack name already exists in this project")
-    s = Stack(project_id=pid, name=data.name, template=eng.dumps(t), parameters=eng.dumps(p), disable_rollback=data.disable_rollback)
+    s = Stack(project_id=pid, name=data.name, template=eng.dumps(t), parameters=eng.dumps(p), disable_rollback=data.disable_rollback,
+              run_id=str(uuid.uuid4()), run_tries=1, run_input=eng.dumps({"verb": "CREATE"}))
     db.add(s)
     db.flush()  # assigns s.id
     db.add(StackEvent(stack_id=s.id, status="CREATE_IN_PROGRESS"))
     db.commit()
-    out = {"id": s.id, "stack_name": s.name, "stack_status": s.status}
-    _run(_job(out["id"], "CREATE", api, _create(api)))
+    out, run_id = {"id": s.id, "stack_name": s.name, "stack_status": s.status}, s.run_id
+    _run(_job(out["id"], run_id, api))
     return out
 
 
@@ -326,27 +483,35 @@ def stack_events(user: CurrentUser, ref: str, db: DB):
 
 
 def recover_stuck_stacks(db: Session) -> int:
-    """Stacks whose run died with its process. A run of another instance is alive, and is left alone."""
-    stuck = db.scalars(select(Stack).where(Stack.status.like("%_IN_PROGRESS"), Stack.updated_at < now() - timedelta(seconds=SILENT)).with_for_update(skip_locked=True)).all()
-    for s in stuck:
-        target = s.status.replace("_IN_PROGRESS", "_FAILED") if s.status.endswith("_IN_PROGRESS") else f"{s.status}_FAILED"
-        s.status = target
-        s.status_reason = "interrupted by service restart"
-        db.add(StackEvent(stack_id=s.id, status=target, reason="interrupted by service restart"))
-    if stuck:
-        db.commit()
-    return len(stuck)
+    """Runs that died with their process: this instance goes on with them. A run of another instance is alive, and is left alone."""
+    n = 0
+    while s := db.scalar(select(Stack).where(Stack.parent_id.is_(None), Stack.status.like("%_IN_PROGRESS"), Stack.updated_at < now() - timedelta(seconds=SILENT))
+                         .limit(1).with_for_update(skip_locked=True)):
+        n += 1
+        s.run_id = str(uuid.uuid4())
+        if s.trust_id and s.run_input and s.run_tries < TRIES:
+            s.run_tries, s.updated_at = s.run_tries + 1, now()
+            db.add(StackEvent(stack_id=s.id, status=s.status, reason="continued after a restart of the service"))
+            sid, run_id = s.id, s.run_id
+            db.commit()
+            log.info("stack %s: going on with a run of another instance", sid)
+            _run(_job(sid, run_id))
+        else:
+            trust_id = s.trust_id
+            _done(db, s, s.status.replace("_IN_PROGRESS", "_FAILED"), "interrupted by service restart" + (f", {TRIES} times" if s.run_tries >= TRIES else ""))
+            _end_trust(trust_id)
+    return n
 
 
 def start_recovery() -> None:
     def loop():
-        while True:
+        while not STOPPING.is_set():
             try:
                 with SessionLocal() as db:
                     recover_stuck_stacks(db)
-            except Exception as exc:  # best-effort: tried again in a minute
+            except Exception as exc:  # best-effort: tried again in a moment
                 log.warning("stuck stacks were not looked for: %s", exc)
-            time.sleep(60)
+            STOPPING.wait(15)
     threading.Thread(target=loop, daemon=True).start()
 
 
@@ -363,16 +528,7 @@ def update_stack(user: CurrentUser, ref: str, data: StackUpdate, request: Reques
         eng.plan(old, old_p, new, p, s.name, state, made)
     except eng.TemplateError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    _claim(db, s, "UPDATE_IN_PROGRESS")
-
-    def work(db2, st):
-        state, made, leftovers = _state(db2, sid)
-        err, state = eng.update(old, old_p, new, p, st.name, api, _recorder(db2, sid), state=state, made=made, leftovers=leftovers)
-        if err:
-            return _set(db2, st, "UPDATE_FAILED", err)
-        st.template, st.parameters, st.outputs = eng.dumps(new), eng.dumps(p), eng.dumps(eng.outputs(new, p, state))
-        _set(db2, st, "UPDATE_COMPLETE")
-    _run(_job(sid, "UPDATE", api, work))
+    _run(_job(sid, _claim(db, s, "UPDATE", template=new, parameters=p), api))
     return {"id": sid, "stack_status": "UPDATE_IN_PROGRESS"}
 
 
@@ -382,37 +538,29 @@ def delete_stack(user: CurrentUser, ref: str, request: Request, db: DB):
     s = _stack(db, user, ref)
     _busy(s)
     sid = s.id
-    _claim(db, s, "DELETE_IN_PROGRESS")
-
-    def work(db2, st):
-        failed = eng.destroy(_made_by(db2, st), api, _recorder(db2, sid))
-        if failed:
-            return _set(db2, st, "DELETE_FAILED", "; ".join(failed))
-        _forget(db2, sid)
-    _run(_job(sid, "DELETE", api, work))
+    _run(_job(sid, _claim(db, s, "DELETE"), api))
     return {"id": sid, "stack_status": "DELETE_IN_PROGRESS"}
 
 
 @router.post("/stacks/{ref}/actions", status_code=202)
 def stack_action(user: CurrentUser, ref: str, request: Request, db: DB, body: Annotated[dict, Body()]):
-    """{"suspend": null} or {"resume": null}: applies to the stack's servers."""
+    """{"suspend": null} or {"resume": null}: applies to the stack's servers. {"cancel": null} ends a creation or an update that
+    is running: a creation is rolled back, an update stops where it is."""
     api = _api(request)
     s = _stack(db, user, ref)
+    if "cancel" in body:
+        if s.parent_id or not db.execute(update(Stack).where(Stack.id == s.id, Stack.status.in_(("CREATE_IN_PROGRESS", "UPDATE_IN_PROGRESS")))
+                                         .values(run_cancel=True)).rowcount:
+            raise HTTPException(status_code=409, detail=f"Stack is {s.status}; only a running creation or update can be cancelled")
+        db.commit()
+        return {"id": s.id, "stack_status": s.status}
     _busy(s)
-    action = next((a for a in ("suspend", "resume") if a in body), None)
-    if not action:
-        raise HTTPException(status_code=400, detail="action must be 'suspend' or 'resume'")
-    ok = ("CREATE_COMPLETE", "UPDATE_COMPLETE", "RESUME_COMPLETE") if action == "suspend" else ("SUSPEND_COMPLETE",)
+    verb = next((a.upper() for a in ("suspend", "resume") if a in body), None)
+    if not verb:
+        raise HTTPException(status_code=400, detail="action must be 'suspend', 'resume' or 'cancel'")
+    ok = ("CREATE_COMPLETE", "UPDATE_COMPLETE", "RESUME_COMPLETE") if verb == "SUSPEND" else ("SUSPEND_COMPLETE",)
     if s.status not in ok:
-        raise HTTPException(status_code=409, detail=f"cannot {action} a stack in {s.status}")
-    servers = db.scalars(select(StackResource).where(StackResource.stack_id == s.id, StackResource.type == "OS::Nova::Server")).all()
+        raise HTTPException(status_code=409, detail=f"cannot {verb.lower()} a stack in {s.status}")
     sid = s.id
-    ids = [(r.name, r.physical_id) for r in servers]
-    _claim(db, s, f"{action.upper()}_IN_PROGRESS")
-
-    def work(db2, st):
-        for _, vm in ids:
-            api.call("compute", "POST", f"/servers/{vm}/{action}", {})
-        _set(db2, st, f"{action.upper()}_COMPLETE")
-    _run(_job(sid, action.upper(), api, work))
-    return {"id": sid, "stack_status": f"{action.upper()}_IN_PROGRESS"}
+    _run(_job(sid, _claim(db, s, verb), api))
+    return {"id": sid, "stack_status": f"{verb}_IN_PROGRESS"}

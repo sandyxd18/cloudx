@@ -104,3 +104,12 @@ def stack_suspend(ctx, ref):
 def stack_resume(ctx, ref):
     _api("post", f"{DEFAULT_URLS['orchestration']}/stacks/{ref}/actions", ctx.obj["profile"], json={"resume": None})
     click.echo(f"Stack {ref} resume started")
+
+
+@stack.command("cancel")
+@click.argument("ref")
+@click.pass_context
+def stack_cancel(ctx, ref):
+    """End a creation (it is rolled back) or an update (it stops where it is) that is running."""
+    _api("post", f"{DEFAULT_URLS['orchestration']}/stacks/{ref}/actions", ctx.obj["profile"], json={"cancel": None})
+    click.echo(f"Stack {ref} is being cancelled")

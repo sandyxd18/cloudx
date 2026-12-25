@@ -27,6 +27,7 @@ class Cloud:
             self.n += 1
             tid = f"{parts[0]}-{self.n}"
             state = {"servers": "ACTIVE", "volumes": "available"}.get(parts[0], "ACTIVE")
+            body = {("size" if k == "size_gb" else k): v for k, v in body.items()}   # as block-store answers
             self.things[tid] = {"id": tid, **body, "status": "ERROR" if body.get("name") in self.sick else state}
             return self.things[tid]
         tid = parts[1]
@@ -34,6 +35,11 @@ class Cloud:
             if 404 in ok:
                 return None
             raise eng.ResourceFailure(f"{method} {path} -> 404")
+        if path.endswith("/resize"):
+            self.things[tid]["flavor"] = body["flavor"]
+        if path.endswith("/extend"):
+            assert body["new_size"] > self.things[tid]["size"]
+            self.things[tid]["size"] = body["new_size"]
         if method == "DELETE" and len(parts) == 2:
             del self.things[tid]
         return self.things.get(tid, {})
@@ -296,13 +302,13 @@ def test_a_long_job_shows_that_it_is_alive(cloud, monkeypatch):
     s, db = cloud.s, cloud.db
     cloud.create(VOL)
     row = db.query(s.Stack).one()
-    row.status, row.updated_at = "UPDATE_IN_PROGRESS", s.now() - timedelta(minutes=5)
+    row.status, row.updated_at, row.run_id = "UPDATE_IN_PROGRESS", s.now() - timedelta(minutes=5), "r1"
     db.commit()
     monkeypatch.setattr(s, "ALIVE", 0.01)
     beat = threading.Event()
     real = s._touch
-    monkeypatch.setattr(s, "_touch", lambda ids: (real(ids), beat.set()))
-    with s._alive({row.id}):
+    monkeypatch.setattr(s, "_touch", lambda run_id: (real(run_id), beat.set()))
+    with s._alive("r1"):
         assert beat.wait(5)
     db.expire_all()
     assert s.recover_stuck_stacks(db) == 0
@@ -449,8 +455,8 @@ def test_the_ids_of_a_big_group_fit_in_their_column(cloud, monkeypatch):
 def test_a_write_that_fails_does_not_break_the_rest_of_the_run(cloud, monkeypatch):
     real, n = cloud.s._recorder, []
 
-    def recorder(db, sid):
-        rec = real(db, sid)
+    def recorder(db, sid, *run):
+        rec = real(db, sid, *run)
 
         def record(name, rtype, status, *a, **k):
             if status == "CREATE_COMPLETE" and not n:

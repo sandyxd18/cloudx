@@ -80,7 +80,11 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 
 **A creation that fails** is rolled back (`ROLLBACK_COMPLETE`), the resource that failed included. `ROLLBACK_FAILED` means that something could not be deleted; `cloudx stack resources` shows what, and deleting the stack tries again. With `--no-rollback` everything stays (`CREATE_FAILED`) until you delete the stack.
 
-A run works with the token of the user who started it, inside one orchestration-api. When that process ends, another instance marks the stack `*_FAILED` within four minutes.
+**A run** (create, update, delete, suspend, resume) works in the name of the user who started it, inside one orchestration-api.
+
+- When that process is restarted, it hands its runs over; when it dies, another instance notices after 2.5 minutes. The other instance goes on: what is complete stays, what was half made is deleted and made again. After three attempts the stack is `*_FAILED`.
+- For that, orchestration-api has a trust of the user for as long as the run lasts, 24 hours at most (`cloudx`-internal, see [identity.md](identity.md#trusts-to-a-service)). When the user is disabled or loses the role, the run ends as `*_FAILED`.
+- `cloudx stack cancel NAME` ends a creation, which is then rolled back, or an update, which stops where it is.
 
 ---
 

@@ -1,14 +1,15 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, HTTPException
-from sqlalchemy import or_, select, update
+from fastapi import APIRouter, Depends, HTTPException, Request
+from shared.auth_middleware import is_service_call
+from sqlalchemy import delete, or_, select, update
 
 from ..db import DB
 from ..deps import CurrentUser
 from ..lookups import _get_project_by_ref, _get_user_by_ref
 from ..models import AuditLog, Project, Trust, User, utcnow
-from ..schemas import ROLES, TrustIn, TrustTokenIn
+from ..schemas import ROLES, ServiceTrustIn, TrustIn, TrustTokenIn
 from ..tokens import _create_token, _decode_token, role_held
 from .tokens import _check_domain, _member_projects
 
@@ -19,6 +20,7 @@ def _trust_to_dict(t: Trust) -> dict:
         "id":              t.id,
         "trustor_user_id": t.trustor_user_id,
         "trustee_user_id": t.trustee_user_id,
+        "service":         t.service,
         "project_id":      t.project_id,
         "roles":           t.roles.split(","),
         "expires_at":      t.expires_at.isoformat() if t.expires_at else None,
@@ -145,6 +147,10 @@ def login_with_trust(payload: TrustTokenIn, current: CurrentUser, db: DB):
         raise _refuse("invalid trust")    # unknown and unusable look the same: no id oracle
     if current["sub"] != t.trustee_user_id:
         raise HTTPException(status_code=403, detail="this trust was not granted to you")
+    return _redeem(db, t, current["sub"], current.get("username"))
+
+
+def _redeem(db, t: Trust, by: str, by_name: str | None) -> dict:
     if t.revoked:
         raise _refuse("trust revoked")
     if t.expires_at and t.expires_at <= utcnow():
@@ -180,9 +186,50 @@ def login_with_trust(payload: TrustTokenIn, current: CurrentUser, db: DB):
     issued = _decode_token(token)   # JWT or Fernet
     expires_in = max(0, int(issued["exp"] - issued["iat"]))   # the real lifetime of this token, not the default
     db.add(AuditLog(
-        user_id=current["sub"], username=current.get("username"), project_id=proj.id,
+        user_id=by, username=by_name, project_id=proj.id,
         action="trust.token", resource_type="trust", resource_id=t.id,
-        details=json.dumps({"trustor_user_id": t.trustor_user_id, "trustee_user_id": t.trustee_user_id}),
+        details=json.dumps({"trustor_user_id": t.trustor_user_id, "trustee_user_id": t.trustee_user_id, **({"service": t.service} if t.service else {})}),
     ))
     db.commit()
     return {"token": token, "expires_in": expires_in, "method": "trust"}
+
+
+# ---- trusts to a service (a stack that takes an hour, say) ----
+
+JOB_LIVES = timedelta(hours=24)
+
+
+def _service_only(request: Request) -> None:
+    """Never open, also not for an admin: these routes give a token without a password."""
+    if not is_service_call(request):
+        raise HTTPException(status_code=403, detail="services only")
+
+
+@router.post("/internal/trusts", status_code=201, dependencies=[Depends(_service_only)])
+def create_service_trust(payload: ServiceTrustIn, current: CurrentUser, db: DB):
+    """The service calls with the user's own token next to its own: the trust has the project and the roles of that token."""
+    user = db.get(User, current["sub"])
+    if not user or current.get("scope_type", "project") != "project" or not current.get("project_id"):
+        raise HTTPException(status_code=400, detail="a project token of a user is needed")
+    db.execute(delete(Trust).where(Trust.service.is_not(None), Trust.expires_at < utcnow()))
+    t = Trust(trustor_user_id=user.id, service=payload.service, project_id=current["project_id"],
+              roles=",".join(current.get("roles") or [current["role"]]), expires_at=utcnow() + JOB_LIVES)
+    db.add(t)
+    db.commit()
+    return _trust_to_dict(t)
+
+
+@router.post("/internal/trusts/{trust_id}/token", status_code=201, dependencies=[Depends(_service_only)])
+def service_token(trust_id: str, payload: ServiceTrustIn, db: DB):
+    """A new token of the user, with the roles of the trust that the user still holds."""
+    t = db.get(Trust, trust_id)
+    if not t or t.service != payload.service:
+        raise _refuse("invalid trust")
+    return _redeem(db, t, t.trustor_user_id, f"service:{t.service}")
+
+
+@router.delete("/internal/trusts/{trust_id}", status_code=204, dependencies=[Depends(_service_only)])
+def end_service_trust(trust_id: str, payload: ServiceTrustIn, db: DB):
+    """The job is done. Tokens from the trust die with it."""
+    db.execute(delete(Trust).where(Trust.id == trust_id, Trust.service == payload.service))
+    db.commit()

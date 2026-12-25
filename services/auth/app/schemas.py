@@ -131,6 +131,10 @@ class TrustTokenIn(BaseModel):
     trust_id: str
 
 
+class ServiceTrustIn(BaseModel):
+    service: str = Field(pattern="^[a-z][a-z-]{1,63}$")
+
+
 class SwitchProjectIn(BaseModel):
     project_id: str
 
