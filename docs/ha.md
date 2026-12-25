@@ -220,6 +220,12 @@ The monitors, the same day (`cloudx-ha-watchdog` started on both compute nodes, 
 - The qemu of a server killed four times: started again after 7, 31 and 32 seconds, with a `server.auto_restart` event each time, and `ERROR` with the reason after the fourth. `cloudx server start` brought it back.
 - `comp01` cut off from ha-api only (`iptables`, port 8020), with two protected servers: its watchdog asked the one on `comp02`, which still reached ha-api, and destroyed both guests at 45 seconds. They were `ACTIVE` on `comp02` 99 seconds after the cut.
 
+Without any setting for the watchdog, the same day:
+
+- Each watchdog named its node like compute-worker does and found the other one. With port 8021 closed on `comp02` for a minute, the one on `comp01` no longer counted it.
+- `poweroff` in a guest: `SHUTOFF` 16 seconds later, and still so after a reboot of the node. The guest beside it, which `libvirt-guests` had shut down for that reboot, was started 30 seconds after compute-worker was back.
+- `comp01` cut off from ha-api: its protected guest was destroyed after 45 seconds and `ACTIVE` on `comp02` 99 seconds after the cut.
+
 ## Two ha-api instances
 
 A second instance may run on another node (the same `cloudx-ha-api` unit). All endpoints are active on both; only one instance runs the monitor loop, the holder of a `pg_try_advisory_lock` on the shared PostgreSQL. The lock is released automatically when the process or its connection dies, and the other instance takes it within about 10 seconds. A new leader gives every host a fresh `last_seen` (a 60-second grace period before it is judged).
