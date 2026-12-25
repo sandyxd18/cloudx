@@ -36,6 +36,7 @@ def test_a_name_may_be_written_in_full(z):
 def test_a_ttl_and_a_description_can_be_taken_away(z):
     rid = rec(z, "www", "A", "192.0.2.1", ttl=600, description="web").json()["id"]
     url = f"/zones/example.com/recordsets/{rid}"
+    assert z.get(url).json()["id"] == rid and z.get("/zones/example.com/recordsets/nope").status_code == 404
     assert z.put(url, json={"records": ["192.0.2.2"]}).json()["ttl"] == 600   # not named: stays
     out = z.put(url, json={"records": ["192.0.2.2"], "ttl": None, "description": None}).json()
     assert (out["ttl"], out["description"]) == (None, None)

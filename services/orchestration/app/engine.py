@@ -9,9 +9,12 @@ import graphlib
 import ipaddress
 import json
 import re
+import secrets
+import string
 import sys
 import time
 import uuid
+from dataclasses import dataclass, field
 
 import requests
 import yaml
@@ -20,7 +23,8 @@ from shared import catalog, proc
 from shared.refs import path_ref
 
 POLL = 3  # seconds between status polls (tests set 0)
-SERVICES = {"net": "network", "compute": "compute", "block": "volume"}
+SERVICES = {"net": "network", "compute": "compute", "block": "volume", "lb": "load-balancer", "dns": "dns", "messaging": "messaging", "object": "object-store",
+            "share": "file-store"}
 
 
 class TemplateError(ValueError):
@@ -176,6 +180,8 @@ def load(template) -> dict:
             props = {**props, "template": dumps(props["template"])}
             template = {**template, "resources": {**template["resources"], name: {**res, "properties": props}}}
         _check_refs(props, f"resource '{name}'")
+        if wrong := _fits(res["type"], props):
+            raise TemplateError(f"resource '{name}': {wrong}")
         after = res.get("depends_on") or []
         if not isinstance(after, (str, list)) or not all(isinstance(x, str) for x in after):
             raise TemplateError(f"resource '{name}': depends_on must be a name or a list of names")
@@ -383,13 +389,13 @@ def _made(api, pid: str) -> None:
         tell(pid)
 
 
-def _wait(api, svc, path, want, bad=("ERROR", "error")):
+def _wait(api, svc, path, want, bad=("ERROR", "error"), key="status"):
     for _ in range(100):
         r = api.call(svc, "GET", path)
-        if r.get("status") in want:
+        if r.get(key) in want:
             return r
-        if r.get("status") in bad:
-            raise ResourceFailure(f"{path} went to {r.get('status')}: {r.get('error_message') or ''}".strip())
+        if r.get(key) in bad:
+            raise ResourceFailure(f"{path} went to {r.get(key)}: {r.get('error_message') or r.get('status_reason') or ''}".strip())
         time.sleep(POLL)
     raise ResourceFailure(f"timed out waiting for {path}")
 
@@ -526,7 +532,9 @@ def _server_c(api, p):
     if not nets:
         raise ResourceFailure("OS::Nova::Server needs 'networks' (or 'network')")
     body = {**_pick(p, "name", "image", "flavor", "key_name", "user_data", "security_groups", "availability_zone",
-                    "volume_size"), "network": nets[0], "networks": nets[1:]}
+                    "volume_size", "server_group"), "network": nets[0], "networks": nets[1:]}
+    if group := (p.get("scheduler_hints") or {}).get("group"):
+        body.setdefault("server_group", group)
     r = api.call("compute", "POST", "/servers", body)
     _made(api, r["id"])
     s = _wait(api, "compute", f"/servers/{r['id']}", ("ACTIVE",))
@@ -758,6 +766,168 @@ def _nested_stack_u(api, pid, old_p, new_p, depth=1):
     return pid, {"outputs": outs, **outs}
 
 
+# ---- resources that one request makes: what the services call a property, and what can change ----
+
+@dataclass(frozen=True)
+class Kind:
+    svc: str
+    path: str                       # where it is made; {name} is a property: the id of what it belongs to
+    props: dict[str, str]           # property of the template -> field of the service
+    needs: tuple[str, ...] = ()
+    one: str = ""                   # where it is afterwards; `path`/{id} when empty
+    by: str = "id"                  # the field of the answer that names it
+    make: str = "POST"
+    change: tuple[str, ...] = ()    # the properties that change in place, with `how`
+    how: str = "PUT"
+    always: tuple[str, ...] = ()    # the properties that such a request needs in any case
+    unset: dict = field(default_factory=dict)   # what such a property goes back to when the template does not have it any more; null when it is not here
+    stays: tuple[str, ...] = ()     # those that stay as they are then
+    preset: tuple = ()              # fields with a value that the service has no default for
+    shows: tuple[str, ...] = ()     # fields that become attributes besides those of `props`
+    ready: tuple = ()               # (field, value) to wait for
+    data: str = ""                  # what is lost when it is replaced, so that it is not done unasked
+    also: dict[str, str] = field(default_factory=dict)   # other names of properties, as Heat has them
+
+    def parents(self) -> list[str]:
+        return re.findall(r"{(\w+)}", self.path)
+
+    def where(self, ids: str | None = None):
+        """The path of one that exists. Its id in the stack is what this path has between slashes, such as zone/record."""
+        path = self.one or f"{self.path}/{{id}}"
+        names = re.findall(r"{(\w+)}", path)
+        return names if ids is None else path.format(**dict(zip(names, ids.split("/"), strict=True)))
+
+
+def _same_name(*names) -> dict[str, str]:
+    return {n: n for n in names}
+
+
+_TIMES = ("connection_limit", "timeout_client", "timeout_connect", "timeout_server")
+_TLS = ("certificate_id", "sni_certificate_ids", "tls_min_version", "tls_ciphers", "http2", "insert_headers", "allowed_cidrs")
+_MEMBER = ("weight", "backup", "monitor_address", "monitor_port")
+_MONITOR = ("type", "delay", "timeout", "max_retries", "url_path", "http_method", "expected_codes")
+_QUEUE = ("description", "metadata", "default_ttl", "default_delay", "max_message_bytes", "dead_letter_queue", "max_claims")
+KINDS = {
+    "OS::Nova::KeyPair": Kind("compute", "/keypairs/import", _same_name("name", "public_key"), ("public_key",), one="/keypairs/{id}", by="name", shows=("fingerprint",)),
+    "OS::Nova::ServerGroup": Kind("compute", "/server-groups", _same_name("name", "policy")),
+    "OS::Octavia::LoadBalancer": Kind(
+        "lb", "/load-balancers", {**_same_name("name", "lb_type", "floating_network", "topology"), "vip_network": "vip_network_id", "vip_subnet": "vip_subnet_id"},
+        ("vip_network",), change=("name", "topology"), stays=("topology",), preset=(("lb_type", "ALB"),), shows=("vip_address", "vip_port_id", "vip_floating_ip"),
+        ready=("provisioning_status", "ACTIVE"), also={"vip_network_id": "vip_network", "vip_subnet_id": "vip_subnet"}),
+    "OS::Octavia::Listener": Kind("lb", "/load-balancers/{loadbalancer}/listeners", _same_name("name", "protocol", "protocol_port", *_TIMES, *_TLS),
+                                  ("loadbalancer", "protocol", "protocol_port"), one="/listeners/{id}", change=("name", *_TIMES, *_TLS)),
+    "OS::Octavia::Pool": Kind("lb", "/listeners/{listener}/pools", _same_name("name", "protocol_port", "lb_algorithm", "session_persistence"),
+                              ("listener", "protocol_port"), one="/pools/{id}", change=("name", "protocol_port", "lb_algorithm", "session_persistence"),
+                              unset={"lb_algorithm": "ROUND_ROBIN"}),
+    "OS::Octavia::PoolMember": Kind("lb", "/pools/{pool}/members", _same_name("name", "address", "protocol_port", *_MEMBER), ("pool", "address"), change=("name", *_MEMBER),
+                                    unset={"weight": 1, "backup": False}),
+    "OS::Octavia::HealthMonitor": Kind("lb", "/pools/{pool}/health-monitors", _same_name(*_MONITOR), ("pool", "type"), one="/pools/{pool}/health-monitors", change=_MONITOR,
+                                       unset={"delay": 5, "timeout": 5, "max_retries": 3, "url_path": "/", "http_method": "GET"}),
+    "OS::Designate::Zone": Kind("dns", "/zones", _same_name("name", "email", "ttl", "description", "scope"), ("name",), change=("email", "ttl", "description"), how="PATCH",
+                                unset={"ttl": 300},
+                                shows=("name_servers",), data="the records in it"),
+    "OS::Designate::RecordSet": Kind("dns", "/zones/{zone}/recordsets", _same_name("name", "type", "records", "ttl", "description"), ("zone", "name", "type", "records"),
+                                     change=("records", "ttl", "description"), always=("records",)),
+    "OS::Zaqar::Queue": Kind("messaging", "/queues", _same_name("name", *_QUEUE), make="PUT", change=_QUEUE, how="PATCH",
+                             unset={"description": "", "metadata": {}, "default_ttl": 3600, "default_delay": 0, "max_message_bytes": 65536}, data="its messages"),
+    "OS::Swift::Container": Kind("object", "/buckets", {**_same_name("name", "visibility"), "bucket_type": "bucket_type_id"}, change=("visibility",), how="PATCH", unset={"visibility": "private"},
+                                 shows=("endpoint_url",), data="its objects"),
+    "OS::Manila::Share": Kind("share", "/shares", {"name": "name", "share_network": "share_network_id", "size": "size_gb", "snapshot": "snapshot_id"}, ("share_network", "size"),
+                              shows=("export_location",), ready=("status", "available"), data="its files"),
+}
+
+
+def _named(kind: Kind, p: dict) -> dict:
+    return {kind.also.get(k, k): v for k, v in p.items()}
+
+
+def _fits(rtype: str, raw: dict) -> str | None:
+    """What is wrong with the names of the properties, or None."""
+    needs, known = NEEDS.get(rtype, ((), None))
+    if known is None:
+        return None
+    have = set(_named(KINDS[rtype], raw) if rtype in KINDS else raw)
+    if missing := [n for n in needs if n not in have]:
+        return f"{rtype} needs {', '.join(missing)}"
+    if odd := sorted(have - known):
+        return f"{rtype} has no {', '.join(odd)}; it has {', '.join(sorted(known))}"
+    return None
+
+
+def _seen(kind: Kind, r: dict) -> dict:
+    """What the service says of the properties, as attributes. Also what a later check compares with."""
+    return {**{k: r[f] for k, f in kind.props.items() if f in r}, **{k: r[k] for k in kind.shows if k in r}}
+
+
+def _kind_c(kind: Kind):
+    def make(api, p):
+        p = _named(kind, p)
+        above = {n: _seg(p[n]) for n in kind.parents()}
+        body = {**dict(kind.preset), **{f: p[k] for k, f in kind.props.items() if p.get(k) is not None}}
+        path = kind.path.format(**above)
+        if kind.make == "PUT":
+            path = f"{path}/{_seg(body.pop('name'))}"
+        r = api.call(kind.svc, kind.make, path, body)
+        pid = "/".join({**above, "id": _seg(r[kind.by])}[n] for n in kind.where())
+        _made(api, pid)
+        if kind.ready:
+            r = _wait(api, kind.svc, kind.where(pid), (kind.ready[1],), key=kind.ready[0])
+        return pid, _seen(kind, r)
+    return make
+
+
+def _kind_d(kind: Kind):
+    def drop(api, pid):
+        api.call(kind.svc, "DELETE", kind.where(pid), ok=(200, 202, 204, 404))
+        if kind.ready:
+            _gone(api, kind.svc, kind.where(pid))
+    return drop
+
+
+def _kind_u(kind: Kind):
+    def change(api, pid, old_p, new_p):
+        old_p, new_p = _named(kind, old_p), _named(kind, new_p)
+        body = {kind.props[k]: kind.unset.get(k) if new_p.get(k) is None else new_p[k] for k in kind.change
+                if old_p.get(k) != new_p.get(k) and not (new_p.get(k) is None and k in kind.stays)}
+        body.update({kind.props[k]: new_p.get(k) for k in kind.always if body})
+        r = api.call(kind.svc, kind.how, kind.where(pid), body) if body else {}
+        return pid, _seen(kind, r or {})
+    return change
+
+
+def _share_u(api, pid, old_p, new_p):
+    path = f"/shares/{pid}"
+    share = _wait(api, "share", path, ("available",))
+    if _gb(new_p) > int(share.get("size_gb") or 0):   # a run that died may have done it
+        api.call("share", "POST", f"{path}/extend", {"size_gb": _gb(new_p)})
+        share = _wait(api, "share", path, ("available",))
+    return pid, _seen(KINDS["OS::Manila::Share"], share)
+
+
+def _attach_c(api, p):
+    vol = _seg(p["volume_id"])
+    api.call("block", "POST", f"/volumes/{vol}/attach", {"server": p["instance_uuid"]})
+    return f"{vol}/{_seg(p['instance_uuid'])}", {}
+
+
+def _attach_d(api, pid):
+    vol, server = pid.split("/")
+    v = api.call("block", "GET", f"/volumes/{vol}", ok=(200, 404))
+    if v and v.get("attached_to_server_id") == server:   # not when it is somewhere else by now
+        api.call("block", "POST", f"/volumes/{vol}/detach", {})
+
+
+_LETTERS = {"lettersdigits": string.ascii_letters + string.digits, "letters": string.ascii_letters, "lowercase": string.ascii_lowercase,
+            "uppercase": string.ascii_uppercase, "digits": string.digits, "hexdigits": "0123456789abcdef"}
+
+
+def _random_c(api, p):
+    letters, length = _LETTERS.get(p.get("sequence", "lettersdigits")), p.get("length", 32)
+    if not letters or not str(length).isdigit() or not 0 < int(length) <= 512:
+        raise ResourceFailure(f"OS::Heat::RandomString: length is 1 to 512, sequence is one of {', '.join(_LETTERS)}")
+    return str(uuid.uuid4()), {"value": "".join(secrets.choice(letters) for _ in range(int(length)))}
+
+
 TYPES = {
     "OS::Neutron::Net": (_net_c, _del("net", "/networks"), None),
     "OS::Neutron::Subnet": (_subnet_c, _del("net", "/subnets"), None),
@@ -771,6 +941,15 @@ TYPES = {
     "Cloudx::AutoScalingGroup": (_asg_c, _asg_d, _asg_u),
     "OS::Heat::Stack": (_nested_stack_c, _nested_stack_d, _nested_stack_u),
     "Cloudx::Stack": (_nested_stack_c, _nested_stack_d, _nested_stack_u),
+    "OS::Cinder::VolumeAttachment": (_attach_c, _attach_d, None),
+    "OS::Heat::RandomString": (_random_c, lambda api, pid: None, None),
+    **{t: (_kind_c(k), _kind_d(k), _kind_u(k)) for t, k in KINDS.items()},
+}
+TYPES["OS::Manila::Share"] = (*TYPES["OS::Manila::Share"][:2], _share_u)
+NEEDS = {   # (properties that must be there, all that there are). Of the other types nothing is said beforehand
+    **{t: (k.needs, {*k.props, *k.parents(), "name"}) for t, k in KINDS.items()},
+    "OS::Cinder::VolumeAttachment": (("volume_id", "instance_uuid"), {"volume_id", "instance_uuid", "name"}),
+    "OS::Heat::RandomString": ((), {"length", "sequence", "salt", "name"}),
 }
 
 
@@ -867,7 +1046,11 @@ IN_PLACE = {   # the properties that change without a new resource; a volume onl
     "OS::Neutron::SecurityGroup": {"rules"},
     "OS::Neutron::FloatingIPAssociation": {"floatingip_id", "server_id", "port_id"},
     "Cloudx::AutoScalingGroup": {"size", "name", "image", "flavor", "network"},
+    "OS::Manila::Share": {"size"},
+    **{t: set(k.change) for t, k in KINDS.items() if k.change},
 }
+GROWS = ("OS::Cinder::Volume", "OS::Manila::Share")
+KEEPS = ("OS::Cinder::Volume", "OS::Nova::Server", "OS::Manila::Share")   # when they go, they go last
 
 
 def _gb(props: dict) -> int:
@@ -880,7 +1063,7 @@ def _gb(props: dict) -> int:
 def _in_place(rtype: str, keys: set[str], old_p: dict, new_p: dict) -> bool:
     if rtype in NESTED:
         return True
-    if rtype == "OS::Cinder::Volume" and "size" in keys and _gb(new_p) < _gb(old_p):
+    if rtype in GROWS and "size" in keys and _gb(new_p) < _gb(old_p):
         return False
     return keys <= IN_PLACE.get(rtype, set())
 
@@ -891,6 +1074,9 @@ def _spare_data(name: str, rtype: str, own: set[str], via: set[str]) -> None:
     if rtype == "OS::Cinder::Volume":
         raise TemplateError(f"resource '{name}': a change of {', '.join(sorted(own) or sorted(via))} would replace the volume and delete its data. Only its size "
                             "can change, and only grow. To replace it, give the resource another name in the template")
+    if rtype in KINDS and KINDS[rtype].data:
+        raise TemplateError(f"resource '{name}': a change of {', '.join(sorted(own) or sorted(via))} would replace it and delete {KINDS[rtype].data}. In place it changes: "
+                            f"{', '.join(sorted(IN_PLACE[rtype]))}. To replace it, give the resource another name in the template")
     if rtype in ("OS::Nova::Server", "Cloudx::AutoScalingGroup"):
         cause = own - IN_PLACE[rtype]
         if not cause:
@@ -940,7 +1126,7 @@ def plan(old_template: dict, old_params: dict, new_template: dict, new_params: d
         own = {k for k in set(was) | set(new) if not _same(was.get(k), new.get(k), shown[n].get(k, new.get(k)))}
         text = (old_template["resources"].get(n) or {}).get("properties") or raw
         own -= {k for k in follows if text.get(k) == raw[k]}   # different only because of what it refers to
-        if back and rtype == "OS::Cinder::Volume" and _gb(new) < _gb(was):
+        if back and rtype in GROWS and _gb(new) < _gb(was):
             own.discard("size")
         changes[n] = own | follows
         if old["type"] == rtype and not changes[n]:
@@ -1014,7 +1200,7 @@ def _last(old_template, new_template, new_params, stack_name, how, state, was, m
     new = {(new_template["resources"][n]["type"], (p.get("name") if isinstance(p.get("name"), str) else None) or f"{stack_name}-{n}")
            for n, p in ((r["name"], r["properties"]) for r in preview(new_template, new_params)) if how.get(n) in ("create", "replace")}
     old = old_template["resources"]
-    todo = [n for n in state if n not in how and n in old and was[n] in ("OS::Cinder::Volume", "OS::Nova::Server")
+    todo = [n for n in state if n not in how and n in old and was[n] in KEEPS
             and (was[n], made.get(n, {}).get("properties", {}).get("name") or f"{stack_name}-{n}") not in new]
     last = set()
     while todo:
@@ -1051,7 +1237,7 @@ def _rules(rules) -> list[str]:
     return sorted(text(r) for r in rules or [])
 
 
-def look(api, rtype: str, pid: str, props: dict) -> tuple[str, list[dict]]:
+def look(api, rtype: str, pid: str, props: dict, attrs: dict | None = None) -> tuple[str, list[dict]]:
     """("IN_SYNC" | "MODIFIED" | "DELETED" | "UNKNOWN", differences) of a resource, compared with what the stack gave it."""
     def differ(k, expected, actual):
         return [] if expected == actual else [{"property": k, "expected": expected, "actual": actual}]
@@ -1060,7 +1246,20 @@ def look(api, rtype: str, pid: str, props: dict) -> tuple[str, list[dict]]:
         r = api.call(svc, "GET", path, ok=(200, 404))
         return None if r is None or str(r.get("status", "")).lower() == "deleted" else r
     try:
-        if rtype == "Cloudx::AutoScalingGroup":
+        if rtype == "OS::Heat::RandomString":
+            diff = []
+        elif rtype == "OS::Cinder::VolumeAttachment":
+            vol, server = pid.split("/")
+            if (get("block", f"/volumes/{vol}") or {}).get("attached_to_server_id") != server:
+                return "DELETED", []
+            diff = []
+        elif rtype in KINDS:
+            kind = KINDS[rtype]
+            r = get(kind.svc, kind.where(pid))
+            if r is None:
+                return "DELETED", []
+            diff = [d for k, f in kind.props.items() if k in (attrs or {}) and f in r for d in differ(k, attrs[k], r[f])]
+        elif rtype == "Cloudx::AutoScalingGroup":
             diff = [d for sid in filter(None, pid.split(",")) for d in differ(f"server {sid}", "exists", "exists" if get("compute", f"/servers/{sid}") else "deleted")]
         elif rtype == "OS::Neutron::RouterInterface":
             router, subnet = pid.split("/")

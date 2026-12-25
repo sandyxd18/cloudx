@@ -233,7 +233,7 @@ The last two are sub-actions of one route; its other sub-actions (`os-migrate_vo
 | `dns:dnssec:create` | `POST /zones/{ref}/dnssec` |
 | `dns:dnssec:delete` | `DELETE /zones/{ref}/dnssec` |
 | `dns:recordset:create` | `POST /zones/{ref}/recordsets` |
-| `dns:recordset:list` | `GET /zones/{ref}/recordsets`, `GET /zones/{ref}/recordsets/{name}/{type}`, `GET /recordsets` |
+| `dns:recordset:list` | `GET /zones/{ref}/recordsets`, `GET /zones/{ref}/recordsets/{id}`, `GET /zones/{ref}/recordsets/{name}/{type}`, `GET /recordsets` |
 | `dns:recordset:update` | `PUT /zones/{ref}/recordsets/{id}`, `PUT /zones/{ref}/recordsets/{name}/{type}` |
 | `dns:recordset:delete` | `DELETE /zones/{ref}/recordsets/{id}`, `DELETE /zones/{ref}/recordsets/{name}/{type}` |
 | `dns:secondary:create` | `POST /zones/{ref}/secondaries` |

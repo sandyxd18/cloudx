@@ -25,7 +25,9 @@ def _api_routes(routes):
     """
     for route in routes:
         if hasattr(route, "effective_candidates"):
-            yield from _api_routes(route.effective_candidates())
+            build = getattr(route, "_get_api_route_context", None)   # from 0.168.5 on a route is a bare candidate until it is asked for
+            yield from _api_routes(c if build is None or hasattr(c, "dependant") or hasattr(c, "effective_candidates") else build(c)
+                                   for c in route.effective_candidates())
         elif getattr(route, "dependant", None) is not None and getattr(route, "methods", None):
             yield route
 

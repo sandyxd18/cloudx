@@ -121,6 +121,12 @@ def search_recordsets(current: Caller("recordset:list"), db: DB, q: str = "", ty
     return {"recordsets": [record_out(r, z) for r, z in rows[:limit]], "truncated": len(rows) > limit}
 
 
+@router.get("/zones/{ref}/recordsets/{rid}")
+def get_recordset(ref: str, rid: str, current: Caller("recordset:list"), db: DB):
+    z = zone_of(db, ref, current)
+    return record_out(_found(db.scalar(readable(select(RecordSet).where(RecordSet.id == rid), z, current)), z), z)
+
+
 @router.put("/zones/{ref}/recordsets/{rid}")
 def update_recordset(ref: str, rid: str, body: RecordSetUpdate, current: Caller("recordset:update"), db: DB):
     z = own_records(zone_of(db, ref, current, write=True))

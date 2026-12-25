@@ -72,7 +72,12 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 | `OS::Neutron::FloatingIPAssociation` | all | |
 | `Cloudx::AutoScalingGroup` | `size`; `name`, `image`, `flavor` and `network` for the servers that come later | replaced |
 | nested stack | its template and parameters | |
-| networks, subnets, router interfaces, floating IPs | | replaced |
+| `OS::Octavia::LoadBalancer`, `Listener`, `Pool`, `PoolMember`, `HealthMonitor` | what the service can change, not the protocol, port or address | replaced |
+| `OS::Designate::Zone`, `RecordSet` | `email`, `ttl`, `description`; `records` | a zone is refused, a record set replaced |
+| `OS::Zaqar::Queue` | everything except `name` | refused: its messages would go |
+| `OS::Swift::Container` | `visibility` | refused: its objects would go |
+| `OS::Manila::Share` | `size`, upwards | refused: its files would go |
+| networks, subnets, router interfaces, floating IPs, `OS::Nova::KeyPair`, `OS::Nova::ServerGroup`, `OS::Cinder::VolumeAttachment`, `OS::Heat::RandomString` | | replaced |
 
 - What uses a replaced resource changes with it. When that would replace a server, the update is refused, because the data on its disk would go.
 - A refused update answers 400 and changes nothing. To replace a volume, or to rename a server, give the resource another name in the template: the old one is then deleted because you removed it.
@@ -82,6 +87,30 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 - Servers and volumes that you removed from the template are deleted at the very end, when nothing can fail any more. Exception: something new has the same name.
 
 **`cloudx stack check NAME`** compares every resource with what the stack gave it: `IN_SYNC`, `MODIFIED` with the differences, `DELETED`, or `UNKNOWN` when a service does not answer. The next update, also with the same template, makes a deleted resource again. A modified one stays as it is.
+
+**Resources of other services**, with the properties that they need:
+
+| Resource | Needs | Also |
+|---|---|---|
+| `OS::Octavia::LoadBalancer` | `vip_network` | `vip_subnet`, `lb_type` (`ALB` when left out, or `NLB`), `topology`, `floating_network` |
+| `OS::Octavia::Listener` | `loadbalancer`, `protocol`, `protocol_port` | timeouts, `connection_limit`, `allowed_cidrs`, `certificate_id` and the other TLS settings |
+| `OS::Octavia::Pool` | `listener`, `protocol_port` | `lb_algorithm`, `session_persistence` |
+| `OS::Octavia::PoolMember` | `pool`, `address` | `protocol_port`, `weight`, `backup`, `monitor_address`, `monitor_port` |
+| `OS::Octavia::HealthMonitor` | `pool`, `type` | `delay`, `timeout`, `max_retries`, `url_path`, `http_method`, `expected_codes` |
+| `OS::Designate::Zone` | `name` | `email`, `ttl`, `description`, `scope` |
+| `OS::Designate::RecordSet` | `zone`, `name`, `type`, `records` | `ttl`, `description` |
+| `OS::Zaqar::Queue` | | the settings of a queue |
+| `OS::Swift::Container` | | `visibility`, `bucket_type` |
+| `OS::Manila::Share` | `share_network`, `size` | `snapshot` |
+| `OS::Nova::KeyPair` | `public_key` | |
+| `OS::Nova::ServerGroup` | | `policy` |
+| `OS::Cinder::VolumeAttachment` | `volume_id`, `instance_uuid` | |
+| `OS::Heat::RandomString` | | `length` (32), `sequence`, `salt`; the attribute is `value` |
+
+- A property that such a resource does not have is refused, and one that you take out goes back to the default of the service. `topology` stays.
+- Useful attributes: `vip_address` and `vip_port_id` of a load balancer (the port for a `FloatingIPAssociation`), `export_location` of a share, `endpoint_url` of a container, `name_servers` of a zone.
+- A container that still has objects is not deleted, and the deletion of its stack fails with that reason.
+- The value of a `RandomString` is stored as plain text in the database, and outputs that use it show it. There is no resource for a secret of the key manager for the same reason: its text would be in the template.
 
 **Template functions:** `get_param` (also `[name, key, ...]`), `get_resource`, `get_attr`, `str_replace`, `list_join`, `if`. `conditions` with `equals`, `not`, `and`, `or`; `condition` on a resource or output leaves it out. Other functions of HOT are refused. Every template has `OS::stack_name`, `OS::stack_id` and `OS::project_id`.
 
