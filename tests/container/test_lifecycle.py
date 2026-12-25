@@ -200,3 +200,30 @@ def test_events(ct, monkeypatch):  # noqa: F811
     away(minutes=6)
     ct.delete(f"/containers/{c['id']}", params={"force": True})
     assert [k for k, _ in sent][3:] == ["container.create", "container.delete"]
+
+
+@pytest.mark.parametrize("limits, detail", [({"max_containers": 1}, "max_containers"), ({}, "memory")])
+def test_what_another_request_takes_while_the_port_is_made(ct, monkeypatch, limits, detail):  # noqa: F811
+    """The port takes a second. Who comes in between has the last place, or the last memory of the node; this one gives its port back."""
+    beat(ct, memory_mb=128)
+    api, net, locks = m(), m()._net, []
+
+    class R:
+        raise_for_status = staticmethod(lambda: None)
+        json = staticmethod(lambda: limits)
+    monkeypatch.setattr(api.requests, "get", lambda *a, **k: R)
+    monkeypatch.setattr(api, "lock_domain", lambda db, key: locks.append(key), raising=False)
+
+    def slow(method, path, **kw):
+        if (method, path) == ("POST", "/ports"):
+            assert not locks      # nobody waits for the port of somebody else
+            with api.SessionLocal() as s:
+                s.add(api.Container(name="first", project_id="p1" if limits else "p2", image="i", cpu=0.1, memory_mb=128, network_id="n", subnet_id="s", port_id="p0",
+                                    port_name="p0", ip="10.0.0.9", mac="m", prefix=24, data_path="/data", host="node1"))
+                s.commit()
+        return net(method, path, **kw)
+    monkeypatch.setattr(api, "_net", slow)
+    r = mk(ct)
+    assert r.status_code in (409, 413) and detail in r.json()["detail"], r.text
+    assert locks == ["container:p1", "container:node:node1"][:1 if limits else 2] and ("DELETE", "/ports/port1") in [x[:2] for x in ct.calls]
+    assert [c["name"] for c in ct.get("/containers").json()["items"]] == (["first"] if limits else [])

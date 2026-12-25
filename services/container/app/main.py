@@ -23,7 +23,7 @@ from shared import catalog, policy, segments
 from shared.auth_middleware import InternalAuth
 from shared.cors import cors_origins
 from shared.ct_validate import check_data_path, check_env, check_image, check_limits
-from shared.domain import can_see, check_domain_caps, owns, visible_projects
+from shared.domain import can_see, check_domain_caps, lock_domain, owns, visible_projects
 from shared.events import about
 from shared.internal import internal_headers, on_behalf_headers
 from shared.request_id_middleware import RequestIDMiddleware
@@ -183,8 +183,9 @@ def _out(c: Container, live: set[str]) -> dict:
 
 USED = {"max_containers": func.count(), "max_container_vcpus": func.coalesce(func.sum(Container.cpu), 0), "max_container_ram_mb": func.coalesce(func.sum(Container.memory_mb), 0)}
 
-def _check_quota(db: Session, project_id: str, **more: float) -> None:
-    """413 when the project, or its domain, would have more than it may. What is being deleted does not count."""
+def _check_quota(db: Session, project_id: str, last: bool = True, **more: float) -> None:
+    """413 when the project, or its domain, would have more than it may. What is being deleted does not count.
+    `last`: nobody else gets room in the project until the commit; not for a look before something that takes time."""
     try:
         r = requests.get(f"{AUTH_API_URL}/internal/projects/{project_id}/quota", headers=internal_headers(), timeout=5)
         r.raise_for_status()
@@ -196,6 +197,8 @@ def _check_quota(db: Session, project_id: str, **more: float) -> None:
     def used(key: str, ids: list[str]) -> float:
         return db.scalar(select(USED[key]).select_from(Container).where(Container.project_id.in_(ids), Container.want != "deleting"))
     more = {k: n for k, n in more.items() if n > 0}
+    if last:
+        lock_domain(db, f"container:{project_id}")
     check_domain_caps(db, limits.get("domain"), {k: (lambda ids, k=k: used(k, ids), n) for k, n in more.items()})
     for key, n in more.items():
         if (cap := limits.get(key)) is not None and (have := used(key, [project_id])) + n > cap:
@@ -219,6 +222,14 @@ def _free(db: Session, hosts: list[str]) -> dict[str, int | None]:
     """The memory that each node has left for containers; None for one that does not say how much it gives."""
     used = dict(db.execute(select(Container.host, func.sum(Container.memory_mb)).where(Container.want != "deleting").group_by(Container.host)).all())
     return {h.host: None if h.memory_mb is None else h.memory_mb - used.get(h.host, 0) for h in db.scalars(select(Host).where(Host.host.in_(hosts)))}
+
+
+def _check_room(db: Session, host: str, more_mb: int) -> None:
+    """409 when the node cannot have this much more. Until the commit nobody else gets memory there."""
+    lock_domain(db, f"container:node:{host}")
+    free = _free(db, [host]).get(host)
+    if more_mb > 0 and free is not None and more_mb > free:
+        raise HTTPException(409, f"{host} has only {max(free, 0)} MB of memory left for containers")
 
 
 def _pick_host(db: Session, reach: list[str] | None, memory_mb: int) -> str:
@@ -316,7 +327,8 @@ def _check(cpu: float, memory_mb: int) -> None:
 @app.post("/containers", status_code=201)
 def create_container(body: ContainerIn, current: Caller("create"), db: DB):
     _check(body.cpu, body.memory_mb)
-    _check_quota(db, _pid(current), max_containers=1, max_container_vcpus=body.cpu, max_container_ram_mb=body.memory_mb)
+    wanted = {"max_containers": 1, "max_container_vcpus": body.cpu, "max_container_ram_mb": body.memory_mb}
+    _check_quota(db, _pid(current), last=False, **wanted)
     try:
         if body.subnet_id:
             _check_subnet(body.network_id, body.subnet_id, current)
@@ -343,6 +355,13 @@ def create_container(body: ContainerIn, current: Caller("create"), db: DB):
             raise refused from None
         log.error("container port allocation failed: %s", exc)
         raise HTTPException(502, f"Port allocation failed: {exc}") from None
+    try:   # again: others came in while the port was made
+        _check_quota(db, _pid(current), **wanted)
+        _check_room(db, host, body.memory_mb)
+    except HTTPException:
+        db.rollback()   # nobody waits while the port goes
+        _release_port(port["id"])
+        raise
     c = Container(name=body.name, project_id=_pid(current), image=body.image, command=body.command, env=body.env,
                   cpu=body.cpu, memory_mb=body.memory_mb, network_id=body.network_id, subnet_id=fixed["subnet_id"],
                   port_id=port["id"], port_name=port.get("logical_port_name") or port["name"], ip=fixed["ip_address"], mac=port["mac_address"],
@@ -386,9 +405,7 @@ def change_container(cid: str, body: ContainerPatch, current: Caller("update"), 
     cpu, memory_mb = new.get("cpu", c.cpu), new.get("memory_mb", c.memory_mb)
     _check(cpu, memory_mb)
     _check_quota(db, c.project_id, max_container_vcpus=cpu - c.cpu, max_container_ram_mb=memory_mb - c.memory_mb)
-    free = _free(db, [c.host]).get(c.host)
-    if memory_mb > c.memory_mb and free is not None and memory_mb - c.memory_mb > free:
-        raise HTTPException(409, f"{c.host} has only {max(free, 0)} MB of memory left for containers")
+    _check_room(db, c.host, memory_mb - c.memory_mb)
     for field, value in new.items():
         setattr(c, field, value)
     try:
