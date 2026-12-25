@@ -102,8 +102,8 @@ database_public_url = http://127.0.0.1:8019
 # Two ha-api instances (leader lock in PostgreSQL): list both, comma-separated, e.g.
 # ha_api_url = http://controller:8020,http://compute-01:8020
 # HA watchdog (compute nodes only; put these in /etc/cloudx/ha-watchdog/ha-watchdog.conf under [DEFAULT]):
-# ha_watchdog_host = <node_name>
-# ha_watchdog_peers = http://<other compute node>:8021   # default: the watchdogs that ha-api hears
+# ha_watchdog_host = <node_name>   # default: the name that compute-worker on this node has
+# ha_watchdog_peers = http://<other compute node>:8021   # default: the watchdogs that ha-api hears and that answer
 # ha_watchdog_timeout = 45
 # ha_watchdog_dry_run = false
 # ha_watchdog_migration_grace = 1800   # seconds a VM with a live-migration job running is left alone

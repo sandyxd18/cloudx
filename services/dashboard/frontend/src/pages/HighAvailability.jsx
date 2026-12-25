@@ -44,7 +44,7 @@ export default function HighAvailabilityPage() {
   const load = useCallback(async () => {
     try {
       const none = { items: [] }
-      const [hosts, prot, recs, srv, segments, notes] = await Promise.all([api.getHaHosts(), api.getHaProtected(), api.getHaRecoveries(), api.getServers(),
+      const [hosts, prot, recs, srv, segments, notes] = await Promise.all([isAdmin ? api.getHaHosts() : none, api.getHaProtected(), api.getHaRecoveries(), api.getServers(),
         isAdmin ? api.getHaSegments() : none, isAdmin ? api.getHaNotifications() : none])
       setData({ hosts: hosts.items, prot: prot.items, recs: recs.items, servers: srv.servers || srv.items || [], segments: segments.items, notes: notes.items })
     } catch (e) {
@@ -54,7 +54,7 @@ export default function HighAvailabilityPage() {
   }, [toast, isAdmin])
 
   // While servers are moved, the page follows.
-  const moving = data?.hosts.some(h => h.state === 'recovering')
+  const moving = data?.hosts.some(h => h.state === 'recovering') || data?.recs.some(r => r.status === 'pending' || r.status === 'running')
   useEffect(() => { load() }, [load])
   useEffect(() => {
     if (!moving) return undefined
@@ -77,8 +77,8 @@ export default function HighAvailabilityPage() {
       </Header>}>
       <Tabs tabs={[
         { id: 'protected', label: 'Protected servers', content: <Protected items={data.prot} names={names} servers={data.servers} act={act} /> },
-        { id: 'hosts', label: 'Hosts', content: <Hosts items={data.hosts} segments={data.segments} isAdmin={isAdmin} act={act} reload={load} /> },
-        ...(isAdmin ? [{ id: 'segments', label: 'Segments', content: <Segments items={data.segments} act={act} reload={load} /> }] : []),
+        ...(isAdmin ? [{ id: 'hosts', label: 'Hosts', content: <Hosts items={data.hosts} segments={data.segments} act={act} reload={load} /> },
+          { id: 'segments', label: 'Segments', content: <Segments items={data.segments} act={act} reload={load} /> }] : []),
         { id: 'recoveries', label: 'Recoveries', content: <Recoveries items={data.recs} names={names} isAdmin={isAdmin} act={act} /> },
         ...(isAdmin ? [{ id: 'reports', label: 'Reports', content: <Notifications items={data.notes} /> }] : []),
       ]} />

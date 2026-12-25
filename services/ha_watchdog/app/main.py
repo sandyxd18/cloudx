@@ -12,13 +12,15 @@ from __future__ import annotations
 
 from shared.config import load_service_config
 
-load_service_config("ha-watchdog")
+load_service_config("ha-watchdog", beside="compute-worker")   # the name of the node, and how it reaches the controllers
 
 import json
 import logging
 import os
+import random
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -31,7 +33,7 @@ from shared.watchdog_logic import decide
 from . import units
 
 log = logging.getLogger("ha-watchdog")
-HOST = os.getenv("HA_WATCHDOG_HOST") or os.getenv("COMPUTE_HOST") or os.getenv("NODE_NAME", "")
+HOST = os.getenv("HA_WATCHDOG_HOST") or os.getenv("COMPUTE_HOST") or os.getenv("NODE_NAME", "cloudx-compute-01")   # as compute-worker has it
 PEERS = [p.strip().rstrip("/") for p in os.getenv("HA_WATCHDOG_PEERS", "").split(",") if p.strip()]
 TIMEOUT = float(os.getenv("HA_WATCHDOG_TIMEOUT", "45"))
 DRY_RUN = os.getenv("HA_WATCHDOG_DRY_RUN", "false").lower() in ("1", "true", "yes")
@@ -45,6 +47,7 @@ PEER_CACHE = STATE_DIR / "peers.json"   # the peers that ha-api named, for when 
 HA_URL_FILE = STATE_DIR / "ha_api_url"   # last ha-api URL that resolved; used when the catalog cannot be reached
 MIGRATION_GRACE = float(os.getenv("HA_WATCHDOG_MIGRATION_GRACE", "1800"))  # the default live_migration_timeout
 INTERVAL = 5
+ASKED, ASK_AGAIN = 5, 60   # so many of the peers that ha-api names are asked, and so often it is seen whether they answer
 FRESH = 20  # a peer counts our contact with ha-api as alive for this long
 
 
@@ -52,6 +55,7 @@ class State:
     def __init__(self, now: float):
         self.last_ok = now
         self.killed = False
+        self.peers_at: float | None = None   # when the peers were last looked at
         self.down: list[str] = []   # services of the node that do not work, for ha-api
         self.busy_since: float | None = None  # when a domain was first left alone because of a migration job
         self.destroyed: set[str] = set()  # destroyed during this isolation, so a later pass does not do it twice
@@ -114,7 +118,7 @@ def fetch(method: str, path: str, body: dict | None = None):
 
 
 def known_peers() -> list[str]:
-    """The other watchdogs: those in the configuration, else those that ha-api named last."""
+    """The other watchdogs: those in the configuration, else those of ha-api that answered when they were last looked at."""
     if PEERS:
         return PEERS
     try:
@@ -123,16 +127,30 @@ def known_peers() -> list[str]:
         return []
 
 
+def _ask(url: str) -> bool | None:
+    """Whether this peer reaches ha-api; None when it does not answer."""
+    try:
+        r = requests.get(url + "/reach", headers=internal_headers(), timeout=3)
+        return bool(r.json().get("ha_api")) if r.status_code == 200 else None
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def _ask_all(urls: list[str]) -> dict[str, bool]:
+    if not urls:
+        return {}
+    with ThreadPoolExecutor(max_workers=16) as pool:   # side by side: a rack that is off must not hold this one up
+        return {url: answer for url, answer in zip(urls, pool.map(_ask, urls)) if answer is not None}
+
+
 def ask_peers() -> list[bool]:
-    out = []
-    for url in known_peers():
-        try:
-            r = requests.get(url + "/reach", headers=internal_headers(), timeout=3)
-            if r.status_code == 200:
-                out.append(bool(r.json().get("ha_api")))
-        except (requests.RequestException, ValueError):
-            continue
-    return out
+    return list(_ask_all(known_peers()).values())
+
+
+def meet_peers(named: list[str]) -> None:
+    """Remember which peers answer now. One that never did (its port is closed) says nothing by its silence later:
+    without this every node would take itself for the one that is cut off when all controllers are down."""
+    PEER_CACHE.write_text(json.dumps(list(_ask_all(random.sample(named, min(len(named), ASKED))))))
 
 
 def load_cache() -> list[str]:
@@ -181,8 +199,10 @@ def step(st: State, now: float) -> None:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
             CACHE.write_text(json.dumps(r.json()))
             _, answer = fetch("POST", f"/internal/watchdog/{HOST}", {"port": PORT, "down": st.down})
-            if answer is not None and answer.status_code == 200 and "peers" in answer.json():
-                PEER_CACHE.write_text(json.dumps(answer.json()["peers"]))
+            if (answer is not None and answer.status_code == 200 and "peers" in answer.json() and not PEERS
+                    and (st.peers_at is None or now - st.peers_at >= ASK_AGAIN)):
+                st.peers_at = now
+                meet_peers(answer.json()["peers"])
             if FLAG.exists():
                 _, h = fetch("GET", f"/internal/hosts/{HOST}")
                 if h is not None and h.status_code == 200 and h.json().get("state") == "up":
