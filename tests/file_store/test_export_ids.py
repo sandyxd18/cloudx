@@ -78,12 +78,12 @@ def two(**kw):
 
 
 def test_the_config_uses_the_numbers_of_the_shares():
-    cfg = render("10.0.0.9", two())
+    cfg = render("10.0.0.9", two(), "/r", "sn")
     assert cfg.index("Export_Id = 1;") < cfg.index('Pseudo = "/b"') < cfg.index("Export_Id = 7;") < cfg.index('Pseudo = "/a"')
 
 
 def test_ganesha_names_what_it_refuses_by_line():
-    cfg = render("10.0.0.9", two())
+    cfg = render("10.0.0.9", two(), "/r", "sn")
     lines = cfg.splitlines()
     first, second = [i for i, ln in enumerate(lines, 1) if ln == "EXPORT {"]
     log = "24/12/2026 16:22:17 : epoch 6b2d46ab : comp01 : nfs-ganesha-1[sigmgr] config_errs_to_log :CONFIG :CRIT :Config File (/s/ganesha.conf:{}): {}\n"
@@ -132,7 +132,7 @@ def test_shares_of_before_get_the_numbers_ganesha_gave_them(tmp_path):
 
 def test_shares_of_before_get_what_snapshots_need(tmp_path):
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'm.sqlite'}")
-    for name in ("file_store_0001", "file_store_0002", "file_store_0003", "file_store_0004", "file_store_0004"):
+    for name in ("file_store_0001", "file_store_0002", "file_store_0003", "file_store_0004", "file_store_0005", "file_store_0005"):
         run(engine, name)
     insp = sa.inspect(engine)
     from services.file_store.app.models import Base

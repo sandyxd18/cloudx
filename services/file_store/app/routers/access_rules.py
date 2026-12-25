@@ -43,7 +43,7 @@ def add_access(ref: str, body: AccessIn, current: Caller("access:create"), db: D
         raise HTTPException(409, "Rule for this address already exists") from None
     made = out(r)
     db.commit()   # nothing is held while networking-api is asked
-    peers.sync_ingress(nid)
+    peers.sync_port(nid)
     return made
 
 
@@ -63,4 +63,4 @@ def delete_access(ref: str, rule: str, current: Caller("access:delete"), db: DB)
     nid = s.share_network_id
     db.delete(r)
     db.commit()
-    peers.sync_ingress(nid)
+    peers.sync_port(nid)

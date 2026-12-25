@@ -366,7 +366,7 @@ The CLI uses the `public` endpoint from the catalog in the login response. `CLOU
 | Component | Tie |
 |---|---|
 | `block-store-worker` | the node where the volumes live (node name in `block_store_host`, node list in `BLOCK_STORE_LVM_HOSTS` on the controller, see `two-node-lvm-lab.md`) |
-| `file-store-worker` | the node whose name equals `file_store_host`; needs NFS-Ganesha |
+| `file-store-worker` | one or more nodes, each with its own name in `file_store_host` and with `file_store_types`; needs NFS-Ganesha, and `ceph-common` for the type `ceph` ([file-store.md](file-store.md#configuration)) |
 | `container-worker` | every node that sets `container_host`; needs Docker |
 | `dns-worker` and BIND | one node with two IPs, `dns_public_address` (auth) and `dns_resolver_address` (resolver), or all three controllers with addresses that move ([dns.md](dns.md#several-name-servers)) |
 | `compute-worker` and the other compute workers | one per compute node, unique node name |

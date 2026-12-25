@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -11,6 +11,17 @@ class Base(DeclarativeBase):
 
 def new_id() -> str:
     return str(uuid.uuid4())
+
+
+class Node(Base):
+    """A node with a file-store-worker, as it says itself (nodes.py)."""
+    __tablename__ = "fs_nodes"
+    host: Mapped[str] = mapped_column(String, primary_key=True)
+    chassis: Mapped[str | None] = mapped_column(String, nullable=True)  # what OVN calls it
+    room: Mapped[str] = mapped_column(Text, default="{}")  # {type: free GB}, for each type it can hold now
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)  # False: nothing new comes here
+    last_seen: Mapped[datetime] = mapped_column(DateTime)
+    up_since: Mapped[datetime] = mapped_column(DateTime)  # heard without a break from then to last_seen
 
 
 class ShareNetwork(Base):
@@ -27,10 +38,14 @@ class ShareNetwork(Base):
     prefix: Mapped[int | None] = mapped_column(Integer, nullable=True)
     gateway: Mapped[str | None] = mapped_column(String, nullable=True)
     switch: Mapped[str | None] = mapped_column(String, nullable=True)
+    share_type: Mapped[str] = mapped_column(String, default="lvm", server_default="lvm")  # lvm | ceph
     host: Mapped[str] = mapped_column(String)
-    status: Mapped[str] = mapped_column(String, default="creating")  # creating | active | deleting | error
+    move_to: Mapped[str | None] = mapped_column(String, nullable=True)  # the node that gets it once `host` has let go of it
+    move_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # when that was asked
+    chassis: Mapped[str | None] = mapped_column(String, nullable=True)  # the only one that has its address, as networking-api has it (peers.sync_port)
+    status: Mapped[str] = mapped_column(String, default="creating")  # creating | active | moving | deleting | error
     status_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    ingress: Mapped[str | None] = mapped_column(Text, nullable=True)  # the addresses its security group lets in, as networking-api has them (peers.sync_ingress)
+    ingress: Mapped[str | None] = mapped_column(Text, nullable=True)  # the addresses its security group lets in, as networking-api has them (peers.sync_port)
     last_export_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # the highest one ever given to a share here
     ready_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # first time it was usable; the reaper never deletes these
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

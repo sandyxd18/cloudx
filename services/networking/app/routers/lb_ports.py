@@ -81,8 +81,11 @@ def set_virtual(ref: str, payload: VirtualIn, db: DB):
 
 @router.put("/internal/ports/{ref}/chassis", dependencies=[InternalAuth])
 def set_chassis(ref: str, payload: ChassisIn, db: DB):
-    """ALB: the only node that answers for the address, null for any. After a move the old node may still have it, when just its lb-worker stopped."""
-    port = _vip(db, ref, side=True)
+    """ALB, and file shares: the only node that answers for the address, null for any. After a move the old node may still have it, when
+    just its worker stopped."""
+    port = require_by_ref(db, Port, ref, "port")
+    if port.device_owner != lb_ports.FILE_OWNER:
+        port = _vip(db, ref, side=True)
     if port.device_owner != lb_ports.SIDE_OWNER:
         lb_ports.require_free(port)
     lb_ports.set_chassis(port, payload.chassis)

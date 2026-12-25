@@ -13,7 +13,7 @@ class Node:
         self.m, self.lvs, self.mounted, self.fail, self.calls = m, {}, {}, {}, []
         self.vg, self.refuse, self.ganesha, self.deaf = True, [], [], False   # refuse: per reload, the shares it will not export
         self.fs, self.files_mb, self.room, self.wait = {}, 0, 100 * 1024, None   # fs: size of the file system on a disk
-        self.held, self.errors = False, 0   # errors: clients that asked for a share while ganesha did not have it
+        self.serving, self.held, self.errors = [], False, 0   # errors: clients that asked for a share while ganesha did not have it
 
     def ok(self, out=""):
         return SimpleNamespace(returncode=0, stdout=out, stderr="")
@@ -113,6 +113,12 @@ class Node:
 
     # --- file systems
 
+    def do_kill(self, cmd, line):
+        for f in self.m.network.STATE.glob("*/ganesha.pid"):
+            f.unlink()
+            self.serving = []
+        return self.ok()
+
     def do_mkfs_ext4(self, cmd, line):
         name = cmd[-1].rsplit("/", 1)[1]
         self.fs[name] = self.lvs[name]["mb"]
@@ -144,16 +150,17 @@ class Node:
 
     def do_umount(self, cmd, line):
         sid = cmd[-1].rsplit("/", 1)[1]
-        if self.ganesha and sid in self.ganesha[-1]:
+        if sid in self.serving:
             return self.bad("target is busy", 32)
         del self.mounted[sid]
         return self.ok()
 
     def answer(self, start):
-        d = next(self.m.network.STATE.iterdir())
+        d = next(d for d in self.m.network.STATE.iterdir() if (d / "ganesha.conf").exists())
         cfg = (d / "ganesha.conf").read_text()
         self.ganesha.append([ln.split('"/')[1][:-2] for ln in cfg.splitlines() if "Pseudo" in ln])
-        assert all(s in self.mounted for s in self.ganesha[-1]), "exported without its files"
+        self.serving = self.ganesha[-1]
+        assert all(s in self.mounted for s in self.serving), "exported without its files"
         if len(self.ganesha) > 1 and not self.held:
             self.errors += len(set(self.ganesha[-2]) - set(self.ganesha[-1]))
         if self.deaf:
@@ -687,3 +694,13 @@ def test_a_large_log_starts_again(node):
     node.state["shares"][0]["rules"] = []
     node.m.tick()
     assert f.stat().st_size < 1000 and (f.parent / "ganesha.log.1").stat().st_size > node.m.network.LOG_MAX and status(node) == {"a": "available"}
+
+
+def test_a_client_is_remembered_once(node):
+    add(node, "a")
+    d = node.m.network.recovery({"id": "net1"})
+    for x in ("v4old/node0/one", "v4old/node0/two", "v4recov/node0/one", "v4recov/node0/long/er", "v4old/node0/long/er"):
+        (d / x).mkdir(parents=True)
+    node.m.tick()   # ganesha starts after one that died while it was waiting for its clients
+    left = sorted(str(p.relative_to(d)) for p in d.glob("*/node0/*"))
+    assert left == ["v4old/node0/long", "v4old/node0/two", "v4recov/node0/long", "v4recov/node0/one"]

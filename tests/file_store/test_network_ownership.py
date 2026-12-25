@@ -81,7 +81,7 @@ def test_an_internal_caller_allocates_on_any_network_without_an_identity(env):
         assert "X-Caller-Claims" not in headers and headers["X-Internal-Token"] == TOKEN
 
 
-def test_networking_is_asked_as_the_caller_for_the_port_only(env):
+def test_networking_is_asked_as_the_caller_for_what_they_name(env):
     env.as_(OTHER)
 
     assert create(env, network="net-p2").status_code == 201
@@ -90,8 +90,10 @@ def test_networking_is_asked_as_the_caller_for_the_port_only(env):
     for method, url, headers in env.seen["calls"]:
         if (method, url) == ("POST", "/ports"):
             assert headers["X-Caller-Claims"] == claims
-        else:
+        elif url != "/networks/net-p2":
             assert "X-Caller-Claims" not in headers, url
+    named = next(headers for method, url, headers in env.seen["calls"] if url == "/networks/net-p2")   # before it is placed; afterwards by id
+    assert named["X-Caller-Claims"] == claims
 
 
 def test_a_caller_identity_that_does_not_fit_is_a_400(env):

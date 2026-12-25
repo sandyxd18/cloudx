@@ -75,7 +75,7 @@ Package names are `cloudx-<service>`. APIs marked *nginx* listen on a unix socke
 | `object-store-api` | 8007 direct | C | S3-style buckets and objects |
 | `key-manager-api` | 8014 nginx | C | Secrets and secret containers |
 | `file-store-api` | 8017 nginx | C | NFS shares |
-| `file-store-worker` | - | one node | Thin pool per share and an NFS-Ganesha server per share network (needs `nfs-ganesha`) |
+| `file-store-worker` | - | file store nodes | A disk per share, on thin LVM or in Ceph, and an NFS-Ganesha server per share network (needs `nfs-ganesha`); share networks in Ceph go to another node when theirs is down |
 | `orchestration-api`, `orchestration-worker` | 8013 nginx | C | Stacks and auto-scaling groups |
 | `k8s-engine-api`, `k8s-engine-worker` | 8015 nginx | C | K3s clusters on CloudX VMs |
 | `container-api` | 8018 nginx | C | Single containers with a tenant IP |

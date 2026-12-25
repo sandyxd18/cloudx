@@ -48,3 +48,13 @@ def test_going_back_asks_first(monkeypatch):
 def test_a_share_needs_a_size_or_a_snapshot(monkeypatch):
     res = CliRunner().invoke(cli, ["file-store", "share", "create", "s", "--network", "n"])
     assert res.exit_code == 2 and "--size" in res.output
+
+def test_types_nodes_and_moves(monkeypatch):
+    assert run(monkeypatch, ["network", "create", "sn", "--network", "n1", "--type", "ceph"]) == [
+        ("post", "/share-networks", {"name": "sn", "network_id": "n1", "share_type": "ceph"})]
+    assert run(monkeypatch, ["network", "move", "sn"]) == [("post", "/share-networks/sn/move", {})]
+    assert run(monkeypatch, ["network", "move", "sn", "--host", "b"]) == [("post", "/share-networks/sn/move", {"host": "b"})]
+    assert run(monkeypatch, ["type", "list"]) == [("get", "/share-types", None)]
+    assert run(monkeypatch, ["node", "list"]) == [("get", "/nodes", None)]
+    assert run(monkeypatch, ["node", "disable", "b"]) == [("patch", "/nodes/b", {"enabled": False})]
+    assert run(monkeypatch, ["node", "enable", "b"]) == [("patch", "/nodes/b", {"enabled": True})]

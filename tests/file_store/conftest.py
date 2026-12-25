@@ -8,14 +8,15 @@ from tests.stack import fresh_service
 @pytest.fixture
 def fs(monkeypatch, tmp_path):
     """The API as a member of p1. `who` is the token, `m` finds names in its modules, `calls` is what networking was asked,
-    `ingress` the addresses it lets in, `events` what was sent, `broken` makes networking fail."""
+    `ingress` the addresses it lets in, `chassis` where the last port is, `reach` the nodes of a routed network, `events` what was sent,
+    `broken` makes networking fail."""
     monkeypatch.setenv("FILE_STORE_HOST", "node1")
     m = fresh_service("file_store", monkeypatch, tmp_path)
     who = {"project_id": "p1", "role": "member"}
     m.main.app.dependency_overrides[require_auth] = lambda: who
     m.main.app.dependency_overrides[require_internal] = lambda: None
     c = TestClient(m.main.app)
-    c.who, c.m, c.calls, c.network, c.ingress, c.events, c.broken = who, m, [], {}, [], [], {}
+    c.who, c.m, c.calls, c.network, c.ingress, c.events, c.broken, c.chassis, c.reach = who, m, [], {}, [], [], {}, [], None
 
     def net(method, path, caller=None, json=None, **kw):
         c.calls.append((method, path))
@@ -29,6 +30,10 @@ def fs(monkeypatch, tmp_path):
         if path.endswith("/ingress"):
             assert all((r["protocol"], r["port"]) == ("tcp", 2049) for r in json["rules"])
             c.ingress[:] = [r["remote_ip_prefix"] for r in json["rules"]]
+        if path.endswith("/chassis"):
+            c.chassis[:] = [json["chassis"]]
+        if path == "/internal/segment-hosts":
+            return {"hosts": c.reach}
         if path.startswith("/subnets/"):
             return {"cidr": "10.0.0.0/24", "gateway_ip": "10.0.0.1"}
         if path.startswith("/networks/"):
@@ -36,6 +41,7 @@ def fs(monkeypatch, tmp_path):
         return {}
 
     monkeypatch.setattr(m.peers, "net", net)
+    monkeypatch.setattr(m.peers, "draining", lambda: set())
     monkeypatch.setattr(m.access.requests, "get", lambda *a, **k: (_ for _ in ()).throw(m.requests.ConnectionError("down")))
     monkeypatch.setattr(m.access, "publish_event", lambda kind, payload: c.events.append((kind, payload)))
     return c

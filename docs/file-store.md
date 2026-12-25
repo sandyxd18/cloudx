@@ -7,13 +7,63 @@ NFS shares that VMs mount over the tenant network. It covers Manila's core featu
 | Unit | Node | Purpose |
 |---|---|---|
 | `cloudx-file-store-api` | controller | API (port 8017): share networks, shares, access rules |
-| `cloudx-file-store-worker` | storage (`file_store_host`) | one disk (thin LVM + ext4) per share, one NFS-Ganesha per share network in the netns `qfs-<id>` |
+| `cloudx-file-store-worker` | every file store node, one or more | one disk (ext4 on thin LVM or in Ceph) per share, one NFS-Ganesha per share network in the netns `qfs-<id>` |
 
-A share network is an OVN port on the tenant subnet. Its address becomes the mount target. On a [routed network](networking-rbac-scopes-segments.md#routed-provider-networks-subnets-bound-to-segments) the port takes its address from the segment that the file store node (`FILE_STORE_HOST`) reaches; a `subnet_id` of another segment, or a node that reaches none, is refused with networking-api's reason (409). VM traffic is not NATed, so per-VM ACLs apply. Ganesha is NFSv4 only, without rpcbind, on port 2049.
+A share network is an OVN port on the tenant subnet. Its address becomes the mount target. On a [routed network](networking-rbac-scopes-segments.md#routed-provider-networks-subnets-bound-to-segments) the port takes its address from the segment that its file store node reaches, and it is placed on a node that reaches one; a `subnet_id` of another segment, or when no node reaches the network, is refused with networking-api's reason (409). VM traffic is not NATed, so per-VM ACLs apply. Ganesha is NFSv4 only, without rpcbind, on port 2049.
 
-## Configuration (`/etc/cloudx/cloudx.conf`)
+## Configuration
 
-`file_store_api_url`, `file_store_host` (the same as the worker node's `node_name`), `file_store_mount_root`. On the worker node, `/etc/cloudx/file-store-worker/file-store-worker.conf` holds `file_store_api_url` pointing at the controller and `file_store_host`. The installer installs `nfs-ganesha` only on that node.
+On each file store node, `/etc/cloudx/file-store-worker/file-store-worker.conf`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `file_store_host` | - | the name of this node, the same as its `node_name` |
+| `file_store_types` | `lvm` | what it can hold: `lvm`, `ceph`, or `lvm,ceph` |
+| `file_store_mount_root` | `/var/lib/cloudx/fs` | where it mounts the disks |
+| `file_store_ceph_pool` | `ceph_pool`, else `volumes` | the pool of the images |
+| `ceph_user`, `ceph_conf`, `ceph_keyring` | -, `/etc/ceph/ceph.conf`, - | as for the block store; the lab uses `ceph_user = cloudx` |
+
+The node needs `nfs-ganesha` and `nfs-ganesha-vfs`, with `sudo systemctl disable --now nfs-ganesha`. With `lvm` it needs the volume group; with `ceph`, the package `ceph-common`, `/etc/ceph/ceph.conf` and a keyring. The Ceph user needs `profile rbd` for the monitors and for the pool, which the `client.cloudx` of the [Ceph tutorial](tutorials/ceph.md) has.
+
+On the controllers, in `/etc/cloudx/cloudx.conf`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `file_store_default_type` | `lvm` | the type of a share network that names none |
+| `file_store_host` | - | the node of new share networks until the first worker has reported; not needed otherwise |
+
+## Types and nodes
+
+| Type | Disks | When its node is down |
+|---|---|---|
+| `lvm` | in the volume group of one node | its shares are in `error` until that node is back |
+| `ceph` | images in Ceph | its shares go on on another node |
+
+```
+cloudx file-store type list
+cloudx file-store network create sn --network <network> --type ceph
+cloudx file-store node list                      # admin
+cloudx file-store network move sn --host comp02  # admin, type ceph
+cloudx file-store node disable comp01            # admin: nothing new comes here
+```
+
+A share network has one type and one node, and all its shares are there. A new one goes to a node that is up, enabled and not being drained: for `lvm` the one with the most room, for `ceph` the one with the fewest share networks.
+
+### When a node is down (`ceph`)
+
+Workers say every 5 seconds that they are alive. When one was silent for 60 seconds, its share networks of `ceph` go to other nodes with the same address and the same MAC. Before the new node opens a disk, it has Ceph cut off whoever has it open (`ceph osd blocklist`, for a year), so two nodes never write to one disk, also when the old one is alive and only cannot reach the controllers. What is cut off is that one opening of the disk, not the node: do not remove these entries by hand while the old node may still have the disk open. A node that comes back finds that the share network is not its own, and closes what it still has.
+
+The clients wait and go on without mounting again. Locks on files stay: NFS-Ganesha writes down its clients on an image of its own (`fsr-<share network>`) that moves along, and it has the same name for its clients on every node. In the lab it took 83 seconds from the power-off until the next write, and 57 seconds when the node itself was back after a quick reboot.
+
+Nothing moves when nobody was heard, for one because the controllers were away: another node has to be heard for a full minute without a break before one that is silent counts as dead.
+
+What a program was told is written stays written. A file that was created, renamed or deleted in the last 5 seconds before the crash, without a write that was synced after it, can be as it was before: ext4 writes that down every 5 seconds. That is the same for `lvm` after a crash of its node.
+
+### Before maintenance
+
+`cloudx file-store network move` moves one share network, and `cloudx host drain` moves all of `ceph` off a node that is a compute node too. The old node closes the disks first, so nothing is cut off. When it does not do that within a minute, for example because a long copy goes on, the new node takes over as after a crash. The clients wait for 10 to 30 seconds.
+
+Share networks of `lvm` cannot move. Their shares wait while the node restarts.
 
 ## Usage
 
@@ -47,7 +97,7 @@ cloudx file-store snapshot delete monday
 
 - A snapshot is taken while the share is in use. It holds the files as they were on the server at that moment; what a client has written but not yet sent is not in it, so run `sync` on the client first when that matters.
 - `revert` throws away everything written since the snapshot, and gives the share the size it had then. The clients wait for some seconds (their packets are held back meanwhile) and go on without mounting again; so do their other mounts from the same share network. A program that has a file open that is not in the snapshot gets `Stale file handle` for that file. The snapshot stays and can be used again.
-- A share from a snapshot is a full copy. It is as large as the snapshot or larger, on a share network of the same node, and it needs nothing of the snapshot once it is `available`. The copy reads the blocks in use, so it takes as long as copying the files; other shares are not held up.
+- A share from a snapshot is a full copy. It is as large as the snapshot or larger, on a share network of the same type and for `lvm` also of the same node, and it needs nothing of the snapshot once it is `available`. The copy reads the blocks in use, so it takes as long as copying the files; other shares are not held up.
 - A share with snapshots cannot be deleted; delete them first.
 - The first write to a block after a snapshot makes a copy of the block, so writing over old files is slower until that has happened. New files are not affected.
 
@@ -67,13 +117,21 @@ cloudx file-store snapshot delete monday
 
 ## Disks
 
+### lvm
+
 Each share has a thin pool of its own in the volume group (`fsp-<share>`), as large as the share and all its snapshots together. So a snapshot can never run out of room, and neither can the share because of one. The room is taken when the snapshot is made: without enough of it in the volume group, the snapshot is an `error` and the share goes on.
 
 A pool cannot be made smaller. What a smaller share or a deleted snapshot frees is used by the next snapshots of that share, and goes back to the volume group when the share is deleted.
 
 A share made before 2.0 is not in a pool. It works as it did, and is moved into one with its first snapshot, while it is in use. Its old disk stays as the base of the new one (`fsx-<share>`), so such a share takes its size once more.
 
-The disks are mounted on the node with `nosuid,nodev,noexec`.
+### ceph
+
+Each share is an RBD image `fs-<share>`, and its snapshots are snapshots of that image. Images take the room that is written, so nothing is set aside for snapshots, and a cluster that is full stops the writes of all its shares. Going back to a snapshot reads and writes the whole image, so it takes longer the larger the share is.
+
+Each image is mapped by a Ceph client of its own (`noshare`), so cutting one off cuts nothing else off.
+
+The disks of both types are mounted on the node with `nosuid,nodev,noexec`.
 
 ## When something fails
 
@@ -81,12 +139,14 @@ The disks are mounted on the node with `nosuid,nodev,noexec`.
 - A share is `available` once Ganesha exports it, not when its disk is made.
 - A change that cannot be made is given up, and the share stays `available` as it was, with the reason in `status_reason`: no room to grow, files that do not fit, a revert that failed. The size goes back to what it is.
 - A share whose disk is not on the node is an `error`. It is never replaced by an empty one.
-- A file system with errors that `e2fsck -p` does not repair is not served. An operator repairs it with `e2fsck` on `/dev/<volume group>/fs-<share-id>`; the next round goes on.
+- A file system with errors that `e2fsck -p` does not repair is not served. An operator repairs it with `e2fsck` on `/dev/<volume group>/fs-<share-id>`, or on the image `fs-<share-id>` after `rbd map` on the node of its share network; the next round goes on.
 - Each share keeps the export number it got (`export_id`), and a number is not used again on that share network. NFS clients identify a mounted share by it.
+- A share network whose node does not answer says so, and so do its shares, when it cannot go to another node: it is of the type `lvm`, or no other node can take it. That ends by itself when the node is back or another one can.
+- A file system in Ceph that gave up, because Ceph was away for too long, is opened again by itself; its clients wait.
 - When the disks of the node cannot be listed, or the volume group is not there, the worker changes nothing in that round. The reason is in `journalctl -u cloudx-file-store-worker`; what Ganesha said is in `/var/lib/cloudx/fs-state/<share-network-id>/ganesha.log` (started again at 20 MB, with one older file).
 - When networking-api does not take a change of the access rules, Ganesha still applies the rule, and the share network says that the rules are not all in force until it does.
 
-Events: `share.create`, `share.update`, `share.error`, `share.delete` ([telemetry-billing-events.md](telemetry-billing-events.md)). Policy: 21 actions `file-store:*` ([policy.md](policy.md#file-store)).
+Events: `share.create`, `share.update`, `share.error`, `share.delete`, `share_network.move` ([telemetry-billing-events.md](telemetry-billing-events.md)). Policy: 25 actions `file-store:*` ([policy.md](policy.md#file-store)); moving, and what concerns the nodes, is for admins.
 
 ## Proven in the lab
 
@@ -96,4 +156,4 @@ Ganesha listens on the port IP inside the netns without rpcbind; a VM on a compu
 
 ## Limits
 
-No SMB/CIFS, replication, NFSv3 or Kerberos. One worker node. Snapshots are not billed; only the size of the shares is. The share root is mode 0777 (access is controlled by the IP ACL and Root_Squash). Restarting the worker does not cut NFS (`KillMode=process`), but restarting Ganesha triggers a 10-second grace period. Details: `docs/releases/v0.8.5.md`.
+No SMB/CIFS, replication, NFSv3 or Kerberos. Snapshots are not billed; only the size of the shares is. The share root is mode 0777 (access is controlled by the IP ACL and Root_Squash). Restarting the worker does not cut NFS (`KillMode=process`), but restarting Ganesha makes new files wait until every client has its locks back: 10 seconds as a rule, 90 at most. Details: `docs/releases/v0.8.5.md`.

@@ -10,7 +10,7 @@ Some CloudX services can keep their data in more than one place. This page lists
 | Compute (root disk of a VM) | LVM block device, RBD image, qcow2 file | Detected from the path of the volume | – | Follows the block store: LVM and RBD |
 | Image | Files, or MinIO (S3) | `image_storage_backend` in `image-api.conf`; one for the whole service | [image-storage.md](image-storage.md) | Files. MinIO: no run recorded |
 | Object store | Local directory (`filesystem`), or S3 (MinIO, AWS S3, Ceph Object Gateway) | The bucket type of each bucket | See [Object store](#object-store) below | No run recorded |
-| File store | NFS-Ganesha on a local path | – | [file-store.md](file-store.md) | One node |
+| File store | Thin LVM on a node, or Ceph RBD, both behind NFS-Ganesha | The type of the share network (`--type`), and `file_store_types` on each node | [file-store.md](file-store.md) | Both, on two nodes of the HA lab |
 | Volume backups | MinIO (S3) | – | [snapshot.md](snapshot.md) | No run recorded |
 
 Services that have one backend only: DNS (BIND), containers (Docker), networking (OVN and Open vSwitch), and virtualization (libvirt and QEMU). The load balancer uses OVN for L4 and HAProxy for L7 listeners; that is not a choice.
@@ -196,7 +196,7 @@ The `s3` driver is meant for MinIO, AWS S3 and Ceph Object Gateway. Only the S3 
 
 ## File store
 
-NFS shares exported by NFS-Ganesha from thin LVM disks in the volume group of the node named in `file_store_host`. CephFS was not tried. See [file-store.md](file-store.md).
+NFS shares exported by NFS-Ganesha, from thin LVM disks in the volume group of a node or from RBD images in Ceph. The type is chosen for each share network. Shares in Ceph go on on another node when theirs is down. See [file-store.md](file-store.md#types-and-nodes).
 
 ## Volume replication
 

@@ -74,6 +74,7 @@ TYPES: dict[str, EventType] = {
     "share.update": _share("A file share is being resized or put back to a snapshot; `change` says what"),
     "share.error": _share("A file share does not work; the reason is in the payload, and it is tried again"),
     "share.delete": _share("A file share was deleted", ends_resource=True),
+    "share_network.move": EventType("share_network", "share_network_id", "A file share network, with its shares and its address, went to another node"),
     "telemetry.alarm.state_changed": EventType("alarm", "alarm_id", "An alarm changed its state"),
 }
 
