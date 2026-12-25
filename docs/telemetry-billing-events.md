@@ -423,6 +423,7 @@ cloudx billing summary [project_id]
 | `host.reserved_used` | host | A reserved compute node was taken into service for the servers of `for_host`; `left` says how many the segment still has. No project: for admins |
 | `host.recovered` | host | The recovery of that node has ended; `done`, `failed` and `skipped` count its servers. No project: for admins |
 | `server.auto_restart` | server | A guest that had stopped although nobody asked was started again; `reason` is what the hypervisor says, `attempt` counts the last 10 minutes |
+| `server.guest_shutdown` | server | A guest was shut down from inside; the server is `SHUTOFF` and stays so |
 | `server.recover` | server | A protected server was moved off a node that was down; `old_host` |
 | `server.recover_error` | server | A protected server could not be moved; `reason` says why |
 | `telemetry.alarm.state_changed` | alarm | An alarm changed its state |

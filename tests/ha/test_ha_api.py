@@ -78,6 +78,7 @@ def test_heartbeat_upserts_and_requires_token(ha):
     assert ha.post("/internal/heartbeat/h1", json={"initiator_iqn": "iqn.a"}).status_code in (401, 403)
     assert ha.post("/internal/heartbeat/h1", json={"initiator_iqn": "iqn.a"}, headers=HB).status_code == 200
     ha.post("/internal/heartbeat/h1", json={}, headers=HB)
+    ha.who["role"] = "admin"
     h = ha.get("/hosts").json()["items"][0]
     assert h["host"] == "h1" and h["state"] == "up" and h["has_iqn"]
 
@@ -92,6 +93,7 @@ def test_heartbeat_stores_the_address_and_keeps_it_when_a_later_beat_has_none(ha
 def test_hosts_listing_shows_the_address(ha):
     ha.post("/internal/heartbeat/h1", json={"address": "172.20.0.178"}, headers=HB)
     ha.post("/internal/heartbeat/h2", json={}, headers=HB)
+    ha.who["role"] = "admin"
     items = {h["host"]: h for h in ha.get("/hosts").json()["items"]}
     assert items["h1"]["address"] == "172.20.0.178" and items["h2"]["address"] is None
 
@@ -102,6 +104,7 @@ def test_heartbeat_does_not_unfence(ha):
         db.get(ha.m.Host, "h1").state = "fenced"
         db.commit()
     ha.post("/internal/heartbeat/h1", json={}, headers=HB)
+    ha.who["role"] = "admin"
     assert ha.get("/hosts").json()["items"][0]["state"] == "fenced"
 
 
@@ -438,7 +441,7 @@ def test_a_new_leader_does_not_take_a_silent_worker_for_one_that_was_heard(ha):
         assert db.get(ha.m.Host, "h1").last_seen == old
 
 
-def test_only_an_admin_sees_what_does_not_work_on_a_host(ha):
+def test_an_admin_sees_what_does_not_work_on_a_host(ha):
     ha.post("/internal/heartbeat/h1", json={}, headers=HB)
     ha.post("/internal/watchdog/h1", json={"port": 8021}, headers=HB)
     ha.post("/internal/heartbeat/h2", json={}, headers=HB)
@@ -448,5 +451,3 @@ def test_only_an_admin_sees_what_does_not_work_on_a_host(ha):
     ha.who["role"] = "admin"
     seen = {h["host"]: (h["faults"], h["watchdog"]) for h in ha.get("/hosts").json()["items"]}
     assert seen == {"h1": ("libvirtd does not run", True), "h2": (None, False)}
-    ha.who["role"] = "member"
-    assert all("faults" not in h and "watchdog" not in h for h in ha.get("/hosts").json()["items"])

@@ -380,7 +380,8 @@ def get_all_domain_states() -> dict[str, str]:
         conn.close()
 
 
-_STOP_REASONS = {1: "shut down from inside", 2: "destroyed", 3: "crashed", 4: "migrated", 5: "saved", 6: "failed to start", 7: "put back to a snapshot"}
+INSIDE = "shut down from inside"
+_STOP_REASONS = {1: INSIDE, 2: "destroyed", 3: "crashed", 4: "migrated", 5: "saved", 6: "failed to start", 7: "put back to a snapshot"}
 
 
 def stop_reason(name: str) -> str:

@@ -105,6 +105,7 @@ _NEW_ADMIN_ACTIONS = (
     "telemetry:metric:create",
     "telemetry:alarm:evaluate",
     # ha
+    "ha:host:list",
     "ha:host:reset",
     "ha:host:update",
     "ha:segment:list",
@@ -377,7 +378,6 @@ _PROJECT_USER_ACTIONS = (
     "messaging:subscription:delete",
     "messaging:delivery:list",
     # event
-    "ha:host:list",
     "ha:protected:list",
     "ha:protected:create",
     "ha:protected:delete",

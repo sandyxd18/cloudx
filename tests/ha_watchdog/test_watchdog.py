@@ -276,6 +276,7 @@ def test_migrating_reads_the_job_that_virsh_reports(w, monkeypatch, text, rc, ex
 
 def test_it_learns_its_peers_from_ha_api_and_remembers_them(w, monkeypatch):
     monkeypatch.setattr(w, "PEERS", [])
+    monkeypatch.setattr(w.requests, "get", lambda url, **k: Resp(200, {"ha_api": True}))
     w.net["told"] = ["http://10.0.0.2:8021"]
     st = w.State(0)
     isolate(w, st)
@@ -309,3 +310,60 @@ def test_the_checks_run_beside_the_fencing(w, monkeypatch):
     monkeypatch.setattr(Checks, "look", lambda self, now: ["ovn-controller does not run"])
     w.check(st, Checks())
     assert st.down == ["ovn-controller does not run"]
+
+
+def test_only_peers_that_answer_count(w, monkeypatch):
+    """Port 8021 is closed between the nodes and every controller is off: no node may take itself for the one that is cut off."""
+    import requests
+    w.PEERS.clear()
+    w.net["told"] = [f"http://p{i}:8021" for i in range(9)]
+    asked = []
+
+    def get(url, **k):
+        asked.append(url)
+        if "p3" in url or w.net.get("closed"):
+            raise requests.Timeout("t")
+        return Resp(200, {"ha_api": False})
+    monkeypatch.setattr(w.requests, "get", get)
+    st = w.State(0)
+    w.step(st, 0)
+    assert len(asked) == 5 and 4 <= len(w.known_peers()) <= 5 and "http://p3:8021" not in w.known_peers()
+    w.step(st, 30)
+    assert len(asked) == 5      # once a minute is enough
+    w.net["closed"] = True
+    w.step(st, 61)
+    assert w.known_peers() == []
+    w.net.update(up=False, peers=[])
+    w.step(st, 200)
+    assert w.calls == [] and not w.FLAG.exists()
+
+
+@pytest.fixture
+def conf(monkeypatch, tmp_path):
+    import shared.config as c
+    monkeypatch.setattr(c, "ETC_CLOUDX_DIR", tmp_path)
+    for k in ("HA_WATCHDOG_HOST", "COMPUTE_HOST", "NODE_NAME", "AUTH_API_URL", "HA_API_URL"):
+        monkeypatch.setenv(k, "")       # so that what the files set is taken back after the test
+        monkeypatch.delenv(k)
+
+    def write(service, text):
+        (tmp_path / service).mkdir(exist_ok=True)
+        (tmp_path / service / f"{service}.conf").write_text("[DEFAULT]\n" + text)
+    (tmp_path / "cloudx.conf").write_text("[DEFAULT]\nauth_api_url = http://127.0.0.1:8005\n")
+    return write
+
+
+def test_it_knows_the_node_from_the_compute_worker(conf):
+    import os
+
+    import services.ha_watchdog.app.main as m
+    conf("compute-worker", "compute_host = comp07\nauth_api_url = http://controller:8005\n")
+    assert importlib.reload(m).HOST == "comp07" and os.environ["AUTH_API_URL"] == "http://controller:8005"
+    conf("ha-watchdog", "ha_watchdog_host = other\nauth_api_url = http://own:8005\n")
+    assert importlib.reload(m).HOST == "other" and os.environ["AUTH_API_URL"] == "http://own:8005"
+
+
+def test_without_any_name_it_has_the_one_of_the_compute_worker(conf):
+    import services.compute_worker.app.config as worker
+    import services.ha_watchdog.app.main as m
+    assert importlib.reload(m).HOST == importlib.reload(worker).COMPUTE_HOST == "cloudx-compute-01"

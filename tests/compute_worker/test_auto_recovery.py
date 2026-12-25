@@ -41,6 +41,7 @@ def node(monkeypatch):
     monkeypatch.setattr(w, "reconcile_stale_domains", lambda: None)
     monkeypatch.setattr(w, "AUTO_RECOVERY", True)
     monkeypatch.setattr(w, "_restarts", {})
+    monkeypatch.setattr(w, "_node_goes_down", lambda: False, raising=False)
     monkeypatch.setattr(w, "conductor_mark_error", lambda sid, message: node.errors.append(message))
     monkeypatch.setattr(w, "conductor_update_server", lambda sid, fields: node.updates.append(fields))
     monkeypatch.setattr(w.libvirt_driver, "get_all_domain_states", lambda: {"d1": node.state})
@@ -79,3 +80,25 @@ def test_a_guest_that_cannot_be_started_is_shown_as_stopped(node, monkeypatch):
     monkeypatch.setattr(node.w.libvirt_driver, "start", refuse)
     node.at(0)
     assert node.updates == [{"status": "SHUTOFF"}] and node.events == []
+
+
+def test_a_guest_that_was_shut_down_from_inside_stays_off(node):
+    node.reason = node.w.libvirt_driver.INSIDE
+    node.at(0)
+    assert node.starts == node.errors == [] and node.updates == [{"status": "SHUTOFF"}]
+    assert node.events == [("server.guest_shutdown", {"server_id": "s1", "project_id": "p1"})]
+
+
+def test_a_guest_that_goes_down_with_its_node_is_not_taken_for_one_that_was_shut_down(node, monkeypatch):
+    """libvirt-guests asks every guest to shut down when the node does. They are started again after the reboot."""
+    node.reason = node.w.libvirt_driver.INSIDE
+    monkeypatch.setattr(node.w, "_node_goes_down", lambda: True)
+    node.at(0)
+    assert node.starts == node.updates == node.events == []
+
+
+@pytest.mark.parametrize("said, down", [("stopping\n", True), ("running\n", False), ("degraded\n", False), ("", False)])
+def test_the_node_goes_down_when_systemd_says_so(monkeypatch, said, down):
+    import services.compute_worker.app.main as w
+    monkeypatch.setattr(w, "run", lambda *a, **k: SimpleNamespace(stdout=said, returncode=1), raising=False)
+    assert w._node_goes_down() is down
