@@ -27,7 +27,7 @@ def stack(ctx):
 def stack_list(ctx, status):
     q = f"?status={status}" if status else ""
     data = _api("get", f"{DEFAULT_URLS['orchestration']}/stacks{q}", ctx.obj["profile"])
-    _output(data.get("stacks", data), ctx.obj["fmt"], ["id", "name", "status", "status_reason", "created_at"])
+    _output(data.get("stacks", data), ctx.obj["fmt"], ["id", "stack_name", "stack_status", "stack_status_reason", "creation_time"])
 
 
 @stack.command("show")
@@ -72,7 +72,7 @@ def stack_delete(ctx, ref):
 @click.pass_context
 def stack_resources(ctx, ref):
     data = _api("get", f"{DEFAULT_URLS['orchestration']}/stacks/{ref}/resources", ctx.obj["profile"])
-    _output(data.get("resources", data), ctx.obj["fmt"], ["name", "type", "status", "physical_id"])
+    _output(data.get("resources", data), ctx.obj["fmt"], ["resource_name", "resource_type", "resource_status", "physical_resource_id", "resource_status_reason"])
 
 
 @stack.command("events")
@@ -80,7 +80,7 @@ def stack_resources(ctx, ref):
 @click.pass_context
 def stack_events(ctx, ref):
     data = _api("get", f"{DEFAULT_URLS['orchestration']}/stacks/{ref}/events", ctx.obj["profile"])
-    _output(data.get("events", data), ctx.obj["fmt"], ["time", "resource", "status", "reason"])
+    _output(data.get("events", data), ctx.obj["fmt"], ["event_time", "resource_name", "resource_status", "resource_status_reason"])
 
 
 @stack.command("outputs")

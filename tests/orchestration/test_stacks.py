@@ -1,4 +1,5 @@
 import importlib
+from datetime import timedelta
 
 import pytest
 from fastapi import HTTPException
@@ -155,7 +156,8 @@ def test_stuck_stack_recovery_and_autoscaling_group(stk, monkeypatch):
 
     with m.SessionLocal() as db:
         # Create stack stuck in CREATE_IN_PROGRESS
-        stuck = s.Stack(project_id="p1", name="stuck_stack", status="CREATE_IN_PROGRESS", template="{}", parameters="{}")
+        stuck = s.Stack(project_id="p1", name="stuck_stack", status="CREATE_IN_PROGRESS", template="{}", parameters="{}",
+                        updated_at=s.now() - timedelta(minutes=5))
         db.add(stuck)
         db.commit()
 
