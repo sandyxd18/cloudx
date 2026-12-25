@@ -216,3 +216,19 @@ def test_another_project_sees_and_does_nothing(fs):
     mine = mk_net(fs, "mine")
     activate(fs, mine["id"])
     assert fs.post("/shares", json={"name": "c", "share_network_id": "mine", "snapshot_id": snap["id"]}).status_code == 404
+
+
+def test_the_project_is_locked_before_its_shares_are_counted(monkeypatch):
+    """Else two requests at the same moment both get the last place."""
+    import importlib
+    access = importlib.import_module("services.file_store.app.access")
+
+    class R:
+        raise_for_status = staticmethod(lambda: None)
+        json = staticmethod(lambda: {"max_shares": 5})
+    done = []
+    monkeypatch.setattr(access.requests, "get", lambda *a, **k: R)
+    monkeypatch.setattr(access, "lock_domain", lambda db, key: done.append(key), raising=False)
+    monkeypatch.setitem(access.USED, "max_shares", lambda db, ids: done.append("count") or 0)
+    access.check_quota(None, "p1", max_shares=1)
+    assert done == ["file-store:p1", "count"]
