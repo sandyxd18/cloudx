@@ -132,7 +132,7 @@ def test_shares_of_before_get_the_numbers_ganesha_gave_them(tmp_path):
 
 def test_shares_of_before_get_what_snapshots_need(tmp_path):
     engine = sa.create_engine(f"sqlite:///{tmp_path / 'm.sqlite'}")
-    for name in ("file_store_0001", "file_store_0002", "file_store_0003", "file_store_0004", "file_store_0005", "file_store_0005"):
+    for name in ("file_store_0001", "file_store_0002", "file_store_0003", "file_store_0004", "file_store_0005", "file_store_0006", "file_store_0006"):
         run(engine, name)
     insp = sa.inspect(engine)
     from services.file_store.app.models import Base

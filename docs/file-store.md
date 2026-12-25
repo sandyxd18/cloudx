@@ -1,15 +1,15 @@
-# File Store (Manila-like, NFS)
+# File Store (Manila-like, NFS and SMB)
 
-NFS shares that VMs mount over the tenant network. It covers Manila's core features, not 1:1 (see the limits).
+NFS and SMB shares that VMs mount over the tenant network. It covers Manila's core features, not 1:1 (see the limits).
 
 ## Components
 
 | Unit | Node | Purpose |
 |---|---|---|
 | `cloudx-file-store-api` | controller | API (port 8017): share networks, shares, access rules |
-| `cloudx-file-store-worker` | every file store node, one or more | one disk (ext4 on thin LVM or in Ceph) per share, one NFS-Ganesha per share network in the netns `qfs-<id>` |
+| `cloudx-file-store-worker` | every file store node, one or more | one disk (ext4 on thin LVM or in Ceph) per share, one server per share network in the netns `qfs-<id>`: NFS-Ganesha for NFS, Samba for SMB |
 
-A share network is an OVN port on the tenant subnet. Its address becomes the mount target. On a [routed network](networking-rbac-scopes-segments.md#routed-provider-networks-subnets-bound-to-segments) the port takes its address from the segment that its file store node reaches, and it is placed on a node that reaches one; a `subnet_id` of another segment, or when no node reaches the network, is refused with networking-api's reason (409). VM traffic is not NATed, so per-VM ACLs apply. Ganesha is NFSv4 only, without rpcbind, on port 2049.
+A share network is an OVN port on the tenant subnet. Its address becomes the mount target. On a [routed network](networking-rbac-scopes-segments.md#routed-provider-networks-subnets-bound-to-segments) the port takes its address from the segment that its file store node reaches, and it is placed on a node that reaches one; a `subnet_id` of another segment, or when no node reaches the network, is refused with networking-api's reason (409). VM traffic is not NATed, so per-VM ACLs apply. Ganesha is NFSv4 only, without rpcbind, on port 2049; Samba is SMB 3 only, on port 445.
 
 ## Configuration
 
@@ -24,6 +24,16 @@ On each file store node, `/etc/cloudx/file-store-worker/file-store-worker.conf`:
 | `ceph_user`, `ceph_conf`, `ceph_keyring` | -, `/etc/ceph/ceph.conf`, - | as for the block store; the lab uses `ceph_user = cloudx` |
 
 The node needs `nfs-ganesha` and `nfs-ganesha-vfs`, with `sudo systemctl disable --now nfs-ganesha`. With `lvm` it needs the volume group; with `ceph`, the package `ceph-common`, `/etc/ceph/ceph.conf` and a keyring. The Ceph user needs `profile rbd` for the monitors and for the pool, which the `client.cloudx` of the [Ceph tutorial](tutorials/ceph.md) has.
+
+For SMB the node also needs the package `samba`, with its own services off, because they would take port 445 on every address:
+
+```
+sudo apt-get install --no-install-recommends samba
+sudo systemctl mask --now smbd nmbd winbind samba-ad-dc
+sudo systemctl restart cloudx-file-store-worker
+```
+
+A worker that finds `smbd` says that its node can do SMB, and `cloudx file-store node list` shows it. Share networks for SMB only go to such nodes, so for `ceph` install it on at least two.
 
 On the controllers, in `/etc/cloudx/cloudx.conf`:
 
@@ -61,13 +71,13 @@ What a program was told is written stays written. A file that was created, renam
 
 ### Before maintenance
 
-`cloudx file-store network move` moves one share network, and `cloudx host drain` moves all of `ceph` off a node that is a compute node too. The old node closes the disks first, so nothing is cut off. When it does not do that within a minute, for example because a long copy goes on, the new node takes over as after a crash. The clients wait for 10 to 30 seconds.
+`cloudx file-store network move` moves one share network, and `cloudx host drain` moves all of `ceph` off a node that is a compute node too. The old node closes the disks first, so nothing is cut off. When it does not do that within a minute, for example because a long copy goes on, the new node takes over as after a crash. The clients wait for 10 to 30 seconds. `cloudx host drain` does not wait for them: turn the node off when `cloudx file-store node list` shows no share networks on it.
 
-Share networks of `lvm` cannot move. Their shares wait while the node restarts.
+Share networks of `lvm` cannot move. Their shares wait while the node restarts. In the lab (2026-12-25) a reboot of the node held a client up for 49 seconds, and a `cloudx host drain` with `ceph` for 18; neither gave an error.
 
 ## Usage
 
-Every command takes names or ids.
+Every command takes names or ids. The dashboard has the same under Storage, File Store, with the mount commands of each share ready to copy.
 
 ```
 cloudx file-store network create sn --network <network>
@@ -80,9 +90,38 @@ mount -t nfs4 -o vers=4.1 <ip>:/<share-id> /mnt
 
 Without an access rule, nobody can mount. Addresses/CIDRs wider than /8 are rejected (`0.0.0.0/0` is not possible). Root is always squashed. A share has at most 100 rules.
 
+When several rules fit an address, the narrowest one counts: with `10.0.0.0/24` for `rw` and `10.0.0.5` for `ro`, 10.0.0.5 only reads.
+
+### SMB
+
+For Windows, and for Linux where a password is wanted besides the address:
+
+```
+cloudx file-store network create office --network <network> --protocol smb   # shows the name and the password, once
+cloudx file-store share create data --size 5 --network office
+cloudx file-store access add data 10.0.0.5 --level rw
+cloudx file-store network password office                                    # a new password
+```
+
+On the VM, with the package `cifs-utils` on Linux:
+
+```
+sudo mount -t cifs -o vers=3.1.1,username=<name> //<ip>/<share-id> /mnt
+net use Z: \\<ip>\<share-id> /user:<name> *
+```
+
+- The protocol belongs to the share network and all its shares have it. It cannot be changed later.
+- The name and the password are for all shares of the share network. CloudX keeps only the hash that Samba needs, so a lost password cannot be shown again; make a new one. That cuts off every client that is connected with the old one.
+- A client needs both: the password, and an access rule for its address. An address with a `ro` rule mounts the share under the name `<share-id>-ro`, and is refused under the plain name; one with `rw` can use both names. `cloudx file-store share show` gives both.
+- Everything is encrypted, also when the client does not ask for it. Clients older than SMB 3 (Windows 7, for one) cannot connect.
+- All files belong to nobody, whoever wrote them: there are no users and no rights per file. Linux shows the owner and the mode that the mount options `uid`, `gid`, `file_mode` and `dir_mode` give.
+- A share network takes 256 clients at the same time.
+
+Snapshots, sizes, types and moves are the same as for NFS, with one difference. Samba does not remember its clients when it starts again, for one after a move, after its node went down or after going back to a snapshot. The clients connect again by themselves and open their files again, but another client can take a lock in between, and a program can get an error once. In the lab (type `ceph`, Linux client with the mount option `hard`), a power-off of the node took 105 seconds until the next write and gave no error; a planned move took 8 seconds, and one write got `Resource temporarily unavailable`. What a program wrote and did not sync may be missing after a power-off.
+
 ### Who reaches the address
 
-The port of a share network has a security group of its own, `fs-<port id>`. It lets in TCP 2049 from the addresses in the access rules of its shares, and nothing else. CloudX keeps it: it shows in the list of security groups, and changing it answers 409. A VM therefore needs an access rule and nothing more. The security group of the VM itself still has to let its traffic out (the `default` group does).
+The port of a share network has a security group of its own, `fs-<port id>`. It lets in TCP 2049 (NFS) or 445 (SMB) from the addresses in the access rules of its shares, and nothing else. CloudX keeps it: it shows in the list of security groups, and changing it answers 409. A VM therefore needs an access rule and nothing more. The security group of the VM itself still has to let its traffic out (the `default` group does).
 
 A share network from before 2.0 had its port in the `default` group. The first round of the worker after the upgrade gives the port the new group in place of `default`; other groups that somebody added to the port stay.
 
@@ -136,17 +175,17 @@ The disks of both types are mounted on the node with `nosuid,nodev,noexec`.
 ## When something fails
 
 - Every share, snapshot and share network has a `status_reason`. What is in `error` is tried again every round (5 seconds) and becomes `available` or `active` by itself once it works. A snapshot is the exception: it is not made later, because it would be of another moment. Delete it and make a new one.
-- A share is `available` once Ganesha exports it, not when its disk is made.
+- A share is `available` once its server offers it, not when its disk is made.
 - A change that cannot be made is given up, and the share stays `available` as it was, with the reason in `status_reason`: no room to grow, files that do not fit, a revert that failed. The size goes back to what it is.
 - A share whose disk is not on the node is an `error`. It is never replaced by an empty one.
 - A file system with errors that `e2fsck -p` does not repair is not served. An operator repairs it with `e2fsck` on `/dev/<volume group>/fs-<share-id>`, or on the image `fs-<share-id>` after `rbd map` on the node of its share network; the next round goes on.
 - Each share keeps the export number it got (`export_id`), and a number is not used again on that share network. NFS clients identify a mounted share by it.
 - A share network whose node does not answer says so, and so do its shares, when it cannot go to another node: it is of the type `lvm`, or no other node can take it. That ends by itself when the node is back or another one can.
 - A file system in Ceph that gave up, because Ceph was away for too long, is opened again by itself; its clients wait.
-- When the disks of the node cannot be listed, or the volume group is not there, the worker changes nothing in that round. The reason is in `journalctl -u cloudx-file-store-worker`; what Ganesha said is in `/var/lib/cloudx/fs-state/<share-network-id>/ganesha.log` (started again at 20 MB, with one older file).
+- When the disks of the node cannot be listed, or the volume group is not there, the worker changes nothing in that round. The reason is in `journalctl -u cloudx-file-store-worker`; what Ganesha said is in `/var/lib/cloudx/fs-state/<share-network-id>/ganesha.log` (started again at 20 MB, with one older file), and what Samba said is below `smb/` in the same directory.
 - When networking-api does not take a change of the access rules, Ganesha still applies the rule, and the share network says that the rules are not all in force until it does.
 
-Events: `share.create`, `share.update`, `share.error`, `share.delete`, `share_network.move` ([telemetry-billing-events.md](telemetry-billing-events.md)). Policy: 25 actions `file-store:*` ([policy.md](policy.md#file-store)); moving, and what concerns the nodes, is for admins.
+Events: `share.create`, `share.update`, `share.error`, `share.delete`, `share_network.move` ([telemetry-billing-events.md](telemetry-billing-events.md)). Policy: 26 actions `file-store:*` ([policy.md](policy.md#file-store)); moving, and what concerns the nodes, is for admins.
 
 ## Proven in the lab
 
@@ -154,6 +193,8 @@ With a client that writes several times a second, one file open all the time (20
 
 Ganesha listens on the port IP inside the netns without rpcbind; a VM on a compute node mounts and writes with its real IP; a VM without a rule is rejected; deleting the rule empties Clients; extending from 1 to 2 GB while mounted works; deleting the share and the share network cleans up the LV, mount, netns, OVS port and OVN port.
 
+SMB (2026-12-25, a Linux client): a wrong password is refused; the connection is SMB 3.1.1 with AES-128-GCM without the client asking for it; the name with `-ro` refuses writes; going back to a snapshot while the client writes gave no error, with a pause of 2.3 seconds; the same for growing and going back on `lvm`. Windows was not tested, because the lab has none.
+
 ## Limits
 
-No SMB/CIFS, replication, NFSv3 or Kerberos. Snapshots are not billed; only the size of the shares is. The share root is mode 0777 (access is controlled by the IP ACL and Root_Squash). Restarting the worker does not cut NFS (`KillMode=process`), but restarting Ganesha makes new files wait until every client has its locks back: 10 seconds as a rule, 90 at most. Details: `docs/releases/v0.8.5.md`.
+No replication, NFSv3 or Kerberos, and no users, Active Directory or rights per file for SMB. Snapshots are not billed; only the size of the shares is. The share root is mode 0777 (access is controlled by the IP ACL and Root_Squash). Restarting the worker does not cut NFS (`KillMode=process`), but restarting Ganesha makes new files wait until every client has its locks back: 10 seconds as a rule, 90 at most. Details: `docs/releases/v0.8.5.md`.

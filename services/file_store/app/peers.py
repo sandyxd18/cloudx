@@ -14,7 +14,7 @@ from .db import SessionLocal
 from .models import AccessRule, Node, Share, ShareNetwork, new_id
 
 log = logging.getLogger("file-store-api")
-OWNER, NFS = "cloudx:fileshare", 2049
+OWNER, PORTS = "cloudx:fileshare", {"nfs": 2049, "smb": 445}
 AWAY = (requests.RequestException, catalog.CatalogError)
 
 
@@ -89,7 +89,7 @@ def allocate(network: str, subnet_id: str | None, host: str, current: dict) -> d
         port = net("POST", "/ports", caller=current, json=payload)
         fixed = port["fixed_ips"][0]
         subnet, on = net("GET", f"/subnets/{fixed['subnet_id']}"), net("GET", f"/networks/{port['network_id']}")
-        set_ingress(port["id"], [])
+        set_ingress(port["id"], "nfs", [])
         return {"network_id": port["network_id"], "subnet_id": fixed["subnet_id"], "port_id": port["id"], "port_name": port.get("logical_port_name") or port["name"],
                 "ip": fixed["ip_address"], "mac": port["mac_address"], "prefix": int(subnet["cidr"].split("/")[1]), "gateway": subnet.get("gateway_ip"),
                 "switch": on.get("ovn_name") or on["name"], "ingress": "[]"}
@@ -115,8 +115,8 @@ def release(port_id: str | None) -> None:
                 raise
 
 
-def set_ingress(port_id: str, cidrs: list[str]) -> None:
-    net("PUT", f"/internal/ports/{port_id}/ingress", json={"rules": [{"protocol": "tcp", "port": NFS, "remote_ip_prefix": c} for c in cidrs]})
+def set_ingress(port_id: str, protocol: str, cidrs: list[str]) -> None:
+    net("PUT", f"/internal/ports/{port_id}/ingress", json={"rules": [{"protocol": "tcp", "port": PORTS[protocol], "remote_ip_prefix": c} for c in cidrs]})
 
 
 def wanted_ingress(db: Session, n: ShareNetwork) -> str:
@@ -148,7 +148,7 @@ def sync_port(nid: str) -> None:
                 n.chassis = chassis
             what = "the access rules are not all in force"
             if n.ingress != (want := wanted_ingress(db, n)):
-                set_ingress(n.port_id, json.loads(want))
+                set_ingress(n.port_id, n.protocol, json.loads(want))
                 n.ingress = want
             if n.status == "active":
                 n.status_reason = None

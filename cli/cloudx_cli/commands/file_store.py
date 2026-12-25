@@ -13,7 +13,7 @@ def _u(path: str) -> str:
 
 @cli.group("file-store")
 def file_store():
-    """Manage NFS shares (Manila-like)"""
+    """Manage file shares, NFS or SMB (Manila-like)"""
 
 @file_store.group("network")
 def network():
@@ -22,16 +22,18 @@ def network():
 @network.command("list")
 @click.pass_context
 def network_list(ctx):
-    _output(_api("get", _u("/share-networks"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["id", "name", "share_type", "ip", "host", "status", "status_reason"])
+    _output(_api("get", _u("/share-networks"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["id", "name", "protocol", "share_type", "ip", "host", "status", "status_reason"])
 
 @network.command("create")
 @click.argument("name")
 @click.option("--network", "network_id", required=True, help="Tenant network, name or id")
 @click.option("--subnet", "subnet_id", default=None)
 @click.option("--type", "share_type", type=click.Choice(["lvm", "ceph"]), help="Of its shares; see `file-store type list`")
+@click.option("--protocol", type=click.Choice(["nfs", "smb"]), help="nfs without it. smb makes a name and a password, which are shown only now")
 @click.pass_context
-def network_create(ctx, name, network_id, subnet_id, share_type):
-    body = {"name": name, "network_id": network_id, **({"subnet_id": subnet_id} if subnet_id else {}), **({"share_type": share_type} if share_type else {})}
+def network_create(ctx, name, network_id, subnet_id, share_type, protocol):
+    body = {"name": name, "network_id": network_id, **({"subnet_id": subnet_id} if subnet_id else {}), **({"share_type": share_type} if share_type else {}),
+            **({"protocol": protocol} if protocol else {})}
     _output(_api("post", _u("/share-networks"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
 
 @network.command("show")
@@ -46,6 +48,13 @@ def network_show(ctx, ref):
 @click.pass_context
 def network_rename(ctx, ref, name):
     _output(_api("patch", _u(f"/share-networks/{path_ref(ref)}"), ctx.obj["profile"], json={"name": name}), ctx.obj["fmt"])
+
+@network.command("password")
+@click.argument("ref")
+@click.pass_context
+def network_password(ctx, ref):
+    """A new password for a share network of SMB, shown only now. The connections of the old one end"""
+    _output(_api("post", _u(f"/share-networks/{path_ref(ref)}/password"), ctx.obj["profile"]), ctx.obj["fmt"])
 
 @network.command("move")
 @click.argument("ref")
@@ -63,7 +72,7 @@ def network_delete(ctx, ref):
 
 @file_store.group("share")
 def share():
-    """NFS shares"""
+    """File shares"""
 
 @share.command("list")
 @click.pass_context
@@ -172,7 +181,7 @@ def share_type():
 @share_type.command("list")
 @click.pass_context
 def type_list(ctx):
-    _output(_api("get", _u("/share-types"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["name", "default", "available", "description"])
+    _output(_api("get", _u("/share-types"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["name", "default", "available", "protocols", "description"])
 
 @file_store.group("node")
 def node():
@@ -181,7 +190,7 @@ def node():
 @node.command("list")
 @click.pass_context
 def node_list(ctx):
-    _output(_api("get", _u("/nodes"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["host", "status", "enabled", "room_gb", "share_networks", "last_seen"])
+    _output(_api("get", _u("/nodes"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["host", "status", "enabled", "room_gb", "protocols", "share_networks", "last_seen"])
 
 @node.command("disable")
 @click.argument("host")

@@ -42,7 +42,7 @@ Which packages go on which node, and what to prepare first, is in the guides (`a
 | Identity | `auth-api`: users, projects, domains, roles, access keys, service catalog |
 | Compute | `compute-api`, `conductor`, `compute-worker`: VMs, flavors, key pairs, server groups, scheduling through `placement-api` |
 | Networking | `networking-api`: networks, subnets, routers, floating IPs, security groups, VPC peering, VPN, BGP; `metadata-api`, `metadata-proxy`; `load-balancer-api`, `lb-worker` (L4 and L7); `dns-api`, `dns-worker` |
-| Storage | `block-store-api`, `block-store-worker` (LVM or Ceph RBD volumes, snapshots, backups); `image-api`; `object-store-api` (S3-style); `file-store-api` (NFS shares); `key-manager-api` |
+| Storage | `block-store-api`, `block-store-worker` (LVM or Ceph RBD volumes, snapshots, backups); `image-api`; `object-store-api` (S3-style); `file-store-api` (NFS and SMB shares); `key-manager-api` |
 | Orchestration | `orchestration-api` (stacks and auto-scaling), `k8s-engine-api` (K3s clusters), `container-api` (single containers) |
 | Platform services | `database-api` (PostgreSQL and MariaDB instances), `messaging-api` (queues and topics), `reservation-api` (capacity leases), `ha-api` and `ha-watchdog` (instance recovery), `reaper` |
 | Operations | `telemetry-api`, `billing-api`, `event-api` with workers; `/metrics` on every API |

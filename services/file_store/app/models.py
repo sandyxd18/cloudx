@@ -19,6 +19,7 @@ class Node(Base):
     host: Mapped[str] = mapped_column(String, primary_key=True)
     chassis: Mapped[str | None] = mapped_column(String, nullable=True)  # what OVN calls it
     room: Mapped[str] = mapped_column(Text, default="{}")  # {type: free GB}, for each type it can hold now
+    protocols: Mapped[str] = mapped_column(String, default="nfs", server_default="nfs")  # what it can speak: "nfs" or "nfs,smb"
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)  # False: nothing new comes here
     last_seen: Mapped[datetime] = mapped_column(DateTime)
     up_since: Mapped[datetime] = mapped_column(DateTime)  # heard without a break from then to last_seen
@@ -39,6 +40,8 @@ class ShareNetwork(Base):
     gateway: Mapped[str | None] = mapped_column(String, nullable=True)
     switch: Mapped[str | None] = mapped_column(String, nullable=True)
     share_type: Mapped[str] = mapped_column(String, default="lvm", server_default="lvm")  # lvm | ceph
+    protocol: Mapped[str] = mapped_column(String, default="nfs", server_default="nfs")  # nfs | smb
+    smb_hash: Mapped[str | None] = mapped_column(String, nullable=True)  # of its password (shared.nt_hash); good for signing in, so it is never shown
     host: Mapped[str] = mapped_column(String)
     move_to: Mapped[str | None] = mapped_column(String, nullable=True)  # the node that gets it once `host` has let go of it
     move_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # when that was asked
