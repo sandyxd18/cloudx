@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import shutil
-from shared.domain import check_domain_caps
+from shared.domain import check_domain_caps, lock_domain
 from datetime import datetime
 from urllib.parse import urlencode
 
@@ -280,8 +280,8 @@ def _check_project_quota(db: Session, project_id: str, requested_vcpus: int, req
 
     Usage comes from compute's own servers table (placement allocations are not written by compute).
     ponytail: if auth-api is unreachable the check is skipped (logged), not failed.
-    It runs twice per create: early (fail fast) and again just before the insert, so the domain advisory lock
-    is held until that insert commits. The early check alone would let parallel creates both pass.
+    It runs twice per create: early (fail fast) and again just before the insert, so the locks (of the project, and of a domain with caps)
+    are held until that insert commits. The early check alone would let parallel creates both pass.
     """
     try:
         resp = requests.get(f"{AUTH_API_URL}/internal/projects/{project_id}/quota", headers=internal_headers(), timeout=5)
@@ -290,6 +290,7 @@ def _check_project_quota(db: Session, project_id: str, requested_vcpus: int, req
     except (requests.RequestException, ValueError) as exc:
         logging.getLogger("compute-api").warning("Quota check skipped (auth-api): %s", exc)
         return
+    lock_domain(db, f"compute:{project_id}")
     live = db.scalars(select(Server).where(
         Server.project_id == project_id, Server.status.in_(LIVE_STATES))).all()
     checks = (

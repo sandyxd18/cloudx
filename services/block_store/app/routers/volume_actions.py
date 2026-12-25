@@ -9,7 +9,7 @@ from ..config import STORAGE_NFS_DRIVER, log
 from ..db import DB
 from ..lookups import _resolve_volume_type, require_snapshot, require_volume, volume_qos
 from ..models import Snapshot
-from ..service import lvm_hosts, pick_lvm_host, refuse_during_backup, refuse_if_snapshots, refuse_while_moving, running_backup
+from ..service import lvm_hosts, pick_lvm_host, refuse_during_backup, refuse_if_snapshots, running_backup, start_extend
 from ..serializers import obj_to_dict
 
 router = APIRouter()
@@ -286,24 +286,7 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
 
     # ── os-extend_volume ───────────────────────────────────────────────────
     elif "os-extend_volume" in payload:
-        new_size = payload["os-extend_volume"].get("new_size")
-        if not new_size or new_size <= volume.size_gb:
-            raise HTTPException(status_code=400, detail=f"new_size must be > current size ({volume.size_gb} GB)")
-        refuse_while_moving(volume, "extend")
-        if volume.status == "in-use":
-            raise HTTPException(status_code=409, detail="cannot extend an attached volume")
-        volume.status = "extending"
-        db.commit()
-        clients.cast_to_worker("extend_volume", {
-            "volume_id":   volume.id,
-            "name":        volume.name,
-            "path":        volume.path,
-            "backend":     volume.backend,
-            "new_size_gb": new_size,
-            **({"encryption_key_id": volume.encryption_key_id} if volume.encryption_key_id else {}),
-        })
-        db.refresh(volume)
-        return obj_to_dict(volume)
+        return start_extend(db, volume, payload["os-extend_volume"].get("new_size"))
 
     # ── revert (to the latest snapshot, like Cinder) ───────────────────────
     elif "revert" in payload:

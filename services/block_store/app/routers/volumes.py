@@ -15,17 +15,18 @@ from ..clients import _response_detail, get_server, server_locked
 from ..config import compute_api_url
 from ..db import DB
 from ..lookups import next_target_device, require_volume, volume_qos
-from ..models import Volume, VolumeQuota
+from ..models import Volume
 from ..schemas import AttachIn, InternalAttachIn, VolumeIn, VolumeInternalIn
 from ..serializers import obj_to_dict, volume_to_os_dict
 from ..service import (
-    _check_auth_volume_quota,
     _create_volume_record,
     _list_volumes_query,
     _reconcile_orphan_volumes,
     resolve_readable_image,
     refuse_if_snapshots,
     refuse_while_moving,
+    check_volume_quota,
+    start_extend,
 )
 
 router = APIRouter()
@@ -39,27 +40,7 @@ def create_volume(payload: VolumeIn, current: UserOrInternal, db: DB):
     if not size:
         raise HTTPException(status_code=400, detail="size_gb is required")
     project_id = current["project_id"]
-    # ── Quota validation ───────────────────────────────────────────
-    _check_auth_volume_quota(project_id, size, db)
-    quota = db.get(VolumeQuota, project_id)
-    if quota:
-        current_vols = db.scalars(
-            select(Volume).where(
-                Volume.project_id == project_id,
-                Volume.status.not_in(["deleting", "error"]),
-            )
-        ).all()
-        if len(current_vols) >= quota.volumes:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Volume quota exceeded: {len(current_vols)}/{quota.volumes} volumes used",
-            )
-        used_gb = sum(v.size_gb for v in current_vols)
-        if used_gb + size > quota.gigabytes:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Volume GB quota exceeded: {used_gb + size}/{quota.gigabytes} GB would be used",
-            )
+    check_volume_quota(db, project_id, 1, size)
     image_ref = payload.image or payload.image_id
     if payload.encrypted and (image_ref or payload.bootable):  # before image-api is asked anything
         raise HTTPException(status_code=400, detail="an encrypted volume cannot be created from an image or be bootable yet")
@@ -228,24 +209,7 @@ def delete_volume(ref: str, current: UserOrInternal, db: DB):
 @router.post("/volumes/{ref}/extend")
 def extend_volume(ref: str, payload: dict, current: CurrentUser, db: DB):
     volume = require_volume(db, ref, current)
-    refuse_while_moving(volume, "extend")
-    if volume.status == "in-use":
-        raise HTTPException(status_code=409, detail="cannot extend an attached volume")
-    new_size = payload.get("new_size") or payload.get("new_size_gb")
-    if not isinstance(new_size, int) or isinstance(new_size, bool) or new_size <= volume.size_gb:
-        raise HTTPException(status_code=400, detail=f"new_size must be > current size ({volume.size_gb} GB)")
-    volume.status = "extending"
-    db.commit()
-    clients.cast_to_worker("extend_volume", {
-        "volume_id": volume.id,
-        "name":      volume.name,
-        "path":      volume.path,
-        "backend":   volume.backend,
-        "new_size_gb": new_size,
-        **({"encryption_key_id": volume.encryption_key_id} if volume.encryption_key_id else {}),
-    })
-    db.refresh(volume)
-    return obj_to_dict(volume)
+    return start_extend(db, volume, payload.get("new_size") or payload.get("new_size_gb"))
 
 
 # ── Internal volume attachment (called by compute-worker) ──────────────────────

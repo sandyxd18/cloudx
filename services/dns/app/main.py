@@ -22,7 +22,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sess
 
 from shared.auth_middleware import CurrentUser, InternalAuth
 from shared.cors import cors_origins
-from shared.domain import can_see, check_domain_caps, owns, sees_all, visible_projects
+from shared.domain import can_see, check_domain_caps, lock_domain, owns, sees_all, visible_projects
 from shared.dns_validate import check_cname_rules, check_record, normalize_name, normalize_zone_name
 from shared.internal import internal_headers
 from shared.request_id_middleware import RequestIDMiddleware
@@ -220,6 +220,7 @@ def _check_quota(db: Session, project_id: str, key: str, model, extra=()) -> Non
     except (requests.RequestException, ValueError) as exc:
         log.warning("quota check skipped (auth-api): %s", exc)  # ponytail: fails open like the other services
         return
+    lock_domain(db, f"dns:{project_id}")   # after the lock on a zone, everywhere: else two requests could wait for each other
 
     def used(ids):
         return db.scalar(select(func.count()).select_from(model).where(model.project_id.in_(ids), *extra))
@@ -282,8 +283,8 @@ def create_zone(body: ZoneIn, current: CurrentUser, db: DB):
     if _overlaps_platform(body.name):
         raise HTTPException(400, f"Names under {BASE} are reserved for the platform")
     pid = _pid(current)
-    _check_quota(db, pid, "zones", Zone, (Zone.kind == "user",))
     _check_name(db, body.name, pid, current)
+    _check_quota(db, pid, "zones", Zone, (Zone.kind == "user",))
     z = Zone(name=body.name, project_id=pid, scope=body.scope, ttl=body.ttl, serial=_tick(),
              email=body.email or f"hostmaster@{body.name}", proof="admin" if sees_all(current) else None)
     db.add(z)

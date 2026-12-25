@@ -382,6 +382,8 @@ def handle_extend_volume(args: dict) -> None:
         log.info("Volume %s extended to %dGB", volume_id, new_size_gb)
     except Exception as exc:
         log.error("Failed to extend volume %s: %s", volume_id, exc, exc_info=True)
+        if args.get("old_size_gb"):   # the new size is on record since it was asked for
+            conductor_update_volume(volume_id, {"size_gb": int(args["old_size_gb"])})
         conductor_mark_volume_error(volume_id, str(exc))
 
 

@@ -2,7 +2,7 @@ import os
 
 import requests
 from fastapi import HTTPException
-from shared.domain import check_domain_caps
+from shared.domain import check_domain_caps, lock_domain
 from shared.internal import internal_headers
 from sqlalchemy import func, or_, select
 
@@ -33,6 +33,7 @@ def check_quota(db, project_id: str | None, model, key: str) -> None:
     except (requests.RequestException, ValueError) as exc:
         log.warning("quota check skipped (auth-api): %s", exc)
         return
+    lock_domain(db, f"networking:{project_id}")   # until the commit nobody else makes one in the project
     check_domain_caps(db, dom, {f"max_{key}": (lambda ids: db.scalar(
         select(func.count()).select_from(model).where(model.project_id.in_(ids), _counted(model))), 1)})
     if limit is None:
