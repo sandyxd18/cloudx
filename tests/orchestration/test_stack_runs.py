@@ -227,3 +227,15 @@ def test_a_volume_that_grew_is_not_extended_again(lab):
     lab.update(changed(VOL, "vol", size=9))
     assert lab.later() == 1 and lab.status() == "UPDATE_COMPLETE"
     assert len([1 for m, p, b in lab.log if p.endswith("/extend")]) == 1
+
+
+def test_taking_back_goes_on_too(lab):
+    old = stack(net={**NET, "properties": {"mtu": 1500}})
+    lab.create(old)
+    lab.sick = {"vm"}
+    lab.die("DELETE", "/servers/")
+    lab.update({"resources": {"net": {**NET, "properties": {"mtu": 1400}}, "vm": {**SRV, "depends_on": "net"}}}, rollback=True)
+    assert lab.status() == "UPDATE_ROLLBACK_IN_PROGRESS"
+    assert lab.later() == 1 and lab.status() == "UPDATE_ROLLBACK_COMPLETE" and "ERROR" in lab.why()
+    [net] = lab.left()
+    assert lab.things[net]["mtu"] == 1500

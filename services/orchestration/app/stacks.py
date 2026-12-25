@@ -37,6 +37,7 @@ TRIES = 3   # instances that one run may outlive, with the first
 SERVICE = {"service": "orchestration"}
 AUTH_API_URL = os.getenv("AUTH_API_URL", "http://auth-api:8000").rstrip("/")
 ID_WIDTH = 128
+GONE = "CHECK_FAILED"   # somebody deleted the resource outside of the stack
 now = lambda: datetime.now(timezone.utc)  # noqa: E731
 
 
@@ -95,6 +96,10 @@ class StackIn(BaseModel):
 class StackUpdate(BaseModel):
     template: dict | str
     parameters: dict = Field(default_factory=dict)
+    rollback: bool = True   # an update that fails is taken back
+
+
+MASK = "******"   # what is shown of a hidden parameter; sent back, it means the value that it has
 
 
 def _run(fn):  # tests replace this with an inline call
@@ -275,11 +280,16 @@ def _api(request: Request) -> eng.Api:
     return eng.Api(authorization)
 
 
+def _full(params: dict, s: Stack) -> dict:
+    return eng.pseudo(params, s.name, s.id, s.project_id)
+
+
 def _parse(template, parameters):
     try:
         t = eng.load(template)
         p = eng.merge_params(t, parameters)
         eng.order(t)
+        eng.preview(t, eng.pseudo(p, "", "", ""))   # its conditions and functions work, and nothing refers to what they leave out
         return t, p
     except eng.TemplateError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -287,7 +297,8 @@ def _parse(template, parameters):
 
 def _out(s: Stack) -> dict:
     return {"id": s.id, "stack_name": s.name, "project_id": s.project_id, "stack_status": s.status,
-            "stack_status_reason": s.status_reason, "parameters": json.loads(s.parameters),
+            "stack_status_reason": s.status_reason,
+            "parameters": {k: MASK if k in eng.hidden(json.loads(s.template)) else v for k, v in json.loads(s.parameters).items()},
             "outputs": json.loads(s.outputs), "disable_rollback": s.disable_rollback,
             "creation_time": s.created_at, "updated_time": s.updated_at}
 
@@ -335,7 +346,7 @@ def _state(db, stack_id):
     """What exists: (state, {name: type and properties}, leftovers). A resource whose update or deletion failed still exists;
     one that was never finished is a leftover."""
     rows = db.scalars(select(StackResource).where(StackResource.stack_id == stack_id, StackResource.physical_id.is_not(None))).all()
-    half = [r for r in rows if r.status in ("CREATE_FAILED", "CREATE_IN_PROGRESS", "DELETE_IN_PROGRESS")]
+    half = [r for r in rows if r.status in ("CREATE_FAILED", "CREATE_IN_PROGRESS", "DELETE_IN_PROGRESS", GONE)]
     there = [r for r in rows if r not in half]
     return ({r.name: {**json.loads(r.attributes), "id": _pid(r)} for r in there},
             {r.name: {"type": r.type, "properties": json.loads(r.properties)} for r in there},
@@ -367,7 +378,7 @@ def _done(db, s, status, reason=None) -> None:
 
 
 def _create(db, s, run):
-    t, p, rec, asked = json.loads(s.template), json.loads(s.parameters), _recorder(db, s.id, run), json.loads(s.run_input)
+    t, p, rec, asked = json.loads(s.template), _full(json.loads(s.parameters), s), _recorder(db, s.id, run), json.loads(s.run_input)
     err = asked.get("failed")   # it died while it rolled back
     if not err:
         state, _, leftovers = _state(db, s.id)
@@ -387,15 +398,28 @@ def _create(db, s, run):
 
 
 def _update(db, s, run):
-    asked = json.loads(s.run_input)
-    new, p = asked["template"], asked["parameters"]
+    asked, rec = json.loads(s.run_input), _recorder(db, s.id, run)
+    old, old_p, new, new_p = json.loads(s.template), json.loads(s.parameters), asked["template"], asked["parameters"]
+    err = asked.get("failed")   # it died while it was taken back
+    if not err:
+        state, made, leftovers = _state(db, s.id)
+        err, state = eng.update(old, _full(old_p, s), new, _full(new_p, s), s.name, run, rec, state=state, made=made, leftovers=leftovers)
+        if not err:
+            db.execute(delete(StackResource).where(StackResource.stack_id == s.id, StackResource.physical_id.is_(None), StackResource.name.not_in(new["resources"])))
+            s.template, s.parameters, s.outputs = eng.dumps(new), eng.dumps(new_p), eng.dumps(eng.outputs(new, _full(new_p, s), state))
+            return _done(db, s, "UPDATE_COMPLETE")
+        if not asked.get("rollback"):
+            return _done(db, s, "UPDATE_FAILED", err)
+        s.run_input = eng.dumps({**asked, "failed": err})
+        _set(db, s, "UPDATE_ROLLBACK_IN_PROGRESS", err)
+    run.cancellable = False
     state, made, leftovers = _state(db, s.id)
-    err, state = eng.update(json.loads(s.template), json.loads(s.parameters), new, p, s.name, run, _recorder(db, s.id, run), state=state, made=made, leftovers=leftovers)
-    if err:
-        return _done(db, s, "UPDATE_FAILED", err)
-    db.execute(delete(StackResource).where(StackResource.stack_id == s.id, StackResource.physical_id.is_(None), StackResource.name.not_in(new["resources"])))
-    s.template, s.parameters, s.outputs = eng.dumps(new), eng.dumps(p), eng.dumps(eng.outputs(new, p, state))
-    _done(db, s, "UPDATE_COMPLETE")
+    worse, state = eng.update(new, _full(new_p, s), old, _full(old_p, s), s.name, run, rec, state=state, made=made, leftovers=leftovers, back=True)
+    if worse:
+        return _done(db, s, "UPDATE_ROLLBACK_FAILED", f"{worse} (while taking back: {err})")
+    db.execute(delete(StackResource).where(StackResource.stack_id == s.id, StackResource.physical_id.is_(None)))
+    s.outputs = eng.dumps(eng.outputs(old, _full(old_p, s), state))
+    _done(db, s, "UPDATE_ROLLBACK_COMPLETE", err)
 
 
 def _delete(db, s, run):
@@ -437,7 +461,7 @@ def create_stack(user: CurrentUser, data: StackIn, request: Request, db: DB):
 @router.post("/stacks/preview")
 def preview_stack(user: CurrentUser, data: StackIn):
     t, p = _parse(data.template, data.parameters)
-    return {"stack_name": data.name, "parameters": p, "resources": eng.preview(t, p)}
+    return {"stack_name": data.name, "parameters": p, "resources": eng.preview(t, eng.pseudo(p, data.name, "", user.get("project_id") or ""))}
 
 
 @router.get("/stacks")
@@ -515,20 +539,36 @@ def start_recovery() -> None:
     threading.Thread(target=loop, daemon=True).start()
 
 
-@router.put("/stacks/{ref}", status_code=202)
-def update_stack(user: CurrentUser, ref: str, data: StackUpdate, request: Request, db: DB):
-    api = _api(request)
+def _planned(db, user, ref: str, data: StackUpdate):
+    """(stack, new template, new parameters, plan) of an update; 400 when it cannot be done, or would delete data unasked."""
     s = _stack(db, user, ref)
     _busy(s)
     if s.status.startswith("ROLLBACK") or s.status == "CREATE_FAILED":
         raise HTTPException(status_code=409, detail=f"Stack is {s.status}; delete it and create it again")
-    old, (new, p) = json.loads(s.template), _parse(data.template, data.parameters)
-    sid, old_p, (state, made, _) = s.id, json.loads(s.parameters), _state(db, s.id)
+    old, old_p, (state, made, _) = json.loads(s.template), json.loads(s.parameters), _state(db, s.id)
+    kept = {k: old_p[k] for k in eng.hidden(old) if data.parameters.get(k) == MASK and k in old_p}
+    new, p = _parse(data.template, {**data.parameters, **kept})
     try:
-        eng.plan(old, old_p, new, p, s.name, state, made)
+        how, changes, _ = eng.plan(old, _full(old_p, s), new, _full(p, s), s.name, state, made)
     except eng.TemplateError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    _run(_job(sid, _claim(db, s, "UPDATE", template=new, parameters=p), api))
+    plan = [{"resource_name": n, "resource_type": new["resources"][n]["type"], "action": h, "properties": sorted(changes.get(n, ()))} for n, h in how.items()]
+    plan += [{"resource_name": n, "resource_type": m["type"], "action": "delete", "properties": []} for n, m in made.items() if n not in how]
+    return s, new, p, plan
+
+
+@router.post("/stacks/{ref}/preview")
+def preview_update(user: CurrentUser, ref: str, data: StackUpdate, db: DB):
+    """What an update would do to every resource: keep, update (in place), replace, create or delete."""
+    return {"changes": _planned(db, user, ref, data)[3]}
+
+
+@router.put("/stacks/{ref}", status_code=202)
+def update_stack(user: CurrentUser, ref: str, data: StackUpdate, request: Request, db: DB):
+    api = _api(request)
+    s, new, p, _ = _planned(db, user, ref, data)
+    sid = s.id
+    _run(_job(sid, _claim(db, s, "UPDATE", template=new, parameters=p, rollback=data.rollback), api))
     return {"id": sid, "stack_status": "UPDATE_IN_PROGRESS"}
 
 
@@ -558,9 +598,40 @@ def stack_action(user: CurrentUser, ref: str, request: Request, db: DB, body: An
     verb = next((a.upper() for a in ("suspend", "resume") if a in body), None)
     if not verb:
         raise HTTPException(status_code=400, detail="action must be 'suspend', 'resume' or 'cancel'")
-    ok = ("CREATE_COMPLETE", "UPDATE_COMPLETE", "RESUME_COMPLETE") if verb == "SUSPEND" else ("SUSPEND_COMPLETE",)
+    ok = ("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "RESUME_COMPLETE") if verb == "SUSPEND" else ("SUSPEND_COMPLETE",)
     if s.status not in ok:
         raise HTTPException(status_code=409, detail=f"cannot {verb.lower()} a stack in {s.status}")
     sid = s.id
     _run(_job(sid, _claim(db, s, verb), api))
     return {"id": sid, "stack_status": f"{verb}_IN_PROGRESS"}
+
+
+@router.post("/stacks/{ref}/check")
+def check_stack(user: CurrentUser, ref: str, request: Request, db: DB):
+    """Compare every resource with what the stack gave it. One that is gone is made again by the next update."""
+    api = _api(request)
+    s = _stack(db, user, ref)
+    _busy(s)
+    out = _check(db, s.id, api)
+    db.commit()
+    return {"id": s.id, "stack_name": s.name, "in_sync": all(r["drift"] == "IN_SYNC" for r in out), "resources": out}
+
+
+def _check(db, stack_id: str, api) -> list[dict]:
+    out = []
+    for r in db.scalars(select(StackResource).where(StackResource.stack_id == stack_id, StackResource.physical_id.is_not(None)).order_by(StackResource.updated_at)).all():
+        if r.type in eng.NESTED:
+            bad = [c for c in _check(db, _pid(r), api) if c["drift"] != "IN_SYNC"]
+            drift = "IN_SYNC" if not bad else "UNKNOWN" if all(c["drift"] == "UNKNOWN" for c in bad) else "MODIFIED"
+            diff = []
+            for c in bad:
+                if c["drift"] == "DELETED":
+                    diff.append({"property": c["resource_name"], "expected": "exists", "actual": "deleted"})
+                diff += [{**d, "property": f"{c['resource_name']}.{d['property']}"} for d in c["differences"]]
+        else:
+            drift, diff = eng.look(api, r.type, _pid(r), json.loads(r.properties))
+        if drift == "DELETED" and r.status != GONE:
+            r.status, r.status_reason = GONE, "deleted outside of the stack"
+            db.add(StackEvent(stack_id=stack_id, resource_name=r.name, status=GONE, reason=r.status_reason))
+        out.append({"resource_name": r.name, "resource_type": r.type, "physical_resource_id": _pid(r), "drift": drift, "differences": diff})
+    return out

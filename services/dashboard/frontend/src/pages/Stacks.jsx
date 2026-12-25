@@ -20,6 +20,24 @@ import DeleteModal from '../components/DeleteModal.jsx'
 const kind = s => (s || '').endsWith('_COMPLETE') ? 'success' : (s || '').endsWith('_FAILED') ? 'error' : 'in-progress'
 const list = (d, k) => (Array.isArray(d) ? d : d?.[k] || d?.items || [])
 
+const ACTIONS = {
+  keep: ['stopped', 'Unchanged'], update: ['info', 'Changed in place'], replace: ['warning', 'Replaced'], create: ['success', 'Created'], delete: ['error', 'Deleted'],
+}
+const DRIFT = { IN_SYNC: ['success', 'In sync'], MODIFIED: ['warning', 'Changed'], DELETED: ['error', 'Deleted'], UNKNOWN: ['pending', 'Unknown'] }
+
+const said = v => (Array.isArray(v) && v.every(x => typeof x === 'string') ? v.join(', ') || 'none' : typeof v === 'string' ? v : JSON.stringify(v))
+
+function Drift({ row }) {
+  if (!row) return '-'
+  const [type, text] = DRIFT[row.drift]
+  return (
+    <SpaceBetween size="xxs">
+      <StatusIndicator type={type}>{text}</StatusIndicator>
+      {row.differences.map(d => <Box key={d.property} variant="small">{d.property ? `${d.property}: ${said(d.expected)} → ${said(d.actual)}` : d.actual}</Box>)}
+    </SpaceBetween>
+  )
+}
+
 export default function StacksPage() {
   const toast = useToast()
   const [items, setItems] = useState([])
@@ -34,6 +52,7 @@ export default function StacksPage() {
   const [error, setError] = useState('')
   const [showDelete, setShowDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [checking, setChecking] = useState(false)
 
   const load = useCallback(() => {
     setLoading(true)
@@ -74,7 +93,11 @@ export default function StacksPage() {
 
   const doPreview = async () => {
     setError('')
-    try { setPreview(await api.previewStack(body())) } catch (e) { setError(e.message) }
+    setPreview(null)
+    try {
+      const b = body()
+      setPreview(editId ? await api.previewStackUpdate(editId, { template: b.template, parameters: b.parameters }) : await api.previewStack(b))
+    } catch (e) { setError(e.message) }
   }
 
   const create = async () => {
@@ -91,6 +114,16 @@ export default function StacksPage() {
   const act = async action => {
     try { await api.stackAction(selected[0].id, action); toast(`Stack ${action} requested`, 'success'); load() }
     catch (e) { toast(e.message, 'error') }
+  }
+
+  const check = async () => {
+    setChecking(true)
+    try {
+      const r = await api.checkStack(selected[0].id)
+      const now = await api.getStackResources(selected[0].id)
+      setDetail(d => ({ ...d, resources: list(now, 'resources'), drift: r.resources }))
+      toast(r.in_sync ? 'Every resource is as the stack made it' : 'Some resources were changed outside of the stack', r.in_sync ? 'success' : 'warning')
+    } catch (e) { toast(e.message, 'error') } finally { setChecking(false) }
   }
 
   const remove = async () => {
@@ -120,6 +153,7 @@ export default function StacksPage() {
               actions={
                 <SpaceBetween direction="horizontal" size="xs">
                   <Button iconName="refresh" onClick={load} ariaLabel="Refresh stacks" />
+                  <Button disabled={!one || kind(one.stack_status) === 'in-progress'} loading={checking} onClick={check}>Check</Button>
                   <Button disabled={!one} onClick={() => act('suspend')}>Suspend</Button>
                   <Button disabled={!one} onClick={() => act('resume')}>Resume</Button>
                   <Button disabled={!one || !['CREATE_IN_PROGRESS', 'UPDATE_IN_PROGRESS'].includes(one.stack_status)} onClick={() => act('cancel')}>Cancel</Button>
@@ -154,6 +188,7 @@ export default function StacksPage() {
                       { id: 'n', header: 'Name', cell: r => r.resource_name || r.name },
                       { id: 't', header: 'Type', cell: r => r.resource_type || r.type },
                       { id: 's', header: 'Status', cell: r => r.resource_status || r.status },
+                      ...(detail.drift ? [{ id: 'd', header: 'Drift', cell: r => <Drift row={detail.drift.find(d => d.resource_name === r.resource_name)} /> }] : []),
                       { id: 'p', header: 'Physical ID', cell: r => r.physical_resource_id || r.physical_id || '-' },
                     ]}
                     items={detail.resources}
@@ -206,7 +241,20 @@ export default function StacksPage() {
             <FormField label="Name"><Input disabled={!!editId} value={form.name} onChange={({ detail }) => setForm(f => ({ ...f, name: detail.value }))} /></FormField>
             <FormField label="Template" description="YAML or JSON"><Textarea rows={12} value={form.template} onChange={({ detail }) => setForm(f => ({ ...f, template: detail.value }))} /></FormField>
             <FormField label="Parameters (JSON)"><Textarea rows={3} value={form.parameters} onChange={({ detail }) => setForm(f => ({ ...f, parameters: detail.value }))} /></FormField>
-            {preview && (
+            {preview?.changes && (
+              <Table
+                variant="embedded"
+                header={<Header variant="h3">What this update does</Header>}
+                columnDefinitions={[
+                  { id: 'n', header: 'Resource', cell: c => c.resource_name, isRowHeader: true },
+                  { id: 't', header: 'Type', cell: c => c.resource_type },
+                  { id: 'a', header: 'Action', cell: c => <StatusIndicator type={ACTIONS[c.action][0]}>{ACTIONS[c.action][1]}</StatusIndicator> },
+                  { id: 'p', header: 'Because of', cell: c => c.properties.join(', ') || '-' },
+                ]}
+                items={preview.changes}
+              />
+            )}
+            {preview && !preview.changes && (
               <FormField label="Preview: resources this template creates">
                 <Box variant="code"><pre>{JSON.stringify(preview.resources ?? preview, null, 2)}</pre></Box>
               </FormField>

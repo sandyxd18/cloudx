@@ -30,3 +30,19 @@ def test_cancel(monkeypatch):
     monkeypatch.setattr(stack, "_api", lambda method, url, profile, json=None: sent.append((method, url.rsplit("/stacks", 1)[1], json)))
     assert CliRunner().invoke(cli, ["stack", "cancel", "web"]).exit_code == 0
     assert sent == [("post", "/web/actions", {"cancel": None})]
+
+
+def test_update_check_and_dry_run(monkeypatch, tmp_path):
+    f, sent = tmp_path / "t.yaml", []
+    f.write_text("resources: {}")
+
+    def api(method, url, profile, json=None):
+        sent.append((method, url.rsplit("/stacks", 1)[1], (json or {}).get("rollback")))
+        return {"changes": [{"resource_name": "net", "action": "replace"}], "resources": [{"resource_name": "vol", "resource_type": "OS::Cinder::Volume", "drift": "MODIFIED", "differences": [
+            {"property": "size", "expected": 5, "actual": 20}]}]}
+    monkeypatch.setattr(stack, "_api", api)
+    run = lambda *a: CliRunner().invoke(cli, ["-o", "table", "stack", *a])   # noqa: E731
+    assert run("update", "web", "-t", str(f)).exit_code == run("update", "web", "-t", str(f), "--no-rollback").exit_code == 0
+    assert "replace" in run("update", "web", "-t", str(f), "--dry-run").output
+    assert "size: 5 -> 20" in run("check", "web").output
+    assert sent == [("put", "/web", True), ("put", "/web", False), ("post", "/web/preview", True), ("post", "/web/check", None)]

@@ -701,6 +701,8 @@ export const api = {
   createStack: (b) => request('POST', '/orchestration/stacks', b),
   updateStack: (id, b) => request('PUT', `/orchestration/stacks/${id}`, b),
   deleteStack: (id) => request('DELETE', `/orchestration/stacks/${id}`),
+  previewStackUpdate: (id, b) => request('POST', `/orchestration/stacks/${id}/preview`, b),
+  checkStack: id => request('POST', `/orchestration/stacks/${id}/check`),
   stackAction: (id, action) => request('POST', `/orchestration/stacks/${id}/actions`, { [action]: null }),
 
   // Telemetry - Alarms

@@ -8,13 +8,15 @@ from __future__ import annotations
 import graphlib
 import ipaddress
 import json
+import re
+import sys
 import time
 import uuid
 
 import requests
 import yaml
 from fastapi import HTTPException
-from shared import catalog
+from shared import catalog, proc
 from shared.refs import path_ref
 
 POLL = 3  # seconds between status polls (tests set 0)
@@ -73,19 +75,80 @@ def _bounded(template) -> None:
             todo += [(x, depth + 1) for x in v]
 
 
+UNSUPPORTED = {"get_file", "repeat", "digest", "str_split", "str_replace_strict", "str_replace_vstrict", "map_merge", "map_replace", "yaql", "resource_facade",
+               "list_concat", "list_concat_unique", "filter", "make_url", "contains", "Ref"}
+
+
 def _check_refs(v, where: str) -> None:
+    """The functions of the template have the shape that they need, and there is none that we do not have."""
     if isinstance(v, list):
         for x in v:
             _check_refs(x, where)
     elif isinstance(v, dict):
-        for key in ("get_resource", "get_param"):
-            if key in v and not isinstance(v[key], str):
-                raise TemplateError(f"{where}: {key} needs a name")
+        if len(v) == 1 and (f := str(next(iter(v)))) and (f in UNSUPPORTED or f.startswith("Fn::")):
+            raise TemplateError(f"{where}: the function {f} is not supported")
+        if "get_resource" in v and not isinstance(v["get_resource"], str):
+            raise TemplateError(f"{where}: get_resource needs a name")
+        if "get_param" in v and not (isinstance(v["get_param"], str) or (isinstance(v["get_param"], list) and v["get_param"] and isinstance(v["get_param"][0], str))):
+            raise TemplateError(f"{where}: get_param needs a name, or [name, key, ...]")
         a = v.get("get_attr")
         if "get_attr" in v and not (isinstance(a, list) and len(a) > 1 and all(isinstance(x, (str, int)) for x in a)):
             raise TemplateError(f"{where}: get_attr needs [resource, attribute]")
+        r = v.get("str_replace")
+        if "str_replace" in v and not (isinstance(r, dict) and isinstance(r.get("params"), dict) and "template" in r):
+            raise TemplateError(f"{where}: str_replace needs a template and params")
+        if "list_join" in v and not (isinstance(v["list_join"], list) and len(v["list_join"]) > 1 and isinstance(v["list_join"][0], str)):
+            raise TemplateError(f"{where}: list_join needs [delimiter, list, ...]")
+        if "if" in v and len(v) == 1 and not (isinstance(v["if"], list) and len(v["if"]) == 3):
+            raise TemplateError(f"{where}: if needs [condition, value, value]")
         for x in v.values():
             _check_refs(x, where)
+
+
+def _true(c, conditions: dict, params: dict, seen: tuple = ()) -> bool:
+    if isinstance(c, bool):
+        return c
+    if isinstance(c, str):
+        if c not in conditions or c in seen:
+            raise TemplateError(f"condition '{c}' " + ("refers to itself" if c in seen else "is unknown"))
+        return _true(conditions[c], conditions, params, (*seen, c))
+    if isinstance(c, dict) and len(c) == 1:
+        [(f, a)] = c.items()
+        if f == "equals" and isinstance(a, list) and len(a) == 2:
+            return resolve(a[0], params, {}) == resolve(a[1], params, {})
+        if f == "not":
+            return not _true(a[0] if isinstance(a, list) and len(a) == 1 else a, conditions, params, seen)
+        if f in ("and", "or") and isinstance(a, list) and a:
+            return (all if f == "and" else any)([_true(x, conditions, params, seen) for x in a])
+        if f == "get_param":
+            return bool(resolve(c, params, {}))
+    raise TemplateError(f"not a condition: {str(c)[:80]}")
+
+
+def effective(template: dict, params: dict) -> dict:
+    """The template with its conditions decided: without the resources and outputs that they leave out."""
+    conditions = _mapping(template.get("conditions"), "conditions")
+
+    def decide(v):
+        if isinstance(v, list):
+            return [decide(x) for x in v]
+        if not isinstance(v, dict):
+            return v
+        if len(v) == 1 and "if" in v:
+            c, yes, no = v["if"]
+            return decide(yes if _true(c, conditions, params) else no)
+        if "get_param" in v:
+            resolve(v, params, {})   # says now that there is none
+        return {k: decide(x) for k, x in v.items()}
+
+    def kept(section):
+        return {n: {k: decide(x) for k, x in (r or {}).items() if k != "condition"} for n, r in (template.get(section) or {}).items()
+                if _true((r or {}).get("condition", True), conditions, params)}
+    out = {**{k: v for k, v in template.items() if k != "conditions"}, "resources": kept("resources"), "outputs": kept("outputs")}
+    for r in out["resources"].values():
+        after = r.get("depends_on") or []
+        r["depends_on"] = [n for n in ([after] if isinstance(after, str) else after) if n in out["resources"] or n not in template["resources"]]
+    return out
 
 
 def _mapping(v, where: str) -> dict:
@@ -108,40 +171,97 @@ def load(template) -> dict:
     for name, res in template["resources"].items():
         if not isinstance(res, dict) or res.get("type") not in TYPES:
             raise TemplateError(f"resource '{name}': unsupported type {res.get('type') if isinstance(res, dict) else res!r}")
-        _check_refs(_mapping(res.get("properties"), f"resource '{name}': properties"), f"resource '{name}'")
+        props = _mapping(res.get("properties"), f"resource '{name}': properties")
+        if res["type"] in NESTED and isinstance(props.get("template"), dict):   # its references are its own
+            props = {**props, "template": dumps(props["template"])}
+            template = {**template, "resources": {**template["resources"], name: {**res, "properties": props}}}
+        _check_refs(props, f"resource '{name}'")
         after = res.get("depends_on") or []
         if not isinstance(after, (str, list)) or not all(isinstance(x, str) for x in after):
             raise TemplateError(f"resource '{name}': depends_on must be a name or a list of names")
+    _mapping(template.get("conditions"), "conditions")
     for section in ("parameters", "outputs"):
         for name, spec in _mapping(template.get(section), section).items():
             _check_refs(_mapping(spec, f"{section}: '{name}'"), f"{section}: '{name}'")
     return template
 
 
+def _matches(pattern: str, text: str) -> bool:
+    """In a process of its own: a pattern can take for ever, and would hold every thread of this one."""
+    code = "import re,sys; sys.exit(0 if re.fullmatch(sys.argv[1], sys.stdin.read()) else 1)"
+    try:
+        return proc.run([sys.executable, "-I", "-c", code, pattern], input=text, timeout=2, check=False).returncode == 0
+    except ValueError:   # a NUL in it
+        return False
+
+
+def _constrain(name: str, v, spec: dict) -> None:
+    rules = spec.get("constraints") or []
+    if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
+        raise TemplateError(f"parameter '{name}': constraints must be a list")
+    if spec.get("allowed_values"):
+        rules = [*rules, {"allowed_values": spec["allowed_values"]}]
+    for rule in rules:
+        why = None
+        for kind, value in (("length", len(v) if hasattr(v, "__len__") else 0), ("range", v if isinstance(v, (int, float)) else 0)):
+            limits = _mapping(rule.get(kind), f"parameter '{name}': {kind}")
+            if (limits.get("min") is not None and value < limits["min"]) or (limits.get("max") is not None and value > limits["max"]):
+                why = f"must have a {kind} from {limits.get('min', 'any')} to {limits.get('max', 'any')}"
+        if "allowed_values" in rule and v not in rule["allowed_values"]:
+            why = f"must be one of {rule['allowed_values']}"
+        if "allowed_pattern" in rule and not _matches(str(rule["allowed_pattern"]), str(v)):
+            why = f"must match {rule['allowed_pattern']}"
+        if why:
+            raise TemplateError(f"parameter '{name}' {rule.get('description') or why}")
+
+
+def _typed(name: str, v, kind: str):
+    try:
+        if kind == "number":
+            v = float(v)
+            return int(v) if v == int(v) else v
+        if kind == "boolean":
+            return v if isinstance(v, bool) else str(v).lower() == "true"
+        if kind == "json":
+            v = json.loads(v) if isinstance(v, str) else v
+            if isinstance(v, (dict, list)):
+                return v
+            raise ValueError
+        if kind == "comma_delimited_list":
+            if isinstance(v, str):
+                return [x.strip() for x in v.split(",")] if v else []
+            if isinstance(v, list):
+                return v
+            raise ValueError
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise TemplateError(f"parameter '{name}' must be {kind}") from exc
+    return v
+
+
 def merge_params(template: dict, given: dict | None) -> dict:
     given, out = given or {}, {}
     for name, spec in (template.get("parameters") or {}).items():
         spec = spec or {}
-        if name in given:
-            v = given[name]
-        elif "default" in spec:
-            v = spec["default"]
-        else:
+        if name not in given and "default" not in spec:
             raise TemplateError(f"parameter '{name}' is required")
-        t = spec.get("type", "string")
+        out[name] = _typed(name, given[name] if name in given else spec["default"], spec.get("type", "string"))
         try:
-            v = {"number": float, "boolean": lambda x: x if isinstance(x, bool) else str(x).lower() == "true"}.get(t, lambda x: x)(v)
-        except (TypeError, ValueError) as exc:
-            raise TemplateError(f"parameter '{name}' must be {t}") from exc
-        if t == "number" and v == int(v):
-            v = int(v)
-        if spec.get("allowed_values") and v not in spec["allowed_values"]:
-            raise TemplateError(f"parameter '{name}' must be one of {spec['allowed_values']}")
-        out[name] = v
+            _constrain(name, out[name], spec)
+        except TypeError as exc:
+            raise TemplateError(f"parameter '{name}': the constraints do not fit its type") from exc
     unknown = set(given) - set(out)
     if unknown:
         raise TemplateError(f"unknown parameter(s): {sorted(unknown)}")
     return out
+
+
+def hidden(template: dict) -> set[str]:
+    return {n for n, spec in (template.get("parameters") or {}).items() if str((spec or {}).get("hidden", "")).lower() == "true"}
+
+
+def pseudo(params: dict, name: str, stack_id: str, project_id: str) -> dict:
+    """The parameters that every template has."""
+    return {**params, "OS::stack_name": name, "OS::stack_id": stack_id, "OS::project_id": project_id}
 
 
 def _refs(v) -> set[str]:
@@ -171,13 +291,30 @@ def order(template: dict) -> list[str]:
         raise TemplateError(f"dependency cycle: {exc.args[1]}") from exc
 
 
+def _text(v) -> str:
+    return v if isinstance(v, str) else "" if v is None else dumps(v)
+
+
 def resolve(v, params: dict, state: dict, preview: bool = False):
     if isinstance(v, dict):
         if "get_param" in v:
-            name = v["get_param"]
+            name, *path = v["get_param"] if isinstance(v["get_param"], list) else [v["get_param"]]
             if name not in params:
                 raise TemplateError(f"get_param: unknown parameter '{name}'")
-            return params[name]
+            got = params[name]
+            for step in path:
+                try:
+                    got = got[int(step) if isinstance(got, list) else step]
+                except (KeyError, IndexError, TypeError, ValueError) as exc:
+                    raise TemplateError(f"get_param: parameter '{name}' has no '{step}'") from exc
+            return got
+        if "str_replace" in v:
+            text = _text(resolve(v["str_replace"]["template"], params, state, preview))
+            new = {str(k): _text(resolve(x, params, state, preview)) for k, x in v["str_replace"]["params"].items() if str(k)}
+            return re.sub("|".join(re.escape(k) for k in sorted(new, key=len, reverse=True)), lambda m: new[m[0]], text) if new else text
+        if "list_join" in v:
+            parts = [resolve(x, params, state, preview) for x in v["list_join"][1:]]
+            return v["list_join"][0].join(_text(x) for part in parts for x in (part if isinstance(part, list) else [part]))
         if "get_resource" in v:
             return f"<{v['get_resource']}>" if preview else state[v["get_resource"]]["id"]
         if "get_attr" in v:
@@ -221,7 +358,7 @@ def resolve(v, params: dict, state: dict, preview: bool = False):
 
 def outputs(template: dict, params: dict, state: dict) -> dict:
     out = {}
-    for name, spec in (template.get("outputs") or {}).items():
+    for name, spec in effective(template, params)["outputs"].items():
         try:
             out[name] = resolve((spec or {}).get("value"), params, state)
         except (KeyError, ResourceFailure, TemplateError) as exc:
@@ -230,6 +367,7 @@ def outputs(template: dict, params: dict, state: dict) -> dict:
 
 
 def preview(template: dict, params: dict) -> list[dict]:
+    template = effective(template, params)
     return [{"name": n, "type": template["resources"][n]["type"],
              "properties": resolve(template["resources"][n].get("properties") or {}, params, {}, preview=True)}
             for n in order(template)]
@@ -490,6 +628,7 @@ def _nested_stack_c(api, props, depth=1):
     parent_id = getattr(api, "parent_id", None)
     project_id = getattr(api, "project_id", "admin")
 
+    full = pseudo(p, stack_name, child_id, project_id)
     child_rec = lambda *a, **k: None
     if db:
         from .stacks import Stack, _recorder
@@ -512,7 +651,7 @@ def _nested_stack_c(api, props, depth=1):
     api.parent_id = child_id
 
     try:
-        err, child_state = create(t, p, stack_name, api, child_rec, rollback=True, depth=depth)
+        err, child_state = create(t, full, stack_name, api, child_rec, rollback=True, depth=depth)
     finally:
         api.parent_id = orig_parent
 
@@ -526,7 +665,7 @@ def _nested_stack_c(api, props, depth=1):
                 db.commit()
         raise ResourceFailure(f"nested stack '{stack_name}' failed: {err}")
 
-    outs = outputs(t, p, child_state)
+    outs = outputs(t, full, child_state)
     if db:
         from .stacks import Stack
         s = db.get(Stack, child_id)
@@ -593,15 +732,16 @@ def _nested_stack_u(api, pid, old_p, new_p, depth=1):
     orig_parent = getattr(api, "parent_id", None)
     api.parent_id = pid
 
+    full = pseudo(new_p_merged, stack_name, pid, getattr(api, "project_id", None) or "")
     try:
-        err, updated_state = update(old_t, old_p_merged, new_t, new_p_merged, stack_name, api, child_rec, state=child_state, depth=depth, made=made, leftovers=leftovers)
+        err, updated_state = update(old_t, {**full, **old_p_merged}, new_t, full, stack_name, api, child_rec, state=child_state, depth=depth, made=made, leftovers=leftovers)
     finally:
         api.parent_id = orig_parent
 
     if err:
         raise ResourceFailure(f"nested stack update failed: {err}")
 
-    outs = outputs(new_t, new_p_merged, updated_state)
+    outs = outputs(new_t, full, updated_state)
     if db:
         from .stacks import Stack
         s = db.get(Stack, pid)
@@ -699,6 +839,7 @@ def _create_one(api, name, res, params, state, stack_name, record, depth):
 
 def create(template, params, stack_name, api, record, rollback=True, state=None, depth=1):
     """Create resources in dependency order. Returns (error | None, state). On error, rolls back what was built."""
+    template = effective(template, params)
     state, done = dict(state or {}), []
     for name in order(template):
         if name in state:
@@ -769,14 +910,16 @@ def _same(was, new, shown) -> bool:
     return was in (json.loads(dumps(new)), json.loads(dumps(shown)))
 
 
-def plan(old_template: dict, old_params: dict, new_template: dict, new_params: dict, stack_name: str, state: dict, made: dict | None = None):
+def plan(old_template: dict, old_params: dict, new_template: dict, new_params: dict, stack_name: str, state: dict, made: dict | None = None,
+         back: bool = False):
     """What an update is going to do, before it does anything: ({resource: "keep" | "update" | "replace" | "create"},
     {resource: properties that change}, {resource: its properties until now}). TemplateError when it would throw away data unasked.
 
     `made`: {name: {"type", "properties"}} of what exists. The new template is compared with that, because after a failed
     update it is not what the old template says. In place: IN_PLACE, and a nested stack. Everything else is replaced. What uses
-    a replaced resource changes with it.
+    a replaced resource changes with it. `back`: this undoes an update that failed; a volume that has grown stays as it is.
     """
+    old_template, new_template = effective(old_template, old_params), effective(new_template, new_params)
     made = made or {r["name"]: r for r in preview(old_template, old_params)}
     shown = {r["name"]: r["properties"] for r in preview(new_template, new_params)}
     how, changes, olds, moved = {}, {}, {}, set()
@@ -797,6 +940,8 @@ def plan(old_template: dict, old_params: dict, new_template: dict, new_params: d
         own = {k for k in set(was) | set(new) if not _same(was.get(k), new.get(k), shown[n].get(k, new.get(k)))}
         text = (old_template["resources"].get(n) or {}).get("properties") or raw
         own -= {k for k in follows if text.get(k) == raw[k]}   # different only because of what it refers to
+        if back and rtype == "OS::Cinder::Volume" and _gb(new) < _gb(was):
+            own.discard("size")
         changes[n] = own | follows
         if old["type"] == rtype and not changes[n]:
             how[n] = "keep"
@@ -810,18 +955,22 @@ def plan(old_template: dict, old_params: dict, new_template: dict, new_params: d
     return how, changes, olds
 
 
-def update(old_template: dict, old_params: dict, new_template: dict, new_params: dict, stack_name: str, api, record, state=None, depth=1, made=None, leftovers=()):
-    """Do what plan() says: delete what is gone or replaced (newest first), then create and update in dependency order, so that
-    every resource gets the ids of those it uses. `leftovers`: what an earlier attempt made and did not finish."""
+def update(old_template: dict, old_params: dict, new_template: dict, new_params: dict, stack_name: str, api, record, state=None, depth=1, made=None, leftovers=(), back=False):
+    """Do what plan() says: delete what is replaced or gone (newest first), then create and update in dependency order, so that
+    every resource gets the ids of those it uses. Servers and volumes that are gone from the template go at the very end, when
+    nothing can fail any more. `leftovers`: what an earlier attempt made and did not finish."""
     state = dict(state or {})
-    how, changes, olds = plan(old_template, old_params, new_template, new_params, stack_name, state, made)
+    old_template, new_template = effective(old_template, old_params), effective(new_template, new_params)
+    how, changes, olds = plan(old_template, old_params, new_template, new_params, stack_name, state, made, back)
     if failed := destroy(leftovers, api, record):
         return "; ".join(failed), state
 
     old_order = order(old_template)
     was = {n: old_template["resources"][n]["type"] for n in old_order} | {n: r["type"] for n, r in (made or {}).items()}
-    for n in [*reversed([n for n in state if n not in old_order]), *reversed(old_order)]:
-        if n in state and how.get(n, "replace") == "replace":
+    old_order = [*old_order, *[n for n in state if n not in old_order]]
+    last = _last(old_template, new_template, new_params, stack_name, how, state, was, made or {})
+    for n in reversed(old_order):
+        if n in state and how.get(n, "replace") == "replace" and n not in last:
             if failed := destroy([(n, was[n], state[n]["id"])], api, record):
                 return failed[0], state
             del state[n]
@@ -851,4 +1000,84 @@ def update(old_template: dict, old_params: dict, new_template: dict, new_params:
             _, err = _attempt(api, n, rtype, record, "UPDATE", change, done)
             if err:
                 return err, state
+    for n in reversed(old_order):
+        if n in last:
+            if failed := destroy([(n, was[n], state[n]["id"])], api, record):
+                return failed[0], state
+            del state[n]
     return None, state
+
+
+def _last(old_template, new_template, new_params, stack_name, how, state, was, made) -> set[str]:
+    """What is deleted at the end of an update: servers and volumes that the template does not have any more, with what they use.
+    Not when something new takes the same name, because that must be free first."""
+    new = {(new_template["resources"][n]["type"], (p.get("name") if isinstance(p.get("name"), str) else None) or f"{stack_name}-{n}")
+           for n, p in ((r["name"], r["properties"]) for r in preview(new_template, new_params)) if how.get(n) in ("create", "replace")}
+    old = old_template["resources"]
+    todo = [n for n in state if n not in how and n in old and was[n] in ("OS::Cinder::Volume", "OS::Nova::Server")
+            and (was[n], made.get(n, {}).get("properties", {}).get("name") or f"{stack_name}-{n}") not in new]
+    last = set()
+    while todo:
+        n = todo.pop()
+        if n in last or n in how or n not in state:
+            continue
+        last.add(n)
+        after = old.get(n, {}).get("depends_on") or []
+        todo += [*_refs(old.get(n, {}).get("properties")), *([after] if isinstance(after, str) else after)]
+    return last
+
+
+# ---- what changed outside of the stack ------------------------------------------------------------------------
+
+_SEEN = {   # where a resource is, and the properties that can be compared
+    "OS::Neutron::Net": ("net", "/networks/", ("name", "mtu")),
+    "OS::Neutron::Subnet": ("net", "/subnets/", ("name", "cidr", "gateway_ip", "enable_dhcp", "dns_nameservers")),
+    "OS::Neutron::Router": ("net", "/routers/", ("name", "routes")),
+    "OS::Neutron::FloatingIP": ("net", "/floating-ips/", ("name",)),
+    "OS::Neutron::FloatingIPAssociation": ("net", "/floating-ips/", ("port_id",)),
+    "OS::Neutron::SecurityGroup": ("net", "/security-groups/", ("name", "description")),
+    "OS::Cinder::Volume": ("block", "/volumes/", ("name", "size")),
+    "OS::Nova::Server": ("compute", "/servers/", ("name",)),
+}
+
+
+def _rules(rules) -> list[str]:
+    """Rules as text that can be compared and read: "ingress IPv4 tcp 22-22 10.0.0.0/8"."""
+    def text(r):
+        low, high = r.get("port_range_min"), r.get("port_range_max")
+        ports = "" if low is None and high is None else f"{low}-{high}"
+        return " ".join(str(x) for x in (r.get("direction") or "ingress", r.get("ethertype") or "IPv4", r.get("protocol") or "any", ports,
+                                         r.get("remote_ip_prefix"), r.get("remote_group_id")) if x)
+    return sorted(text(r) for r in rules or [])
+
+
+def look(api, rtype: str, pid: str, props: dict) -> tuple[str, list[dict]]:
+    """("IN_SYNC" | "MODIFIED" | "DELETED" | "UNKNOWN", differences) of a resource, compared with what the stack gave it."""
+    def differ(k, expected, actual):
+        return [] if expected == actual else [{"property": k, "expected": expected, "actual": actual}]
+
+    def get(svc, path):
+        r = api.call(svc, "GET", path, ok=(200, 404))
+        return None if r is None or str(r.get("status", "")).lower() == "deleted" else r
+    try:
+        if rtype == "Cloudx::AutoScalingGroup":
+            diff = [d for sid in filter(None, pid.split(",")) for d in differ(f"server {sid}", "exists", "exists" if get("compute", f"/servers/{sid}") else "deleted")]
+        elif rtype == "OS::Neutron::RouterInterface":
+            router, subnet = pid.split("/")
+            r = get("net", f"/routers/{router}")
+            if r is None or ("interfaces_info" in r and subnet not in {i.get("subnet_id") for i in r["interfaces_info"]}):
+                return "DELETED", []
+            diff = []
+        else:
+            svc, path, keys = _SEEN[rtype]
+            r = get(svc, path + pid)
+            if r is None or (rtype == "OS::Neutron::FloatingIPAssociation" and "port_id" in r and not r["port_id"]):
+                return "DELETED", []
+            diff = [d for k in keys if props.get(k) is not None and k in r for d in differ(k, props[k], r[k])]
+            if rtype == "OS::Neutron::SecurityGroup" and "security_group_rules" in r and "rules" in props:
+                diff += differ("rules", _rules(props["rules"]), _rules(r["security_group_rules"]))
+            if rtype == "OS::Nova::Server" and r.get("flavor") and props.get("flavor") not in (r["flavor"], r.get("flavor_name"), r.get("flavor_id")):
+                diff += differ("flavor", props.get("flavor"), r.get("flavor_name") or r["flavor"])
+    except Exception as exc:  # best-effort: a service that does not answer says nothing about the resource
+        return "UNKNOWN", [{"property": "", "expected": "", "actual": str(exc)[:200]}]
+    return "MODIFIED" if diff else "IN_SYNC", diff
