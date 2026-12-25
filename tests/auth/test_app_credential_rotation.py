@@ -85,6 +85,7 @@ def test_old_secret_works_until_grace_ends(auth, monkeypatch):
     cred = make_cred(auth)
     mod = auth.routers.app_credentials
     real_now = mod.utcnow()
+    monkeypatch.setattr(mod, "utcnow", lambda: real_now)   # a slow computer must not move the end of the window
 
     new = rotate(auth, cred, body={"grace_seconds": 600}).json()["secret"]
 
