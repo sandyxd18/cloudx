@@ -27,6 +27,7 @@ from ..service import (
     resolve_readable_image,
     refuse_if_snapshots,
     refuse_while_moving,
+    start_extend,
     start_volume_delete,
 )
 
@@ -213,24 +214,7 @@ def delete_volume(ref: str, current: Annotated[dict, Depends(policy.require("blo
 @router.post("/volumes/{ref}/extend")
 def extend_volume(ref: str, payload: dict, current: Annotated[dict, Depends(policy.require("block-store:volume:extend"))], db: DB):
     volume = require_volume(db, ref, current)
-    refuse_while_moving(volume, "extend")
-    if volume.status == "in-use":
-        raise HTTPException(status_code=409, detail="cannot extend an attached volume")
-    new_size = payload.get("new_size") or payload.get("new_size_gb")
-    if not isinstance(new_size, int) or isinstance(new_size, bool) or new_size <= volume.size_gb:
-        raise HTTPException(status_code=400, detail=f"new_size must be > current size ({volume.size_gb} GB)")
-    volume.status = "extending"
-    db.commit()
-    clients.cast_to_worker("extend_volume", {
-        "volume_id": volume.id,
-        "name":      volume.name,
-        "path":      volume.path,
-        "backend":   volume.backend,
-        "new_size_gb": new_size,
-        **({"encryption_key_id": volume.encryption_key_id} if volume.encryption_key_id else {}),
-    })
-    db.refresh(volume)
-    return obj_to_dict(volume)
+    return start_extend(db, volume, payload.get("new_size") or payload.get("new_size_gb"))
 
 
 # ── Internal volume attachment (called by compute-worker) ──────────────────────

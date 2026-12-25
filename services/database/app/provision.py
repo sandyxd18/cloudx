@@ -1,18 +1,21 @@
 """Create and delete database instances by calling the other CloudX APIs with the caller's own token.
 
 Each created resource id is saved on the row right away, so a crash or failure leaves a record that delete can clean up.
-ponytail: one thread per request, no queue; a db-api restart marks unfinished rows as error (documented).
+ponytail: one thread per request, no queue; rows whose thread is gone are marked as error by main.sweep (documented).
 """
 from __future__ import annotations
 
 import hashlib
 import logging
 import secrets
+import threading
 import time
-from datetime import datetime
+from contextlib import contextmanager
+from datetime import datetime, timedelta
 
 import requests
 from fastapi import HTTPException
+from sqlalchemy import or_, update
 
 from shared import catalog
 from shared.db_cloudinit import PORTS, READY, render
@@ -31,15 +34,24 @@ CONTAINER_ENV = {
 DATA_PATH = {"postgresql": "/var/lib/postgresql/data", "mariadb": "/var/lib/mysql"}
 INIT_DONE = {"postgresql": "init process complete", "mariadb": "init process done"}  # the ready line only counts after this (the init server prints it too); logs are tail-capped, so no counting
 
+BEAT = 15                       # seconds between two signs of life of a thread
+LOST = timedelta(minutes=2)     # after which its work is taken for abandoned
+
 class Failure(RuntimeError):
     pass
+
+class Stopped(Exception):
+    """The instance is not to be built any more: it is being deleted, or was given up."""
 
 class Api:
     def __init__(self, headers: dict):
         self.headers = headers
 
     def call(self, svc, method, path, body=None, ok=(200, 201, 202, 204)):
-        r = requests.request(method, catalog.url(SERVICES[svc]) + path, headers=self.headers, json=body, timeout=60)
+        try:
+            r = requests.request(method, catalog.url(SERVICES[svc]) + path, headers=self.headers, json=body, timeout=60)
+        except requests.RequestException as exc:
+            raise Failure(f"{method} {svc}{path}: {type(exc).__name__}, the service does not answer") from None
         if r.status_code == 404 and 404 in ok:
             return None
         if r.status_code not in ok:
@@ -74,12 +86,54 @@ def _upd(sf, Inst, iid, **kw):
                 setattr(row, k, v)
             db.commit()
 
-def _fail(sf, Inst, iid, exc):
+def _claim(sf, Model, rid: str, statuses: tuple) -> str | None:
+    """Become the one thread that works on a row; None while another one does, or when its status is not one of these."""
+    me, now = secrets.token_hex(8), datetime.utcnow()
+    with sf() as db:
+        got = db.execute(update(Model).where(Model.id == rid, Model.status.in_(statuses),
+                                             or_(Model.worker.is_(None), Model.beat_at.is_(None), Model.beat_at < now - LOST)).values(worker=me, beat_at=now))
+        db.commit()
+    return me if got.rowcount else None
+
+@contextmanager
+def _working(sf, Model, rid: str, me: str):
+    """Say every 15 seconds that this thread is there, and give the row back at the end."""
+    done = threading.Event()
+
+    def say(**kw):
+        with sf() as db:
+            db.execute(update(Model).where(Model.id == rid, Model.worker == me).values(beat_at=datetime.utcnow(), **kw))
+            db.commit()
+
+    def beat():
+        while not done.wait(BEAT):
+            try:
+                say()
+            except Exception as exc:  # the database is away for a moment
+                log.warning("%s: no sign of life: %s", rid, exc)
+    t = threading.Thread(target=beat, daemon=True)
+    t.start()
+    try:
+        yield
+    finally:
+        done.set()
+        t.join()
+        say(worker=None)
+
+def _fail(sf, Inst, iid, exc, unless: tuple = ()):
     log.error("database %s: %s", iid, exc)
-    _upd(sf, Inst, iid, status="error", error=str(exc)[:300])
+    with sf() as db:
+        db.execute(update(Inst).where(Inst.id == iid, Inst.status.not_in(unless)).values(status="error", error=str(exc)[:300]))
+        db.commit()
 
 def backup_watch(sf, Backup, bid: str, api) -> None:
     """Follow the block-store backup until it is available or failed."""
+    if not (me := _claim(sf, Backup, bid, ("creating",))):
+        return
+    with _working(sf, Backup, bid, me):
+        _follow(sf, Backup, bid, api)
+
+def _follow(sf, Backup, bid, api):
     with sf() as db:
         vb = db.get(Backup, bid).volume_backup_id
     try:
@@ -90,14 +144,29 @@ def backup_watch(sf, Backup, bid: str, api) -> None:
         _upd(sf, Backup, bid, status="error", error=str(exc)[:300])
 
 def build(sf, Inst, iid: str, api, s: dict) -> None:
-    try:
-        _build(sf, Inst, iid, api, s)
-    except Exception as exc:  # best-effort: record the failure on the row; delete cleans the partial resources
-        _fail(sf, Inst, iid, exc)
+    if not (me := _claim(sf, Inst, iid, ("building",))):
+        return   # deleted before it began
+    with _working(sf, Inst, iid, me):
+        try:
+            _build(sf, Inst, iid, api, s)
+        except Stopped:
+            log.info("database %s: not built any further", iid)
+        except Exception as exc:  # best-effort: record the failure on the row; delete cleans the partial resources
+            _fail(sf, Inst, iid, exc, unless=("deleting",))
 
 def _build(sf, Inst, iid, api, s):
-    def up(**kw):
+    def wanted():
+        with sf() as db:
+            row = db.get(Inst, iid)
+            if not row or row.status in ("deleting", "error"):
+                raise Stopped
+
+    def up(**kw):   # what was made is written down in any case: the delete that waits for this thread removes it
         _upd(sf, Inst, iid, **kw)
+        wanted()
+
+    def wait_for(fn, timeout, what):
+        return wait(lambda: wanted() or fn(), timeout, what)
     name, engine, port = f"db-{iid[:8]}", s["engine"], PORTS[s["engine"]]
     cidr = s["allowed_cidr"]
     if not cidr:
@@ -126,27 +195,29 @@ def _build(sf, Inst, iid, api, s):
             logs = api.call("container", "GET", f"/containers/{c['id']}/logs")["logs"]
             i = logs.rfind(INIT_DONE[engine])
             return d if i >= 0 and READY[engine] in logs[i:] else None
-        d = wait(container_up, TIMEOUT["container"], "the database container")
-        up(ip=d["ip"], status="active", ready_at=datetime.utcnow())
+        d = wait_for(container_up, TIMEOUT["container"], "the database container")
+        with sf() as db:
+            db.execute(update(Inst).where(Inst.id == iid, Inst.status == "building").values(ip=d["ip"], status="active", ready_at=datetime.utcnow()))
+            db.commit()
         return
     storage, nfs, vol, share_id = s["storage"], None, None, None
     if storage == "block":
         if s.get("backup_volume_id"):  # restore: the data volume comes from the backup, not an empty one
             vol = api.call("block", "POST", f"/backups/{_seg(s['backup_volume_id'])}/restore", {"name": name})
             up(volume_id=vol["id"])
-            wait(lambda: api.call("block", "GET", f"/volumes/{vol['id']}")["status"] == "available", TIMEOUT["step"], "the restored volume")
+            wait_for(lambda: api.call("block", "GET", f"/volumes/{vol['id']}")["status"] == "available", TIMEOUT["step"], "the restored volume")
         else:
             vol = api.call("block", "POST", "/volumes", {"name": name, "size_gb": s["size_gb"]})
             up(volume_id=vol["id"])
     elif storage == "file":
         sn = api.call("file", "POST", "/share-networks", {"name": name, "network_id": s["network_id"]})
         up(share_net_id=sn["id"])
-        sn = wait(lambda: (lambda d: d if d["status"] == "active" else None)(api.call("file", "GET", f"/share-networks/{sn['id']}")),
+        sn = wait_for(lambda: (lambda d: d if d["status"] == "active" else None)(api.call("file", "GET", f"/share-networks/{sn['id']}")),
                   TIMEOUT["step"], "the share network")
         sh = api.call("file", "POST", "/shares", {"name": name, "size_gb": s["size_gb"], "share_network_id": sn["id"]})
         share_id = sh["id"]
         up(share_id=share_id)
-        wait(lambda: api.call("file", "GET", f"/shares/{share_id}")["status"] == "available", TIMEOUT["step"], "the share")
+        wait_for(lambda: api.call("file", "GET", f"/shares/{share_id}")["status"] == "available", TIMEOUT["step"], "the share")
         nfs = f"{sn['ip']}:/{share_id}"
     token = secrets.token_urlsafe(24)
     up(token_hash=token_hash(token))
@@ -161,7 +232,7 @@ def _build(sf, Inst, iid, api, s):
         if d["status"] == "ERROR":
             raise Failure("server went to ERROR")
         return d if d["status"] == "ACTIVE" and d.get("ip_address") else None
-    d = wait(server_active, TIMEOUT["step"], "the server")
+    d = wait_for(server_active, TIMEOUT["step"], "the server")
     up(ip=d["ip_address"])
     if vol:
         api.call("block", "POST", f"/volumes/{vol['id']}/attach", {"server": srv["id"]})
@@ -176,7 +247,7 @@ def _build(sf, Inst, iid, api, s):
         if api.call("compute", "GET", f"/servers/{srv['id']}")["status"] == "ERROR":
             raise Failure("server went to ERROR")
         return False
-    wait(ready, TIMEOUT["vm"], "the database to report ready")
+    wait_for(ready, TIMEOUT["vm"], "the database to report ready")
 
 def _gone(api, svc, path):
     def check():
@@ -186,7 +257,10 @@ def _gone(api, svc, path):
 
 def teardown(sf, Inst, iid: str, api) -> None:
     try:
-        _teardown(sf, Inst, iid, api)
+        me = wait(lambda: _claim(sf, Inst, iid, ("deleting", "error")), TIMEOUT["step"], "the work on it to stop")
+        with _working(sf, Inst, iid, me):
+            _upd(sf, Inst, iid, status="deleting", error=None)
+            _teardown(sf, Inst, iid, api)
     except Exception as exc:  # best-effort: keep the row (status error) so delete can be retried
         _fail(sf, Inst, iid, exc)
 
