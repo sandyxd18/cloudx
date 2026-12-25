@@ -37,3 +37,21 @@ def test_hosts_table_shows_the_node_address(monkeypatch):
 
     assert res.exit_code == 0, res.output
     assert "address" in res.output and "172.20.0.178" in res.output
+
+
+def test_segments_and_hosts(monkeypatch):
+    sent = []
+    monkeypatch.setattr(ha, "_api", lambda method, url, profile="default", **kw: sent.append((method, url.replace(ha.DEFAULT_URLS["ha"], ""), kw.get("json"))) or {"items": []})
+
+    def cloudx(*args):
+        return CliRunner().invoke(cli, ["-o", "json", "ha", *args]).exit_code
+    assert cloudx("segment", "create", "rack", "--method", "rh_priority", "--max-down", "40", "--protect-all") == 0
+    assert cloudx("segment", "update", "rack", "--protect-chosen") == 0
+    assert cloudx("segment", "delete", "rack") == 0
+    assert cloudx("host", "set", "h1", "--segment", "rack", "--reserved") == 0
+    assert cloudx("host", "set", "h1", "--no-segment", "--no-maintenance") == 0
+    assert cloudx("host", "set", "h1") == 2 and cloudx("host", "set", "h1", "--segment", "a", "--no-segment") == 2
+    assert sent == [
+        ("post", "/segments", {"name": "rack", "recovery_method": "rh_priority", "max_down_percent": 40, "protect_all": True}),
+        ("patch", "/segments/rack", {"protect_all": False}), ("delete", "/segments/rack", None),
+        ("patch", "/hosts/h1", {"reserved": True, "segment": "rack"}), ("patch", "/hosts/h1", {"maintenance": False, "segment": None})]

@@ -14,6 +14,18 @@ def new_id() -> str:
     return str(uuid.uuid4())
 
 
+class Segment(Base):
+    """Hosts that stand in for each other, for example those of a rack."""
+    __tablename__ = "ha_segments"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String, unique=True)
+    description: Mapped[str | None] = mapped_column(String, nullable=True)
+    recovery_method: Mapped[str] = mapped_column(String, default="auto")   # segments.METHODS
+    max_down_percent: Mapped[int] = mapped_column(Integer, default=50, server_default="50")   # with more hosts silent nothing is recovered
+    protect_all: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class Host(Base):
     __tablename__ = "ha_hosts"
     host: Mapped[str] = mapped_column(String, primary_key=True)
@@ -25,6 +37,10 @@ class Host(Base):
     fails: Mapped[int] = mapped_column(Integer, default=0)   # failed attempts to cut a disk off in this outage
     suspect_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     watchdog_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    segment_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    reserved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # kept empty for a recovery of its segment
+    maintenance: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # not recovered, and takes no recovered servers
+    held: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # silent, but not recovered: too many of its segment are
 
 
 class Protected(Base):
@@ -44,6 +60,7 @@ class Notification(Base):
     status: Mapped[str] = mapped_column(String)   # running | finished | failed | ignored
     message: Mapped[str | None] = mapped_column(String, nullable=True)
     prepared: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # the host is forced down and its servers are listed
+    reserves: Mapped[str | None] = mapped_column(String, nullable=True)   # the reserved hosts that were taken for it, with commas
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
@@ -62,6 +79,7 @@ class Recovery(Base):
     cut: Mapped[str | None] = mapped_column(String, nullable=True)   # its disks are cut off from the host: all | part
     note: Mapped[str | None] = mapped_column(String, nullable=True)   # what the operator should know about the cut
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    refused: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # those in which no host took it
     since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)    # the first attempt; they end half an hour later
     next_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     moved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

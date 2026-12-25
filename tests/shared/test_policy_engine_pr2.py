@@ -31,7 +31,7 @@ NEW_ACTIONS = {
     "networking:qos-policy:delete", "networking:subnet-pool:delete",
     "object-store:bucket-type:create", "object-store:bucket-type:update", "object-store:bucket-type:delete",
     "telemetry:metric:create", "telemetry:alarm:evaluate",
-    "load-balancer:load-balancer:failover", "ha:host:reset", "ha:notification:list", "ha:notification:create", "ha:recovery:retry", "file-store:share-network:move", "file-store:node:list", "file-store:node:update",
+    "load-balancer:load-balancer:failover", "ha:host:reset", "ha:host:update", "ha:segment:list", "ha:segment:show", "ha:segment:create", "ha:segment:update", "ha:segment:delete", "ha:notification:list", "ha:notification:create", "ha:recovery:retry", "file-store:share-network:move", "file-store:node:list", "file-store:node:update",
     "key-manager:secret:force-delete", "key-manager:container:force-delete",
 }
 
@@ -39,9 +39,9 @@ ADMIN = {"role": "admin"}
 MEMBER = {"role": "member"}
 
 
-def test_the_table_has_353_actions_75_admin_only_and_248_for_project_users():
-    assert len(NEW_ACTIONS) == 75
-    assert len(policy.DEFAULT_RULES) == 353
+def test_the_table_has_359_actions_81_admin_only_and_248_for_project_users():
+    assert len(NEW_ACTIONS) == 81
+    assert len(policy.DEFAULT_RULES) == 359
     for action in NEW_ACTIONS:
         assert policy.DEFAULT_RULES[action] == "role:admin", action
     users = {a for a, rule in policy.DEFAULT_RULES.items() if rule == "@"}

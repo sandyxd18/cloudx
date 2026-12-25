@@ -26,8 +26,8 @@ def test_the_tables_are_those_of_the_models_and_an_open_recovery_is_closed(tmp_p
     with engine.begin() as conn:
         for rid, status in (("a", "running"), ("b", "done")):
             conn.execute(sa.text("insert into ha_recoveries (id, host, server_id, status, started_at) values (:i, 'h', 's', :s, '2026-01-01')"), {"i": rid, "s": status})
-    for _ in range(2):
-        run(engine, "ha_0005")
+    for name in ("ha_0005", "ha_0005", "ha_0006", "ha_0006"):
+        run(engine, name)
     look = sa.inspect(engine)
     for table in Base.metadata.sorted_tables:
         assert {c.name for c in table.columns} == {c["name"] for c in look.get_columns(table.name)}, table.name

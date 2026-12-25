@@ -9,12 +9,13 @@ import logging
 import threading
 import time
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from shared import policy
@@ -24,8 +25,8 @@ from shared.domain import can_see, owns, visible_projects
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 
-from . import monitor, recovery
-from .models import Base, Host, Notification, Protected, Recovery  # noqa: F401  (Base: the tests)
+from . import monitor, recovery, segments
+from .models import Base, Host, Notification, Protected, Recovery, Segment  # noqa: F401  (Base: the tests)
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/cloudx")
 log = logging.getLogger("ha-api")
@@ -135,8 +136,9 @@ def heartbeat(host: str, body: dict, db: DB):
 
 @app.get("/internal/protected-domains/{host}", dependencies=[InternalAuth])
 def protected_domains(host: str, db: DB):
-    prot = set(db.scalars(select(Protected.server_id)))
-    return {"domains": [s["libvirt_domain_name"] for s in make_api().servers()
+    servers = make_api().servers()
+    prot = recovery.protected(db, db.get(Host, host), servers)
+    return {"domains": [s["libvirt_domain_name"] for s in servers
                         if s["host"] == host and s["id"] in prot and s["status"] != "DELETED" and s.get("libvirt_domain_name")]}
 
 @app.get("/internal/hosts/{host}", dependencies=[InternalAuth])
@@ -157,8 +159,106 @@ def watchdog_seen(host: str, db: DB):
 
 @app.get("/hosts")
 def list_hosts(current: Caller("ha:host:list"), db: DB):
-    return {"items": [{"host": h.host, "state": h.state, "last_seen": _iso(h.last_seen), "fails": h.fails,
-                       "has_iqn": bool(h.initiator_iqn), "address": h.address} for h in db.scalars(select(Host).order_by(Host.host))]}
+    names = dict(db.execute(select(Segment.id, Segment.name)).all())
+    return {"items": [_host(h, names) for h in db.scalars(select(Host).order_by(Host.host))]}
+
+def _host(h: Host, names: dict) -> dict:
+    return {"host": h.host, "state": h.state, "last_seen": _iso(h.last_seen), "fails": h.fails, "has_iqn": bool(h.initiator_iqn), "address": h.address,
+            "segment": names.get(h.segment_id), "reserved": h.reserved, "maintenance": h.maintenance, "held": h.held}
+
+class HostIn(BaseModel):
+    segment: str | None = None        # name or id; null takes the host out of its segment
+    reserved: bool | None = None
+    maintenance: bool | None = None
+
+@app.patch("/hosts/{host}")
+def update_host(host: str, body: HostIn, _: Caller("ha:host:update"), db: DB):
+    """Put a host into a segment, keep it empty for recoveries (`reserved`), or leave it alone when it is silent (`maintenance`)."""
+    h = db.get(Host, host, with_for_update=True)
+    if not h:
+        raise HTTPException(404, "Host not found")
+    if h.state == "recovering":
+        raise HTTPException(409, "the recovery of this host is under way")
+    api = make_api()
+    reserved = h.reserved if body.reserved is None else body.reserved
+    if "segment" in body.model_fields_set:
+        h.segment_id = _segment(db, body.segment).id if body.segment else None
+    if reserved and not h.segment_id:
+        raise HTTPException(409, "a reserved host is one of a segment")
+    if reserved and not h.reserved and any(s["host"] == h.host for s in api.servers()):
+        raise HTTPException(409, "the host has servers; move them away first (cloudx host drain)")
+    if body.maintenance is not None:
+        h.maintenance = body.maintenance
+    if reserved != h.reserved:
+        try:
+            (api.reserve if reserved else api.open_reserved)(h.host)
+        except Exception as exc:
+            raise HTTPException(502, f"compute-api did not change the host: {exc}"[:300])
+        h.reserved = reserved
+    db.commit()
+    return _host(h, dict(db.execute(select(Segment.id, Segment.name)).all()))
+
+def _segment(db: Session, ref: str) -> Segment:
+    s = db.get(Segment, ref) or db.scalar(select(Segment).where(Segment.name == ref))
+    if not s:
+        raise HTTPException(404, "Segment not found")
+    return s
+
+class SegmentIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(None, max_length=500)
+    recovery_method: Literal["auto", "reserved_host", "auto_priority", "rh_priority"] = "auto"
+    max_down_percent: int = Field(50, ge=1, le=100)
+    protect_all: bool = False
+
+class SegmentPatch(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=200)
+    description: str | None = Field(None, max_length=500)
+    recovery_method: Literal["auto", "reserved_host", "auto_priority", "rh_priority"] | None = None
+    max_down_percent: int | None = Field(None, ge=1, le=100)
+    protect_all: bool | None = None
+
+def _seg(db: Session, s: Segment) -> dict:
+    return {"id": s.id, "name": s.name, "description": s.description, "recovery_method": s.recovery_method, "max_down_percent": s.max_down_percent,
+            "protect_all": s.protect_all, "hosts": [h.host for h in segments.members(db, s.id)], "created_at": _iso(s.created_at)}
+
+def _save(db: Session, s: Segment) -> dict:
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "there is a segment of that name") from None
+    return _seg(db, s)
+
+@app.get("/segments")
+def list_segments(_: Caller("ha:segment:list"), db: DB):
+    return {"items": [_seg(db, s) for s in db.scalars(select(Segment).order_by(Segment.name))]}
+
+@app.post("/segments", status_code=201)
+def create_segment(body: SegmentIn, _: Caller("ha:segment:create"), db: DB):
+    s = Segment(**body.model_dump())
+    db.add(s)
+    return _save(db, s)
+
+@app.get("/segments/{ref}")
+def show_segment(ref: str, _: Caller("ha:segment:show"), db: DB):
+    return _seg(db, _segment(db, ref))
+
+@app.patch("/segments/{ref}")
+def update_segment(ref: str, body: SegmentPatch, _: Caller("ha:segment:update"), db: DB):
+    s = _segment(db, ref)
+    for k, v in body.model_dump(exclude_unset=True).items():
+        if v is not None or k == "description":
+            setattr(s, k, v)
+    return _save(db, s)
+
+@app.delete("/segments/{ref}", status_code=204)
+def delete_segment(ref: str, _: Caller("ha:segment:delete"), db: DB):
+    s = _segment(db, ref)
+    if segments.members(db, s.id):
+        raise HTTPException(409, "the segment has hosts; take them out first")
+    db.delete(s)
+    db.commit()
 
 @app.post("/hosts/{host}/reset")
 def reset_host(host: str, _: Caller("ha:host:reset"), db: DB):
