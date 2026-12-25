@@ -10,6 +10,8 @@
 4. Once the master is ready, the worker creates `worker_count` worker VMs. Each worker runs `k3s agent`, waits until its own node is `Ready` in the cluster (it asks the master with the kubelet's credentials, for up to ten minutes), and only then calls the same callback. A worker that cannot join never calls back.
 5. All nodes ready: status `ACTIVE`. Past `READY_TIMEOUT` (900 seconds): status `ERROR` with a `status_reason`.
 
+A service that does not answer for a moment (no connection, 502, 503, 504) does not end a cluster: the worker tries again every 5 seconds, until that timeout. What is refused, such as a quota, ends the creation at once, with the reason.
+
 A callback is used because the controller and compute have no route to the tenant network. The VM must be able to reach `callback_url`.
 
 ## Security group
@@ -62,7 +64,7 @@ cloudx cluster kubeconfig <id> > kubeconfig
 cloudx cluster delete <id>     # status DELETING; the worker deletes all VMs and then the row
 ```
 
-`scale` is only accepted when `ACTIVE` (409 otherwise). `kubeconfig` only when `ACTIVE` or `SCALING` and once `master_ip` is set.
+`scale` is only accepted when `ACTIVE` (409 otherwise), with 0 to 100 workers. A scale that is refused, for example by a quota, puts the cluster back to `ACTIVE` with the workers that are there and the reason in `status_reason`. A template that a cluster uses cannot be deleted (409). `kubeconfig` only when `ACTIVE` or `SCALING` and once `master_ip` is set.
 
 ## Troubleshooting
 

@@ -59,6 +59,7 @@ def test_operations_on_a_volume_reach_the_node_that_owns_it(block):
     svc.create_volume(svc.VolumeIn(name="v2", size_gb=1), USER, db)  # lands on the other node
     casts.clear()
 
+    svc.require_volume(db, "v1").status = "available"
     svc.extend_volume("v1", {"new_size": 8}, USER, db)
     svc.delete_volume("v1", USER, db)
     assert [(c[0], c[1]) for c in casts] == [("block-store.node-a", "extend_volume"), ("block-store.node-a", "delete_volume")]
