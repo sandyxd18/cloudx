@@ -82,6 +82,7 @@ TYPES: dict[str, EventType] = {
     "host.reserved_used": EventType("host", "host", "A reserved compute node was taken into service for the servers of `for_host`; `left` says how many the segment still has"),
     "host.recovered": EventType("host", "host", "The recovery of a compute node that was down has ended; `done`, `failed` and `skipped` count its servers"),
     "server.auto_restart": _server("A guest that had stopped although nobody asked was started again; `reason` is what the hypervisor says"),
+    "server.guest_shutdown": _server("A guest was shut down from inside; the server is `SHUTOFF` and stays so"),
     "server.recover": _server("A protected server was moved off a compute node that was down"),
     "server.recover_error": _server("A protected server could not be moved off a compute node that was down; `reason` says why"),
     "telemetry.alarm.state_changed": EventType("alarm", "alarm_id", "An alarm changed its state"),

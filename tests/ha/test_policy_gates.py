@@ -7,11 +7,11 @@ from fastapi.testclient import TestClient
 from shared.auth_middleware import require_auth
 from tests.gates import assert_gated, route_actions
 
-ADMIN = {("POST", "/hosts/{host}/reset"): "ha:host:reset", ("GET", "/notifications"): "ha:notification:list",
+ADMIN = {("POST", "/hosts/{host}/reset"): "ha:host:reset", ("GET", "/hosts"): "ha:host:list", ("GET", "/notifications"): "ha:notification:list",
          ("POST", "/notifications"): "ha:notification:create", ("POST", "/recoveries/{recovery_id}/retry"): "ha:recovery:retry",
          ("PATCH", "/hosts/{host}"): "ha:host:update", ("GET", "/segments"): "ha:segment:list", ("POST", "/segments"): "ha:segment:create",
          ("GET", "/segments/{ref}"): "ha:segment:show", ("PATCH", "/segments/{ref}"): "ha:segment:update", ("DELETE", "/segments/{ref}"): "ha:segment:delete"}
-EXPECTED = ADMIN | {("GET", "/hosts"): "ha:host:list", ("GET", "/protected"): "ha:protected:list", ("PUT", "/protected/{server_id}"): "ha:protected:create",
+EXPECTED = ADMIN | {("GET", "/protected"): "ha:protected:list", ("PUT", "/protected/{server_id}"): "ha:protected:create",
                     ("DELETE", "/protected/{server_id}"): "ha:protected:delete", ("GET", "/recoveries"): "ha:recovery:list"}
 ROUTES = [(method, path, action) for (method, path), action in ADMIN.items()]
 HB = {"X-Internal-Token": "tok"}
@@ -55,10 +55,14 @@ def test_admin_resets_a_fenced_host_without_a_server_error(ha):
     assert r.json() == {"host": "h1", "state": "up"}
 
 
-def test_a_member_still_lists_hosts(ha):
+def test_a_policy_file_can_show_the_hosts_to_members_but_not_what_is_broken_there(ha, pfile):
+    ha.post("/internal/heartbeat/h1", json={}, headers=HB)
     ha.who["role"] = "member"
+    pfile.write('"ha:host:list": "@"\n')
 
-    assert ha.get("/hosts").status_code == 200
+    r = ha.get("/hosts")
+
+    assert r.status_code == 200 and "faults" not in r.json()["items"][0]
 
 
 def test_a_policy_file_can_open_host_reset_to_members(ha, pfile):
