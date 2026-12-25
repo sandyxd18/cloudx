@@ -39,7 +39,7 @@ function ReportDown({ host, onDismiss, onDone }) {
   )
 }
 
-export default function Hosts({ items, segments, isAdmin, act, reload }) {
+export default function Hosts({ items, segments, act, reload }) {
   const [selected, setSelected] = useState([])
   const [modal, setModal] = useState(null)   // 'segment' | 'down'
   const h = items.find(x => x.host === selected[0]?.host)
@@ -54,9 +54,9 @@ export default function Hosts({ items, segments, isAdmin, act, reload }) {
   const busy = h?.state === 'recovering'
   return (
     <>
-      <Table trackBy="host" selectionType={isAdmin ? 'single' : undefined} selectedItems={h ? [h] : []} onSelectionChange={({ detail }) => setSelected(detail.selectedItems)}
+      <Table trackBy="host" selectionType="single" selectedItems={h ? [h] : []} onSelectionChange={({ detail }) => setSelected(detail.selectedItems)}
         ariaLabels={{ selectionGroupLabel: 'Hosts', itemSelectionLabel: (_, x) => x.host }}
-        header={<Header variant="h2" counter={`(${items.length})`} actions={isAdmin && (
+        header={<Header variant="h2" counter={`(${items.length})`} actions={(
           <SpaceBetween direction="horizontal" size="xs">
             <Button disabled={!h || ['up', 'recovering'].includes(h.state)} onClick={() => act(() => api.resetHaHost(h.host))}>Return to service</Button>
             <ButtonDropdown disabled={!h || busy} onItemClick={({ detail }) => run[detail.id]()} items={[
@@ -71,7 +71,7 @@ export default function Hosts({ items, segments, isAdmin, act, reload }) {
           { id: 'host', header: 'Host', isRowHeader: true, cell: x => x.host },
           { id: 'state', header: 'Status', cell: x => { const s = hostStatus(x); return <StatusIndicator type={s.type}>{s.text}</StatusIndicator> } },
           { id: 'segment', header: 'Segment', cell: x => (x.segment ? `${x.segment}${x.reserved ? ' (reserved)' : ''}` : '-') },
-          ...(isAdmin ? [{ id: 'watchdog', header: 'Watchdog', cell: x => <BoolStatus value={x.watchdog} trueText="Running" falseText="Not seen" /> }] : []),
+          { id: 'watchdog', header: 'Watchdog', cell: x => <BoolStatus value={x.watchdog} trueText="Running" falseText="Not seen" /> },
           { id: 'seen', header: 'Last heartbeat', cell: x => timeAgo(x.last_seen) },
         ]}
         items={items} empty={<TableEmpty title="No hosts" description="Compute workers report in every 10 seconds." />} />

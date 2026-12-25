@@ -5,17 +5,18 @@ from typing import Dict, Any
 
 ETC_CLOUDX_DIR = Path("/etc/cloudx")
 
-def load_service_config(service_name: str, auto_env: bool = True) -> Dict[str, Any]:
+def load_service_config(service_name: str, auto_env: bool = True, beside: str | None = None) -> Dict[str, Any]:
     """
     Reads, in order (later wins):
       /etc/cloudx/cloudx.conf                       shared: secrets, service URLs, database, transport
+      /etc/cloudx/<beside>/<beside>.conf             of a service on the same node that this one belongs to
       /etc/cloudx/<service_name>/<service_name>.conf   per-service overrides
     Keys are the lowercase names of the settings (auth_secret_key, auth_api_url, ...); injected into
     os.environ upper-cased when auto_env is True. Missing files fall back to existing environment variables.
     """
     config_data: Dict[str, Any] = {k.lower(): v for k, v in os.environ.items()}
 
-    for conf_file in (ETC_CLOUDX_DIR / "cloudx.conf", ETC_CLOUDX_DIR / service_name / f"{service_name}.conf"):
+    for conf_file in (ETC_CLOUDX_DIR / "cloudx.conf", *(ETC_CLOUDX_DIR / s / f"{s}.conf" for s in (beside, service_name) if s)):
         if not conf_file.exists():
             continue
         parser = configparser.ConfigParser(interpolation=None)  # URLs/passwords may contain '%'

@@ -41,7 +41,7 @@ from shared.rpc import RPCClient, RPCConsumer, host_queue  # noqa: E402
 from . import console_proxy, disk_backup, guest_freeze, iscsi, libvirt_driver, live_migration, network_manager, port_chassis, volume_manager, worker  # noqa: E402
 from .config import COMPUTE_HOST, CONSOLE_PROXY_HOST, LIBVIRT_URI, OVS_BRIDGE, ROOT_VOLUME_WAIT_TIMEOUT, endpoint  # noqa: E402
 FENCED_FLAG = Path("/var/lib/cloudx/ha-watchdog/fenced")  # written by cloudx-ha-watchdog after it destroyed VMs
-from shared.proc import CommandError, succeeds
+from shared.proc import CommandError, run, succeeds
 from .utils import tool_available  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -345,6 +345,21 @@ def _restart(server: dict, domain_name: str) -> bool:
     return True
 
 
+def _node_goes_down() -> bool:
+    """libvirt-guests asks every guest to shut down then, which looks like a guest that did so by itself."""
+    return (run(["systemctl", "is-system-running"], check=False).stdout or "").strip() == "stopping"
+
+
+def _shut_down_inside(server: dict) -> None:
+    """Its user turned it off, so it stays off."""
+    log.info("[sync] server %s (%s) was shut down from inside", server.get("name"), server["id"])
+    conductor_update_server(server["id"], {"status": "SHUTOFF"})
+    try:
+        _rpc.publish_event("server.guest_shutdown", {"server_id": server["id"], "project_id": server.get("project_id")})
+    except Exception as exc:  # best-effort: the status says it too
+        log.warning("event server.guest_shutdown not sent: %s", exc)
+
+
 def sync_power_states() -> None:
     """One reconciliation pass: compare libvirt reality against the DB.
 
@@ -387,6 +402,10 @@ def sync_power_states() -> None:
             down = db_status == "ACTIVE" and power_state in ("SHUTOFF", "MISSING", "SUSPENDED")
             if down and FENCED_FLAG.exists():
                 continue  # self-fenced by the HA watchdog: leave it for the evacuation, never restart or rewrite it
+            if down and power_state == "SHUTOFF" and libvirt_driver.stop_reason(domain_name) == libvirt_driver.INSIDE:
+                if not _node_goes_down():
+                    _shut_down_inside(server)
+                continue
             if AUTO_RECOVERY and down and _restart(server, domain_name):
                 continue
 
