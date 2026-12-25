@@ -6,7 +6,7 @@ from typing import Annotated
 import requests
 from fastapi import Depends, HTTPException
 from shared import policy
-from shared.domain import can_see, check_domain_caps, owns, visible_projects
+from shared.domain import can_see, check_domain_caps, lock_domain, owns, visible_projects
 from shared.events import about
 from shared.internal import internal_headers
 from sqlalchemy import func, select
@@ -78,6 +78,7 @@ def check_quota(db: Session, project_id: str, **more: int) -> None:
     except (requests.RequestException, ValueError) as exc:
         log.warning("quota check skipped (auth-api): %s", exc)  # ponytail: fails open like the other services
         return
+    lock_domain(db, f"file-store:{project_id}")   # until the commit nobody else gets room in the project
     check_domain_caps(db, limits.get("domain"), {k: (lambda ids, k=k: USED[k](db, ids), n) for k, n in more.items()})
     for key, n in more.items():
         cap = limits.get(key)
