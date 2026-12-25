@@ -63,13 +63,11 @@ def test_partition_server_without_volumes_is_skipped():
 
 
 def test_next_state_matrix():
-    assert next_state("up", True, False, 0) == "suspect"
-    assert next_state("up", False, False, 0) == "up"
-    assert next_state("suspect", False, True, 0) == "up"
-    assert next_state("suspect", True, False, 0) == "suspect"
-    assert next_state("suspect", True, True, 0) == "recovering"
-    assert next_state("suspect", True, True, 2) == "recovering"
-    assert next_state("suspect", True, True, 3) == "suspect"
-    assert next_state("fenced", False, True, 0) == "fenced"
-    assert next_state("fenced", True, True, 0) == "fenced"
-    assert next_state("recovering", True, True, 0) == "recovering"
+    assert next_state("up", True, False) == "suspect"
+    assert next_state("up", False, False) == "up"
+    assert next_state("suspect", False, True) == "up"
+    assert next_state("suspect", True, False) == "suspect"
+    assert next_state("suspect", True, True) == "recovering"
+    assert next_state("fenced", False, True) == "fenced"
+    assert next_state("fenced", True, True) == "fenced"
+    assert next_state("recovering", True, True) == "recovering"

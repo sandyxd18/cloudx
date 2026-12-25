@@ -19,7 +19,7 @@ def ha_hosts(ctx):
 @click.argument("host")
 @click.pass_context
 def ha_reset(ctx, host):
-    """Return a fenced host to service (run after forced_down=false)"""
+    """Return a fenced host to service, once its old guests are gone; it takes servers again"""
     _output(_api("post", _u(f"/hosts/{host}/reset"), ctx.obj["profile"]), ctx.obj["fmt"])
 
 @ha.command("protected")
@@ -42,4 +42,30 @@ def ha_unprotect(ctx, server):
 @ha.command("recoveries")
 @click.pass_context
 def ha_recoveries(ctx):
-    _output(_api("get", _u("/recoveries"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["host", "server_id", "status", "message", "started_at"])
+    _output(_api("get", _u("/recoveries"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["id", "host", "server_id", "status", "attempts", "message", "started_at"])
+
+@ha.group("recovery")
+def ha_recovery():
+    """One server that was moved off a host"""
+
+@ha_recovery.command("retry")
+@click.argument("recovery")
+@click.pass_context
+def ha_recovery_retry(ctx, recovery):
+    """Try a server once more whose recovery had failed"""
+    _output(_api("post", _u(f"/recoveries/{recovery}/retry"), ctx.obj["profile"]), ctx.obj["fmt"])
+
+@ha.command("notifications")
+@click.pass_context
+def ha_notifications(ctx):
+    """The reports that a host is down, and what came of them"""
+    _output(_api("get", _u("/notifications"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["created_at", "host", "source", "status", "message", "finished_at"])
+
+@ha.command("notify")
+@click.argument("host")
+@click.option("--source", default="admin", show_default=True, help="Who says so, for example the name of a monitoring tool")
+@click.option("--payload", default=None, help="What it says")
+@click.pass_context
+def ha_notify(ctx, host, source, payload):
+    """Say that a host is down, so that its servers are moved at once and not after 90 seconds of silence"""
+    _output(_api("post", _u("/notifications"), ctx.obj["profile"], json={"host": host, "source": source, "payload": payload}), ctx.obj["fmt"])

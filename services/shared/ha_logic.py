@@ -1,7 +1,6 @@
 """Pure decisions for instance HA (no I/O): staleness, which servers may be evacuated, host state transitions."""
 from datetime import datetime
 
-MAX_FENCE_FAILS = 3
 # What the volume listing of ha-api reports as the "host" of a Ceph volume: it is on no compute node, so it survives
 # any of them, and no real host name can look like this.
 SHARED_CEPH = "(ceph)"
@@ -34,11 +33,11 @@ def partition(servers: list[dict], protected: set[str], dead_host: str,
             ok.append(s["id"])
     return ok, skipped
 
-def next_state(state: str, stale: bool, confirmed: bool, fails: int) -> str:
+def next_state(state: str, stale: bool, confirmed: bool) -> str:
     if state == "up":
         return "suspect" if stale else "up"
     if state == "suspect":
         if not stale:
             return "up"
-        return "recovering" if confirmed and fails < MAX_FENCE_FAILS else "suspect"
-    return state  # fenced / recovering only change by the monitor or an operator reset
+        return "recovering" if confirmed else "suspect"
+    return state  # the others only change by the recovery or an operator reset

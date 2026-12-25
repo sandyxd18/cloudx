@@ -233,3 +233,15 @@ def test_a_server_left_migrating_keeps_its_options(env, monkeypatch):
     main.recover_migrating_servers()
 
     assert ended == []
+
+
+def test_the_worker_removes_old_copies_before_it_takes_work(monkeypatch):
+    """A node that was down comes back with guests that run elsewhere now; a build of the same server would meet its own name."""
+    order = []
+    monkeypatch.setattr(main._rpc, "_ensure_connection", lambda: None)
+    for name in ("reconcile_stale_domains", "recover_migrating_servers", "resume_volume_migrations"):
+        monkeypatch.setattr(main, name, lambda name=name: order.append(name))
+    monkeypatch.setattr(main.threading, "Thread", lambda **k: type("T", (), {"start": lambda self: None})())
+    monkeypatch.setattr(main, "RPCConsumer", lambda **k: type("C", (), {"run": lambda self: order.append("work")})())
+    main.main()
+    assert order[0] == "reconcile_stale_domains" and order[-1] == "work"

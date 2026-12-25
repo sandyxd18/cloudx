@@ -43,3 +43,37 @@ def test_a_fence_error_still_raises(api):
 def test_an_nfs_volume_with_nothing_to_cut_off_is_reported_not_raised(api):
     api.answers[("POST", "/internal/fence")] = {"results": {"a": "ok", "b": "no-fence", "c": "no-watcher"}}
     assert api.fence("", ["a", "b", "c"]) == {"b": "no-fence", "c": "no-watcher"}
+
+
+def test_a_failed_fence_says_whether_something_was_cut_off(api, monkeypatch):
+    for results, cut in (({"a": "ok", "b": "error: x"}, True), ({"a": "no-watcher", "b": "error: x"}, False)):
+        api.answers[("POST", "/internal/fence")] = {"results": results}
+        with pytest.raises(monitor.Failure) as exc:
+            api.fence("iqn.x", ["a", "b"])
+        assert exc.value.cut is cut
+
+    def no_answer(*a, **k):
+        raise monitor.requests.ReadTimeout("no answer")
+    monkeypatch.setattr(api, "call", no_answer)
+    with pytest.raises(monitor.Failure) as exc:   # it may have been cut off all the same
+        api.fence("iqn.x", ["a"])
+    assert exc.value.cut
+
+
+@pytest.mark.parametrize("body, said", [({"detail": {"message": "No valid host was found", "detail": "x"}}, "No valid host was found"),
+                                        ({"detail": "server is locked"}, "server is locked"), ("<html>Bad gateway</html>", "the compute service answered 409")])
+def test_a_refusal_is_told_in_the_words_of_the_service(monkeypatch, body, said):
+    """The owner of a server reads it in the recovery and in the event: no path, no JSON."""
+    class Answer:
+        status_code, content = 409, b"x"
+        text = str(body)
+
+        def json(self):
+            if isinstance(body, str):
+                raise ValueError("no JSON")
+            return body
+    monkeypatch.setattr(monitor.catalog, "url", lambda name: "http://c")
+    monkeypatch.setattr(monitor.requests, "request", lambda *a, **k: Answer())
+    with pytest.raises(monitor.Failure) as exc:
+        monitor.Api().evacuate("s1")
+    assert str(exc.value) == said
