@@ -7,7 +7,7 @@ from typing import Annotated
 import requests
 from fastapi import Depends, HTTPException
 from shared import policy
-from shared.domain import can_see, check_domain_caps, owns
+from shared.domain import can_see, check_domain_caps, lock_domain, owns
 from shared.events import about
 from shared.internal import internal_headers
 from sqlalchemy import func, select
@@ -63,6 +63,7 @@ def check_quota(db: Session, project_id: str, key: str, model, extra=(), more: i
     except (requests.RequestException, ValueError) as exc:
         log.warning("quota check skipped (auth-api): %s", exc)  # ponytail: fails open like the other services
         return
+    lock_domain(db, f"dns:{project_id}")   # after the lock on a zone, everywhere: else two requests could wait for each other
 
     def used(ids):
         return db.scalar(select(func.count()).select_from(model).where(model.project_id.in_(ids), *extra))

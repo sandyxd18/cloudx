@@ -106,8 +106,8 @@ def create_zone(body: ZoneIn, current: Caller("zone:create"), db: DB):
     if (body.type == "secondary") != bool(body.masters) or (body.tsig and not body.masters):
         raise HTTPException(400, "a secondary zone needs masters, the servers to copy it from; only a secondary zone has them")
     pid = project_of(current)
-    check_quota(db, pid, "zones", Zone, (Zone.kind == "user",))
     check_name(db, body.name, pid, current)
+    check_quota(db, pid, "zones", Zone, (Zone.kind == "user",))
     z = Zone(name=body.name, project_id=pid, scope=body.scope, ttl=body.ttl, serial=int(time.time()), description=body.description,
              email=body.email or f"hostmaster@{body.name}", proof="admin" if sees_all(current) else None, type=body.type, masters=body.masters)
     if z.type == "secondary":
