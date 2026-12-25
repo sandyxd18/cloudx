@@ -31,7 +31,7 @@ class FakeApi:
             raise RuntimeError(self.reserve_error)
         self.reserved += (host,)
 
-    def open_reserved(self, host):
+    def open(self, host):
         self.reserved = tuple(h for h in self.reserved if h != host)
 
     def force_up(self, host):
@@ -409,3 +409,44 @@ def test_the_watchdog_guards_every_server_of_a_segment_that_protects_all(ha):
     assert ha.get("/internal/protected-domains/h1", headers=HB).json() == {"domains": []}
     ha.patch("/hosts/h1", json={"segment": "rack"})
     assert ha.get("/internal/protected-domains/h1", headers=HB).json() == {"domains": ["dom-s1", "dom-s2"]}
+
+
+def test_the_watchdog_says_what_does_not_work_and_hears_who_its_peers_are(ha):
+    for h, address in (("h1", "10.0.0.1"), ("h2", "10.0.0.2"), ("h3", None), ("h4", "10.0.0.4"), ("h5", "fd00::5")):
+        ha.post(f"/internal/heartbeat/{h}", json={"address": address}, headers=HB)
+    assert ha.post("/internal/watchdog/h2", json={"port": 8021}, headers=HB).json()["peers"] == []
+    ha.post("/internal/watchdog/h3", json={"port": 8021}, headers=HB)
+    ha.post("/internal/watchdog/h5", json={"port": 9021}, headers=HB)
+    r = ha.post("/internal/watchdog/h1", json={"port": 8021, "down": ["libvirtd does not run", "ovn-controller does not run"]}, headers=HB)
+    assert r.json() == {"ok": True, "peers": ["http://10.0.0.2:8021", "http://[fd00::5]:9021"]}   # h4 has no watchdog, h3 no address
+    with ha.m.SessionLocal() as db:
+        assert db.get(ha.m.Host, "h1").reported == "libvirtd does not run; ovn-controller does not run"
+    assert ha.post("/internal/watchdog/h1", headers=HB).status_code == 200   # a watchdog of before
+    with ha.m.SessionLocal() as db:
+        assert db.get(ha.m.Host, "h1").reported is None
+        db.get(ha.m.Host, "h2").watchdog_at = datetime.utcnow() - timedelta(minutes=5)
+        db.commit()
+    assert ha.post("/internal/watchdog/h1", json={"port": 8021}, headers=HB).json()["peers"] == ["http://[fd00::5]:9021"]
+
+
+def test_a_new_leader_does_not_take_a_silent_worker_for_one_that_was_heard(ha):
+    old = datetime.utcnow() - timedelta(hours=1)
+    with ha.m.SessionLocal() as db:
+        db.add(ha.m.Host(host="h1", last_seen=old, state="up", fails=0, faults="cloudx-compute-worker is silent"))
+        db.commit()
+        ha.m.fresh_start(db)
+        assert db.get(ha.m.Host, "h1").last_seen == old
+
+
+def test_only_an_admin_sees_what_does_not_work_on_a_host(ha):
+    ha.post("/internal/heartbeat/h1", json={}, headers=HB)
+    ha.post("/internal/watchdog/h1", json={"port": 8021}, headers=HB)
+    ha.post("/internal/heartbeat/h2", json={}, headers=HB)
+    with ha.m.SessionLocal() as db:
+        db.get(ha.m.Host, "h1").faults = "libvirtd does not run"
+        db.commit()
+    ha.who["role"] = "admin"
+    seen = {h["host"]: (h["faults"], h["watchdog"]) for h in ha.get("/hosts").json()["items"]}
+    assert seen == {"h1": ("libvirtd does not run", True), "h2": (None, False)}
+    ha.who["role"] = "member"
+    assert all("faults" not in h and "watchdog" not in h for h in ha.get("/hosts").json()["items"])

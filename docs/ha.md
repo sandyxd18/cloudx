@@ -12,9 +12,10 @@ Automatically recovers protected VMs when a compute node dies. It covers the bas
 ## Flow
 
 1. The monitor checks every 10 seconds. A host that is `up` with a heartbeat older than 60 seconds becomes `suspect`.
+   Where `cloudx-ha-watchdog` runs, a host is silent only when that is silent too: with a compute-worker that hangs or was stopped the VMs run on, and moving them would only interrupt them. Such a host is closed to new servers instead (see "A service of a node that does not work").
 2. If it is still silent after 30 more seconds, the host is considered dead. A heartbeat that comes back before then cancels everything (no fencing, no evacuate).
    When no host at all is heard, it is ha-api that nobody reaches (its network, the load balancer, the database), and nothing is fenced: the servers still run. Hosts stay `suspect`, and once the first one is heard again the others have 20 to 30 seconds to report. It follows that a cloud with one compute node never fences it.
-3. That is a *notification* (`GET /notifications`, admins): who says that which host is down, and what came of it. An admin or a tool of theirs (Pacemaker, a script of the BMC) can make one as well, and the recovery starts within 10 seconds instead of after 90: `cloudx ha notify HOST --source NAME`. A host that ha-api still hears afterwards keeps its servers, so power the node off, or stop its `cloudx-compute-worker`, first. A second report of a host that is known to be down is `ignored`.
+3. That is a *notification* (`GET /notifications`, admins): who says that which host is down, and what came of it. An admin or a tool of theirs (Pacemaker, a script of the BMC) can make one as well, and the recovery starts within 10 seconds instead of after 90: `cloudx ha notify HOST --source NAME`. A host that ha-api still hears afterwards keeps its servers, so power the node off, or stop its `cloudx-compute-worker` and `cloudx-ha-watchdog`, first. A second report of a host that is known to be down is `ignored`.
 4. The host is marked `forced_down`, and the protected VMs on it are listed once in `GET /recoveries`. A VM whose root or data volume is on the dead host, or whose location is unknown, is `skipped` and not evacuated. The node's `initiator_iqn` is needed only for a VM that has an LVM volume.
 5. Up to five VMs are moved at a time, while the other hosts are still watched. Required order for each of them: revoke the iSCSI ACL of its LVM volumes and blocklist the clients of its Ceph volumes, and only then `evacuate`. A VM whose disks cannot be cut off is not evacuated, and does not hold up the others.
 6. What did not work is tried again after 10 seconds, then after 20, 40 and so on up to 5 minutes, for half an hour (`pending`, with the reason). After that the recovery is `failed`; `cloudx ha recovery retry ID` starts another half hour, for example after a node was added.
@@ -61,12 +62,26 @@ With no BMC in the lab, an isolated node shuts down its own protected VMs. The `
 
 - a peer can still reach ha-api, or no peer answers: this node is isolated, and the protected VMs are `virsh destroy`ed;
 - no peer can reach ha-api either: ha-api or the controller is down, no action;
-- no peers configured, or an empty list: no action;
+- no peers known, or an empty list of VMs: no action;
 - a protected VM that has a live-migration job running (`virsh domjobinfo` shows a migration) is left alone, because ha-api does not evacuate a `MIGRATING` server and destroying it would kill the guest in the middle of the move. The watchdog looks again every 5 seconds and destroys the VM on the first pass after the job has ended. A job that lasts longer than `ha_watchdog_migration_grace` (1800 seconds, the default `live_migration_timeout`) no longer protects the VM. Other jobs (a snapshot, for example) do not count.
 
 Before `destroy`, the watchdog writes `/var/lib/cloudx/ha-watchdog/fenced`; while that file exists, compute-worker does not restart VMs that were shut down. The watchdog deletes the file after the operator returns the host to `up` (`cloudx ha reset HOST`). Any HTTP response from ha-api (including 5xx) counts as reachable. `ha_watchdog_dry_run = true` only writes to the log.
 
-Configuration in `/etc/cloudx/ha-watchdog/ha-watchdog.conf` (`[DEFAULT]`): `ha_watchdog_host` (node name), `ha_watchdog_peers` (peer URLs, comma-separated), `ha_watchdog_timeout`, `ha_watchdog_migration_grace` (1800), `ha_watchdog_dry_run`, `ha_watchdog_port` (8021). A node that runs the watchdog must also have `ha_api_url` in the same conf, comma-separated when there are several ha-api instances (`ha_api_url = http://a:8020,http://b:8020`). This override beats the service catalog, so the fencing decision does not depend on a catalog lookup. Without the override, the watchdog saves the last ha-api URL that resolved to `/var/lib/cloudx/ha-watchdog/ha_api_url` and uses it when the catalog is unreachable; only a watchdog that starts cold while auth is unreachable and has never saved a URL counts that failed lookup as "ha-api silent". The catalog also keeps only the first URL of a comma-separated list, so failover between instances needs this override. Migration `cloudx-db-migrate ha` (`ha_0002`). ha-api puts "no watchdog seen" in the recovery note when the host sent no watchdog signal in the last 120 seconds.
+Configuration in `/etc/cloudx/ha-watchdog/ha-watchdog.conf` (`[DEFAULT]`): `ha_watchdog_host` (node name), `ha_watchdog_peers` (peer URLs, comma-separated; without it the watchdog asks the others that ha-api hears, and remembers them), `ha_watchdog_timeout`, `ha_watchdog_migration_grace` (1800), `ha_watchdog_dry_run`, `ha_watchdog_port` (8021, open between the compute nodes), `ha_watchdog_units` (see below). A node that runs the watchdog must also have `ha_api_url` in the same conf, comma-separated when there are several ha-api instances (`ha_api_url = http://a:8020,http://b:8020`). This override beats the service catalog, so the fencing decision does not depend on a catalog lookup. Without the override, the watchdog saves the last ha-api URL that resolved to `/var/lib/cloudx/ha-watchdog/ha_api_url` and uses it when the catalog is unreachable; only a watchdog that starts cold while auth is unreachable and has never saved a URL counts that failed lookup as "ha-api silent". The catalog also keeps only the first URL of a comma-separated list, so failover between instances needs this override. Migration `cloudx-db-migrate ha` (`ha_0002`). ha-api puts "no watchdog seen" in the recovery note when the host sent no watchdog signal in the last 120 seconds.
+
+### A service of a node that does not work
+
+The watchdog also looks at `cloudx-compute-worker`, `libvirtd`, `ovs-vswitchd` and `ovn-controller` every 10 seconds (`ha_watchdog_units`, comma-separated; empty turns this off). `libvirtd` is asked for its version, so one that hangs is found too.
+
+- A service that has failed is restarted, up to three times. systemd restarts a CloudX service itself, so this is for the others.
+- One that is still down after 30 seconds, or that somebody stopped, is reported to ha-api. The node then gets no new servers: its compute service is `disabled` with a reason that begins with `ha:` (the Hypervisors page), `cloudx ha hosts` names the service in `faults`, and admins get the event `host.degraded`. A silent compute-worker counts as well.
+- When everything works again the node is enabled, with `host.healthy`. A node that an admin has disabled stays disabled. During maintenance nothing of this happens.
+
+Its VMs are not touched, because nothing says that they do not work.
+
+### A VM that stops by itself
+
+compute-worker starts a VM again when it is off although it should run: its qemu was killed, or the guest crashed or was shut down from inside. The owner gets `server.auto_restart` with the reason that the hypervisor gives. A VM that stops for the fourth time within 10 minutes is not started again; it goes to `ERROR` with that reason, and `cloudx server start` starts it. This is for every VM, protected or not; `auto_recovery_enabled = false` in the compute-worker's conf turns it off.
 
 For comparison: Masakari detects failures through Pacemaker/Corosync and uses STONITH (IPMI) as external fencing (docs.openstack.org/masakari-monitors, hostmonitor). This watchdog is not a 1:1 replacement: it depends on the node being healthy enough to shut down its own VMs.
 
@@ -195,6 +210,13 @@ Segments, the same day and lab (it has two compute nodes, so the larger segment 
 
 - 4 of 5 nodes of a segment silent, one of them `comp01` with two protected servers: nothing was moved or cut off, all four were `held`, and each had one `host.recovery_held` event. `cloudx ha notify comp01` then moved both servers in 10 seconds.
 - `--method reserved_host` with `comp02` reserved: the recovery took it into service, both servers were `ACTIVE` there after 17 seconds, and `host.reserved_used` said that none was left.
+
+The monitors, the same day (`cloudx-ha-watchdog` started on both compute nodes, with only `ha_watchdog_host` in its conf; each found the other through ha-api):
+
+- `cloudx-compute-worker` on `comp01` stopped for two minutes: the host stayed `up`, nothing was moved, and 45 seconds after the stop its compute service was `disabled` with `ha: cloudx-compute-worker does not run`. Within 14 seconds of the start it was enabled again.
+- `ovn-controller` killed with systemd's own restart turned off: the watchdog had it running again a second later.
+- The qemu of a server killed four times: started again after 7, 31 and 32 seconds, with a `server.auto_restart` event each time, and `ERROR` with the reason after the fourth. `cloudx server start` brought it back.
+- `comp01` cut off from ha-api only (`iptables`, port 8020), with two protected servers: its watchdog asked the one on `comp02`, which still reached ha-api, and destroyed both guests at 45 seconds. They were `ACTIVE` on `comp02` 99 seconds after the cut.
 
 ## Two ha-api instances
 

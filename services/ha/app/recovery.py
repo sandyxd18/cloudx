@@ -11,7 +11,7 @@ from shared.ha_logic import SHARED, SHARED_NFS, is_stale, partition
 from sqlalchemy import select
 
 from . import segments
-from .models import Host, Notification, Protected, Recovery, Segment
+from .models import Host, Notification, Protected, Recovery, Segment, alive_at
 
 log = logging.getLogger("ha-api")
 AT_ONCE = 5
@@ -230,7 +230,7 @@ def _finish(db, api, h, n, rows, heard, now) -> None:
 
 
 def heard_since(h: Host, n: Notification, now: datetime) -> bool:
-    return h.last_seen > n.created_at and not is_stale(h.last_seen, now)
+    return alive_at(h) > n.created_at and not is_stale(alive_at(h), now)
 
 
 def look_again(db, api, h: Host, now: datetime) -> None:

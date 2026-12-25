@@ -24,6 +24,7 @@ class Fake:
         self.evacuate_error = self.down_error = None
         self.deleted = set()
         self.hosts, self.full, self.opened = [], set(), []
+        self.closed, self.disabled = [], set()   # out of scheduling: by ha-api, by an admin
 
     def servers(self):
         return self.srv
@@ -39,8 +40,16 @@ class Fake:
     def force_up(self, host):
         self.calls.append(("force_up", host))
 
-    def open_reserved(self, host):
+    def open(self, host):
         self.opened.append(host)
+
+    def disabled_for(self, host):
+        if self.down_error:
+            raise RuntimeError(self.down_error)
+        return "maintenance" if host in self.disabled else next((why for h, why in reversed(self.closed) if h == host and host not in self.opened), None)
+
+    def close(self, host, reason):
+        self.closed.append((host, reason))
 
     def is_gone(self, sid):
         return sid in self.deleted

@@ -97,6 +97,7 @@ export default function ServerDetail() {
   const [server, setServer]   = useState(null)
   const [volumes, setVolumes] = useState([])
   const [projects, setProjects] = useState([])
+  const [isProtected, setIsProtected] = useState(null)   // null: ha-api did not say
   const [loading, setLoading] = useState(true)
   const [logs, setLogs]       = useState('')
   const [showLogs, setShowLogs] = useState(false)
@@ -108,13 +109,14 @@ export default function ServerDetail() {
 
   const load = useCallback(async () => {
     setLoading(true)
-    const [srv, vols, prjs] = await Promise.allSettled([api.getServer(id), api.getVolumes(), api.getProjects()])
+    const [srv, vols, prjs, prot] = await Promise.allSettled([api.getServer(id), api.getVolumes(), api.getProjects(), api.getHaProtected()])
     if (srv.status === 'fulfilled') setServer(srv.value)
     else toast('Failed to load instance: ' + (srv.reason?.message || 'unknown error'), 'error')
     if (vols.status === 'fulfilled') {
       setVolumes((vols.value?.items || []).filter(v => v.attached_to_server_id === id))
     }
     if (prjs.status === 'fulfilled') setProjects(prjs.value?.items || [])
+    setIsProtected(prot.status === 'fulfilled' ? prot.value.items.some(p => p.server_id === id) : null)
     setLoading(false)
   }, [id, toast])
 
@@ -143,6 +145,12 @@ export default function ServerDetail() {
       }
       if (action === 'trigger-crash-dump' && !confirm(`Trigger a crash dump of "${server.name}"? The guest kernel gets an NMI. A Linux guest with kernel.unknown_nmi_panic=1 crashes, and writes a dump if kdump is set up; other guests may ignore it.`)) return
       if (action === 'liveMigrate') { setShowMigrate(true); return }
+      if (action === 'protect') {
+        await (isProtected ? api.unprotectServer(id) : api.protectServer(id))
+        setIsProtected(!isProtected)
+        toast(isProtected ? 'The server is no longer protected' : 'The server is protected: it starts on another host when its host goes down', 'success')
+        return
+      }
       if (action === 'shelve')        { await api.shelveServer(id) }
       else if (action === 'unshelve') { await api.unshelveServer(id) }
       else if (action === 'confirmResize') { await api.confirmResize(id) }
@@ -219,6 +227,7 @@ export default function ServerDetail() {
                   { id: 'confirmResize', text: 'Confirm resize', disabled: off('confirmResize') },
                   { id: 'revertResize',  text: 'Revert resize',  disabled: off('revertResize') },
                   { id: 'liveMigrate', text: 'Live migrate…', disabled: off('liveMigrate') },
+                  { id: 'protect', text: isProtected ? 'Unprotect' : 'Protect against host failure', disabled: isProtected === null, disabledReason: 'The high availability service does not answer' },
                   { id: 'lock',   text: 'Lock' },
                   { id: 'unlock', text: 'Unlock' },
                   { id: 'delete', text: 'Delete' },
@@ -282,6 +291,7 @@ export default function ServerDetail() {
                         { label: 'Flavor', value: server.flavor_name || server.flavor || '—' },
                         { label: 'Trusted image certificates', value: server.trusted_image_certificates?.length ? server.trusted_image_certificates.map(c => shortId(c, 8)).join(', ') : 'None' },
                         { label: 'Locked', value: server.locked ? <Badge color="red">Locked</Badge> : 'No' },
+                        { label: 'Protected against host failure', value: isProtected === null ? '—' : isProtected ? 'Yes' : 'No' },
                         { label: 'Created', value: fmtDate(server.created_at) },
                         {
                           label: 'Project',

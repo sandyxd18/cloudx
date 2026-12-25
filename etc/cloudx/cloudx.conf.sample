@@ -103,10 +103,11 @@ database_public_url = http://127.0.0.1:8019
 # ha_api_url = http://controller:8020,http://compute-01:8020
 # HA watchdog (compute nodes only; put these in /etc/cloudx/ha-watchdog/ha-watchdog.conf under [DEFAULT]):
 # ha_watchdog_host = <node_name>
-# ha_watchdog_peers = http://<other compute node>:8021
+# ha_watchdog_peers = http://<other compute node>:8021   # default: the watchdogs that ha-api hears
 # ha_watchdog_timeout = 45
 # ha_watchdog_dry_run = false
 # ha_watchdog_migration_grace = 1800   # seconds a VM with a live-migration job running is left alone
+# ha_watchdog_units = cloudx-compute-worker,libvirtd,ovs-vswitchd,ovn-controller   # restarted when failed, reported when down; empty: off
 dns_platform_domain = cloud.lab
 # Set both to IPs of the node that runs cloudx-dns-worker, or to IPs that move between several such nodes (see docs/dns.md). Without
 # dns_resolver_address, new subnets hand dns_upstream to VMs instead of the platform resolver.

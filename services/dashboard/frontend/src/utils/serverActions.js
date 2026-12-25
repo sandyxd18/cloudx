@@ -1,7 +1,7 @@
 // The server states in which compute-api accepts each action from the Actions menus. An action not listed here
 // (lock, unlock, delete) is offered in any state.
 const WHEN = {
-  start: ['SHUTOFF'],
+  start: ['SHUTOFF', 'ERROR'],
   stop: ['ACTIVE'],
   reboot: ['ACTIVE'],
   pause: ['ACTIVE'],
