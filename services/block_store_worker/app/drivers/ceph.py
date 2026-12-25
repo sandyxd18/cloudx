@@ -192,18 +192,25 @@ def _info_exists(spec: str) -> bool:
         raise
 
 
+FENCED = "31536000"  # seconds, a year: a client that never heard that it was cut off writes again once its entry has ended
+
+
 def fence(image_name: str) -> str:
-    """Blocklist every client that has the image open, so a guest on a dead node cannot write to it any more.
-    The watchers (`rbd status`) are the clients: an image made before the exclusive-lock feature was added to `create`
-    may have no lock whose owner could be named. "ok", or "no-watcher" when nobody has the image open (a powered-off
-    node, or a watch that has already expired: an image with the exclusive lock is then protected by the lock, whose
-    dead owner the new guest's client breaks and blocklists). A refused blocklist (the cephx key needs `osd blocklist`)
-    raises."""
-    status = json.loads(_rbd("status", f"{pool()}/{image_name}", "--format", "json") or "{}")
-    addresses = [w["address"] for w in status.get("watchers", []) if w.get("address")]
+    """Blocklist every client that has the image open, so a guest on a dead node cannot write to it any more: the
+    watchers (`rbd status`; an image made before the exclusive-lock feature was added to `create` may have no lock) and
+    the owner of the lock, which has no watch any more when its node is cut off from Ceph as well.
+    The lock goes too. The next client would break it otherwise, and that blocks the old owner for an hour in place of
+    the entry made here. "ok", or "no-watcher" when nobody has the image open (a powered-off node with an image that has
+    no lock). A refused blocklist (the cephx key needs `osd blocklist`) raises."""
+    spec = f"{pool()}/{image_name}"
+    status = json.loads(_rbd("status", spec, "--format", "json") or "{}")
+    locks = _rbd_json("lock", "ls", spec) or []
+    addresses = list(dict.fromkeys(x["address"] for x in [*status.get("watchers", []), *locks] if x.get("address")))
     for address in addresses:
-        _ceph("osd", "blocklist", "add", address)
+        _ceph("osd", "blocklist", "add", address, FENCED)
         log.info("Blocklisted %s of image %s", address, image_name)
+    for lock in locks:
+        _rbd("--rbd-blocklist-on-break-lock=false", "lock", "rm", spec, lock["id"], lock["locker"])
     return "ok" if addresses else "no-watcher"
 
 

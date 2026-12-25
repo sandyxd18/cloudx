@@ -4,6 +4,22 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.39 (2026-12-25)
+
+Fixes instance HA, stacks, scaling groups, containers, databases and Kubernetes clusters. Upgrade first if you use instance HA or stacks: both could lose data.
+Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate database`) for `database` (0005) before the new service handles requests. See
+`docs/releases/v1.0.39.md`.
+
+### Fixed
+- An ha-api that was cut off from the network took every compute node for dead; a recovery that was interrupted was never finished.
+- An update of a stack could delete a volume or a server with its data. It is refused now.
+- Failed stacks, scaling groups and databases left servers and volumes behind, and a scaling group could grow without end.
+- A restart of one orchestration-api or database-api failed the work of the others.
+- Servers created at the same moment could be given the same free memory of a node.
+- One image pull held up every container of the node, containers that end were restarted without end, and their output had no limit.
+- A short outage ended the creation of a Kubernetes cluster, and a refused scale stayed in `SCALING`.
+- With two access rules for one address of a share, the wide one could win.
+
 ## 1.0.38 (2026-12-24)
 
 Fixes the file store: a share could stop working because of another share. Schema change: run `cloudx-manage db sync` (or

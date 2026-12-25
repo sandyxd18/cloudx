@@ -5,8 +5,8 @@ import secrets
 import datetime
 from typing import Optional
 from fastapi import FastAPI, HTTPException, Depends, Request
-from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, String, Integer, DateTime, ForeignKey, Boolean, select
+from pydantic import BaseModel, Field
+from sqlalchemy import create_engine, Column, String, Integer, DateTime, ForeignKey, Boolean, func, select
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from shared.auth_middleware import CurrentUser, InternalAuth, _internal_token_matches
 from shared.internal import token_matches
@@ -101,11 +101,11 @@ class ClusterCreate(BaseModel):
     name: str
     template_id: str
     master_count: Optional[int] = 1
-    worker_count: Optional[int] = 2
+    worker_count: int = Field(2, ge=0, le=100)
     network_id: str
 
 class ClusterScale(BaseModel):
-    worker_count: int
+    worker_count: int = Field(ge=0, le=100)
 
 def cluster_out(cls: K8sCluster) -> dict:
     return {
@@ -156,6 +156,8 @@ def delete_cluster_template(tpl_id: str, x_project_id: str = Depends(project_id)
     tpl = db.get(ClusterTemplate, tpl_id)
     if not tpl or tpl.project_id != x_project_id:
         raise HTTPException(status_code=404, detail="Template not found")
+    if db.scalar(select(K8sCluster.id).where(K8sCluster.template_id == tpl_id).limit(1)):
+        raise HTTPException(status_code=409, detail="The template is used by a cluster")
     db.delete(tpl)
     db.commit()
     return None
@@ -201,7 +203,7 @@ def scale_cluster(cls_id: str, body: ClusterScale, x_project_id: str = Depends(p
     if cls.status != "ACTIVE":
         raise HTTPException(status_code=409, detail="Cluster must be ACTIVE to scale")
     cls.worker_count = body.worker_count
-    cls.status = "SCALING"
+    cls.status, cls.status_reason = "SCALING", None
     db.commit()
     db.refresh(cls)
     return cluster_out(cls)
@@ -317,12 +319,17 @@ class ClusterStatusInternal(BaseModel):
     status: Optional[str] = None
     status_reason: Optional[str] = None
     master_ip: Optional[str] = None
+    count_workers: bool = False   # the scale did not work out: the cluster has the workers that are there
 
 @app.post("/internal/k8s-engine/clusters/{cls_id}/status", dependencies=[InternalAuth])
 def internal_update_status(cls_id: str, body: ClusterStatusInternal, db: Session = Depends(get_db)):
-    cls = db.get(K8sCluster, cls_id)
+    cls = db.get(K8sCluster, cls_id, with_for_update=True)
     if not cls:
         raise HTTPException(status_code=404, detail="Cluster not found")
+    if cls.status == "DELETING":   # asked for while the worker was at it; it sees that at its next pass
+        return {"status": "ok"}
+    if body.count_workers:
+        cls.worker_count = db.scalar(select(func.count()).select_from(K8sNode).where(K8sNode.cluster_id == cls_id, K8sNode.role == "worker"))
     if body.status:
         cls.status = body.status
     if body.status_reason is not None:

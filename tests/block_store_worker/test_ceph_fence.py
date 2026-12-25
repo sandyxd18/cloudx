@@ -8,19 +8,24 @@ from services.block_store_worker.app import main as worker
 from services.block_store_worker.app.drivers import ceph
 
 ADDR1, ADDR2 = "172.20.0.178:0/3122052869", "172.20.0.178:0/99"
+YEAR = "31536000"
 
 
 @pytest.fixture
 def cluster(monkeypatch):
     monkeypatch.setattr(ceph, "CEPH_POOL", "volumes")
-    state = {"watchers": [], "rbd": [], "ceph": [], "ceph_error": None}
+    state = {"watchers": [], "locks": [], "done": [], "rbd": [], "ceph": [], "ceph_error": None}
 
     def rbd(*args, **kw):
         state["rbd"].append(list(args))
+        if "lock" in args:
+            state["done"].append(" ".join(args))
+            return json.dumps([{"id": i, "locker": o, "address": a} for i, o, a in state["locks"]]) if "ls" in args else ""
         return json.dumps({"watchers": [{"id": 1, "address": a, "client": 7, "cookie": 9} for a in state["watchers"]]})
 
     def cli(*args, **kw):
         state["ceph"].append(list(args))
+        state["done"].append(" ".join(args))
         if state["ceph_error"]:
             raise RuntimeError(state["ceph_error"])
         return ""
@@ -33,8 +38,23 @@ def cluster(monkeypatch):
 def test_every_watcher_of_the_image_is_blocklisted(cluster):
     cluster["watchers"] = [ADDR1, ADDR2]
     assert ceph.fence("vol-abc") == "ok"
-    assert cluster["rbd"] == [["status", "volumes/vol-abc", "--format", "json"]]
-    assert cluster["ceph"] == [["osd", "blocklist", "add", ADDR1], ["osd", "blocklist", "add", ADDR2]]
+    assert cluster["rbd"] == [["status", "volumes/vol-abc", "--format", "json"], ["lock", "ls", "volumes/vol-abc", "--format", "json"]]
+    assert cluster["ceph"] == [["osd", "blocklist", "add", ADDR1, YEAR], ["osd", "blocklist", "add", ADDR2, YEAR]]
+
+
+def test_the_owner_of_the_lock_is_cut_off_too_when_its_watch_has_expired(cluster):
+    """A node that is cut off from Ceph as well: it comes back later, and may not write then either."""
+    cluster["locks"] = [("auto 139", "client.7", ADDR1)]
+    assert ceph.fence("vol-abc") == "ok"
+    assert cluster["ceph"] == [["osd", "blocklist", "add", ADDR1, YEAR]]
+
+
+def test_the_lock_is_taken_away_so_that_the_next_client_does_not_shorten_the_block(cluster):
+    """A client that breaks a lock blocks its owner for an hour, in place of the entry that is there."""
+    cluster["watchers"], cluster["locks"] = [ADDR1], [("auto 139", "client.7", ADDR1)]
+    ceph.fence("vol-abc")
+    assert cluster["done"] == ["lock ls volumes/vol-abc --format json", f"osd blocklist add {ADDR1} {YEAR}",
+                               "--rbd-blocklist-on-break-lock=false lock rm volumes/vol-abc auto 139 client.7"]
 
 
 def test_an_image_nobody_has_open_has_nothing_to_blocklist(cluster):

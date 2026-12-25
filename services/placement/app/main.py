@@ -706,6 +706,12 @@ def set_aggregates(rp_uuid: str, payload: dict, _: AdminOrInternal, db: DB):
     return {"aggregates": aggregate_uuids, "resource_provider_generation": rp.generation}
 
 
+def _lock(db, *where):
+    """One claim at a time on these nodes: what is free is read after the claim before has been committed. The nodes are
+    always taken in the same order."""
+    db.execute(select(ResourceProvider.uuid).where(*where).order_by(ResourceProvider.uuid).with_for_update(key_share=True))
+
+
 # ── Allocations ───────────────────────────────────────────────────────────────
 @app.post("/allocations", status_code=201)
 def create_allocations(
@@ -714,6 +720,7 @@ def create_allocations(
     db: DB,
 ):
     """Claim resources for a consumer (server)."""
+    _lock(db, ResourceProvider.uuid.in_(list(payload.allocations)))
     # Delete any existing allocations for this consumer
     existing = db.scalars(
         select(Allocation).where(Allocation.consumer_uuid == payload.consumer_uuid)
@@ -761,6 +768,7 @@ class ClaimIn(BaseModel):
 @app.post("/internal/claim", dependencies=[InternalAuth])
 def claim(payload: ClaimIn, db: DB):
     """Scheduler: pick the provider with most free MEMORY_MB that fits every requested class, and allocate there."""
+    _lock(db)
     best, best_free, seen_inventory = None, -1, False
     for rp in db.scalars(select(ResourceProvider)):
         inv = {i.resource_class: i for i in db.scalars(select(Inventory).where(Inventory.resource_provider_id == rp.uuid))}
