@@ -4,6 +4,15 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.40 (2026-12-25)
+
+Fixes project quotas. No schema change. See `docs/releases/v1.0.40.md`.
+
+### Fixed
+- Making a volume larger was not checked against the quota.
+- Requests at the same moment could all get the last place of a project: servers, volumes, networks and what belongs to them, zones and recordsets.
+- A volume has its old size back when it cannot be extended, and does not stay in `extending` when no worker can be asked.
+
 ## 1.0.39 (2026-12-25)
 
 Fixes instance HA, stacks, scaling groups, containers, databases and Kubernetes clusters. Upgrade first if you use instance HA or stacks: both could lose data.
