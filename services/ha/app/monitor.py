@@ -19,6 +19,7 @@ REFENCE = 30  # seconds between two times the block of a host fenced at the NFS 
 CONFIRM = 30  # a suspect host must still be silent this long after it was first flagged
 VERIFY = 300  # seconds an evacuated server gets to turn ACTIVE
 WAIT = 5
+FENCE_WAIT = 30  # block-store gives its worker this long for one volume
 
 
 class Failure(RuntimeError):
@@ -28,9 +29,9 @@ class Failure(RuntimeError):
 class Api:
     """Internal-token client. Tests replace this with a fake."""
 
-    def call(self, svc, method, path, body=None):
+    def call(self, svc, method, path, body=None, timeout=10):
         h = {"X-Internal-Token": os.getenv("INTERNAL_TOKEN", "")}
-        r = requests.request(method, catalog.url(SERVICES[svc]) + path, headers=h, json=body, timeout=10)
+        r = requests.request(method, catalog.url(SERVICES[svc]) + path, headers=h, json=body, timeout=timeout)
         if r.status_code >= 400:
             raise Failure(f"{method} {svc}{path} -> {r.status_code} {r.text[:150]}")
         return r.json() if r.content else {}
@@ -59,7 +60,7 @@ class Api:
         there) and `no-fence` (an NFS volume with no NFS fence worker or no node address: only the image lock and the
         watchdog guard it). `address` is the node's IP, which the NFS fence needs."""
         body = {"initiator_iqn": iqn, "volume_ids": volume_ids} | ({"node_address": address} if address else {})
-        res = self.call("block", "POST", "/internal/fence", body)["results"]
+        res = self.call("block", "POST", "/internal/fence", body, timeout=FENCE_WAIT * len(volume_ids) + 10)["results"]
         bad = {k: v for k, v in res.items() if v not in ("ok", "no-watcher", "no-client", "no-fence")}
         if bad:
             raise Failure(f"fence failed: {bad}")
@@ -75,7 +76,7 @@ class Api:
         return self.call("block", "POST", "/internal/refence", {"address": address}).get("result", "ok")
 
     def evacuate(self, sid: str) -> None:
-        self.call("compute", "POST", f"/servers/{sid}/evacuate")
+        self.call("compute", "POST", f"/servers/{sid}/evacuate", timeout=60)  # it picks a host and reads every port first
 
     def server_status(self, sid: str) -> str:
         return self.server(sid).get("status", "")
@@ -94,12 +95,12 @@ def _rec(db, host, sid, project, status, msg=None):
     return r
 
 
-def _wait_for(api, sid, want: str) -> bool:
+def _wait_for(api, sid, *want: str) -> bool:
     """True once the server has the status `want`: the one compute gives it back after the rebuild, which is the status
     it had before (ACTIVE or SHUTOFF; a server that was in ERROR comes back ACTIVE)."""
     end = time.monotonic() + VERIFY
     while True:
-        if api.server_status(sid) == want:
+        if api.server_status(sid) in want:
             return True
         if time.monotonic() >= end:
             return False
@@ -123,9 +124,30 @@ def keep_blocked(api, h, now: datetime) -> None:
         log.warning("could not put the NFS block of %s (%s) back: %s", h.host, h.address, exc)
 
 
-def recover(db, api, h) -> None:
-    """Order is fixed: forced_down, fence (iSCSI ACL, Ceph blocklist), evacuate. A fence failure means no evacuate at all."""
+def settle(db, api, h) -> None:
+    """Close what a recovery of this host left open when its ha-api stopped. A server that is still on the host is moved
+    by the recovery that follows, which has a record of its own."""
+    from .main import Recovery
+    left = db.scalars(select(Recovery).where(Recovery.host == h.host, Recovery.status == "running")).all()
+    where = {s["id"]: s["host"] for s in api.servers()} if left else {}
+    for r in left:
+        if r.server_id not in where:
+            r.status, r.message = "skipped", "the server is deleted"
+        elif where[r.server_id] == h.host:
+            r.status, r.message = "failed", "ha-api stopped before the server was moved; it is tried again"
+        elif _wait_for(api, r.server_id, "ACTIVE", "SHUTOFF"):
+            r.status = "done"
+        else:
+            r.status, r.message = "failed", f"not ACTIVE within {VERIFY}s"
+        r.finished_at = datetime.utcnow()
+        db.commit()
+
+
+def recover(db, api, h, leading=lambda: True) -> None:
+    """Order is fixed: forced_down, fence (iSCSI ACL, Ceph blocklist), evacuate. A fence failure means no evacuate at all.
+    Everything in it can be done twice: when ha-api stops halfway, the instance that leads next starts it again."""
     from .main import Protected
+    settle(db, api, h)
     prot = {p.server_id: p.project_id for p in db.scalars(select(Protected))}
     mine = [s for s in api.servers() if s["host"] == h.host and s["id"] in prot and s["status"] != "DELETED"]
     vol_hosts = {s["id"]: api.server_volume_hosts(s["id"]) for s in mine}
@@ -139,8 +161,8 @@ def recover(db, api, h) -> None:
     unfenced: dict[str, str] = {}
     try:
         api.force_down(h.host)
-        if ok:
-            unfenced = api.fence(h.initiator_iqn or "", [v for sid in ok for v in volumes[sid]], h.address)
+        for sid in ok:  # a request for each server: one for all of them takes longer than ha-api and the proxies wait
+            unfenced |= api.fence(h.initiator_iqn or "", volumes[sid], h.address)
     except Exception as exc:  # best-effort: any failure here must leave the host suspect and block evacuate
         if h.address:  # the NFS block may be in place; a node that answers again would otherwise stay cut off from it
             try:
@@ -160,6 +182,9 @@ def recover(db, api, h) -> None:
     nowd = "" if h.watchdog_at and (datetime.utcnow() - h.watchdog_at).total_seconds() <= 120 else \
         "no watchdog seen; old VMs may still run"
     for sid in ok:
+        if not leading():
+            log.warning("another ha-api leads now and goes on with the recovery of %s", h.host)
+            return
         idle = [v for v in volumes[sid] if unfenced.get(v) == "no-watcher"]
         locked = [v for v in volumes[sid] if unfenced.get(v) == "no-fence"]
         note = "; ".join(filter(None, [
@@ -179,12 +204,27 @@ def recover(db, api, h) -> None:
     db.commit()
 
 
-def cycle(db, api, now: datetime) -> None:
+def cycle(db, api, now: datetime, leading=lambda: True) -> None:
+    """`leading` says whether this instance still runs the monitor; a recovery can take longer than that lasts."""
     from .main import Host
-    for h in db.scalars(select(Host)).all():
+    hosts = db.scalars(select(Host)).all()
+    # Hosts that are all silent at once did not all die: it is ha-api that nobody reaches. Their servers still run, and
+    # cutting them off from their disks would stop the whole cloud.
+    alone = all(is_stale(h.last_seen, now) for h in hosts)
+    for h in hosts:
         if h.state == "fenced" and h.nfs_blocked and h.address:
             keep_blocked(api, h, now)
-        if h.state in ("fenced", "recovering"):
+        if h.state == "recovering":  # nobody works on it, or this would not run: the ha-api that did has stopped
+            log.warning("going on with the recovery of %s", h.host)
+            recover(db, api, h, leading)
+            continue
+        if h.state == "fenced":
+            continue
+        if alone:
+            if h.state == "up":
+                log.warning("%s is silent, and so is every other host: nothing is fenced", h.host)
+            h.state, h.suspect_at = "suspect", now  # the time to report again starts when the first one is heard
+            db.commit()
             continue
         stale = is_stale(h.last_seen, now)
         if h.state == "suspect" and not h.suspect_at:
@@ -194,8 +234,8 @@ def cycle(db, api, now: datetime) -> None:
         if new == "suspect" and h.state == "up":
             h.suspect_at = now
         if new == "up":
-            h.suspect_at = None
+            h.suspect_at, h.fails = None, 0  # the next outage gets all its attempts
         h.state = new
         db.commit()
         if new == "recovering":
-            recover(db, api, h)
+            recover(db, api, h, leading)
