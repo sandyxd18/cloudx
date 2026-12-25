@@ -408,6 +408,10 @@ cloudx billing summary [project_id]
 | `dns.zone.error` | dns_zone | The name servers do not take the last version of a zone; `reason` says why. Sent once, it is tried again |
 | `dns.zone.transfer` | dns_zone | A zone went to another project; `previous_project_id` is the one it had |
 | `dns.zone.delete` | dns_zone | A zone is gone |
+| `share.create` | share | A file share is being created |
+| `share.update` | share | A file share is being resized or put back to a snapshot; `change` is `extend`, `shrink` or `revert` |
+| `share.error` | share | A file share does not work; `reason` says why. Sent once, it is tried again |
+| `share.delete` | share | A file share is gone |
 | `telemetry.alarm.state_changed` | alarm | An alarm changed its state |
 
 CLI:

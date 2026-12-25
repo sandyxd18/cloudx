@@ -1,55 +1,13 @@
-import importlib
-
+"""Share networks, shares and access rules: what the API keeps, and what it hands to the worker."""
 import pytest
-from fastapi.testclient import TestClient
 
-from shared.auth_middleware import require_auth, require_internal
-
-
-@pytest.fixture
-def fs(monkeypatch, tmp_path):
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'fs.sqlite'}")
-    monkeypatch.setenv("FILE_STORE_HOST", "node1")
-    import services.file_store.app.main as m
-    m = importlib.reload(m)
-    m.Base.metadata.create_all(bind=m.engine)
-    calls = []
-    fs_ovn_name = {}
-
-    def fake_net(method, path, **kw):
-        calls.append((method, path))
-        if method == "POST" and path == "/ports":
-            return {"id": "port1", "name": "fs-port1", "logical_port_name": "port-1111", "mac_address": "fa:16:3e:00:00:01", "network_id": "n1",
-                    "fixed_ips": [{"subnet_id": "s1", "ip_address": "10.0.0.50"}]}
-        if path.startswith("/subnets/"):
-            return {"cidr": "10.0.0.0/24", "gateway_ip": "10.0.0.1"}
-        if path.startswith("/networks/"):
-            return {"name": "private-net", **fs_ovn_name}
-        return {}
-
-    monkeypatch.setattr(m, "_net", fake_net)
-    who = {"project_id": "p1", "role": "member"}
-    m.app.dependency_overrides[require_auth] = lambda: who
-    m.app.dependency_overrides[require_internal] = lambda: None
-    c = TestClient(m.app)
-    c.who, c.calls, c.ovn_name, c.m = who, calls, fs_ovn_name, m
-    return c
-
-
-def mk_net(c):
-    r = c.post("/share-networks", json={"name": "sn", "network_id": "n1"})
-    assert r.status_code == 201, r.text
-    return r.json()
-
-
-def activate(c, nid):
-    c.post("/internal/fs-agent/node1/report", json={"share_networks": {nid: "active"}})
+from tests.file_store.conftest import activate, mk_net
 
 
 @pytest.mark.parametrize("network,switch", [({"ovn_name": "net-1111"}, "net-1111"), ({}, "private-net")])
 def test_a_share_network_records_the_logical_switch_of_its_network(fs, network, switch):
     # an older networking-api shows no ovn_name: its switches are named as the network
-    fs.ovn_name.update(network)
+    fs.network.update(network)
     made = mk_net(fs)
 
     with fs.m.SessionLocal() as db:
@@ -114,7 +72,7 @@ def test_other_project_cannot_see(fs):
 
 def test_ready_at_is_set_once_and_stale_errors_list_only_never_ready(fs):
     from datetime import datetime, timedelta
-    m = importlib.import_module("services.file_store.app.main")
+    m = fs.m
     sn = mk_net(fs)
     activate(fs, sn["id"])
     sh = fs.post("/shares", json={"name": "ok", "size_gb": 1, "share_network_id": sn["id"]}).json()

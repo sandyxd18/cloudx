@@ -284,7 +284,7 @@ def test_the_time_of_a_deletion_comes_from_a_system_event(billing, monkeypatch):
     monkeypatch.setenv("EVENT_API_URL", "http://event.test:8012")
     monkeypatch.setattr(m.requests, "get", get)
     assert m._deletion_times(["v1", "v2", "v3"]) == {"v1": datetime(2026, 10, 1, 10, 10, tzinfo=timezone.utc)}
-    assert set(asked[0]["event_type"]) == {"compute.instance.delete.end", "volume.delete.end", "network.floating_ip.delete", "load_balancer.delete"}
+    assert set(asked[0]["event_type"]) == {"compute.instance.delete.end", "volume.delete.end", "network.floating_ip.delete", "load_balancer.delete", "share.delete"}
     del asked[:]
     assert m._deletion_times(["down", "v1", "v2"]) == {} and len(asked) == 1   # they all would fail
 

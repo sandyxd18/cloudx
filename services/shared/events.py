@@ -29,6 +29,10 @@ def _zone(description: str, **kw) -> EventType:
     return EventType("dns_zone", "zone_id", description, **kw)
 
 
+def _share(description: str, **kw) -> EventType:
+    return EventType("share", "share_id", description, **kw)
+
+
 TYPES: dict[str, EventType] = {
     "compute.instance.create.start": _server("A server is being created"),
     "compute.instance.create.end": _server("A server was created and is active"),
@@ -66,6 +70,10 @@ TYPES: dict[str, EventType] = {
     "dns.zone.error": _zone("The name servers do not take the last version of a DNS zone; the reason is in the payload, and it is tried again"),
     "dns.zone.transfer": _zone("A DNS zone went to another project"),
     "dns.zone.delete": _zone("A DNS zone was deleted", ends_resource=True),
+    "share.create": _share("A file share is being created"),
+    "share.update": _share("A file share is being resized or put back to a snapshot; `change` says what"),
+    "share.error": _share("A file share does not work; the reason is in the payload, and it is tried again"),
+    "share.delete": _share("A file share was deleted", ends_resource=True),
     "telemetry.alarm.state_changed": EventType("alarm", "alarm_id", "An alarm changed its state"),
 }
 

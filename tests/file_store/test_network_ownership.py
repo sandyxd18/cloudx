@@ -1,11 +1,10 @@
 """A share network's port is allocated by networking as the caller; a refusal is networking's own 404."""
-import importlib
-
 import pytest
 from fastapi.testclient import TestClient
 from shared.auth_middleware import require_auth, require_internal
 from shared.internal import on_behalf_headers
 from tests.networking_peer import INTERNAL, OTHER, net_ports, networking_peer
+from tests.stack import fresh_service
 
 TOKEN = "s3cret"
 
@@ -14,15 +13,12 @@ TOKEN = "s3cret"
 def env(monkeypatch, tmp_path):
     monkeypatch.setenv("INTERNAL_TOKEN", TOKEN)
     net, seen = networking_peer(monkeypatch, tmp_path)
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'fs.sqlite'}")
     monkeypatch.setenv("FILE_STORE_HOST", "node1")
-    import services.file_store.app.main as m
-    m = importlib.reload(m)
-    m.Base.metadata.create_all(bind=m.engine)
+    m = fresh_service("file_store", monkeypatch, tmp_path)
     who = {}
-    m.app.dependency_overrides[require_auth] = lambda: who
-    m.app.dependency_overrides[require_internal] = lambda: None
-    client = TestClient(m.app)
+    m.main.app.dependency_overrides[require_auth] = lambda: who
+    m.main.app.dependency_overrides[require_internal] = lambda: None
+    client = TestClient(m.main.app)
 
     def as_(identity):
         who.clear()

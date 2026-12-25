@@ -15,7 +15,7 @@ SERVICES = {
     "compute":       ("compute-api",       ["DATABASE_URL"],                                  "cloudx",               "services.compute.app.models"),
     "dns":           ("dns-api",           ["DATABASE_URL"],                                  "cloudx",               "services.dns.app.models"),
     "event":         ("event-api",         ["EVENT_DATABASE_URL", "DATABASE_URL"],            "cloudx_events",        "services.event.app.models"),
-    "file_store":    ("file-store-api",    ["DATABASE_URL"],                                  "cloudx",               "services.file_store.app.main"),
+    "file_store":    ("file-store-api",    ["DATABASE_URL"],                                  "cloudx",               "services.file_store.app.models"),
     "container":     ("container-api",     ["DATABASE_URL"],                                  "cloudx",               "services.container.app.main"),
     "database":      ("database-api",      ["DATABASE_URL"],                                  "cloudx",               "services.database.app.main"),
     "ha":            ("ha-api",            ["DATABASE_URL"],                                  "cloudx",               "services.ha.app.main"),

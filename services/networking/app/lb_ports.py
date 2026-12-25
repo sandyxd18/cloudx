@@ -1,4 +1,8 @@
-"""The VIP ports of load balancers, which load-balancer-api makes and asks for by /internal/ports/{id}/router-leg and .../ingress.
+"""The ports of services whose security group the service keeps: the VIP ports of load balancers, and those of file shares.
+
+A file share network (`FILE_OWNER`): file-store-api lets in the addresses of the access rules with /internal/ports/{id}/ingress.
+
+The VIP ports of load balancers, which load-balancer-api makes and asks for by /internal/ports/{id}/router-leg and .../ingress.
 
 NLB: OVN balances on the switches, and no node has the VIP. A client on the VIP's own subnet still sends to the MAC of the VIP, so
 the port is the leg of a small router: OVN answers for it on every node, and the router sends the packet, by then addressed to a
@@ -21,12 +25,14 @@ from .models import Port, SecurityGroup, SecurityGroupRule, Subnet, now
 
 OWNER = "cloudx:loadbalancer"
 LEG_OWNER, SIDE_OWNER = port_security.LEG_OWNER, port_security.SIDE_OWNER
-MANAGER = "load-balancer"
+FILE_OWNER = "cloudx:fileshare"
+MANAGER = {OWNER: "load-balancer", FILE_OWNER: "file-store"}   # who made the port -> who keeps its group
+FOLLOWS = {"load-balancer": "the listeners of a load balancer", "file-store": "the access rules of file shares"}
 
 
 def name_of(port: Port) -> str:
     """Of the router of a leg, and of the security group of an ingress."""
-    return f"lb-{port.id}"
+    return f"{'fs' if port.device_owner == FILE_OWNER else 'lb'}-{port.id}"
 
 
 def require_free(port: Port) -> None:
@@ -39,7 +45,7 @@ def require_free(port: Port) -> None:
 
 def require_unmanaged(group: SecurityGroup) -> None:
     if group.managed_by:
-        raise HTTPException(status_code=409, detail=f"the security-group follows the listeners of a {group.managed_by}; add another group to the port instead")
+        raise HTTPException(status_code=409, detail=f"the security-group follows {FOLLOWS.get(group.managed_by, group.managed_by)}; add another group to the port instead")
 
 
 def make_leg(db: Session, port: Port) -> None:
@@ -92,17 +98,24 @@ def follow(db: Session, port: Port) -> None:
 
 
 def _group(db: Session, port: Port) -> SecurityGroup | None:
-    return db.scalar(select(SecurityGroup).where(SecurityGroup.name == name_of(port), SecurityGroup.managed_by == MANAGER))
+    return db.scalar(select(SecurityGroup).where(SecurityGroup.name == name_of(port), SecurityGroup.managed_by.is_not(None)))
+
+
+def _chosen(db: Session, port: Port) -> list[str]:
+    """The groups that somebody gave the port of a file share network made before 2.0; no "default" group."""
+    ids = parse_id_list(port.security_group_ids) if port.device_owner == FILE_OWNER else []
+    return [i for i in ids if (g := db.get(SecurityGroup, i)) and g.name != "default"]
 
 
 def set_ingress(db: Session, port: Port, rules: list[tuple[str, int, str]]) -> None:
     """Open the port for exactly these (protocol, port, prefix), besides what other groups of the port open. Port 0: the protocol has none."""
     group, wanted = _group(db, port), sorted(set(rules))
     if not group:
-        group = SecurityGroup(name=name_of(port), project_id=port.project_id, managed_by=MANAGER, description="Follows the listeners of a load balancer")
+        manager = MANAGER[port.device_owner]
+        group = SecurityGroup(name=name_of(port), project_id=port.project_id, managed_by=manager, description=f"Follows {FOLLOWS[manager]}")
         db.add(group)
         db.flush()
-        ids, have = [group.id], None   # in place of the group that every new port gets
+        ids, have = [*_chosen(db, port), group.id], None   # in place of the group that every new port gets
     else:
         ids = parse_id_list(port.security_group_ids)
         ids += [] if group.id in ids else [group.id]
