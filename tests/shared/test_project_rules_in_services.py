@@ -20,7 +20,7 @@ def test_every_project_user_action_gates_a_route_of_compute_block_store_image_or
         app = fresh_service(name, monkeypatch, tmp_path).app
         found.update({k: a for k, a in route_actions(app).items() if policy.DEFAULT_RULES[a] == "@"})
     # placement:usage:list and the key-manager, object-store, messaging and event actions belong to other services: tests/placement/test_read_policy.py, tests/key_manager/test_policy.py, tests/object_store/test_policy_gates.py, tests/messaging/test_access.py, tests/load_balancer/test_access.py, tests/event/test_event_log.py, tests/billing/test_policy_gates.py, tests/shared/test_policy_coverage.py
-    elsewhere = {"placement:usage:list"} | {a for a in policy._PROJECT_USER_ACTIONS if a.startswith(("key-manager:", "object-store:", "messaging:", "load-balancer:", "event:", "telemetry:", "billing:", "dns:", "file-store:", "container:", "reservation:", "ha:"))}
+    elsewhere = {"placement:usage:list"} | {a for a in policy._PROJECT_USER_ACTIONS if a.startswith(("key-manager:", "object-store:", "messaging:", "load-balancer:", "event:", "telemetry:", "billing:", "dns:", "file-store:", "container:", "reservation:", "k8s:", "ha:"))}
     assert set(found.values()) == set(policy._PROJECT_USER_ACTIONS) - elsewhere
     assert found[("POST", "/servers")] == "compute:server:create"
     assert found[("DELETE", "/networks/{ref}")] == "networking:network:delete"

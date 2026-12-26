@@ -1,13 +1,79 @@
 """cloud-config for K3s master and worker VMs. Pure functions; every value is validated because it lands in a shell script."""
 from __future__ import annotations
 
+import json
 import re
 
-_NAME = re.compile(r"[a-z0-9-]{1,63}")
 _ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 _TOKEN = re.compile(r"[A-Za-z0-9_.~-]{8,128}")
 _IP = re.compile(r"\d{1,3}(\.\d{1,3}){3}")
 _URL = re.compile(r"https?://[A-Za-z0-9.:-]+")
+
+BIN = "/usr/local/sbin"
+AGENT = "/usr/local/lib/cloudx-k8s-agent.py"
+REPORTED = "/var/lib/cloudx-k3s-reported"
+
+# As the installer of K3s writes it. `KillMode=process`: a restart of K3s does not stop the containers.
+_K3S_UNIT = """[Unit]
+Description=K3s {role}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStartPre={bin}/cloudx-node-guard
+ExecStart=/usr/local/bin/k3s {role}
+KillMode=process
+Delegate=yes
+LimitNOFILE=1048576
+LimitNPROC=infinity
+LimitCORE=infinity
+TasksMax=infinity
+TimeoutStartSec=0
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+# The user data of the server has the tokens of the cluster, and the metadata service gives it to whoever asks from the
+# server: a pod must not. `raw` comes before every chain of kube-proxy and the network policies.
+_GUARD = """#!/bin/bash
+R="PREROUTING -i cni0 -d 169.254.169.254 -j DROP"
+iptables -w -t raw -C $R 2>/dev/null || iptables -w -t raw -I $R
+"""
+
+_REPORT_UNIT = """[Unit]
+Description=Tell CloudX that this node is in the cluster
+After=k3s.service
+ConditionPathExists=!{done}
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart={bin}/cloudx-k3s-report
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+_AGENT_UNIT = """[Unit]
+Description=CloudX agent of this Kubernetes cluster
+After=k3s.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStartPre=/usr/bin/curl -sf --max-time 30 -K /etc/cloudx-k8s-agent.curl -o {agent}
+ExecStart=/usr/bin/python3 -I {agent}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+"""
 
 
 def _ok(rx: re.Pattern, value: str, what: str) -> str:
@@ -16,73 +82,64 @@ def _ok(rx: re.Pattern, value: str, what: str) -> str:
     return value
 
 
-def _callback(cluster_id: str, role: str, callback_url: str, callback_token: str) -> str:
-    url = f"{callback_url.rstrip('/')}/internal/k8s-engine/clusters/{cluster_id}/ready"
+def _cluster_url(callback_url: str, cluster_id: str) -> str:
+    return f"{callback_url.rstrip('/')}/internal/k8s-engine/clusters/{cluster_id}"
+
+
+def _report(url: str, role: str, header: str, token: str, ready: str, more: str = "") -> str:
+    """Fails until the node is ready and CloudX has heard it; systemd tries again, also after a reboot."""
     return (
-        "      for i in $(seq 1 120); do\n"
-        f"        curl -sf -X POST -H 'X-Cluster-Token: {callback_token}' -H 'Content-Type: application/json' "
-        f"-d \"{{\\\"role\\\":\\\"{role}\\\",\\\"ip\\\":\\\"$IP\\\",\\\"node_name\\\":\\\"$(hostname)\\\"}}\" {url} && break\n"
-        "        sleep 5\n"
-        "      done\n"
+        "#!/bin/bash\n"
+        "set -e\n"
+        "IP=$(hostname -I | awk '{print $1}')\n"
+        "NODE=$(hostname | tr '[:upper:]' '[:lower:]')\n"
+        f"{ready}\n"
+        f"curl -sf --max-time 30 -X POST -H '{header}: {token}' -H 'Content-Type: application/json' "
+        f"-d \"{{\\\"role\\\":\\\"{role}\\\",\\\"ip\\\":\\\"$IP\\\",\\\"node_name\\\":\\\"$NODE\\\"{more}}}\" {url}/ready\n"
+        f"touch {REPORTED}\n"
     )
 
 
-# the unit owns k3s: when the boot script exits systemd kills the whole cgroup, so every script ends here
-_WAIT = "      wait\n"
+def _cloud_config(role: str, config: dict, report: str, files: dict[str, tuple[str, str]], units: list[str]) -> str:
+    """JSON is YAML, and needs no thought about indentation and quotes."""
+    written = {
+        "/etc/rancher/k3s/config.yaml": ("0600", json.dumps(config)),
+        "/etc/systemd/system/k3s.service": ("0644", _K3S_UNIT.format(role=role, bin=BIN)),
+        "/etc/systemd/system/cloudx-k3s-report.service": ("0644", _REPORT_UNIT.format(done=REPORTED, bin=BIN)),
+        f"{BIN}/cloudx-node-guard": ("0755", _GUARD),
+        f"{BIN}/cloudx-k3s-report": ("0700", report),
+        **files,
+    }
+    doc = {
+        "write_files": [{"path": p, "permissions": mode, "content": text} for p, (mode, text) in written.items()],
+        "runcmd": [["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", "--no-block", "k3s", "cloudx-k3s-report", *units]],
+    }
+    return "#cloud-config\n" + json.dumps(doc, indent=1) + "\n"
 
 
-def render_master(cluster_id: str, name: str, join_token: str, admin_token: str, callback_url: str, callback_token: str) -> str:
-    _ok(_ID, cluster_id, "cluster_id"); _ok(_NAME, name, "name")
-    _ok(_TOKEN, join_token, "join_token"); _ok(_TOKEN, admin_token, "admin_token"); _ok(_TOKEN, callback_token, "callback_token")
-    _ok(_URL, callback_url, "callback_url")
-    return (
-        "#cloud-config\n"
-        "write_files:\n"
-        "  - path: /etc/rancher/k3s/token-auth\n"
-        "    permissions: '0600'\n"
-        f"    content: \"{admin_token},admin,admin,system:masters\\n\"\n"
-        "  - path: /usr/local/bin/cloudx-k3s-boot.sh\n"
-        "    permissions: '0700'\n"
-        "    content: |\n"
-        "      #!/bin/bash\n"
-        "      IP=$(hostname -I | awk '{print $1}')\n"
-        f"      k3s server --token {join_token} --tls-san $IP --node-name {name}-master "
-        "--kube-apiserver-arg token-auth-file=/etc/rancher/k3s/token-auth >/var/log/k3s.log 2>&1 &\n"
-        "      for i in $(seq 1 120); do\n"
-        "        curl -sk https://127.0.0.1:6443/readyz -H 'Authorization: Bearer " + admin_token + "' | grep -q ok && break\n"
-        "        sleep 5\n"
-        "      done\n"
-        + _callback(cluster_id, "master", callback_url, callback_token)
-        + _WAIT
-        + "runcmd:\n  - [ systemd-run, --unit=cloudx-k3s-boot, --property=Delegate=yes, /usr/local/bin/cloudx-k3s-boot.sh ]\n"
-    )
+def render_master(cluster_id: str, join_token: str, admin_token: str, agent_token: str, callback_url: str) -> str:
+    _ok(_ID, cluster_id, "cluster_id")
+    _ok(_TOKEN, join_token, "join_token"); _ok(_TOKEN, admin_token, "admin_token"); _ok(_TOKEN, agent_token, "agent_token")
+    url = _cluster_url(_ok(_URL, callback_url, "callback_url"), cluster_id)
+    config = {"token": join_token, "kube-apiserver-arg": ["token-auth-file=/etc/rancher/k3s/token-auth"]}
+    ready = "k3s kubectl get --raw /readyz >/dev/null"
+    ca = ',\\"ca\\":\\"$(base64 -w0 < /var/lib/rancher/k3s/server/tls/server-ca.crt)\\"'
+    files = {
+        "/etc/rancher/k3s/token-auth": ("0600", f"{admin_token},admin,admin,system:masters\n"),
+        "/etc/cloudx-k8s-agent.json": ("0600", json.dumps({"url": url, "token": agent_token})),
+        "/etc/cloudx-k8s-agent.curl": ("0600", f'header = "X-Cluster-Agent: {agent_token}"\nurl = "{url}/agent"\n'),
+        "/etc/systemd/system/cloudx-k8s-agent.service": ("0644", _AGENT_UNIT.format(agent=AGENT)),
+    }
+    return _cloud_config("server", config, _report(url, "master", "X-Cluster-Agent", agent_token, ready, ca), files, ["cloudx-k8s-agent"])
 
 
-def render_worker(cluster_id: str, master_ip: str, join_token: str, callback_url: str, callback_token: str) -> str:
-    _ok(_ID, cluster_id, "cluster_id"); _ok(_IP, master_ip, "master_ip")
-    _ok(_TOKEN, join_token, "join_token"); _ok(_TOKEN, callback_token, "callback_token"); _ok(_URL, callback_url, "callback_url")
-    return (
-        "#cloud-config\n"
-        "write_files:\n"
-        "  - path: /usr/local/bin/cloudx-k3s-boot.sh\n"
-        "    permissions: '0700'\n"
-        "    content: |\n"
-        "      #!/bin/bash\n"
-        "      IP=$(hostname -I | awk '{print $1}')\n"
-        "      NODE=$(hostname | tr '[:upper:]' '[:lower:]')\n"
-        f"      k3s agent --server https://{master_ip}:6443 --token {join_token} >/var/log/k3s.log 2>&1 &\n"
-        # Report ready only when this node is Ready in the cluster, asked with the kubelet's own credentials. A node
-        # that cannot join (for example a security group that blocks the master's port 6443) never reports, so the
-        # cluster ends in ERROR at the ready timeout instead of a false ACTIVE with a missing worker.
-        "      READY=0\n"
-        "      for i in $(seq 1 120); do\n"
-        "        if [ \"$(k3s kubectl --kubeconfig /var/lib/rancher/k3s/agent/kubelet.kubeconfig get node \"$NODE\" "
-        "-o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}' 2>/dev/null)\" = True ]; then READY=1; break; fi\n"
-        "        sleep 5\n"
-        "      done\n"
-        "      if [ \"$READY\" = 1 ]; then\n"
-        + _callback(cluster_id, "worker", callback_url, callback_token)
-        + "      fi\n"
-        + _WAIT
-        + "runcmd:\n  - [ systemd-run, --unit=cloudx-k3s-boot, --property=Delegate=yes, /usr/local/bin/cloudx-k3s-boot.sh ]\n"
-    )
+def render_worker(cluster_id: str, master_ip: str, join_token: str, callback_url: str) -> str:
+    _ok(_ID, cluster_id, "cluster_id"); _ok(_IP, master_ip, "master_ip"); _ok(_TOKEN, join_token, "join_token")
+    url = _cluster_url(_ok(_URL, callback_url, "callback_url"), cluster_id)
+    # Report ready only when this node is Ready in the cluster, asked with the kubelet's own credentials. A node that cannot
+    # join (for example a security group that blocks the master's port 6443) never reports, so the cluster ends in ERROR at
+    # the ready timeout instead of a false ACTIVE with a missing worker.
+    ready = ("[ \"$(k3s kubectl --kubeconfig /var/lib/rancher/k3s/agent/kubelet.kubeconfig get node \"$NODE\" "
+             "-o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}')\" = True ]")
+    config = {"server": f"https://{master_ip}:6443", "token": join_token}
+    return _cloud_config("agent", config, _report(url, "worker", "X-Cluster-Token", join_token, ready), {}, [])

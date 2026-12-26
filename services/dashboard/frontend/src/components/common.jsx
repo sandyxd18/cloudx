@@ -54,6 +54,12 @@ const RESOURCE_STATUS = {
   issued: 'info',
   paid: 'success',
   void: 'stopped',
+  scaling: 'in-progress',
+  building: 'in-progress',
+  ready: 'success',
+  not_ready: 'error',
+  draining: 'in-progress',
+  unknown: 'pending',
 }
 
 /** Status indicator for compute instance states. */

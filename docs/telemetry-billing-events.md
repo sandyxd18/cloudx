@@ -421,6 +421,10 @@ cloudx billing summary [project_id]
 | `lease.before_end` | lease | A lease ends within an hour; `on_end` says whether its servers are deleted then, `used` how many there are. Sent again when the lease gets another end |
 | `lease.end` | lease | A lease ended; `servers` are the ones that run on |
 | `lease.delete` | lease | A lease was deleted; its servers run on |
+| `cluster.create` | cluster | A Kubernetes cluster is being made |
+| `cluster.update` | cluster | `change` is `active` when a cluster is ready to use, also after a scale, and `workers` when a user gave it another `worker_count` |
+| `cluster.error` | cluster | A Kubernetes cluster could not be made or scaled; `reason` says why. After a scale it has the workers that joined |
+| `cluster.delete` | cluster | A Kubernetes cluster and its servers were deleted |
 | `share.create` | share | A file share is being created |
 | `share.update` | share | A file share is being resized or put back to a snapshot; `change` is `extend`, `shrink` or `revert` |
 | `share.error` | share | A file share does not work; `reason` says why. Sent once, it is tried again |

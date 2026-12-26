@@ -115,6 +115,20 @@ def k8s_cluster_kubeconfig(ctx, cluster_id):
     click.echo(data.get("kubeconfig", ""))
 
 
+@k8s_cluster.group("node")
+def k8s_cluster_node():
+    """The servers of a cluster"""
+
+
+@k8s_cluster_node.command("list")
+@click.argument("cluster_id")
+@click.pass_context
+def k8s_cluster_node_list(ctx, cluster_id):
+    """How the nodes are: BUILDING, READY, NOT_READY, DRAINING, or UNKNOWN when the cluster has not said so for a minute"""
+    data = _api("get", f"{DEFAULT_URLS['k8s-engine']}/clusters/{cluster_id}/nodes", ctx.obj["profile"])
+    _output(data, ctx.obj["fmt"], ["name", "role", "status", "ip", "version", "server_id"])
+
+
 @k8s_cluster.command("delete")
 @click.argument("cluster_id")
 @click.pass_context

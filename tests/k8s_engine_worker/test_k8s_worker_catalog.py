@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,7 @@ def no_overrides(monkeypatch):
     for key in ("K8S_ENGINE_API_URL", "COMPUTE_API_URL", "NETWORKING_API_URL"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("INTERNAL_TOKEN", "internal_0123456789")
+    monkeypatch.setattr(w, "fetch_passphrase", lambda key: json.dumps({"join": "j" * 16, "admin": "a" * 16, "agent": "g" * 16}))
 
 
 def _hosts(monkeypatch, **hosts):

@@ -362,6 +362,17 @@ _PROJECT_USER_ACTIONS = (
     "reservation:lease:update",
     "reservation:lease:delete",
     "reservation:capacity:show",
+    # k8s-engine
+    "k8s:template:create",
+    "k8s:template:list",
+    "k8s:template:show",
+    "k8s:template:delete",
+    "k8s:cluster:create",
+    "k8s:cluster:list",
+    "k8s:cluster:show",
+    "k8s:cluster:update",
+    "k8s:cluster:delete",
+    "k8s:cluster:kubeconfig",
     # messaging
     "messaging:queue:create",
     "messaging:queue:list",

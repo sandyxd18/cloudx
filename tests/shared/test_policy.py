@@ -93,7 +93,7 @@ def test_the_30_identity_actions_are_unchanged_inside_the_188():
     assert len(expected) == 30
     identity = {a: r for a, r in policy.DEFAULT_RULES.items() if a.startswith("identity:")}
     assert identity == expected
-    assert len(policy.DEFAULT_RULES) == 380
+    assert len(policy.DEFAULT_RULES) == 390
 
 
 def test_policy_file_default_path_and_env_read_at_call_time(monkeypatch):

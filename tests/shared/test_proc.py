@@ -77,6 +77,8 @@ def test_services_do_not_call_subprocess_directly():
         parts = set(path.parts)
         if {"node_modules", "__pycache__", "versions"} & parts or path.name == "proc.py":
             continue
+        if path == root / "services/k8s_engine/app/agent.py":   # runs on the servers of a cluster, where shared is not installed
+            continue
         if pattern.search(path.read_text(encoding="utf-8")):
             offenders.append(str(path.relative_to(root)))
     assert offenders == [], "use shared.proc.run instead of subprocess/os.system in:\n" + "\n".join(offenders)

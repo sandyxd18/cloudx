@@ -37,6 +37,10 @@ def _lease(description: str, **kw) -> EventType:
     return EventType("lease", "lease_id", description, **kw)
 
 
+def _cluster(description: str, **kw) -> EventType:
+    return EventType("cluster", "cluster_id", description, **kw)
+
+
 def _share(description: str, **kw) -> EventType:
     return EventType("share", "share_id", description, **kw)
 
@@ -94,6 +98,10 @@ TYPES: dict[str, EventType] = {
     "lease.before_end": _lease("A lease ends within an hour; `on_end` says whether its servers are deleted then"),
     "lease.end": _lease("A lease ended; `servers` are those that run on", ends_resource=True),
     "lease.delete": _lease("A lease was deleted; its servers run on", ends_resource=True),
+    "cluster.create": _cluster("A Kubernetes cluster is being made"),
+    "cluster.update": _cluster("A Kubernetes cluster is ready to use, or its number of workers was changed; `change` says which"),
+    "cluster.error": _cluster("A Kubernetes cluster could not be made or scaled; the reason is in the payload"),
+    "cluster.delete": _cluster("A Kubernetes cluster and its servers were deleted", ends_resource=True),
     "host.down": EventType("host", "host", "A compute node is down, and its protected servers are moved; `source` is who said so"),
     "host.degraded": EventType("host", "host", "A service of a compute node does not work, and the node gets no new servers; `reason` says which. Its servers run on"),
     "host.healthy": EventType("host", "host", "The services of a compute node work again, and it gets new servers"),
