@@ -159,6 +159,19 @@ def _image_api_url(args: dict) -> str:
 # Handlers
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _fill_out(backend: str, lv: str, size_gb: int, key_id: str | None) -> None:
+    """Give a copy the size that was asked for. On Ceph and NFS it comes out as large as its source."""
+    if backend == "lvm":
+        return
+    driver = ceph if backend == "ceph" else nfs
+    if driver.size_bytes(lv) >= size_gb * 2 ** 30:
+        return
+    if key_id:
+        luks.extend(backend, lv, size_gb, key_id)
+    else:
+        driver.extend(lv, size_gb)
+
+
 def handle_create_volume(args: dict) -> None:
     volume_id      = args["volume_id"]
     backend        = args.get("backend", "lvm")
@@ -199,6 +212,7 @@ def handle_create_volume(args: dict) -> None:
                 path = ceph.clone(snap_img, snap_name, lv)
             else:
                 path = nfs.clone(snapshot_path, snap_lv, lv, **nfs_copy)
+            _fill_out(backend, lv, size_gb, key_id)
 
         elif source_volume_id and source_path:
             if backend == "lvm":
@@ -212,6 +226,7 @@ def handle_create_volume(args: dict) -> None:
                 path = ceph.copy(src_img, lv)
             else:
                 path = nfs.clone(source_path, "", lv, **nfs_copy)
+            _fill_out(backend, lv, size_gb, key_id)
 
         elif snapshot_id or source_volume_id:
             # never fall through to a blank volume: the user asked for a copy
