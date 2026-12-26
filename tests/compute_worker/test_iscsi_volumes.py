@@ -165,7 +165,7 @@ def test_find_session_matches_the_volumes_target(monkeypatch):
     class Result:
         stdout = listing
 
-    monkeypatch.setattr(iscsi, "run", lambda cmd, **k: Result())
+    monkeypatch.setattr("shared.iscsi_initiator.run", lambda cmd, **k: Result())
     assert iscsi.find_session(VOLUME_ID) == (PORTAL, IQN)
     assert iscsi.find_session("99999999-0000-0000-0000-000000000000") is None
 

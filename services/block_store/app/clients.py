@@ -118,6 +118,14 @@ def call_worker(host: str | None, method: str, payload: dict, timeout: int = 30)
         raise RuntimeError(reply["error"])
     return reply
 
+def publish_event(event_type: str, payload: dict) -> None:
+    """Never raises: what happened to the volume stands without a broker."""
+    try:
+        if _rpc is not None:
+            _rpc.publish_event(event_type, payload)
+    except Exception as exc:
+        log.warning("event %s not sent: %s", event_type, exc)
+
 def start_rpc(url: str) -> None:
     global _rpc
     _rpc = RPCClient(url)

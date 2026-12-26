@@ -96,6 +96,9 @@ container_host =
 # container_memory_mb = 4096
 # After how many hours an image that no container uses is removed from the node; 0 keeps them. Only images that the worker pulled.
 # container_image_keep_hours = 24
+# On the controllers: let containers mount volumes that a server has used, and servers use those of containers. Somebody who has a
+# server can write a broken filesystem to a volume to attack the kernel of the node that mounts it, so only when you trust all users.
+# container_mount_server_volumes = false
 # database_api_url = http://127.0.0.1:8019
 # messaging_api_url = http://127.0.0.1:8022
 # reservation_api_url = http://127.0.0.1:8023

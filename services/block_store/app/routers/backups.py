@@ -41,6 +41,8 @@ def backup_volume(ref: str, payload: BackupIn, current: Annotated[dict, Depends(
         project_id=volume.project_id or current.get("project_id"),
         encryption_key_id=volume.encryption_key_id,  # the object is the LUKS container as it is on the volume: only this key opens it
         bootable=bool(volume.bootable),
+        used_by=volume.used_by,
+        filesystem=volume.filesystem,
         image_id=volume.image_id,
     )
     db.add(backup)
@@ -123,6 +125,8 @@ def restore_backup(backup_id: str, payload: RestoreIn, current: Annotated[dict, 
         encryption_key_id=b.encryption_key_id,  # the same container, so the same key
         bootable=bool(b.bootable),  # NULL: a backup made before it kept the flag (os-set_bootable sets it)
         image_id=b.image_id,
+        used_by=b.used_by,
+        filesystem=b.filesystem,
     )
     db.add(vol)
     db.commit()

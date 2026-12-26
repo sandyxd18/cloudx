@@ -1,6 +1,6 @@
 """iSCSI initiator (open-iscsi): log in to a volume's target on a storage node and get its block device.
 
-Used by compute-worker for volumes on another storage node, and by block-store-worker when it copies a volume from
+Used by compute-worker and container-worker for volumes on another storage node, and by block-store-worker when it copies a volume from
 another storage node (the target side is block_store_worker/drivers/iscsi.py). Requires ``open-iscsi``."""
 import re
 import time
@@ -45,3 +45,20 @@ def logout(portal: str, target_iqn: str) -> None:
     node = ["iscsiadm", "-m", "node", "-T", target_iqn, "-p", portal]
     run([*node, "--logout"], check=False, timeout=ISCSIADM_TIMEOUT)
     run([*node, "-o", "delete"], check=False, timeout=ISCSIADM_TIMEOUT)
+
+
+def lv_name(volume_id: str) -> str:
+    """LV (and target) name of a volume; must stay identical to block_store_worker's _lv_name."""
+    return f"vol-{volume_id.replace('-', '')[:24]}"
+
+
+def find_session(volume_id: str) -> tuple[str, str] | None:
+    """(portal, target iqn) of the active session of a volume, if any."""
+    name = lv_name(volume_id)
+    listing = run(["iscsiadm", "-m", "session"], check=False, timeout=ISCSIADM_TIMEOUT).stdout or ""
+    for line in listing.splitlines():
+        # tcp: [3] 192.168.10.12:3260,1 iqn.2026-10.io.cloudx:vol-abc (non-flash)
+        match = re.search(r"\s(\S+?:\d+),\d+\s+(\S+:" + re.escape(name) + r")\b", line)
+        if match:
+            return match.group(1), match.group(2)
+    return None

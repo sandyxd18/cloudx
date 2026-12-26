@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import access
-from ..access import Caller, check_quota, event, find, project_of, rows
+from ..access import Caller, CallerOrService, check_quota, event, find, project_of, rows
 from ..db import DB
 from ..models import Share, ShareNetwork, Snapshot, new_id
 from .share_networks import RenameIn
@@ -118,7 +118,7 @@ def list_shares(current: Caller("share:list"), db: DB):
 
 
 @router.get("/shares/{ref}")
-def get_share(ref: str, current: Caller("share:show"), db: DB):
+def get_share(ref: str, current: CallerOrService("share:show"), db: DB):
     return out(db, find(db, Share, ref, current))
 
 

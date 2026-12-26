@@ -233,6 +233,15 @@ def _create_volume_record(
         key_id = keys.create(project_id, f"volume-{payload.name}")
         new_key = True
 
+    # what is in it: nothing, what its source has, or what somebody put into an image
+    content = {}
+    if snapshot_ref:   # maybe taken before there was a filesystem: the node looks
+        content = {"used_by": snap_volume.used_by if snap_volume else "server"}
+    elif source_vol_ref:
+        content = {"used_by": src.used_by, "filesystem": src.filesystem}
+    elif image_ref:
+        content = {"used_by": "server"}
+
     # Create DB record immediately with status='creating'
     volume = Volume(
         id=volume_id,
@@ -252,6 +261,7 @@ def _create_volume_record(
         multiattach=multiattach,
         encryption_key_id=key_id,
         group_id=group.id if group is not None else None,
+        **content,
     )
     db.add(volume)
     db.commit()

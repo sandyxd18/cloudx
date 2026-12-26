@@ -81,6 +81,8 @@ def volume_to_os_dict(volume: Volume) -> dict:
         "image_id": volume.image_id,
         "target_device": volume.target_device,
         "attached_to_server_id": volume.attached_to_server_id,
+        "attached_to_container_id": volume.attached_to_container_id,
+        "used_by": volume.used_by,
         "project_id": volume.project_id,
         "error_message": volume.error_message,
     }

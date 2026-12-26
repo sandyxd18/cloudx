@@ -8,6 +8,21 @@ from cloudx_cli.common import DEFAULT_URLS, _api, _output
 
 POLICIES = click.Choice(["always", "on-failure", "no"])
 
+def _mount(text: str) -> dict:
+    """volume=data,path=/srv or share=photos,path=/photos,ro"""
+    out = {}
+    for part in text.split(","):
+        key, eq, value = part.partition("=")
+        if key in ("volume", "share", "path") and value and key not in out:
+            out[key] = value
+        elif part in ("ro", "rw") and not eq:
+            out["read_only"] = part == "ro"
+        else:
+            raise click.BadParameter(f"{part!r} is not one of volume=, share=, path=, ro", param_hint="--mount")
+    if "path" not in out or ("volume" in out) == ("share" in out):
+        raise click.BadParameter("volume=NAME,path=/DIR or share=NAME,path=/DIR", param_hint="--mount")
+    return out
+
 def _u(path: str) -> str:
     return f"{DEFAULT_URLS['container']}{path}"
 
@@ -38,12 +53,13 @@ def container_show(ctx, ref):
 @click.option("--security-group", "security_group_ids", multiple=True)
 @click.option("--restart-policy", type=POLICIES, default=None, help="Whether it is started again when it ends; always when left out")
 @click.option("--registry", default=None, help="Login for a private image (see `container registry`)")
+@click.option("--mount", "mounts", multiple=True, help="volume=NAME,path=/DIR or share=NAME,path=/DIR, with ,ro for read-only; may be given 8 times")
 @click.pass_context
-def container_create(ctx, name, image, network_id, subnet_id, command, env, cpu, memory_mb, security_group_ids, restart_policy, registry):
+def container_create(ctx, name, image, network_id, subnet_id, command, env, cpu, memory_mb, security_group_ids, restart_policy, registry, mounts):
     body = {"name": name, "image": image, "network_id": network_id, "cpu": cpu, "memory_mb": memory_mb,
             "command": list(command), "env": dict(e.split("=", 1) for e in env),
             "security_group_ids": list(security_group_ids), **({"subnet_id": subnet_id} if subnet_id else {}), **({"restart_policy": restart_policy} if restart_policy else {}),
-            **({"registry": registry} if registry else {})}
+            **({"registry": registry} if registry else {}), **({"mounts": [_mount(m) for m in mounts]} if mounts else {})}
     _output(_api("post", _u("/containers"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
 
 @container.command("update")

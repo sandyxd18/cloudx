@@ -26,6 +26,7 @@ from .db import DB, engine
 from .routers import (
     backups,
     consistency_groups,
+    containers,
     groups,
     discovery,
     quotas,
@@ -134,6 +135,7 @@ def healthcheck(db: DB):
     return {"status": overall, "checks": checks}
 
 
+app.include_router(containers.router)
 app.include_router(volumes.router)
 app.include_router(schedules.router)
 app.include_router(snapshots.router)
