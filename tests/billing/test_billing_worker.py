@@ -36,6 +36,7 @@ def test_the_other_kinds():
     assert use["bucket"]({"bytes": 5 * 2 ** 30 + 1}) == {"object_storage": 5}
     assert use["container"]({"status": "running", "cpu": 0.5, "memory_mb": 512}) == {"container_vcpu": 0.5, "container_ram": 0.5}
     assert use["container"]({"status": "stopped", "cpu": 1, "memory_mb": 1}) == {}
+    assert use["lease"]({"vcpus": 4, "ram_mb": 1536}) == {"vcpu": 4, "ram": 1.5}
 
 
 # ── rounds ───────────────────────────────────────────────────────────────────

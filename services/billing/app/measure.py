@@ -25,7 +25,8 @@ LOOKUP_SECONDS = 20    # for the times of deletion of one collection; the rest e
 HANDOVER = timedelta(days=1)
 KINDS = {"server": ("vcpu", "ram"), "volume": ("volume",), "floating_ip": ("floating_ip",),
          "load_balancer": ("load_balancer", "load_balancer_nlb", "load_balancer_alb"), "snapshot": ("snapshot",), "backup": ("backup",),
-         "image": ("image",), "bucket": ("object_storage",), "share": ("share",), "container": ("container_vcpu", "container_ram")}
+         "image": ("image",), "bucket": ("object_storage",), "share": ("share",), "container": ("container_vcpu", "container_ram"),
+         "lease": ("vcpu", "ram")}
 ENDS = [name for name, t in TYPES.items() if t.ends_resource and t.resource_type in KINDS]
 
 
@@ -116,6 +117,8 @@ def _apply(db: Session, kind: str, data: CollectionIn, prev: datetime | None, en
 
 
 def _handover(db: Session, kind: str, at: datetime) -> datetime:
+    if kind == "lease":   # 1.0 did not charge them; its records of vcpu and ram are those of servers
+        return at
     last = db.scalar(select(func.max(UsageRecord.period_end)).where(UsageRecord.resource_type.in_(KINDS[kind]), UsageRecord.period_end <= at))
     return utc(last) if last and utc(last) > at - HANDOVER else at
 

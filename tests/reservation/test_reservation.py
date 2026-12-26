@@ -1,5 +1,6 @@
 import importlib
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -38,6 +39,8 @@ def rv(monkeypatch, tmp_path):
     m.app.dependency_overrides[require_auth] = lambda: who
     c = TestClient(m.app)
     c.m, c.who, c.placement, c.down, c.hosts = m, who, placement, set(), {"exclude_hosts": [], "only_hosts": None}
+    c.deleted, c.refuses, c.events = [], {}, []
+    m.publish_event = lambda kind, payload: c.events.append((kind, payload))
     c.sizes = {"small": (2, 2048), "big": (4, 8192)}
 
     def call(request, service, path):
@@ -47,6 +50,13 @@ def rv(monkeypatch, tmp_path):
     def ask(method, service, path, **kw):
         if service in c.down:
             raise requests.ConnectionError(f"{service} is down")
+        if service == "compute" and method == "DELETE":
+            assert kw == {"project": "p1"}
+            c.deleted.append(path)
+            if (code := c.refuses.get(path.rsplit("/", 1)[1])):
+                raise requests.HTTPError(str(code), response=SimpleNamespace(status_code=code))
+            placement.delete(f"/internal/allocations/{path.rsplit('/', 1)[1]}")
+            return {"status": "deleting"}
         if service == "compute":
             return dict(c.hosts)
         r = placement.request(method, path, **kw)

@@ -426,6 +426,7 @@ export const api = {
   getDeliveries: (t, id, p) => request('GET', `/messaging/topics/${t}/subscriptions/${id}/deliveries${qs(p)}`),
   getLeases: () => request('GET', '/reservation/leases'),
   createLease: (b) => request('POST', '/reservation/leases', b),
+  updateLease: (id, b) => request('PATCH', `/reservation/leases/${id}`, b),
   deleteLease: (id) => request('DELETE', `/reservation/leases/${id}`),
   getContainers: () => request('GET', '/container/containers'),
   createContainer: (b) => request('POST', '/container/containers', b),

@@ -78,6 +78,7 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 | `OS::Swift::Container` | `visibility` | refused: its objects would go |
 | `OS::Manila::Share` | `size`, upwards | refused: its files would go |
 | `OS::Zun::Container` | `name`, `cpu`, `memory`, `restart_policy` | replaced |
+| `OS::Blazar::Lease` | `name`, `amount`, `end_date`, `on_end` | replaced |
 | networks, subnets, router interfaces, floating IPs, `OS::Nova::KeyPair`, `OS::Nova::ServerGroup`, `OS::Cinder::VolumeAttachment`, `OS::Heat::RandomString` | | replaced |
 
 - What uses a replaced resource changes with it. When that would replace a server, the update is refused, because the data on its disk would go.
@@ -104,6 +105,7 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 | `OS::Swift::Container` | | `visibility`, `bucket_type` |
 | `OS::Manila::Share` | `share_network`, `size` | `snapshot` |
 | `OS::Zun::Container` | `name`, `image`, `network` | `subnet`, `command` (a list), `environment`, `cpu`, `memory` (MB), `security_groups`, `restart_policy`, `registry` (a registry login), `mounts` (a list of `volume` or `share`, `path` and `read_only`); the attributes are `ip` and `host` |
+| `OS::Blazar::Lease` | `flavor`, `end_date` | `name`, `amount`, `start_date` (now when left out), `on_end`; the attributes are `status` and `held`. A server takes a place with `lease_id: {get_resource: ...}` |
 | `OS::Nova::KeyPair` | `public_key` | |
 | `OS::Nova::ServerGroup` | | `policy` |
 | `OS::Cinder::VolumeAttachment` | `volume_id`, `instance_uuid` | |

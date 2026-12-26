@@ -24,7 +24,7 @@ from shared.refs import path_ref
 
 POLL = 3  # seconds between status polls (tests set 0)
 SERVICES = {"net": "network", "compute": "compute", "block": "volume", "lb": "load-balancer", "dns": "dns", "messaging": "messaging", "object": "object-store",
-            "share": "file-store", "container": "container"}
+            "share": "file-store", "container": "container", "reservation": "reservation"}
 
 
 class TemplateError(ValueError):
@@ -836,6 +836,10 @@ KINDS = {
                                  shows=("endpoint_url",), data="its objects"),
     "OS::Manila::Share": Kind("share", "/shares", {"name": "name", "share_network": "share_network_id", "size": "size_gb", "snapshot": "snapshot_id"}, ("share_network", "size"),
                               shows=("export_location",), ready=("status", "available"), data="its files"),
+    # it waits for a lease that is due, not for one that starts later
+    "OS::Blazar::Lease": Kind("reservation", "/leases", {**_same_name("name", "flavor", "amount", "on_end"), "start_date": "start_at", "end_date": "end_at"}, ("flavor", "end_date"),
+                              change=("name", "amount", "end_date", "on_end"), how="PATCH", unset={"amount": 1, "on_end": "keep"},
+                              shows=("status", "held"), ready=("status", "active", "partial", "pending")),
     # `stopped`: one that ends by itself. What it writes goes with it in any case, so it can be replaced
     "OS::Zun::Container": Kind("container", "/containers", {**_same_name("name", "image", "command", "cpu", "restart_policy", "registry", "mounts"), "network": "network_id", "subnet": "subnet_id", "memory": "memory_mb",
                                                             "environment": "env", "security_groups": "security_group_ids"},

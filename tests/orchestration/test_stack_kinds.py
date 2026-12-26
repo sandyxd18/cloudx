@@ -65,6 +65,9 @@ class Wide(Cloud):
             self.things[parts[1]].update(body)
         if parts[0] == "shares" and method in ("POST", "GET") and got:
             got["status"] = "available"
+        if parts[0] == "leases" and method == "GET" and got:
+            self.asked = getattr(self, "asked", 0) + 1
+            got.update(status="starting" if self.asked == 1 else "active", held=got.get("amount", 1) - (self.asked > 5))
         if parts[0] == "containers" and method == "GET" and got:
             got.update(status="error" if got["name"] in self.sick else "stopped" if got.get("restart_policy") == "no" else "running", ip="10.0.0.7", error="no such image" if got["name"] in self.sick else None)
         return got
@@ -175,6 +178,31 @@ def test_a_container(wide):
     assert wide.left() == []
     wide.sick = {"web"}
     assert wide.create(t) == "ROLLBACK_COMPLETE" and "went to error: no such image" in wide.why() and wide.left() == []
+
+
+def test_a_lease_and_a_server_in_it(wide):
+    end = "2030-01-02T00:00:00"
+    vm = {**SRV, "properties": {**SRV["properties"], "lease_id": ref("places")}}
+    t = stack(places={"type": "OS::Blazar::Lease", "properties": {"name": "places", "flavor": "small", "amount": 2, "end_date": end}}, vm=vm)
+    assert wide.create(t) == "CREATE_COMPLETE", wide.why()
+    sent = {p: b for m, p, b in wide.log if m == "POST"}
+    assert sent["/leases"] == {"name": "places", "flavor": "small", "amount": 2, "end_at": end}
+    [lease] = wide.left("leases")
+    assert sent["/servers"]["lease_id"] == lease and eng.SERVICES[wide.svcs["leases"]] == "reservation" and wide.asked >= 2   # it waited for the start
+    wide.asked = 9                                                    # a place less than at the start: nobody changed the lease
+    assert {d for d, _ in drift(wide).values()} == {"IN_SYNC"}
+    made, wide.log = wide.left(), []
+    new = changed(t, "places", end_date="2030-01-03T00:00:00", on_end="delete")
+    del new["resources"]["places"]["properties"]["amount"]
+    assert wide.update(new) == "UPDATE_COMPLETE" and wide.left() == made, wide.why()
+    assert [b for m, p, b in wide.log if m == "PATCH"] == [{"end_at": "2030-01-03T00:00:00", "on_end": "delete", "amount": 1}]
+    wide.delete()
+    assert wide.left() == []
+
+
+def test_the_defaults_of_a_lease_are_those_of_the_service():
+    from services.reservation.app.main import LeaseIn
+    assert eng.KINDS["OS::Blazar::Lease"].unset == {k: LeaseIn.model_fields[k].default for k in ("amount", "on_end")}
 
 
 @pytest.mark.parametrize("name,props", [("zone", {"name": "other.example"}), ("files", {"name": "other"}), ("jobs", {"name": "other"}), ("share", {"share_network": "x"}), ("share", {"size": 0.5})])

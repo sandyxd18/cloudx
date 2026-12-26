@@ -928,8 +928,8 @@ def _lease_out(names: dict[str, str], rows) -> dict:
 
 @app.put("/internal/leases/{lease_id}", dependencies=[InternalAuth])
 def hold_lease(lease_id: str, payload: LeaseHoldIn, db: DB):
-    """Keep room for `amount` servers, as far as there is any. Asked again it adds what is missing, and moves the slots away from
-    nodes that take no servers now."""
+    """Keep room for `amount` servers, as far as there is any. Asked again it adds what is missing, drops free slots that
+    are too many, and moves the slots away from nodes that take no servers now."""
     _lock(db)
     names = {rp.uuid: rp.name for rp in db.scalars(select(ResourceProvider))}
     held = _by_consumer(db.scalars(select(Allocation).where(Allocation.lease_id == lease_id)))
@@ -941,6 +941,10 @@ def hold_lease(lease_id: str, payload: LeaseHoldIn, db: DB):
             continue
         for a in rows:
             a.lease_until = until
+    spare = [c for c, rows in held.items() if rows[0].lease_slot]
+    for consumer in spare[:max(0, len(held) - payload.amount)]:   # the lease got smaller; servers keep their places
+        for a in held.pop(consumer):
+            db.delete(a)
     db.flush()
     free, _ = _free(db, payload.exclude_hosts, payload.only_hosts)
     for _n in range(payload.amount - len(held)):

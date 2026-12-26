@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { leaseOptions, leasePlaces, leaseState } from '../leases.js'
+import { leaseChanges, leaseOptions, leasePlaces, leaseState, toLocalField } from '../leases.js'
 
 const lease = (o = {}) => ({ id: 'L1', name: 'weekend', flavor: 'small', status: 'active', amount: 3, held: 3, used: 1, ...o })
 
@@ -19,4 +19,12 @@ test('places of a lease', () => {
 test('a partial lease is a warning', () => {
   assert.equal(leaseState('partial'), 'warning')
   assert.equal(leaseState('pending'), 'pending')
+})
+
+test('only what differs is sent', () => {
+  const l = lease({ end_at: '2030-01-01T08:00:42.123456', on_end: 'keep' })
+  const form = { name: 'weekend', amount: '3', end: toLocalField(l.end_at), onEnd: 'keep' }
+  assert.deepEqual(leaseChanges(l, form), {})
+  assert.deepEqual(leaseChanges(l, { ...form, name: 'x', amount: '4', onEnd: 'delete' }), { name: 'x', amount: 4, on_end: 'delete' })
+  assert.equal(leaseChanges(l, { ...form, end: toLocalField('2030-01-01T09:30:00') }).end_at, '2030-01-01T09:30:00.000Z')
 })
