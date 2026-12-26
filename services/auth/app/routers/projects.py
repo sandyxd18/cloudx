@@ -131,7 +131,7 @@ def _get_or_create_quota(db: Session, project_id: str) -> ProjectQuota:
 QUOTA_FIELDS = ("max_instances", "max_vcpus", "max_ram_mb", "max_volume_gb", "max_networks", "max_subnets", "max_ports", "max_routers", "max_floating_ips", "max_security_groups", "max_zones", "max_recordsets",
                 "max_buckets", "max_object_gb", "max_queues", "max_message_mb", "max_load_balancers",
                 "max_shares", "max_share_gb", "max_share_snapshots",
-                "max_containers", "max_container_vcpus", "max_container_ram_mb")
+                "max_containers", "max_container_vcpus", "max_container_ram_mb", "max_leases", "max_lease_instances")
 
 
 def _quota_dict(project_id: str, q) -> dict:

@@ -51,6 +51,7 @@ def test_object_store_quota_fields_roundtrip(auth):  # noqa: F811
     assert q["max_load_balancers"] == 10
     assert (q["max_shares"], q["max_share_gb"], q["max_share_snapshots"]) == (10, 500, 20)
     assert (q["max_containers"], q["max_container_vcpus"], q["max_container_ram_mb"]) == (20, 20, 20480)
+    assert (q["max_leases"], q["max_lease_instances"]) == (10, 20)
     assert auth.client.put("/projects/p1/quota", json={"max_buckets": 0}, headers=sys_h).json()["max_buckets"] == 0
     assert auth.client.put("/v3/domains/d1/quota", json={"max_object_gb": 9}, headers=sys_h).json()["max_object_gb"] == 9
     assert auth.client.get("/projects/p1/quota", headers=sys_h).json()["domain"]["caps"]["max_object_gb"] == 9

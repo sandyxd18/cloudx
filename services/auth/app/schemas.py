@@ -40,6 +40,8 @@ class QuotaUpdate(BaseModel):
     max_containers: int | None = Field(default=None, ge=0)
     max_container_vcpus: int | None = Field(default=None, ge=0)
     max_container_ram_mb: int | None = Field(default=None, ge=0)
+    max_leases: int | None = Field(default=None, ge=0)
+    max_lease_instances: int | None = Field(default=None, ge=0)
 
 
 class DomainQuotaUpdate(QuotaUpdate):

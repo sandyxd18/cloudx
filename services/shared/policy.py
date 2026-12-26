@@ -355,6 +355,13 @@ _PROJECT_USER_ACTIONS = (
     "container:registry:show",
     "container:registry:update",
     "container:registry:delete",
+    # reservation
+    "reservation:lease:create",
+    "reservation:lease:list",
+    "reservation:lease:show",
+    "reservation:lease:update",
+    "reservation:lease:delete",
+    "reservation:capacity:show",
     # messaging
     "messaging:queue:create",
     "messaging:queue:list",

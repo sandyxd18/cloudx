@@ -33,6 +33,10 @@ def _container(description: str, **kw) -> EventType:
     return EventType("container", "container_id", description, **kw)
 
 
+def _lease(description: str, **kw) -> EventType:
+    return EventType("lease", "lease_id", description, **kw)
+
+
 def _share(description: str, **kw) -> EventType:
     return EventType("share", "share_id", description, **kw)
 
@@ -83,6 +87,13 @@ TYPES: dict[str, EventType] = {
     "share.error": _share("A file share does not work; the reason is in the payload, and it is tried again"),
     "share.delete": _share("A file share was deleted", ends_resource=True),
     "share_network.move": EventType("share_network", "share_network_id", "A file share network, with its shares and its address, went to another node"),
+    "lease.create": _lease("A lease of places for servers was made"),
+    "lease.update": _lease("A lease was changed; `change` says what"),
+    "lease.start": _lease("A lease began, and keeps `held` places on the nodes"),
+    "lease.error": _lease("The nodes have no room for all places of a lease that runs; the reason is in the payload, and it is tried again"),
+    "lease.before_end": _lease("A lease ends within an hour; `on_end` says whether its servers are deleted then"),
+    "lease.end": _lease("A lease ended; `servers` are those that run on", ends_resource=True),
+    "lease.delete": _lease("A lease was deleted; its servers run on", ends_resource=True),
     "host.down": EventType("host", "host", "A compute node is down, and its protected servers are moved; `source` is who said so"),
     "host.degraded": EventType("host", "host", "A service of a compute node does not work, and the node gets no new servers; `reason` says which. Its servers run on"),
     "host.healthy": EventType("host", "host", "The services of a compute node work again, and it gets new servers"),

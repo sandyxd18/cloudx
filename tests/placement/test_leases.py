@@ -200,3 +200,12 @@ def test_a_server_that_goes_back_to_its_size_goes_back_to_its_lease(pl):
     assert pl.claim("a", lease_id="L", only_hosts=["n1"], resources={"VCPU": 3, "MEMORY_MB": 1025}).status_code == 409
     assert pl.claim("a", lease_id="L", only_hosts=["n1"]).status_code == 200
     assert pl.seen() == {"held": 1, "servers": {"a": "n1"}, "slots": {}}
+
+
+def test_a_smaller_lease_drops_free_slots_only(pl):
+    pl.hold(amount=4)
+    pl.claim("a", lease_id="L", lease_only=True)
+    assert pl.hold(amount=2)["held"] == 2 and set(pl.seen()["servers"]) == {"a"} and sum(pl.seen()["slots"].values()) == 1
+    pl.claim("b", lease_id="L", lease_only=True)
+    assert pl.hold(amount=1) == {"held": 2, "servers": pl.seen()["servers"], "slots": {}}      # servers keep theirs
+    assert pl.claim("x").status_code == pl.claim("y").status_code == 200

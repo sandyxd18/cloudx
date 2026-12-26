@@ -237,6 +237,8 @@ cloudx billing rating-sheet-update <id> --rate-per-unit 12 --active
 
 Database instances and Kubernetes clusters run on servers and volumes, which are charged as such.
 
+A [lease](reservation.md) that runs is charged for its places without a server, as `vcpu` and `ram` like a running server of that size, under the name of the lease. Its servers are charged as servers.
+
 - A resource counts from its creation. Servers, volumes, floating IPs and load balancers end at their deletion event. The other kinds have no such event and end when they were last seen, so up to 5 minutes are not charged.
 - A resize, a stop or a start counts from the collection that first sees it, so at most 5 minutes late.
 - When the worker or a service is down, nothing is lost: the next collection covers the time in between, as if the last known state had gone on.
@@ -412,6 +414,13 @@ cloudx billing summary [project_id]
 | `container.error` | container | A container does not run; `reason` says why. Sent once, it is tried again unless its restart policy says no |
 | `container.exec` | container | A user opened a command in a container; the command is not in the payload |
 | `container.delete` | container | A container is gone |
+| `lease.create` | lease | A lease of places for servers was made |
+| `lease.update` | lease | A lease was changed; `change` is the list of what: `name`, `end_at`, `amount`, `on_end` |
+| `lease.start` | lease | A lease began; `held` is how many places it has on the nodes |
+| `lease.error` | lease | The nodes have no room for all places of a lease that runs; `reason` says how many. Sent once, it is tried again |
+| `lease.before_end` | lease | A lease ends within an hour; `on_end` says whether its servers are deleted then, `used` how many there are. Sent again when the lease gets another end |
+| `lease.end` | lease | A lease ended; `servers` are the ones that run on |
+| `lease.delete` | lease | A lease was deleted; its servers run on |
 | `share.create` | share | A file share is being created |
 | `share.update` | share | A file share is being resized or put back to a snapshot; `change` is `extend`, `shrink` or `revert` |
 | `share.error` | share | A file share does not work; `reason` says why. Sent once, it is tried again |

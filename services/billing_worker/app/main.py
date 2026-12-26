@@ -87,6 +87,11 @@ def _container(c: dict) -> dict:
     return {"container_vcpu": c["cpu"], "container_ram": c["memory_mb"] / 1024} if c["status"] == "running" else {}
 
 
+def _lease(x: dict) -> dict:
+    """The places that no server has: nobody else can use them. They cost what a server there would."""
+    return {"vcpu": x["vcpus"], "ram": x["ram_mb"] / 1024}
+
+
 class Kind(NamedTuple):
     service: str
     path: str
@@ -105,6 +110,7 @@ KINDS = {
     "bucket": Kind("object-store", "/internal/buckets", _bucket, BUCKET_INTERVAL),
     "share": Kind("file-store", "/internal/shares", _sized("share")),
     "container": Kind("container", "/internal/containers", _container),
+    "lease": Kind("reservation", "/internal/leases", _lease),
 }
 
 
