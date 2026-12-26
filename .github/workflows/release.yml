@@ -33,6 +33,9 @@ jobs:
           cache-dependency-path: requirements*.txt
       - run: pip install -r requirements-dev.txt
       - run: ruff check services cli tests --select F401,F811,F821,F841 --exclude "node_modules,migrations/versions"
+      # The same tools as in tests.yml; without them the tests that need them skip
+      - name: Install the tools that tests use
+        run: sudo apt-get update && sudo apt-get install -y qemu-utils
       - run: pytest -q
 
       - uses: actions/setup-node@v4

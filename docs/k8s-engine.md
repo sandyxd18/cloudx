@@ -8,7 +8,7 @@
 2. `cloudx-k8s-engine-worker` (controller, polls every 5 seconds) creates the master VM through the compute API with cloud-config `user_data`.
 3. The master VM runs `k3s server`, waits for `/readyz`, then calls the callback `POST /internal/k8s-engine/clusters/{id}/ready` on the controller.
 4. Once the master is ready, the worker creates `worker_count` worker VMs. Each worker runs `k3s agent`, waits until its own node is `Ready` in the cluster (it asks the master with the kubelet's credentials, for up to ten minutes), and only then calls the same callback. A worker that cannot join never calls back.
-5. All nodes ready: status `ACTIVE`. Past `READY_TIMEOUT` (900 seconds): status `ERROR` with a `status_reason`.
+5. All nodes ready: status `ACTIVE`. Past `READY_TIMEOUT` (900 seconds): status `ERROR` with the `status_reason` `timeout waiting for nodes`. The nodes stay, and when all of them report ready after all, the cluster goes on by itself: to `ACTIVE`, or to `SCALING` when workers were not made yet.
 
 A service that does not answer for a moment (no connection, 502, 503, 504) does not end a cluster: the worker tries again every 5 seconds, until that timeout. What is refused, such as a quota, ends the creation at once, with the reason.
 
@@ -64,7 +64,11 @@ cloudx cluster kubeconfig <id> > kubeconfig
 cloudx cluster delete <id>     # status DELETING; the worker deletes all VMs and then the row
 ```
 
-`scale` is only accepted when `ACTIVE` (409 otherwise), with 0 to 100 workers. A scale that is refused, for example by a quota, puts the cluster back to `ACTIVE` with the workers that are there and the reason in `status_reason`. A template that a cluster uses cannot be deleted (409). `kubeconfig` only when `ACTIVE` or `SCALING` and once `master_ip` is set.
+The name of a cluster is part of the host names of its nodes: lower case letters, digits and `-` (not first or last), at most 40 characters. The template has to be one of your project.
+
+`scale` is only accepted when `ACTIVE` (409 otherwise), with 0 to 100 workers. A scale that is refused, for example by a quota, puts the cluster back to `ACTIVE` with the workers that are there and the reason in `status_reason`. So does a scale whose new workers did not join within `READY_TIMEOUT`; those workers are deleted. A smaller number deletes the newest workers first.
+
+Workers are numbered, and a number is never used again: K3s keeps the password of a node under its name, and refuses another server with the name of a deleted one. The workers that a cluster gets after the upgrade from a release before 1.0.42 start at 101. A template that a cluster uses cannot be deleted (409). `kubeconfig` only when `ACTIVE` or `SCALING` and once `master_ip` is set.
 
 ## Troubleshooting
 
@@ -75,12 +79,12 @@ cloudx cluster delete <id>     # status DELETING; the worker deletes all VMs and
 
 ## Limitations
 
-- No control plane HA, no version upgrades, no autoscaler.
+- No control plane HA (`master_count` other than 1 is refused), no version upgrades, no autoscaler.
+- A deleted worker stays in `kubectl get nodes` as `NotReady`: delete it there with `kubectl delete node`.
 - The K3s image is built by hand; the K3s version is fixed by the image.
 - Tokens are stored in plaintext in the DB; the kubeconfig uses a bearer token with `insecure-skip-tls-verify`.
 - `master_flavor`, `worker_flavor` and `vm_image` come from the worker configuration, not from the cluster template.
 - Cluster VMs are created as a member of the cluster's project and count against its quota. `VM_IMAGE` must be public or owned by that project, and `MASTER_FLAVOR` and `WORKER_FLAVOR` must be public. VMs of clusters created by earlier versions stay in the `admin` project; the worker deletes them with the internal identity.
-- There is no timeout for `SCALING` (no scale start time is stored).
 - The `ready` callback matches nodes by role and IP; the first node that is not ready is used when the IP is not yet known.
 - The existing CSI/CCM are not yet connected to a real cluster.
 - Lab size: 1 master + 1-2 small workers (compute with 8 GB).

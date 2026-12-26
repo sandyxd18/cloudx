@@ -200,6 +200,65 @@ def test_scale_down_to_zero_then_up_again(env):
     assert [c[2]["name"][-8:] for c in env.servers()] == ["worker-1", "worker-2"]
 
 
+def scaling(nodes, workers, since=10, **more):
+    at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=since)).replace(tzinfo=None).isoformat()
+    return {**cluster("SCALING", [n("master", "srv-m", True, "10.0.0.5")] + nodes, workers=workers, master_ip="10.0.0.5"), "scaling_since": at, **more}
+
+
+def test_a_new_worker_gets_a_number_that_none_had_before(env):
+    """K3s keeps the password of a node under its name: another server with that name does not get in."""
+    env.clusters = [scaling([n("worker", "srv-w2", True)], workers=3, worker_serial=4)]
+    w.tick()
+    assert [c[2]["name"][-8:] for c in env.servers()] == ["worker-5", "worker-6"]
+    assert [c[2] for c in env.of("POST", "/nodes")] == [{"server_id": "srv-1", "role": "worker", "number": 5}, {"server_id": "srv-2", "role": "worker", "number": 6}]
+
+
+def test_a_scale_that_takes_too_long_ends_with_the_workers_that_joined(env):
+    nodes = [n("worker", "srv-w1", True), n("worker", "srv-w2", False), n("worker", "srv-w3", False)]
+    env.clusters = [scaling(nodes, workers=3, since=w.READY_TIMEOUT + 5)]
+    env.busy = {"srv-w3"}   # is being migrated: it stays, and is tried again
+    w.tick()
+    assert env.of("DELETE", "/servers/srv-w2") and env.of("DELETE", "/nodes/node-srv-w2") and not env.of("DELETE", "/servers/srv-w1")
+    assert not env.of("DELETE", "/nodes/node-srv-w3") and env.of("POST", "/status") == [] and env.servers() == []
+    env.calls.clear(), env.busy.clear()
+    env.clusters = [scaling([nodes[0], nodes[2]], workers=3, since=w.READY_TIMEOUT + 5)]
+    w.tick()
+    assert env.of("DELETE", "/servers/srv-w3")
+    assert [c[2] for c in env.of("POST", "/status")] == [{"status": "ACTIVE", "status_reason": "scaling failed: timeout waiting for nodes", "count_workers": True}]
+
+
+@pytest.mark.parametrize("since, workers", [(w.READY_TIMEOUT - 60, 2), (w.READY_TIMEOUT + 60, 1)])
+def test_no_timeout_for_a_scale_that_goes_on_or_only_removes(env, since, workers):
+    env.clusters = [scaling([n("worker", "srv-w1", True), n("worker", "srv-w2", False)], workers=workers, since=since)]
+    w.tick()
+    assert env.of("POST", "/status") == [] and len(env.of("DELETE", "/servers/srv-w2")) == 2 - workers
+
+
+def test_a_scale_that_is_done_late_is_done(env):
+    env.clusters = [scaling([n("worker", "srv-w1", True)], workers=1, since=w.READY_TIMEOUT + 60)]
+    w.tick()
+    assert [c[2] for c in env.of("POST", "/status")] == [{"status": "ACTIVE", "status_reason": ""}]
+
+
+TIMEOUT = "timeout waiting for nodes"
+
+
+@pytest.mark.parametrize("ready, workers, reason, status", [
+    ((True, True), 1, TIMEOUT, "ACTIVE"),
+    ((True, True), 2, TIMEOUT, "SCALING"),   # the master was so late that not every worker was made
+    ((True,), 0, TIMEOUT, "ACTIVE"),
+    ((True, False), 1, TIMEOUT, None),
+    ((False,), 1, TIMEOUT, None),
+    ((), 1, TIMEOUT, None),
+    ((True, True), 1, "413 Quota exceeded: max_instances", None),   # its servers were deleted
+])
+def test_a_cluster_whose_nodes_come_after_the_timeout_goes_on(env, ready, workers, reason, status):
+    nodes = [n("worker" if i else "master", f"srv-{i}", r, f"10.0.0.{i + 5}") for i, r in enumerate(ready)]
+    env.clusters = [{**cluster("ERROR", nodes, workers=workers, master_ip="10.0.0.5", age=w.READY_TIMEOUT + 60), "status_reason": reason}]
+    w.tick()
+    assert [c[2] for c in env.of("POST", "/status")] == ([{"status": status, "status_reason": ""}] if status else [])
+
+
 def test_delete_removes_every_vm_before_the_row(env):
     env.clusters = [cluster("DELETING", [n("master", "srv-m"), n("worker", "srv-w")])]
     w.tick()

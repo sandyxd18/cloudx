@@ -4,11 +4,16 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
-## 1.0.41 (2026-12-26)
+## 1.0.42 (2026-12-26)
 
-Fixes the quota and room for a resize, the size of volume copies, and idle database connections. No schema change. See `docs/releases/v1.0.41.md`.
+Fixes Kubernetes clusters, the quota and room for a resize, the size of volume copies, and idle database connections. Contains 1.0.41, which was tagged but never published.
+Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate k8s_engine`) for `k8s_engine` (0003) before the new service handles requests. See `docs/releases/v1.0.42.md`.
 
 ### Fixed
+- A Kubernetes cluster that was made smaller could not grow again, and stayed in `SCALING`.
+- The dashboard could not make a Kubernetes cluster.
+- A cluster whose nodes were ready after the timeout stayed in `ERROR`.
+- A cluster accepted a number of masters other than one, names that no server can have, and the template of another project.
 - A resize was checked against neither the quota nor the room on the node, and unshelving a server was not checked against the quota.
 - A volume made from a snapshot or another volume with a larger size kept the size of its source on Ceph and NFS.
 - The services kept so many idle connections that three controllers with all services came close to the limit of PostgreSQL.
