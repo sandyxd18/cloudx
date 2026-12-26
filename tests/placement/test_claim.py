@@ -81,3 +81,30 @@ def test_whoever_claims_waits_for_the_one_before_it(monkeypatch, tmp_path):
         asked.clear()
         m.create_allocations(m.AllocationIn(consumer_uuid="b", project_id="p", allocations={rp: {"resources": {"MEMORY_MB": 1024}}}), None, db)
     assert asked[0] == ("placement_resource_providers", True), asked
+
+
+def test_a_server_that_changes_its_size_where_it_is_needs_room_for_the_difference_only(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'size.sqlite'}")
+    import services.placement.app.main as m
+
+    m = importlib.reload(m)
+    m.Base.metadata.create_all(bind=m.engine)
+    from shared.auth_middleware import require_internal
+    m.app.dependency_overrides[require_internal] = lambda: None
+    c = TestClient(m.app)
+    c.post("/internal/resource_providers", json={"name": "n1"})
+
+    def node(vcpus, ram):
+        inv = {"VCPU": {"total": vcpus, "max_unit": vcpus, "allocation_ratio": 1.0}, "MEMORY_MB": {"total": ram, "max_unit": ram, "allocation_ratio": 1.0}}
+        assert c.put("/internal/resource_providers/n1/inventories", json={"inventories": inv}).status_code == 200
+
+    def size(cid, vcpus, ram):
+        return c.post("/internal/claim", json={"consumer_uuid": cid, "project_id": "p", "only_hosts": ["n1"],
+                                               "resources": {"VCPU": vcpus, "MEMORY_MB": ram}}).status_code
+    node(8, 2048)
+    assert size("a", 2, 1024) == size("b", 1, 512) == 200
+    assert size("a", 2, 1536) == 200                                           # 512 were free
+    assert size("a", 2, 1600) == 409
+    node(2, 1024)                                                              # there is more on the node than it has now
+    assert size("a", 2, 1537) == 409
+    assert size("a", 1, 512) == 200

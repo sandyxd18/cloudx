@@ -163,7 +163,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **Resume** from pause | `POST /servers/{ref}/resume` | ✅ |
 | **Suspend** (managed save to disk) | `POST /servers/{ref}/suspend` | ✅ |
 | **Unsuspend** (restore from managed save) | `POST /servers/{ref}/unsuspend` | ✅ |
-| **Resize** (live vCPU + RAM change up to the size the domain was created with; a larger flavor shuts the guest down and starts it again) | `POST /servers/{ref}/resize` | ✅ |
+| **Resize** (live vCPU + RAM change up to the size the domain was created with; a larger flavor shuts the guest down and starts it again; it needs quota, and room on the node of the server) | `POST /servers/{ref}/resize` | ✅ |
 | **Confirm / revert resize** (a resized server waits in VERIFY_RESIZE until one of them; a second resize is refused meanwhile; `cloudx server confirm-resize`, `revert-resize`) | `POST /servers/{ref}/confirmResize\|revertResize` | ✅ |
 | **Resize auto-confirm** (the `reaper` confirms a server that has waited in VERIFY_RESIZE longer than `RESIZE_CONFIRM_WINDOW_SECONDS`, default 86400, `0` turns it off; it runs every `REAPER_INTERVAL` seconds, so the confirm can come one interval late) | `POST /servers/{ref}/confirmResize` | ✅ |
 | **Rebuild** (replace the root disk from a new image) | `POST /servers/{ref}/rebuild` | ✅ |

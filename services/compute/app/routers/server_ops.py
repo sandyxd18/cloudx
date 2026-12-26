@@ -14,7 +14,7 @@ from ..config import (
 )
 from ..db import DB
 from ..lookups import refuse_while_root_moves, require_server, require_unlocked_server
-from ..service import server_worker_payload
+from ..service import check_resize_quota, server_worker_payload
 from .ops import place_and_build
 
 router = APIRouter()
@@ -140,6 +140,7 @@ def unshelve_server(ref: str, current: CurrentUser, db: DB):
     if server.status != "SHELVED_OFFLOADED":
         raise HTTPException(status_code=409, detail=f"server must be SHELVED_OFFLOADED to unshelve (current: {server.status})")
 
+    check_resize_quota(db, server, server.vcpus or 0, server.ram_mb or 0)   # it did not count while it was shelved
     try:
         _, _, build = place_and_build(db, server, "UNSHELVING", "ACTIVE")
     except CatalogError as exc:
