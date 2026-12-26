@@ -18,7 +18,7 @@ MIGRATION = (
 def _setup(monkeypatch, tmp_path, status="ACTIVE"):
     db_path = tmp_path / "conductor.sqlite"
     conductor_main.engine.dispose()
-    conductor_main.engine = conductor_main.create_engine(f"sqlite:///{db_path}")
+    conductor_main.engine = conductor_main.make_engine(f"sqlite:///{db_path}")
     conductor_main.SessionLocal = conductor_main.sessionmaker(bind=conductor_main.engine)
     with conductor_main.SessionLocal() as db:
         db.execute(conductor_main.text(

@@ -1,7 +1,7 @@
 from __future__ import annotations
 import os
 from shared.domain import owns, visible_projects
-from shared.db import get_db_url
+from shared.db import get_db_url, make_engine
 from shared.config import load_service_config
 load_service_config("key-manager-api")
 
@@ -28,7 +28,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import (
     DateTime, Integer, String, Text,
-    create_engine, select
+    select
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -47,7 +47,7 @@ MASTER_KEY = os.environ["KEY_MANAGER_MASTER_KEY"]
 _fernet_key = base64.urlsafe_b64encode(hashlib.sha256(MASTER_KEY.encode()).digest())
 _cipher = Fernet(_fernet_key)
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 

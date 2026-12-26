@@ -14,12 +14,13 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import Boolean, DateTime, Integer, String, create_engine, false, select, text
+from sqlalchemy import Boolean, DateTime, Integer, String, false, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from shared import policy
 from shared.auth_middleware import CurrentUser, InternalAuth
 from shared.cors import cors_origins
+from shared.db import make_engine
 from shared.domain import can_see, owns, visible_projects
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
@@ -29,7 +30,7 @@ from . import monitor
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/cloudx")
 log = logging.getLogger("ha-api")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 
 class Base(DeclarativeBase):

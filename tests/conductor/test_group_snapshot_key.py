@@ -7,7 +7,7 @@ from services.conductor.app import main as c
 
 @pytest.mark.parametrize("key", ["key-1", None])
 def test_the_record_takes_the_key_of_the_volume(monkeypatch, tmp_path, key):
-    engine = c.create_engine(f"sqlite:///{tmp_path}/c.sqlite")
+    engine = c.make_engine(f"sqlite:///{tmp_path}/c.sqlite")
     monkeypatch.setattr(c, "SessionLocal", c.sessionmaker(bind=engine))
     from sqlalchemy import event
     event.listen(engine, "connect", lambda conn, _: conn.create_function("now", 0, lambda: "2026-12-07"))

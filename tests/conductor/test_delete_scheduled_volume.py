@@ -6,7 +6,7 @@ from services.conductor.app import main as conductor_main
 
 def test_the_schedule_goes_with_the_volume(monkeypatch, tmp_path):
     c = conductor_main
-    engine = c.create_engine(f"sqlite:///{tmp_path}/c.sqlite")
+    engine = c.make_engine(f"sqlite:///{tmp_path}/c.sqlite")
     event.listen(engine, "connect", lambda conn, _: conn.execute("PRAGMA foreign_keys=ON"))
     monkeypatch.setattr(c, "SessionLocal", c.sessionmaker(bind=engine))
     monkeypatch.setattr(c, "_publish_volume_event", lambda *a, **k: None)

@@ -135,7 +135,7 @@ def test_patroni_is_private_listens_on_the_cluster_address_and_allows_only_the_c
     assert mode == 0o600
     assert config["name"] == "ctl01" and config["postgresql"]["listen"] == "192.168.29.1:5432"
     assert config["etcd3"]["hosts"] == "192.168.29.1:2379,192.168.29.2:2379,192.168.29.3:2379"
-    assert config["bootstrap"]["dcs"]["postgresql"]["parameters"]["max_connections"] == 300
+    assert config["bootstrap"]["dcs"]["postgresql"]["parameters"]["max_connections"] == 500
     hba = config["bootstrap"]["pg_hba"]
     assert hba[:2] == ["local all all peer", "host all all 127.0.0.1/32 scram-sha-256"]
     assert hba[2:5] == [f"host replication replicator 192.168.29.{n}/32 scram-sha-256" for n in (1, 2, 3)]

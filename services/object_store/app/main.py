@@ -22,12 +22,13 @@ from fastapi.responses import JSONResponse
 
 from .drivers.filesystem import PathEscape
 from pydantic import BaseModel, Field
-from sqlalchemy import DateTime, ForeignKey, Integer, String, create_engine, text
+from sqlalchemy import DateTime, ForeignKey, Integer, String, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
 from shared import policy
 from shared.auth_middleware import CurrentUser, OptionalAuth
+from shared.db import make_engine
 from shared.schema import require_schema
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.cors import cors_origins
@@ -48,7 +49,7 @@ log = logging.getLogger("object-store-api")
 
 # ── Database ──────────────────────────────────────────────────────────────────
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_size=5)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 
 

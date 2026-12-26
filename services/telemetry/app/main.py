@@ -1,7 +1,7 @@
 from __future__ import annotations
 import os
 from shared.domain import owns, visible_projects
-from shared.db import get_db_url
+from shared.db import get_db_url, make_engine
 from shared.config import load_service_config
 load_service_config("telemetry-api")
 
@@ -25,7 +25,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, DateTime, Float, Integer, String, ForeignKey, create_engine, delete, select, text, func, literal
+from sqlalchemy import Boolean, DateTime, Float, Integer, String, ForeignKey, delete, select, text, func, literal
 from sqlalchemy.dialects.postgresql import array_agg as pg_array_agg, aggregate_order_by
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
@@ -44,7 +44,7 @@ METRICS_RETENTION_DAYS = int(os.getenv("METRICS_RETENTION_DAYS", "7"))      # ra
 ROLLUP_RETENTION_DAYS = int(os.getenv("ROLLUP_RETENTION_DAYS", "365"))       # hourly rollups
 ALARM_INTERVAL = int(os.getenv("ALARM_INTERVAL", "30"))                      # seconds between evaluations
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 
