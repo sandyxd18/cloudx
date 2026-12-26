@@ -9,20 +9,23 @@ from __future__ import annotations
 
 from shared.config import load_service_config
 
-load_service_config("container-worker")
+load_service_config("container-worker", beside="compute-worker")   # for console_proxy_host, _cert and _key
 
 import logging
 import os
 import re
+import signal
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import requests
 from shared import catalog
+from shared.ct_validate import full_image
 from shared.internal import internal_headers
 from shared.proc import run
 
+from . import execs, images
 from .plan import plan
 
 log = logging.getLogger("container-worker")
@@ -30,6 +33,7 @@ HOST = os.getenv("CONTAINER_HOST") or os.getenv("NODE_NAME", "")
 STATE = Path(os.getenv("CONTAINER_STATE_DIR", "/var/lib/cloudx/ct-state"))
 INTERVAL = int(os.getenv("CONTAINER_WORKER_INTERVAL", "5"))
 LOG_CAP = 16 * 1024
+KEEP_HOURS = float(os.getenv("CONTAINER_IMAGE_KEEP_HOURS") or 24)   # 0: images stay
 MEMINFO = Path("/proc/meminfo")
 OURS = re.compile(r"\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "NET_BIND_SERVICE")  # minimum for common images (nginx)
@@ -37,18 +41,19 @@ CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "NET_BIND_SERVICE
 _pids: dict[str, str] = {}    # container id -> docker PID the netns was attached to
 _failed: dict[str, tuple] = {}  # container id -> (want, error) of a failed action
 _busy: dict[str, Future] = {}   # container id -> the action that runs
-_pulls: dict[str, Future] = {}  # image -> its pull
+_pulls: dict[tuple, Future] = {}  # (image, id of the registry login) -> its pull
 _exits: dict[str, tuple] = {}   # container id -> (times that it ended early, when it was started, when it starts again)
 _limits: dict[str, tuple] = {}  # container id -> (cpu, memory, error) that Docker refused
 _gone: set[str] = set()         # deleted, until the API has heard it
 _restarted: set[str] = set()    # the same for a restart
 _heard: set[str] = set()        # the API knows how the last action ended
+_exec_server = None             # when this node runs commands for users
 _hands, _pullers = ThreadPoolExecutor(8, "container"), ThreadPoolExecutor(3, "pull")
 RAN_WELL = 600                  # seconds after which a container that ends is started again at once
 clock = time.monotonic
 
-def sh(*cmd: str, ok: bool = False, timeout: int = 120) -> str:
-    p = run(list(cmd), check=False, timeout=timeout)
+def sh(*cmd: str, ok: bool = False, timeout: int = 120, env: dict | None = None) -> str:
+    p = run(list(cmd), check=False, timeout=timeout, env=env)
     if p.returncode and not ok:
         raise RuntimeError(f"{' '.join(cmd[:3])} failed: {(p.stderr or p.stdout).strip()[:300]}")
     return p.stdout
@@ -91,7 +96,7 @@ def create(c: dict) -> None:
         args += ["--cap-add", k]
     for k, v in c["env"].items():
         args += ["-e", f"{k}={v}"]
-    sh(*args, "--", c["image"], *c["command"])
+    sh(*args, "--", full_image(c["image"]), *c["command"])
 
 def plumb(c: dict) -> None:
     name, dev = names(c["id"])
@@ -169,15 +174,34 @@ def _do(kind: str, c: dict) -> None:
     if kind == "restart":
         _restarted.add(cid)
 
-def _pull(image: str) -> None:
-    sh("docker", "pull", "-q", image, timeout=900)
-
-def _have_image(image: str) -> bool:
+def _on_node(image: str) -> bool:
     try:
         sh("docker", "image", "inspect", "-f", "{{.Id}}", image)
         return True
     except RuntimeError:
         return False
+
+def _pull(image: str, registry: dict | None) -> None:
+    images.check_address(image)
+    there = _on_node(image)
+    with images.login(registry) as env:
+        if registry:
+            images.note(STATE, image, private=True, there=there)   # before it is there
+        sh("docker", "pull", "-q", image, timeout=900, env=env)
+    if not registry:
+        images.note(STATE, image, private=False, there=there)
+
+def clean_images(want: dict) -> None:
+    """Remove the images that nobody has used for a while. Docker refuses for one that a container still has."""
+    for image in images.unused(STATE, {full_image(c["image"]) for c in want.values()} | {i for i, _ in _pulls}, KEEP_HOURS):
+        try:
+            sh("docker", "image", "rm", image)
+            log.info("image %s removed: no container used it for %g hours", image, KEEP_HOURS)
+        except RuntimeError as exc:
+            if _on_node(image):
+                log.warning("image %s stays: %s", image, exc)
+                continue
+        images.forget(STATE, image)
 
 def _asked(c: dict) -> bool:
     """The user started it after we said how the last action ended: that sets the status back to creating."""
@@ -223,29 +247,33 @@ def _forget(want: dict) -> None:
         if wanted != want[cid]["want"] or _asked(want[cid]):
             _failed.pop(cid)
 
-def tick() -> None:
+def tick() -> dict:
+    """One look at what this node has to run, which it gives back."""
     api = catalog.url("container").rstrip("/")
-    r = requests.get(f"{api}/internal/ct-agent/{HOST}", headers=internal_headers(), params={"memory_mb": memory_mb()}, timeout=10)
+    r = requests.get(f"{api}/internal/ct-agent/{HOST}", headers=internal_headers(), timeout=10,
+                     params={"memory_mb": memory_mb(), **({"exec_url": execs.address(HOST)} if _exec_server else {})})
     r.raise_for_status()
     want = {c["id"]: c for c in r.json()["containers"]}
     for cid in [cid for cid, f in _busy.items() if f.done()]:
         _busy.pop(cid)
     _forget(want)
-    pulled = {image: _pulls.pop(image).exception() for image in [i for i, f in _pulls.items() if f.done()]}
+    pulled = {pull: _pulls.pop(pull).exception() for pull in [p for p, f in _pulls.items() if f.done()]}
     there = docker_state()
     for kind, cid in plan(want, there):
         c = want[cid]
         if cid in _busy or cid in _gone or (cid in _failed and kind != "delete") or (kind == "restart" and cid in _restarted):
             continue
         if kind == "create":
-            if exc := pulled.get(c["image"]):
+            image, registry = full_image(c["image"]), c.get("registry")
+            pull = (image, registry and registry["id"])
+            if exc := pulled.get(pull):
                 log.error("container %s: %s", cid, exc)
                 _failed[cid] = (c["want"], str(exc)[:300])
                 continue
-            if c["image"] in _pulls:
+            if pull in _pulls:
                 continue
-            if not _have_image(c["image"]):
-                _pulls[c["image"]] = _pullers.submit(_pull, c["image"])
+            if pull not in pulled and (registry or not images.open_to_all(STATE, image) or not _on_node(image)):
+                _pulls[pull] = _pullers.submit(_pull, image, registry)
                 continue
         if kind == "start" and not _due(c):
             continue
@@ -287,15 +315,28 @@ def tick() -> None:
         for cid in report:
             if report[cid]["restarted"]:
                 _restarted.discard(cid)
+    return want
+
+def _end(*_) -> None:
+    """Without waiting for a pull: the next worker starts it again."""
+    execs.stop()
+    os._exit(0)
 
 def main() -> None:
+    global _exec_server
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s  %(message)s")
     if not HOST:
         raise SystemExit("container-worker: container_host is not set")
     STATE.mkdir(parents=True, exist_ok=True)
+    _exec_server = execs.start(HOST)
+    signal.signal(signal.SIGTERM, _end)
+    cleaned = clock()
     while True:
         try:
-            tick()
+            want = tick()
+            if clock() - cleaned >= 600:
+                cleaned = clock()
+                clean_images(want)
         except Exception as exc:  # best-effort: API restarting or briefly unreachable; retry next tick
             log.warning("tick failed: %s", exc)
         time.sleep(INTERVAL)

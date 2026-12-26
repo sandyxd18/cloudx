@@ -177,7 +177,8 @@ def test_the_node_says_how_much_memory_it_gives(node, monkeypatch, tmp_path):  #
 def test_every_route_has_a_policy_action(ct, monkeypatch):  # noqa: F811
     from tests.gates import route_actions
     from shared import policy
-    assert set(route_actions(m().app).values()) == {f"container:container:{a}" for a in ("create", "list", "show", "update", "delete", "start", "stop", "restart", "logs")}
+    assert set(route_actions(m().app).values()) == {f"container:container:{a}" for a in ("create", "list", "show", "update", "delete", "start", "stop", "restart", "logs", "exec")} | {
+        f"container:registry:{a}" for a in ("create", "list", "show", "update", "delete")}
     assert all(policy.DEFAULT_RULES[a] == "@" for a in route_actions(m().app).values())
 
 
@@ -227,3 +228,12 @@ def test_what_another_request_takes_while_the_port_is_made(ct, monkeypatch, limi
     assert r.status_code in (409, 413) and detail in r.json()["detail"], r.text
     assert locks == ["container:p1", "container:node:node1"][:1 if limits else 2] and ("DELETE", "/ports/port1") in [x[:2] for x in ct.calls]
     assert [c["name"] for c in ct.get("/containers").json()["items"]] == (["first"] if limits else [])
+
+
+def test_a_container_is_found_by_its_name_in_ones_own_project(ct):  # noqa: F811
+    beat(ct)
+    cid = mk(ct).json()["id"]
+    assert ct.get("/containers/web").json()["id"] == cid
+    ct.who.update(project_id="p2", role="member")
+    assert ct.get("/containers/web").status_code == 404
+    assert ct.post("/containers/web/stop").status_code == 404

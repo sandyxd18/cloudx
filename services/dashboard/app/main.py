@@ -1162,10 +1162,10 @@ async def storage_gateway(bucket_name: str, key: str, request: Request):
 # to be reachable from the browser. The node's proxy checks the token again (node, port, libvirt domain), so this adds a
 # route, not a way around its check.
 
-def _console_target(token: str) -> str | None:
+def _console_target(token: str, typ: str = console_token.TOKEN_TYPE) -> str | None:
     """The base address of the node proxy a genuine console token names, or None."""
     try:
-        px = console_token.decode(token).get("px")
+        px = console_token.decode(token, typ).get("px")
     except ValueError:
         return None
     return px.rstrip("/") if isinstance(px, str) and px.startswith(("http://", "https://")) else None
@@ -1196,10 +1196,26 @@ async def console_websocket(ws: WebSocket, token: str):
     if base is None:
         await ws.close(code=4403)
         return
-    upstream_url = f"{base.replace('http', 'ws', 1)}/websockify?token={token}"
     await ws.accept(subprotocol="binary" if "binary" in ws.scope.get("subprotocols", []) else None)
+    await _pipe(ws, f"{base.replace('http', 'ws', 1)}/websockify?token={token}", subprotocols=["binary"])
+
+
+@app.websocket("/container-exec/{token}")
+async def container_exec(ws: WebSocket, token: str):
+    """A command in a container: the same way to its node, which has container-api check the token."""
+    base = _console_target(token, console_token.EXEC_TYPE)
+    if base is None:
+        await ws.close(code=4403)
+        return
+    await ws.accept()
+    await _pipe(ws, f"{base.replace('http', 'ws', 1)}/exec/{token}")
+
+
+async def _pipe(ws: WebSocket, upstream_url: str, **how) -> None:
+    """Everything from the browser to the node and back, until one of them ends it. Why the node did, the browser hears."""
+    code, reason = 1000, ""
     try:
-        async with websockets.connect(upstream_url, subprotocols=["binary"], max_size=None) as upstream:
+        async with websockets.connect(upstream_url, max_size=None, **how) as upstream:
             async def to_node():
                 while True:
                     msg = await ws.receive()
@@ -1218,11 +1234,13 @@ async def console_websocket(ws: WebSocket, token: str):
             _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
                 task.cancel()
+            code, reason = getattr(upstream, "close_code", None) or 1000, getattr(upstream, "close_reason", None) or ""
     except Exception as exc:
-        log.info("console proxy to %s ended: %s", base, exc)
+        code, reason = 1011, "the node did not answer"
+        log.info("console proxy to %s ended: %s", upstream_url.split("/", 3)[2], type(exc).__name__)   # the address without the token
     finally:
         try:
-            await ws.close()
+            await ws.close(code if code in (1000, 1008, 1011, 1013) else 1000, reason)
         except Exception:  # best-effort: the browser may already have closed its side
             pass
 

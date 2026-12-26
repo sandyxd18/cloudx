@@ -13,6 +13,7 @@ from jose import JWTError, jwt
 
 ALGORITHM = "HS256"
 TOKEN_TYPE = "console"
+EXEC_TYPE = "container-exec"   # one command in a container; container-api makes these and takes them back once
 
 
 KEY_PURPOSE = b"cloudx-console-token-v1"
@@ -40,14 +41,19 @@ def issue_token(server_id: str, host: str, vnc_port: int, ttl: int = 300, domain
     return jwt.encode(claims, _secret(), algorithm=ALGORITHM)
 
 
-def decode(token: str) -> dict:
-    """The claims of a genuine, unexpired console token whatever node it is for; ValueError otherwise. Only for a central
+def issue_exec_token(session_id: str, proxy: str, ttl: int) -> str:
+    """For the session `session_id` of container-api, on the node whose address is `proxy`."""
+    return jwt.encode({"typ": EXEC_TYPE, "jti": session_id, "px": proxy, "exp": int(time.time()) + ttl}, _secret(), algorithm=ALGORITHM)
+
+
+def decode(token: str, typ: str = TOKEN_TYPE) -> dict:
+    """The claims of a genuine, unexpired token of that type whatever node it is for; ValueError otherwise. For a central
     proxy, which forwards the token to the node that does the real check (`verify_claims`)."""
     try:
         claims = jwt.decode(token, _secret(), algorithms=[ALGORITHM], options={"require_exp": True})
     except JWTError as e:
         raise ValueError(f"invalid console token: {e}") from e
-    if claims.get("typ") != TOKEN_TYPE:
+    if claims.get("typ") != typ:
         raise ValueError("not a console token")
     return claims
 

@@ -20,8 +20,9 @@ class Node:
     """Docker, and container-api with what this node has to run."""
 
     def __init__(self):
-        self.want, self.have, self.images, self.cmds, self.reports = {}, {}, {"nginx:1.27"}, [], []
+        self.want, self.have, self.images, self.cmds, self.reports = {}, {}, {"docker.io/library/nginx:1.27"}, [], []
         self.exits, self.hold, self.time, self.refuse, self.nope, self.limits = {}, {}, 1000.0, False, None, {}
+        self.envs, self.private = [], set()
 
     def after_ps(self):
         pass
@@ -29,8 +30,9 @@ class Node:
     def add(self, cid, **k):
         self.want[cid] = {**C, "id": cid, **k}
 
-    def sh(self, *cmd, ok=False, timeout=120):
+    def sh(self, *cmd, ok=False, timeout=120, env=None):
         self.cmds.append(" ".join(cmd))
+        self.envs.append(env)
         if self.nope and " ".join(cmd).startswith(self.nope):
             raise RuntimeError(f"{self.nope} failed")
         if cmd[0] != "docker":
@@ -39,9 +41,13 @@ class Node:
         if cmd[1] == "pull":
             if gate := self.hold.get(cmd[-1]):
                 assert gate.wait(5)
-            if cmd[-1].startswith("no"):
+            if "/no" in cmd[-1]:
                 raise RuntimeError("docker pull failed: not found")
+            if cmd[-1] in self.private and not (env and "DOCKER_CONFIG" in env):
+                raise RuntimeError("docker pull failed: denied")
             self.images.add(cmd[-1])
+        elif cmd[1:3] == ("image", "rm"):
+            self.images.remove(cmd[-1])
         elif cmd[1:3] == ("image", "inspect"):
             if cmd[-1] not in self.images:
                 raise RuntimeError("no such image")
@@ -105,6 +111,8 @@ def node(monkeypatch, tmp_path):
     monkeypatch.setattr(w, "sh", n.sh)
     monkeypatch.setattr(w, "logs_of", lambda cid: "log")
     monkeypatch.setattr(w, "STATE", tmp_path)
+    w.images.note(tmp_path, "docker.io/library/nginx:1.27", private=False, there=False)
+    monkeypatch.setattr(w.images, "check_address", lambda image: None)
     monkeypatch.setattr(w, "clock", lambda: n.time)
     monkeypatch.setattr(w.catalog, "url", lambda *a, **k: "http://api")
     monkeypatch.setattr(w.requests, "get", lambda url, **k: SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"containers": [dict(c) for c in n.want.values()]}))
@@ -113,7 +121,7 @@ def node(monkeypatch, tmp_path):
 
 
 def test_a_long_pull_holds_up_nobody(node):
-    gate = node.hold["big:1"] = threading.Event()
+    gate = node.hold["docker.io/library/big:1"] = threading.Event()
     node.add("big", image="big:1")
     node.add("web")
     node.tick(settle=False)
