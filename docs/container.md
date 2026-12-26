@@ -40,6 +40,33 @@ cloudx container registry login work --username bob                            #
 - A registry whose name leads to an address that is not public is refused. For a registry in your own network, set `outbound_allowed_networks` on the nodes that run containers.
 - Images that the worker pulled and that no container has used for 24 hours are removed from the node (`container_image_keep_hours`; 0 keeps them). Images that you put there yourself stay.
 
+## Volumes and shares
+
+```
+cloudx container create db --image postgres:16 --network <net> --memory 512 --env POSTGRES_PASSWORD=... \
+  --mount volume=data,path=/var/lib/postgresql/data --mount share=photos,path=/photos,ro
+```
+
+What a container writes elsewhere goes with it. A volume or a share stays: delete the container, make a new one with the same mounts, and the data is there. At most 8 mounts, given when the container is made.
+
+**Volumes** (LVM and Ceph, also encrypted; not NFS-backed, multiattach or bootable ones)
+
+- A volume is in one container at a time. It is free again when the node has unmounted it after the container was deleted; deleting the container never deletes the volume.
+- A new volume gets an ext4 filesystem from the node. The container sees the directory `data` in it, which every user may write to at first, like a new share. A volume that should hold data but has no filesystem is never formatted: the container gets the status `error`.
+- A volume belongs to servers or to containers, whoever had it first, and so do its clones, snapshots and backups. Volumes made from an image, and all that existed before this version, count as used by a server. The kernel of the node reads the filesystem, and somebody who has a server could write a broken one to attack it. An operator who trusts all users sets `container_mount_server_volumes = true` for `block-store`.
+- The container goes to the node that has its first LVM volume when there is room. Other nodes reach an LVM volume over iSCSI, as for servers.
+- To make a volume larger, delete the container, extend the volume and make the container again: the filesystem grows when it is mounted. While a container has it, a volume cannot be extended or migrated; snapshots can be taken, and hold what the disk held at that moment.
+- The limits of the volume type hold for reading and for writing each.
+
+**Shares** (NFS)
+
+- The caller needs access to the share. The container's address gets an access rule of its own, which goes when the container is deleted. A rule that you made for that address stays.
+- The share is mounted in the network of the container, so the container's network has to reach the share network.
+
+When the storage or the share does not answer, the status is `error` and the node tries again every 30 seconds. After a reboot of the node everything is mounted again before the container starts.
+
+When the node of a container is gone for good, `delete --force` is refused as long as the container has volumes, because the node may still write to them. Make sure that it is off, then an administrator frees each volume with `POST /volumes/{id}/force-detach`, and `delete --force` works.
+
 ## Commands in a container
 
 `cloudx container exec web` opens a shell, `cloudx container exec web -- ls -l /` runs one command and ends with its exit code. The dashboard has a Shell button. The command runs inside the limits, the capabilities and the network of the container, as the user of the image.
@@ -56,11 +83,11 @@ cloudx container registry login work --username bob                            #
 
 ## Security
 
-No `--privileged`, host mounts or host network. Always `--cap-drop ALL` (only CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, NET_BIND_SERVICE are added back), `no-new-privileges`, `--pids-limit 256`, and CPU (0.1-4) and memory (64-4096 MB) limits are required. The image is validated with a regex, and the command is passed as an argument list (no shell).
+No `--privileged`, host network or directories of the node. Volumes and shares are mounted with `nosuid,nodev`. Always `--cap-drop ALL` (only CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, NET_BIND_SERVICE are added back), `no-new-privileges`, `--pids-limit 256`, and CPU (0.1-4) and memory (64-4096 MB) limits are required. The image is validated with a regex, and the command is passed as an argument list (no shell).
 
 ## Configuration
 
-Controller: `container_api_url`. Every worker node, in `/etc/cloudx/container-worker/container-worker.conf` (with `[DEFAULT]`): `container_api_url`, `container_host` (the same as `node_name`), and if you want `container_memory_mb` (half of the node's memory when left out) and `container_image_keep_hours` (24). `install-systemd.sh` installs Docker only on nodes that have `container_host`.
+Controller: `container_api_url`. Every worker node, in `/etc/cloudx/container-worker/container-worker.conf` (with `[DEFAULT]`): `container_api_url`, `container_host` (the same as `node_name`), and if you want `container_memory_mb` (half of the node's memory when left out) and `container_image_keep_hours` (24). `install-systemd.sh` installs Docker only on nodes that have `container_host`. For mounts a node needs `cryptsetup-bin`, `open-iscsi`, `nfs-common` and `busybox-static`, and for Ceph volumes `ceph-common` with the key of the user (`ceph_user`, `cloudx` when left out).
 
 ## CLI
 
@@ -73,4 +100,4 @@ cloudx container list | show | start | stop | restart | logs | delete
 
 ## Limits
 
-Block-store volumes, published ports and floating IPs, and image builds do not exist yet. Pulling an image needs internet from the node. A new container has no network for a few seconds until the worker plugs it in, so a process that uses the network right at start can fail.
+Mounts that change while a container exists, published ports and floating IPs, and image builds do not exist yet. Pulling an image needs internet from the node. A new container has no network for a few seconds until the worker plugs it in, so a process that uses the network right at start can fail.

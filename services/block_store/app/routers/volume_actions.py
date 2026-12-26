@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from .. import clients, keys
 from ..config import STORAGE_NFS_DRIVER, log
+from ..containers import refuse_for_server
 from ..db import DB
 from ..groups import refuse_type_outside
 from ..lookups import _resolve_volume_type, require_snapshot, require_volume, volume_qos
@@ -66,7 +67,9 @@ def _migrate_attached(db, volume, current: dict, target_host: str, target: str, 
     if node and current.get("role") != "admin":
         raise HTTPException(status_code=403, detail="only an admin may choose the storage node of a volume")
     reason = None
-    if not volume.attached_to_server_id:
+    if volume.attached_to_container_id:
+        reason = "a container has the volume: it can be migrated after the container is deleted"
+    elif not volume.attached_to_server_id:
         reason = "the volume is in-use but attached to no server; reset its status first"
     elif volume.multiattach:
         reason = "a multi-attach volume cannot be migrated online"
@@ -386,7 +389,7 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
         newest = db.scalar(select(Snapshot).where(Snapshot.volume_id == volume.id).order_by(Snapshot.created_at.desc()))
         if newest.id != snap.id:
             raise HTTPException(status_code=409, detail="can only revert to the most recent snapshot")
-        volume.status = "reverting"
+        volume.status, volume.filesystem = "reverting", None   # the snapshot may be older than the filesystem: the node looks
         db.commit()
         clients.cast_to_worker("revert_volume", {
             "volume_id": volume.id, "volume_path": volume.path, "snapshot_path": snap.path,
@@ -398,6 +401,8 @@ def volume_action(ref: str, payload: dict, current: CurrentUser, db: DB):
         flag = _bootable_flag((payload["os-set_bootable"] or {}).get("bootable"))
         if volume.status not in ("available", "in-use"):
             raise HTTPException(status_code=409, detail=f"cannot change bootable of a volume in '{volume.status}'")
+        if flag:   # a server boots from it
+            refuse_for_server(volume)
         volume.bootable = flag
         db.commit()
         return obj_to_dict(volume)

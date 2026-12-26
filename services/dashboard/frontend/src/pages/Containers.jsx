@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from 'react'
 import Alert from '@cloudscape-design/components/alert'
+import AttributeEditor from '@cloudscape-design/components/attribute-editor'
 import Box from '@cloudscape-design/components/box'
 import Button from '@cloudscape-design/components/button'
 import ContentLayout from '@cloudscape-design/components/content-layout'
@@ -18,6 +19,7 @@ import { PageLoading, TableEmpty, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
 import ContainerTerminal from '../components/ContainerTerminal.jsx'
 import RegistriesModal from '../components/RegistriesModal.jsx'
+import { mountOptions, mountsBody, mountsText } from '../utils/mounts.js'
 
 const stateType = s => (s === 'running' ? 'success' : s === 'error' ? 'error' : s === 'stopped' ? 'stopped' : s === 'unknown' ? 'warning' : 'pending')
 const POLICIES = [
@@ -45,6 +47,8 @@ export default function ContainersPage() {
   const [force, setForce] = useState(false)
   const [registries, setRegistries] = useState([])
   const [registry, setRegistry] = useState(null)
+  const [mounts, setMounts] = useState([]) // { source, path, readOnly }
+  const [sources, setSources] = useState([])
 
   const one = selected.length === 1 ? selected[0] : null
 
@@ -78,7 +82,10 @@ export default function ContainersPage() {
     }
   }
 
-  const openCreate = () => { setName(''); setImage(''); setCpu('0.5'); setMem('128'); setPolicy(POLICIES[0]); setRegistry(null); setModal('create') }
+  const openCreate = () => {
+    setName(''); setImage(''); setCpu('0.5'); setMem('128'); setPolicy(POLICIES[0]); setRegistry(null); setMounts([]); setModal('create')
+    Promise.all([api.getVolumes().catch(() => ({})), api.getShares().catch(() => ({}))]).then(([v, s]) => setSources(mountOptions(v.items, s.items)))
+  }
   const openEdit = () => { setName(one.name); setCpu(String(one.cpu)); setMem(String(one.memory_mb)); setPolicy(policyOf(one.restart_policy)); setModal('edit') }
   const openDelete = () => { setForce(false); setModal('delete') }
   const settings = { name, cpu: Number(cpu), memory_mb: Number(mem), restart_policy: policy.value }
@@ -129,6 +136,7 @@ export default function ContainersPage() {
           { id: 'error', header: 'Error', cell: i => i.error || '-' },
           { id: 'size', header: 'CPU / memory', cell: i => `${i.cpu} / ${i.memory_mb} MB` },
           { id: 'policy', header: 'Restart', cell: i => policyOf(i.restart_policy).label },
+          { id: 'mounts', header: 'Mounts', cell: i => mountsText(i.mounts) },
           { id: 'host', header: 'Host', cell: i => i.host },
         ]}
         items={items}
@@ -140,8 +148,8 @@ export default function ContainersPage() {
           footer={<SpaceBetween direction="horizontal" size="xs">
             <Button variant="link" onClick={() => setModal(null)}>Cancel</Button>
             {modal === 'edit' && <Button variant="primary" loading={busy} disabled={!name || !one} onClick={() => run(() => api.updateContainer(one.id, settings), () => setSelected([]))}>Save</Button>}
-            {modal === 'create' && <Button variant="primary" loading={busy} disabled={!name || !image || !net}
-              onClick={() => run(() => api.createContainer({ ...settings, image, network_id: net.value, ...(registry?.value ? { registry: registry.value } : {}) }))}>Create</Button>}
+            {modal === 'create' && <Button variant="primary" loading={busy} disabled={!name || !image || !net || mounts.some(m => !m.source || !m.path)}
+              onClick={() => run(() => api.createContainer({ ...settings, image, network_id: net.value, ...(registry?.value ? { registry: registry.value } : {}), ...mountsBody(mounts) }))}>Create</Button>}
           </SpaceBetween>}>
           <SpaceBetween size="m">
             <FormField label="Name"><Input value={name} onChange={({ detail }) => setName(detail.value)} /></FormField>
@@ -161,6 +169,24 @@ export default function ContainersPage() {
             <FormField label="Restart policy">
               <Select selectedOption={policy} onChange={({ detail }) => setPolicy(detail.selectedOption)} options={POLICIES} />
             </FormField>
+            {modal === 'create' && <FormField label="Volumes and shares" description="They keep their data when the container is deleted.">
+              <AttributeEditor
+                items={mounts}
+                addButtonText="Add a mount"
+                removeButtonText="Remove"
+                disableAddButton={mounts.length >= 8}
+                onAddButtonClick={() => setMounts([...mounts, { source: null, path: '', readOnly: false }])}
+                onRemoveButtonClick={({ detail }) => setMounts(mounts.filter((_, n) => n !== detail.itemIndex))}
+                definition={[
+                  { label: 'Volume or share', control: (m, i) => <Select selectedOption={m.source} options={sources} placeholder="Choose" empty="No volumes or NFS shares"
+                    onChange={({ detail }) => setMounts(mounts.map((x, n) => (n === i ? { ...x, source: detail.selectedOption } : x)))} /> },
+                  { label: 'Path', control: (m, i) => <Input value={m.path} placeholder="/data"
+                    onChange={({ detail }) => setMounts(mounts.map((x, n) => (n === i ? { ...x, path: detail.value } : x)))} /> },
+                  { label: 'Access', control: (m, i) => <Checkbox checked={m.readOnly}
+                    onChange={({ detail }) => setMounts(mounts.map((x, n) => (n === i ? { ...x, readOnly: detail.checked } : x)))}>Read-only</Checkbox> },
+                ]}
+              />
+            </FormField>}
             {modal === 'edit' && <Box color="text-body-secondary">CPU and memory change while the container runs.</Box>}
           </SpaceBetween>
         </Modal>

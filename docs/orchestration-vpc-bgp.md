@@ -103,7 +103,7 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 | `OS::Zaqar::Queue` | | the settings of a queue |
 | `OS::Swift::Container` | | `visibility`, `bucket_type` |
 | `OS::Manila::Share` | `share_network`, `size` | `snapshot` |
-| `OS::Zun::Container` | `name`, `image`, `network` | `subnet`, `command` (a list), `environment`, `cpu`, `memory` (MB), `security_groups`, `restart_policy`, `registry` (a registry login); the attributes are `ip` and `host` |
+| `OS::Zun::Container` | `name`, `image`, `network` | `subnet`, `command` (a list), `environment`, `cpu`, `memory` (MB), `security_groups`, `restart_policy`, `registry` (a registry login), `mounts` (a list of `volume` or `share`, `path` and `read_only`); the attributes are `ip` and `host` |
 | `OS::Nova::KeyPair` | `public_key` | |
 | `OS::Nova::ServerGroup` | | `policy` |
 | `OS::Cinder::VolumeAttachment` | `volume_id`, `instance_uuid` | |

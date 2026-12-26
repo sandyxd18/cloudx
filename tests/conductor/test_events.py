@@ -47,3 +47,13 @@ def test_a_change_of_something_that_is_gone_is_no_event(sent):
     conductor.handle_update_backup({"backup_id": "gone", "fields": {"status": "available"}})
     conductor.handle_mark_backup_error({"backup_id": "gone"})
     assert sent == []
+
+
+def test_a_volume_that_a_server_gets_is_marked_as_used_by_a_server(sent):
+    with conductor.engine.begin() as db:
+        db.execute(conductor.text("ALTER TABLE block_store_volumes ADD COLUMN used_by"))
+    used = lambda: conductor.engine.connect().execute(conductor.text("SELECT used_by FROM block_store_volumes")).scalar()   # noqa: E731
+    conductor.handle_update_volume({"volume_id": "v1", "fields": {"status": "available"}})
+    assert used() is None
+    conductor.handle_update_volume({"volume_id": "v1", "fields": {"status": "in-use", "attached_to_server_id": "s1"}})
+    assert used() == "server"

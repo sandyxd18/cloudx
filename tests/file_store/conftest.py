@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from shared.auth_middleware import require_auth, require_internal
+from shared.auth_middleware import require_auth, require_internal, require_user_or_internal
 from tests.stack import fresh_service
 
 
@@ -14,6 +14,7 @@ def fs(monkeypatch, tmp_path):
     m = fresh_service("file_store", monkeypatch, tmp_path)
     who = {"project_id": "p1", "role": "member"}
     m.main.app.dependency_overrides[require_auth] = lambda: who
+    m.main.app.dependency_overrides[require_user_or_internal] = lambda: who
     m.main.app.dependency_overrides[require_internal] = lambda: None
     c = TestClient(m.main.app)
     c.who, c.m, c.calls, c.network, c.ingress, c.events, c.broken, c.chassis, c.reach, c.port = who, m, [], {}, [], [], {}, [], None, 2049

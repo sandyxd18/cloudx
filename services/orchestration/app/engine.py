@@ -835,7 +835,7 @@ KINDS = {
     "OS::Manila::Share": Kind("share", "/shares", {"name": "name", "share_network": "share_network_id", "size": "size_gb", "snapshot": "snapshot_id"}, ("share_network", "size"),
                               shows=("export_location",), ready=("status", "available"), data="its files"),
     # `stopped`: one that ends by itself. What it writes goes with it in any case, so it can be replaced
-    "OS::Zun::Container": Kind("container", "/containers", {**_same_name("name", "image", "command", "cpu", "restart_policy", "registry"), "network": "network_id", "subnet": "subnet_id", "memory": "memory_mb",
+    "OS::Zun::Container": Kind("container", "/containers", {**_same_name("name", "image", "command", "cpu", "restart_policy", "registry", "mounts"), "network": "network_id", "subnet": "subnet_id", "memory": "memory_mb",
                                                             "environment": "env", "security_groups": "security_group_ids"},
                                ("name", "image", "network"), change=("name", "cpu", "memory", "restart_policy"), how="PATCH", unset={"cpu": 0.5, "memory": 128, "restart_policy": "always"},
                                shows=("ip", "host"), ready=("status", "running", "stopped")),

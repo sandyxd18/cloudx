@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, validates
 
 
 class Base(DeclarativeBase):
@@ -42,6 +42,9 @@ class Volume(Base):
     size_gb:               Mapped[int]      = mapped_column(Integer)
     status:                Mapped[str]      = mapped_column(String, default="creating")
     attached_to_server_id: Mapped[str|None] = mapped_column(String, nullable=True)
+    attached_to_container_id: Mapped[str|None] = mapped_column(String, nullable=True)
+    used_by:               Mapped[str|None] = mapped_column(String, nullable=True)  # server | container: whoever had it first (containers.py); None: nobody yet
+    filesystem:            Mapped[str|None] = mapped_column(String, nullable=True)  # what a node made on it for a container
     path:                  Mapped[str]      = mapped_column(String, default="")
     backend:               Mapped[str|None] = mapped_column(String, nullable=True, default="lvm")
     # Storage node that owns the LV (NULL = host-independent backend or a volume created before multi-node LVM)
@@ -71,6 +74,12 @@ class Volume(Base):
     # a cold move (os-migrate_volume of a detached volume) was asked to stop; the copying worker reads it every few seconds
     migration_cancel_requested_at: Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
     created_at:            Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    @validates("attached_to_server_id")
+    def _a_server_has_it(self, _, server_id):
+        if server_id:
+            self.used_by = "server"
+        return server_id
 
 
 class Snapshot(Base):
@@ -156,6 +165,8 @@ class VolumeBackup(Base):
     # of the volume, given to a restore; NULL for backups made before block_store_0011 (restored not bootable)
     bootable:      Mapped[bool|None] = mapped_column(Boolean, nullable=True)
     image_id:      Mapped[str|None] = mapped_column(String, nullable=True)
+    used_by:       Mapped[str|None] = mapped_column(String, nullable=True)   # of the volume, like the filesystem
+    filesystem:    Mapped[str|None] = mapped_column(String, nullable=True)
     created_at:    Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 

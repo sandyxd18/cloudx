@@ -30,6 +30,8 @@ from shared.internal import internal_headers, on_behalf_headers
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 
+from . import mounts as mnt
+
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/cloudx")
 AUTH_API_URL = os.getenv("AUTH_API_URL", "http://auth-api:8000").rstrip("/")
 HOST_TTL = timedelta(seconds=30)
@@ -80,6 +82,7 @@ class Container(Base):
     restart_policy: Mapped[str] = mapped_column(String, default="always", server_default="always")  # always | on-failure | no
     exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)  # of the last run, when it has ended
     registry_id: Mapped[str | None] = mapped_column(String, nullable=True)  # the login that its image is pulled with
+    mounts: Mapped[list | None] = mapped_column(JSON, nullable=True)  # volumes and shares, see mounts.py
     ready_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # first time it was usable; the reaper never deletes these
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
@@ -88,6 +91,7 @@ class Host(Base):
     host: Mapped[str] = mapped_column(String, primary_key=True)
     seen_at: Mapped[datetime] = mapped_column(DateTime)
     memory_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)  # what it gives to containers; None: it does not say
+    mounts: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # its worker knows volumes and shares; an older one would leave them out
     exec_url: Mapped[str | None] = mapped_column(String, nullable=True)  # where commands in its containers are reached
 
 class Exec(Base):
@@ -204,7 +208,7 @@ def _out(c: Container, live: set[str]) -> dict:
     status = c.status if c.host in live or c.status == "deleting" else "unknown"   # nobody can say how it is
     return {"id": c.id, "name": c.name, "project_id": c.project_id, "image": c.image, "command": c.command, "env": c.env,
             "cpu": c.cpu, "memory_mb": c.memory_mb, "network_id": c.network_id, "port_id": c.port_id, "ip": c.ip, "host": c.host, "data_path": c.data_path,
-            "restart_policy": c.restart_policy, "exit_code": c.exit_code, "registry_id": c.registry_id, "status": status, "error": c.error, "created_at": c.created_at.isoformat()}
+            "restart_policy": c.restart_policy, "exit_code": c.exit_code, "registry_id": c.registry_id, "mounts": mnt.shown(c.mounts), "status": status, "error": c.error, "created_at": c.created_at.isoformat()}
 
 
 USED = {"max_containers": func.count(), "max_container_vcpus": func.coalesce(func.sum(Container.cpu), 0), "max_container_ram_mb": func.coalesce(func.sum(Container.memory_mb), 0)}
@@ -259,14 +263,18 @@ def _check_room(db: Session, host: str, more_mb: int) -> None:
         raise HTTPException(409, f"{host} has only {max(free, 0)} MB of memory left for containers")
 
 
-def _pick_host(db: Session, reach: list[str] | None, memory_mb: int) -> str:
-    """The node with the most memory left, then the one with the fewest containers."""
+def _pick_host(db: Session, reach: list[str] | None, memory_mb: int, mounting: bool = False, near: str | None = None) -> str:
+    """The node with the most memory left, then the one with the fewest containers. First of all `near`, which has the volume."""
     live = list(_live(db))
     if not live:
         raise HTTPException(503, "No container host is online")
     live = segments.reaching(live, reach)
     if not live:
         raise HTTPException(409, "no online container host reaches a segment of this routed network")
+    if mounting:
+        live = list(db.scalars(select(Host.host).where(Host.host.in_(live), Host.mounts)))
+        if not live:
+            raise HTTPException(409, "no container host can mount volumes and shares: update container-worker")
     load = {h: 0 for h in live}
     for host, n in db.execute(select(Container.host, func.count()).where(Container.want != "deleting").group_by(Container.host)):
         if host in load:
@@ -275,7 +283,7 @@ def _pick_host(db: Session, reach: list[str] | None, memory_mb: int) -> str:
     room = [h for h in sorted(load) if free[h] is None or free[h] >= memory_mb]
     if not room:
         raise HTTPException(409, f"no container host has {memory_mb} MB of memory left")
-    return min(room, key=lambda h: (-(free[h] or 0), load[h]))
+    return min(room, key=lambda h: (h != near, -(free[h] or 0), load[h]))
 
 RestartPolicy = Literal["always", "on-failure", "no"]
 
@@ -313,6 +321,12 @@ class ContainerIn(BaseModel):
     data_path: str | None = None
     restart_policy: RestartPolicy = "always"
     registry: str | None = None   # name or id of a registry login, for a private image
+    mounts: list[mnt.MountIn] = []
+
+    @model_validator(mode="after")
+    def _mounts(self):
+        mnt.check(self.mounts, self.data_path)
+        return self
 
     @field_validator("name")
     @classmethod
@@ -368,7 +382,8 @@ def create_container(body: ContainerIn, current: Caller("create"), db: DB):
         if (refused := _refused(exc)) is not None:
             raise refused from None
         raise HTTPException(503, f"cannot ask networking which nodes reach the network: {exc}") from None
-    host = _pick_host(db, reach, body.memory_mb)
+    wants, near = mnt.find(body.mounts, _pid(current), current)
+    host = _pick_host(db, reach, body.memory_mb, bool(wants), near)
     # the node names the subnet on a routed network (networking picks the one of its segment); elsewhere it changes nothing
     payload = {"name": f"ct-{new_id()}", "network": body.network_id, "device_owner": "cloudx:container", "host": host}
     if body.subnet_id:
@@ -386,14 +401,20 @@ def create_container(body: ContainerIn, current: Caller("create"), db: DB):
             raise refused from None
         log.error("container port allocation failed: %s", exc)
         raise HTTPException(502, f"Port allocation failed: {exc}") from None
-    try:   # again: others came in while the port was made
-        _check_quota(db, _pid(current), **wanted)
+    cid = new_id()
+
+    def undo() -> None:
+        db.rollback()   # nobody waits while the port goes
+        mnt.give_back(wants, cid)
+        _release_port(port["id"])
+    try:
+        mnt.take(wants, cid, fixed["ip_address"], current)
+        _check_quota(db, _pid(current), **wanted)   # again: others came in while the port was made
         _check_room(db, host, body.memory_mb)
     except HTTPException:
-        db.rollback()   # nobody waits while the port goes
-        _release_port(port["id"])
+        undo()
         raise
-    c = Container(name=body.name, project_id=_pid(current), image=body.image, command=body.command, env=body.env,
+    c = Container(id=cid, mounts=wants, name=body.name, project_id=_pid(current), image=body.image, command=body.command, env=body.env,
                   cpu=body.cpu, memory_mb=body.memory_mb, network_id=body.network_id, subnet_id=fixed["subnet_id"],
                   port_id=port["id"], port_name=port.get("logical_port_name") or port["name"], ip=fixed["ip_address"], mac=port["mac_address"],
                   prefix=int(subnet["cidr"].split("/")[1]), gateway=subnet.get("gateway_ip"),
@@ -402,8 +423,7 @@ def create_container(body: ContainerIn, current: Caller("create"), db: DB):
     try:
         db.commit()
     except IntegrityError:
-        db.rollback()
-        _release_port(port["id"])
+        undo()
         raise HTTPException(409, "Container name already exists") from None
     publish_event("container.create", _event(c, current))
     return _out(c, _live(db))
@@ -416,6 +436,13 @@ def list_containers(current: Caller("list"), db: DB):
         q = q.where(Container.project_id.in_(ids or [_pid(current)]))
     live = _live(db)
     return {"items": [_out(c, live) for c in db.scalars(q)]}
+
+@app.get("/internal/containers/{cid}", dependencies=[InternalAuth])
+def internal_container(cid: str, db: DB):
+    """Whether there is such a container, for block-store."""
+    if not (c := db.get(Container, cid)):
+        raise HTTPException(404, "Container not found")
+    return {"id": c.id, "name": c.name, "project_id": c.project_id, "status": c.status}
 
 @app.get("/internal/containers", dependencies=[InternalAuth])
 def internal_containers(db: DB):
@@ -537,9 +564,14 @@ def delete_container(cid: str, current: Caller("delete"), db: DB, force: bool = 
     c = _get(db, cid, current, write=True)
     if force and c.host in _live(db, HOST_LOST):
         raise HTTPException(409, f"{c.host} was there in the last 5 minutes: delete the container without force")
+    if force and (still := mnt.held(c.mounts, c.id)):   # the node may write to them as long as it runs
+        raise HTTPException(409, f"{c.host} may still write to the volume(s) {', '.join(still)}: delete the container when the node is back; "
+                                 "when it is off for good, an administrator can detach them by force first")
     c.want, c.status = "deleting", "deleting"
     out, gone = _out(c, set()), _event(c, current)
     if force:
+        if not mnt.give_back(c.mounts, c.id):
+            raise HTTPException(503, "the shares of the container could not be closed to it; try again")
         if not _release_port(c.port_id):
             raise HTTPException(503, "networking does not give the port back; try again")
         db.delete(c)
@@ -549,12 +581,12 @@ def delete_container(cid: str, current: Caller("delete"), db: DB, force: bool = 
     return out
 
 @app.get("/internal/ct-agent/{host}", dependencies=[InternalAuth])
-def agent_state(host: str, db: DB, memory_mb: int | None = None, exec_url: str | None = None):
+def agent_state(host: str, db: DB, memory_mb: int | None = None, exec_url: str | None = None, can_mount: bool = False):
     h = db.get(Host, host)
     if h:
-        h.seen_at, h.memory_mb, h.exec_url = now(), memory_mb, exec_url
+        h.seen_at, h.memory_mb, h.exec_url, h.mounts = now(), memory_mb, exec_url, can_mount
     else:
-        db.add(Host(host=host, seen_at=now(), memory_mb=memory_mb, exec_url=exec_url))
+        db.add(Host(host=host, seen_at=now(), memory_mb=memory_mb, exec_url=exec_url, mounts=can_mount))
     db.commit()
     rows = db.scalars(select(Container).where(Container.host == host)).all()
     logins = {r.id: {"id": r.id, "domain": r.domain, "username": r.username, "secret_id": r.secret_id}
@@ -562,7 +594,7 @@ def agent_state(host: str, db: DB, memory_mb: int | None = None, exec_url: str |
     return {"containers": [{"id": c.id, "image": c.image, "command": c.command, "env": c.env, "cpu": c.cpu,
                             "memory_mb": c.memory_mb, "port_name": c.port_name, "mac": c.mac, "ip": c.ip,
                             "prefix": c.prefix, "gateway": c.gateway, "dns": c.dns, "data_path": c.data_path, "want": c.want,
-                            "status": c.status, "restart_policy": c.restart_policy,
+                            "status": c.status, "restart_policy": c.restart_policy, "mounts": mnt.for_node(c.mounts),
                             "registry": logins.get(c.registry_id, {"id": c.registry_id}) if c.registry_id else None} for c in rows]}
 
 class ItemIn(BaseModel):
@@ -583,7 +615,7 @@ def agent_report(host: str, body: ReportIn, db: DB):
         if not c or c.host != host:
             continue
         if it.state == "deleted":
-            if _release_port(c.port_id):   # else the worker says it again, and the address is not lost
+            if mnt.give_back(c.mounts, c.id) and _release_port(c.port_id):   # else the worker says it again, and nothing is lost
                 gone.append(_event(c))
                 db.delete(c)
             continue

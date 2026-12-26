@@ -152,12 +152,14 @@ def test_the_others(wide):
 
 
 def test_a_container(wide):
-    web = {"type": "OS::Zun::Container", "properties": {"name": "web", "image": "nginx", "network": "n1", "memory": 256, "environment": {"A": "1"}, "command": ["sleep", "9"], "security_groups": ["sg"]}}
+    web = {"type": "OS::Zun::Container", "properties": {"name": "web", "image": "nginx", "network": "n1", "memory": 256, "environment": {"A": "1"}, "command": ["sleep", "9"], "security_groups": ["sg"],
+                                                          "mounts": [{"volume": "v1", "path": "/data"}]}}
     t = {**stack(web=web, job={"type": "OS::Zun::Container", "properties": {"name": "job", "image": "nginx", "network": "n1", "restart_policy": "no"}}),
          "outputs": {"ip": {"value": {"get_attr": ["web", "ip"]}}}}
     assert wide.create(t) == "CREATE_COMPLETE", wide.why()
     sent = next(b for m, p, b in wide.log if p == "/containers" and b["name"] == "web")
-    assert sent == {"name": "web", "image": "nginx", "network_id": "n1", "memory_mb": 256, "env": {"A": "1"}, "command": ["sleep", "9"], "security_group_ids": ["sg"]}
+    assert sent == {"name": "web", "image": "nginx", "network_id": "n1", "memory_mb": 256, "env": {"A": "1"}, "command": ["sleep", "9"], "security_group_ids": ["sg"],
+                    "mounts": [{"volume": "v1", "path": "/data"}]}
     assert eng.SERVICES[wide.svcs["containers"]] == "container" and wide.s.stack_outputs(A, "web", wide.db)["outputs"] == {"ip": "10.0.0.7"}
     assert {d for d, _ in drift(wide).values()} == {"IN_SYNC"}
     made = wide.left()

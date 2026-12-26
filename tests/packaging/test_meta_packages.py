@@ -89,7 +89,8 @@ def test_controller_depends_and_recommends(debs):
 def test_compute_recommends(debs):
     recommends = names(field(debs["cloudx-compute"], "Recommends"))
     assert sorted(recommends) == sorted(["cloudx-cli", "libvirt-daemon-system", "qemu-kvm", "openvswitch-switch",
-                                         "ovn-host", "qemu-utils"])
+                                         "ovn-host", "qemu-utils",
+                                         "cryptsetup-bin", "open-iscsi", "nfs-common", "busybox-static"])   # mounts of containers
 
 
 def test_storage_depends_and_recommends(debs):

@@ -207,7 +207,9 @@ export default function VolumeDetail() {
                         ]}
                       />
                     ) : (
-                      <Box color="text-body-secondary">This volume is not attached to any instance.</Box>
+                      <Box color="text-body-secondary">{volume.attached_to_container_id
+                        ? `Container ${volume.attached_to_container_id} has this volume until it is deleted.`
+                        : 'This volume is not attached to any instance.'}</Box>
                     )}
                   </Container>
                 </SpaceBetween>

@@ -91,3 +91,10 @@ def test_what_the_command_says_and_its_exit_code():
         assert r.returncode == 1 and b"not valid any more" in r.stderr
     finally:
         server.shutdown()
+
+
+def test_mounts(monkeypatch):
+    [(_, _, body)] = run(monkeypatch, ["create", "db", "--image", "postgres", "--network", "n1", "--mount", "volume=data,path=/srv", "--mount", "share=photos,path=/p,ro"])
+    assert body["mounts"] == [{"volume": "data", "path": "/srv"}, {"share": "photos", "path": "/p", "read_only": True}]
+    for bad in ("data:/srv", "volume=data", "path=/srv", "volume=a,share=b,path=/x", "volume=a,path=/x,size=1"):
+        assert CliRunner().invoke(cli, ["container", "create", "db", "--image", "x", "--network", "n1", "--mount", bad]).exit_code == 2, bad

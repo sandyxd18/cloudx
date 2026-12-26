@@ -341,6 +341,8 @@ def handle_update_volume(args: dict) -> dict:
     for key, value in safe.items():
         set_parts.append(f"{key} = :_{key}")
         params[f"_{key}"] = value
+    if safe.get("attached_to_server_id"):
+        set_parts.append("used_by = 'server'")   # no container gets it after that, see block_store/app/containers.py
 
     sql = f"UPDATE block_store_volumes SET {', '.join(set_parts)} WHERE id = :_vid"
     prev = _row("block_store_volumes", volume_id, "project_id, status, attached_to_server_id")

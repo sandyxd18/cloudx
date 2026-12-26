@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from .. import peers
-from ..access import Caller, find
+from ..access import CallerOrService, find
 from ..db import DB
 from ..models import AccessRule, Share
 
@@ -24,7 +24,7 @@ def out(r: AccessRule) -> dict:
 
 
 @router.post("/shares/{ref}/access", status_code=201)
-def add_access(ref: str, body: AccessIn, current: Caller("access:create"), db: DB):
+def add_access(ref: str, body: AccessIn, current: CallerOrService("access:create"), db: DB):
     s = find(db, Share, ref, current, write=True)
     if s.status == "deleting":
         raise HTTPException(409, "Share is being deleted")
@@ -48,13 +48,13 @@ def add_access(ref: str, body: AccessIn, current: Caller("access:create"), db: D
 
 
 @router.get("/shares/{ref}/access")
-def list_access(ref: str, current: Caller("access:list"), db: DB):
+def list_access(ref: str, current: CallerOrService("access:list"), db: DB):
     s = find(db, Share, ref, current)
     return {"items": [out(r) for r in db.scalars(select(AccessRule).where(AccessRule.share_id == s.id).order_by(AccessRule.created_at))]}
 
 
 @router.delete("/shares/{ref}/access/{rule:path}", status_code=204)
-def delete_access(ref: str, rule: str, current: Caller("access:delete"), db: DB):
+def delete_access(ref: str, rule: str, current: CallerOrService("access:delete"), db: DB):
     """`rule`: its id, or its address as it is listed."""
     s = find(db, Share, ref, current, write=True)
     r = db.scalar(select(AccessRule).where(AccessRule.share_id == s.id, (AccessRule.id == rule) | (AccessRule.to_cidr == (rule if "/" in rule else f"{rule}/32"))))

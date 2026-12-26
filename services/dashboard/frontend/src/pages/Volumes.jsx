@@ -471,12 +471,12 @@ export default function VolumesPage() {
           { id: 'backend', header: 'Backend', cell: item => String(item.backend || '—').toUpperCase() },
           {
             id: 'attached',
-            header: 'Attached instance',
+            header: 'Attached to',
             cell: item => item.attached_to_server_id
               ? <Link href={`/servers/${item.attached_to_server_id}`} onFollow={(e) => { e.preventDefault(); navigate(`/servers/${item.attached_to_server_id}`) }}>
                   {shortId(item.attached_to_server_id, 12)}
                 </Link>
-              : '—',
+              : item.attached_to_container_id ? `container ${shortId(item.attached_to_container_id, 12)}` : '—',
           },
           { id: 'device', header: 'Device', cell: item => item.target_device ? `/dev/${item.target_device}` : '—' },
           { id: 'bootable', header: 'Bootable', cell: item => <BoolStatus value={item.bootable} /> },

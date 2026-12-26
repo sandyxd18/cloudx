@@ -6,6 +6,7 @@ from typing import Annotated
 import requests
 from fastapi import Depends, HTTPException
 from shared import policy
+from shared.auth_middleware import require_user_or_internal
 from shared.domain import can_see, check_domain_caps, lock_domain, owns, visible_projects
 from shared.events import about
 from shared.internal import internal_headers
@@ -20,6 +21,7 @@ log = logging.getLogger("file-store-api")
 _rpc = None
 
 Caller = lambda action: Annotated[dict, Depends(policy.require(f"file-store:{action}"))]   # noqa: E731
+CallerOrService = lambda action: Annotated[dict, Depends(policy.require(f"file-store:{action}", require_user_or_internal))]   # noqa: E731  (container-api, as its caller)
 
 
 def project_of(current: dict) -> str:

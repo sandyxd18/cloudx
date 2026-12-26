@@ -23,7 +23,8 @@ EXCLUDE_ANYWHERE = {"__pycache__", "tests", "node_modules", ".pytest_cache"}
 EXCLUDE_TOP = {"migrations", "frontend"}
 META_RECOMMENDS = {
     "controller": ["postgresql", "rabbitmq-server", "memcached", "ovn-central"],
-    "compute": ["libvirt-daemon-system", "qemu-kvm", "openvswitch-switch", "ovn-host", "qemu-utils"],
+    "compute": ["libvirt-daemon-system", "qemu-kvm", "openvswitch-switch", "ovn-host", "qemu-utils",
+                "cryptsetup-bin", "open-iscsi", "nfs-common", "busybox-static"],   # volumes and shares in containers
     "storage": ["cryptsetup-bin"],
 }
 # Host preparation the packages cannot do on their own (they need addresses or disks), shipped with the role's meta package

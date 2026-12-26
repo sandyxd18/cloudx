@@ -3,7 +3,7 @@ from typing import Annotated
 
 import requests
 from fastapi import APIRouter, Depends, HTTPException
-from shared import policy
+from shared import catalog, policy
 from shared.auth_middleware import InternalAuth, UserOrInternal, require_user_or_internal
 from shared.catalog import CatalogError
 from shared.domain import can_see
@@ -13,6 +13,7 @@ from sqlalchemy import select
 from .. import clients
 from ..clients import _response_detail, get_server, server_locked
 from ..config import compute_api_url
+from ..containers import refuse_for_server
 from ..db import DB
 from ..replicas import refuse_while_replicating
 from ..lookups import next_target_device, require_group, require_volume, volume_qos
@@ -223,6 +224,7 @@ def extend_volume(ref: str, payload: dict, current: Annotated[dict, Depends(poli
 def internal_attach_server(ref: str, payload: InternalAttachIn, db: DB):
     """Called by compute-worker after spawning a VM to mark root volume as in-use."""
     volume = require_volume(db, ref)
+    refuse_for_server(volume)
     # Multi-attach: allow if volume.multiattach is True, otherwise enforce single-attach
     if volume.status == "in-use" and volume.attached_to_server_id != payload.server_id:
         if not volume.multiattach:
@@ -269,7 +271,7 @@ def force_detach_volume(
     ref: str, _: Annotated[dict, Depends(policy.require("block-store:volume:force-detach"))], db: DB
 ):
     volume = require_volume(db, ref)
-    volume.attached_to_server_id = None
+    volume.attached_to_server_id = volume.attached_to_container_id = None
     volume.target_device = None
     volume.status = "available"
     db.commit()
@@ -282,6 +284,7 @@ def attach_volume(ref: str, payload: AttachIn, current: Annotated[dict, Depends(
     """Hotplug attach via compute-api → compute-worker (hotplug path)."""
     volume = require_volume(db, ref, current)
     refuse_while_moving(volume, "attach")
+    refuse_for_server(volume)
     if volume.status == "in-use":
         raise HTTPException(status_code=409, detail="volume is already attached")
     server = get_server(payload.server, current)
@@ -324,6 +327,23 @@ def attach_volume(ref: str, payload: AttachIn, current: Annotated[dict, Depends(
     return obj_to_dict(volume)
 
 
+def _detach_from_container(db: DB, volume: Volume) -> dict:
+    """A container keeps its volumes until it is deleted. One that is gone without having let go of them has none."""
+    holder = volume.attached_to_container_id
+    try:
+        there = requests.get(f"{catalog.url('container').rstrip('/')}/internal/containers/{holder}", headers=internal_headers(), timeout=10)
+        if there.status_code != 404:
+            there.raise_for_status()
+            raise HTTPException(409, f"container {holder} has the volume: delete the container first")
+    except (requests.RequestException, CatalogError) as exc:
+        raise HTTPException(502, f"container-api: {exc}") from None
+    volume.attached_to_container_id = None
+    volume.status = "available"
+    db.commit()
+    db.refresh(volume)
+    return obj_to_dict(volume)
+
+
 @router.post("/volumes/{ref}/detach")
 def detach_volume(ref: str, current: Annotated[dict, Depends(policy.require("block-store:volume:detach"))], db: DB):
     """Hotplug detach via compute-api → compute-worker (hotplug path).
@@ -331,6 +351,8 @@ def detach_volume(ref: str, current: Annotated[dict, Depends(policy.require("blo
     release the attachment locally so the volume does not get stuck 'in-use'.
     """
     volume = require_volume(db, ref, current)
+    if volume.attached_to_container_id:
+        return _detach_from_container(db, volume)
     if volume.status != "in-use" or not volume.attached_to_server_id:
         raise HTTPException(status_code=409, detail="volume is not attached")
     _refuse_if_locked(volume.attached_to_server_id, current)
