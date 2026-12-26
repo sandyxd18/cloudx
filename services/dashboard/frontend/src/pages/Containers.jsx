@@ -1,8 +1,10 @@
 import { useEffect, useState, useCallback } from 'react'
+import Alert from '@cloudscape-design/components/alert'
 import Box from '@cloudscape-design/components/box'
 import Button from '@cloudscape-design/components/button'
 import ContentLayout from '@cloudscape-design/components/content-layout'
 import FormField from '@cloudscape-design/components/form-field'
+import Checkbox from '@cloudscape-design/components/checkbox'
 import Header from '@cloudscape-design/components/header'
 import Input from '@cloudscape-design/components/input'
 import Modal from '@cloudscape-design/components/modal'
@@ -15,7 +17,13 @@ import { useToast } from '../context.jsx'
 import { PageLoading, TableEmpty, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
 
-const stateType = s => (s === 'running' ? 'success' : s === 'error' ? 'error' : s === 'stopped' ? 'stopped' : 'pending')
+const stateType = s => (s === 'running' ? 'success' : s === 'error' ? 'error' : s === 'stopped' ? 'stopped' : s === 'unknown' ? 'warning' : 'pending')
+const POLICIES = [
+  { value: 'always', label: 'Always', description: 'Started again whenever it ends' },
+  { value: 'on-failure', label: 'On failure', description: 'Started again when its exit code is not 0' },
+  { value: 'no', label: 'Never', description: 'It runs once' },
+]
+const policyOf = v => POLICIES.find(p => p.value === v) || POLICIES[0]
 
 export default function ContainersPage() {
   const toast = useToast()
@@ -23,7 +31,7 @@ export default function ContainersPage() {
   const [items, setItems] = useState([])
   const [networks, setNetworks] = useState([])
   const [selected, setSelected] = useState([])
-  const [modal, setModal] = useState(null) // 'create' | 'logs' | 'delete'
+  const [modal, setModal] = useState(null) // 'create' | 'edit' | 'logs' | 'delete'
   const [busy, setBusy] = useState(false)
   const [logs, setLogs] = useState('')
   const [name, setName] = useState('')
@@ -31,6 +39,8 @@ export default function ContainersPage() {
   const [net, setNet] = useState(null)
   const [cpu, setCpu] = useState('0.5')
   const [mem, setMem] = useState('128')
+  const [policy, setPolicy] = useState(POLICIES[0])
+  const [force, setForce] = useState(false)
 
   const one = selected.length === 1 ? selected[0] : null
 
@@ -63,6 +73,11 @@ export default function ContainersPage() {
     }
   }
 
+  const openCreate = () => { setName(''); setImage(''); setCpu('0.5'); setMem('128'); setPolicy(POLICIES[0]); setModal('create') }
+  const openEdit = () => { setName(one.name); setCpu(String(one.cpu)); setMem(String(one.memory_mb)); setPolicy(policyOf(one.restart_policy)); setModal('edit') }
+  const openDelete = () => { setForce(false); setModal('delete') }
+  const settings = { name, cpu: Number(cpu), memory_mb: Number(mem), restart_policy: policy.value }
+
   const showLogs = async () => {
     try { setLogs((await api.getContainerLogs(one.id)).logs || '(no output yet)'); setModal('logs') } catch (e) { toast(e.message, 'error') }
   }
@@ -83,8 +98,9 @@ export default function ContainersPage() {
               <Button disabled={!one || one.status === 'running'} onClick={() => run(() => api.containerAction(one.id, 'start'))}>Start</Button>
               <Button disabled={!one || one.status !== 'running'} onClick={() => run(() => api.containerAction(one.id, 'stop'))}>Stop</Button>
               <Button disabled={!one} onClick={() => run(() => api.containerAction(one.id, 'restart'))}>Restart</Button>
-              <Button disabled={!selected.length} onClick={() => setModal('delete')}>Delete</Button>
-              <Button variant="primary" onClick={() => setModal('create')}>Create container</Button>
+              <Button disabled={!one || one.status === 'deleting'} onClick={openEdit}>Edit</Button>
+              <Button disabled={!selected.length} onClick={openDelete}>Delete</Button>
+              <Button variant="primary" onClick={openCreate}>Create container</Button>
             </SpaceBetween>
           }
         >
@@ -104,30 +120,37 @@ export default function ContainersPage() {
           { id: 'ip', header: 'IP address', cell: i => i.ip },
           { id: 'status', header: 'Status', cell: i => <StatusIndicator type={stateType(i.status)}>{i.status}</StatusIndicator> },
           { id: 'error', header: 'Error', cell: i => i.error || '-' },
+          { id: 'size', header: 'CPU / memory', cell: i => `${i.cpu} / ${i.memory_mb} MB` },
+          { id: 'policy', header: 'Restart', cell: i => policyOf(i.restart_policy).label },
           { id: 'host', header: 'Host', cell: i => i.host },
         ]}
         items={items}
         loading={loading}
         empty={<TableEmpty title="No containers" description="Create a container from a registry image." />}
       />
-      {modal === 'create' && (
-        <Modal visible onDismiss={() => setModal(null)} header="Create container"
+      {(modal === 'create' || modal === 'edit') && (
+        <Modal visible onDismiss={() => setModal(null)} header={modal === 'edit' ? `Edit ${one?.name}` : 'Create container'}
           footer={<SpaceBetween direction="horizontal" size="xs">
             <Button variant="link" onClick={() => setModal(null)}>Cancel</Button>
-            <Button variant="primary" loading={busy} disabled={!name || !image || !net}
-              onClick={() => run(() => api.createContainer({ name, image, network_id: net.value, cpu: Number(cpu), memory_mb: Number(mem) }), () => { setName(''); setImage('') })}>Create</Button>
+            {modal === 'edit' && <Button variant="primary" loading={busy} disabled={!name || !one} onClick={() => run(() => api.updateContainer(one.id, settings), () => setSelected([]))}>Save</Button>}
+            {modal === 'create' && <Button variant="primary" loading={busy} disabled={!name || !image || !net}
+              onClick={() => run(() => api.createContainer({ ...settings, image, network_id: net.value }))}>Create</Button>}
           </SpaceBetween>}>
           <SpaceBetween size="m">
             <FormField label="Name"><Input value={name} onChange={({ detail }) => setName(detail.value)} /></FormField>
-            <FormField label="Image" description="For example nginx:1.27. The node pulls it from the registry.">
+            {modal === 'create' && <FormField label="Image" description="For example nginx:1.27. The node pulls it from the registry.">
               <Input value={image} onChange={({ detail }) => setImage(detail.value)} />
-            </FormField>
-            <FormField label="Network">
+            </FormField>}
+            {modal === 'create' && <FormField label="Network">
               <Select selectedOption={net} onChange={({ detail }) => setNet(detail.selectedOption)}
                 options={networks.map(n => ({ value: n.id, label: n.name }))} placeholder="Choose a network" />
-            </FormField>
+            </FormField>}
             <FormField label="CPU" constraintText="0.1 to 4"><Input type="number" value={cpu} onChange={({ detail }) => setCpu(detail.value)} /></FormField>
             <FormField label="Memory (MB)" constraintText="64 to 4096"><Input type="number" value={mem} onChange={({ detail }) => setMem(detail.value)} /></FormField>
+            <FormField label="Restart policy">
+              <Select selectedOption={policy} onChange={({ detail }) => setPolicy(detail.selectedOption)} options={POLICIES} />
+            </FormField>
+            {modal === 'edit' && <Box color="text-body-secondary">CPU and memory change while the container runs.</Box>}
           </SpaceBetween>
         </Modal>
       )}
@@ -144,8 +167,15 @@ export default function ContainersPage() {
           title="Delete container"
           loading={busy}
           onDismiss={() => setModal(null)}
-          onConfirm={() => run(async () => { for (const s of selected) await api.deleteContainer(s.id) }, () => setSelected([]))}
-        />
+          onConfirm={() => run(async () => { for (const s of selected) await api.deleteContainer(s.id, force) }, () => setSelected([]))}
+        >
+          {selected.some(s => s.status === 'unknown' || s.status === 'deleting') && (
+            <SpaceBetween size="s">
+              <Alert type="warning">The node of a container with the status unknown does not answer. Without force the container goes when the node is back.</Alert>
+              <Checkbox checked={force} onChange={({ detail }) => setForce(detail.checked)} description="Possible when the node has been away for 5 minutes. If it comes back, it stops the container and keeps its data.">Force</Checkbox>
+            </SpaceBetween>
+          )}
+        </DeleteModal>
       )}
     </ContentLayout>
   )

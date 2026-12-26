@@ -62,6 +62,9 @@ class ProjectQuota(Base):
     max_shares: Mapped[int] = mapped_column(Integer, default=10, server_default="10")
     max_share_gb: Mapped[int] = mapped_column(Integer, default=500, server_default="500")
     max_share_snapshots: Mapped[int] = mapped_column(Integer, default=20, server_default="20")
+    max_containers: Mapped[int] = mapped_column(Integer, default=20, server_default="20")
+    max_container_vcpus: Mapped[int] = mapped_column(Integer, default=20, server_default="20")
+    max_container_ram_mb: Mapped[int] = mapped_column(Integer, default=20480, server_default="20480")
     updated_at:    Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -185,6 +188,9 @@ class DomainQuota(Base):
     max_shares: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_share_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_share_snapshots: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_containers: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_container_vcpus: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_container_ram_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

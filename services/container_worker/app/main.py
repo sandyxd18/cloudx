@@ -13,6 +13,7 @@ load_service_config("container-worker")
 
 import logging
 import os
+import re
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -29,6 +30,8 @@ HOST = os.getenv("CONTAINER_HOST") or os.getenv("NODE_NAME", "")
 STATE = Path(os.getenv("CONTAINER_STATE_DIR", "/var/lib/cloudx/ct-state"))
 INTERVAL = int(os.getenv("CONTAINER_WORKER_INTERVAL", "5"))
 LOG_CAP = 16 * 1024
+MEMINFO = Path("/proc/meminfo")
+OURS = re.compile(r"\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "NET_BIND_SERVICE")  # minimum for common images (nginx)
 
 _pids: dict[str, str] = {}    # container id -> docker PID the netns was attached to
@@ -36,6 +39,7 @@ _failed: dict[str, tuple] = {}  # container id -> (want, error) of a failed acti
 _busy: dict[str, Future] = {}   # container id -> the action that runs
 _pulls: dict[str, Future] = {}  # image -> its pull
 _exits: dict[str, tuple] = {}   # container id -> (times that it ended early, when it was started, when it starts again)
+_limits: dict[str, tuple] = {}  # container id -> (cpu, memory, error) that Docker refused
 _gone: set[str] = set()         # deleted, until the API has heard it
 _restarted: set[str] = set()    # the same for a restart
 _heard: set[str] = set()        # the API knows how the last action ended
@@ -60,12 +64,25 @@ def docker_state() -> dict[str, str]:
     out = sh("docker", "ps", "-a", "--filter", "name=^ct-", "--format", "{{.Names}} {{.State}}")
     return {n[3:]: s for n, s in (ln.split() for ln in out.splitlines() if len(ln.split()) == 2)}
 
+def memory_mb() -> int:
+    """What this node gives to containers: `container_memory_mb`, or half of its memory, because servers run here too."""
+    if given := os.getenv("CONTAINER_MEMORY_MB"):
+        return int(given)
+    return int(re.search(r"MemTotal:\s+(\d+)", MEMINFO.read_text())[1]) // 2048
+
+def limits_of(ids: list[str]) -> dict[str, tuple]:
+    """The (CPUs, MB) that Docker holds the containers to."""
+    if not ids:
+        return {}
+    out = sh("docker", "inspect", "-f", "{{.Name}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}", *(names(i)[0] for i in ids), ok=True)
+    return {n[4:]: (int(cpu) / 1e9, int(mem) // 2 ** 20) for n, cpu, mem in (ln.split() for ln in out.splitlines() if len(ln.split()) == 3)}
+
 def create(c: dict) -> None:
     name, _ = names(c["id"])
     d = STATE / c["id"]
     d.mkdir(parents=True, exist_ok=True)
     (d / "resolv.conf").write_text("".join(f"nameserver {s}\n" for s in c["dns"]))
-    args = ["docker", "create", "--name", name, "--network", "none", "--cpus", str(c["cpu"]), "--memory", f"{c['memory_mb']}m",
+    args = ["docker", "create", "--name", name, "--network", "none", "--cpus", str(c["cpu"]), "--memory", f"{c['memory_mb']}m", "--memory-swap", f"{c['memory_mb'] * 2}m",
             "--pids-limit", "256", "--pull", "never", "--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=2", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "-v", f"{d / 'resolv.conf'}:/etc/resolv.conf:ro"]
     if c.get("data_path"):
@@ -135,8 +152,19 @@ def _do(kind: str, c: dict) -> None:
         elif kind == "stop":
             sh("docker", "stop", "-t", "10", names(cid)[0], timeout=60)
             _exits.pop(cid, None)
+        elif kind == "limits":
+            _limits[cid] = (c["cpu"], c["memory_mb"], None)
+            sh("docker", "update", "--cpus", str(c["cpu"]), "--memory", f"{c['memory_mb']}m", "--memory-swap", f"{c['memory_mb'] * 2}m", names(cid)[0])
+        elif kind == "unknown":
+            log.warning("container %s is not known to container-api: it is stopped, and kept with its data", cid)
+            sh("docker", "stop", "-t", "10", names(cid)[0], timeout=60)
+            sh("ovs-vsctl", "--if-exists", "del-port", "br-int", names(cid)[1], ok=True)
+            sh("ip", "netns", "del", names(cid)[1], ok=True)
     except Exception as exc:  # best-effort: one broken container must not stop the others
         log.error("container %s %s: %s", cid, kind, exc)
+        if kind == "limits":   # it runs on with the old ones
+            _limits[cid] = (c["cpu"], c["memory_mb"], f"the new limits were refused: {exc}"[:300])
+            return
         _failed[cid] = (c["want"], str(exc)[:300])
     if kind == "restart":
         _restarted.add(cid)
@@ -155,9 +183,20 @@ def _asked(c: dict) -> bool:
     """The user started it after we said how the last action ended: that sets the status back to creating."""
     return c.get("status") == "creating" and c["id"] in _heard
 
+def _exit_code(cid: str) -> str:
+    return sh("docker", "inspect", "-f", "{{.State.ExitCode}}", names(cid)[0], ok=True).strip()
+
+def _stays_down(c: dict) -> bool:
+    policy = c.get("restart_policy") or "always"
+    return policy == "no" or (policy == "on-failure" and _exit_code(c["id"]) == "0")
+
 def _due(c: dict) -> bool:
     """Whether a container that has ended is started now: at once when the user asks or when it ran for a while, else later and later."""
     n, started, due = _exits.get(c["id"], (0, None, None))
+    if c.get("status") == "creating" and started is None:   # nobody has started it yet
+        return True
+    if _stays_down(c):
+        return _asked(c)
     if due is None:
         n = 0 if started is None or clock() - started >= RAN_WELL else n + 1
         due = clock() + (min(10 * 2 ** (n - 1), 300) if n else 0)
@@ -166,14 +205,17 @@ def _due(c: dict) -> bool:
 
 def _ended(c: dict) -> dict:
     """The report of a container that ended by itself."""
-    code = sh("docker", "inspect", "-f", "{{.State.ExitCode}}", names(c["id"])[0], ok=True).strip()
+    code = _exit_code(c["id"])
+    number = int(code) if code.lstrip("-").isdigit() else None
+    if _stays_down(c):
+        return {"state": "stopped" if code == "0" else "error", "error": None if code == "0" else f"it ended with code {code}", "exit_code": number}
     due = _exits.get(c["id"], (0, None, None))[2]
     wait = max(0, int(due - clock())) if due is not None else 0
-    return {"state": "stopped" if code == "0" else "error", "error": f"it ended with code {code}" + (f" and starts again in {wait} s" if wait else "")}
+    return {"state": "stopped" if code == "0" else "error", "error": f"it ended with code {code}" + (f" and starts again in {wait} s" if wait else ""), "exit_code": number}
 
 def _forget(want: dict) -> None:
-    for cid in {*_failed, *_exits, *_gone, *_restarted, *_heard, *_pids} - set(want):
-        for kept in (_failed, _exits, _pids):
+    for cid in {*_failed, *_exits, *_gone, *_restarted, *_heard, *_pids, *_limits} - set(want):
+        for kept in (_failed, _exits, _pids, _limits):
             kept.pop(cid, None)
         for kept in (_gone, _restarted, _heard):
             kept.discard(cid)
@@ -183,14 +225,15 @@ def _forget(want: dict) -> None:
 
 def tick() -> None:
     api = catalog.url("container").rstrip("/")
-    r = requests.get(f"{api}/internal/ct-agent/{HOST}", headers=internal_headers(), timeout=10)
+    r = requests.get(f"{api}/internal/ct-agent/{HOST}", headers=internal_headers(), params={"memory_mb": memory_mb()}, timeout=10)
     r.raise_for_status()
     want = {c["id"]: c for c in r.json()["containers"]}
     for cid in [cid for cid, f in _busy.items() if f.done()]:
         _busy.pop(cid)
     _forget(want)
     pulled = {image: _pulls.pop(image).exception() for image in [i for i, f in _pulls.items() if f.done()]}
-    for kind, cid in plan(want, docker_state()):
+    there = docker_state()
+    for kind, cid in plan(want, there):
         c = want[cid]
         if cid in _busy or cid in _gone or (cid in _failed and kind != "delete") or (kind == "restart" and cid in _restarted):
             continue
@@ -208,6 +251,13 @@ def tick() -> None:
             continue
         _heard.discard(cid)
         _busy[cid] = _hands.submit(_do, kind, c)
+    for cid, held in limits_of([cid for cid in want if cid in there and cid not in _busy and want[cid]["want"] != "deleting"]).items():
+        asked = (want[cid]["cpu"], want[cid]["memory_mb"])
+        if held != asked and _limits.get(cid, ())[:2] != asked:
+            _busy[cid] = _hands.submit(_do, "limits", want[cid])
+    for cid, state in there.items():
+        if cid not in want and cid not in _busy and state == "running" and OURS.match(cid):
+            _busy[cid] = _hands.submit(_do, "unknown", {"id": cid, "want": None})
     acting = {cid for cid, f in _busy.items() if not f.done()}   # asked first: what ends after this was not seen as it is now
     have = docker_state()
     report: dict = {}
@@ -221,7 +271,7 @@ def tick() -> None:
         elif have.get(cid) == "running":
             try:
                 plumb(c)
-                report[cid] = {"state": "running", "logs": logs_of(cid)[-LOG_CAP:]}
+                report[cid] = {"state": "running", "error": _limits.get(cid, (0, 0, None))[2], "logs": logs_of(cid)[-LOG_CAP:]}
             except RuntimeError as exc:
                 log.error("container %s plumb: %s", cid, exc)
                 report[cid] = {"state": "error", "error": str(exc)[:300]}

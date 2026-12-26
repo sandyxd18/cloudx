@@ -3,6 +3,8 @@ import click
 from cloudx_cli.app import cli
 from cloudx_cli.common import DEFAULT_URLS, _api, _output
 
+POLICIES = click.Choice(["always", "on-failure", "no"])
+
 def _u(path: str) -> str:
     return f"{DEFAULT_URLS['container']}{path}"
 
@@ -13,7 +15,7 @@ def container():
 @container.command("list")
 @click.pass_context
 def container_list(ctx):
-    _output(_api("get", _u("/containers"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["id", "name", "image", "ip", "status", "host"])
+    _output(_api("get", _u("/containers"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["id", "name", "image", "ip", "status", "error", "host"])
 
 @container.command("show")
 @click.argument("ref")
@@ -31,12 +33,27 @@ def container_show(ctx, ref):
 @click.option("--cpu", type=float, default=0.5)
 @click.option("--memory", "memory_mb", type=int, default=128, help="MB")
 @click.option("--security-group", "security_group_ids", multiple=True)
+@click.option("--restart-policy", type=POLICIES, default=None, help="Whether it is started again when it ends; always when left out")
 @click.pass_context
-def container_create(ctx, name, image, network_id, subnet_id, command, env, cpu, memory_mb, security_group_ids):
+def container_create(ctx, name, image, network_id, subnet_id, command, env, cpu, memory_mb, security_group_ids, restart_policy):
     body = {"name": name, "image": image, "network_id": network_id, "cpu": cpu, "memory_mb": memory_mb,
             "command": list(command), "env": dict(e.split("=", 1) for e in env),
-            "security_group_ids": list(security_group_ids), **({"subnet_id": subnet_id} if subnet_id else {})}
+            "security_group_ids": list(security_group_ids), **({"subnet_id": subnet_id} if subnet_id else {}), **({"restart_policy": restart_policy} if restart_policy else {})}
     _output(_api("post", _u("/containers"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+@container.command("update")
+@click.argument("ref")
+@click.option("--name", default=None)
+@click.option("--cpu", type=float, default=None)
+@click.option("--memory", "memory_mb", type=int, default=None, help="MB")
+@click.option("--restart-policy", type=POLICIES, default=None)
+@click.pass_context
+def container_update(ctx, ref, **new):
+    """Change a container while it runs"""
+    body = {k: v for k, v in new.items() if v is not None}
+    if not body:
+        raise click.UsageError("give at least one of --name, --cpu, --memory and --restart-policy")
+    _output(_api("patch", _u(f"/containers/{ref}"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
 
 def _action(name):
     @container.command(name)
@@ -57,6 +74,7 @@ def container_logs(ctx, ref):
 
 @container.command("delete")
 @click.argument("ref")
+@click.option("--force", is_flag=True, help="Without its node, when that has been away for 5 minutes")
 @click.pass_context
-def container_delete(ctx, ref):
-    _api("delete", _u(f"/containers/{ref}"), ctx.obj["profile"])
+def container_delete(ctx, ref, force):
+    _api("delete", _u(f"/containers/{ref}{'?force=true' if force else ''}"), ctx.obj["profile"])

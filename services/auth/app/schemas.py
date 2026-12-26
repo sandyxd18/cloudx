@@ -37,6 +37,9 @@ class QuotaUpdate(BaseModel):
     max_shares: int | None = Field(default=None, ge=0)
     max_share_gb: int | None = Field(default=None, ge=0)
     max_share_snapshots: int | None = Field(default=None, ge=0)
+    max_containers: int | None = Field(default=None, ge=0)
+    max_container_vcpus: int | None = Field(default=None, ge=0)
+    max_container_ram_mb: int | None = Field(default=None, ge=0)
 
 
 class DomainQuotaUpdate(QuotaUpdate):

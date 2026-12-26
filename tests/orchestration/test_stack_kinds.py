@@ -1,5 +1,7 @@
 """Resources of the other services: load balancers, DNS, queues, buckets, shares, key pairs, server groups, attached volumes."""
 import json
+import re
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -63,6 +65,8 @@ class Wide(Cloud):
             self.things[parts[1]].update(body)
         if parts[0] == "shares" and method in ("POST", "GET") and got:
             got["status"] = "available"
+        if parts[0] == "containers" and method == "GET" and got:
+            got.update(status="error" if got["name"] in self.sick else "stopped" if got.get("restart_policy") == "no" else "running", ip="10.0.0.7", error="no such image" if got["name"] in self.sick else None)
         return got
 
 
@@ -147,6 +151,28 @@ def test_the_others(wide):
     assert order.index("detach") < order.index("servers")
 
 
+def test_a_container(wide):
+    web = {"type": "OS::Zun::Container", "properties": {"name": "web", "image": "nginx", "network": "n1", "memory": 256, "environment": {"A": "1"}, "command": ["sleep", "9"], "security_groups": ["sg"]}}
+    t = {**stack(web=web, job={"type": "OS::Zun::Container", "properties": {"name": "job", "image": "nginx", "network": "n1", "restart_policy": "no"}}),
+         "outputs": {"ip": {"value": {"get_attr": ["web", "ip"]}}}}
+    assert wide.create(t) == "CREATE_COMPLETE", wide.why()
+    sent = next(b for m, p, b in wide.log if p == "/containers" and b["name"] == "web")
+    assert sent == {"name": "web", "image": "nginx", "network_id": "n1", "memory_mb": 256, "env": {"A": "1"}, "command": ["sleep", "9"], "security_group_ids": ["sg"]}
+    assert eng.SERVICES[wide.svcs["containers"]] == "container" and wide.s.stack_outputs(A, "web", wide.db)["outputs"] == {"ip": "10.0.0.7"}
+    assert {d for d, _ in drift(wide).values()} == {"IN_SYNC"}
+    made = wide.left()
+    wide.log = []
+    new = changed(t, "web", cpu=2)
+    del new["resources"]["web"]["properties"]["memory"]
+    assert wide.update(new) == "UPDATE_COMPLETE" and wide.left() == made, wide.why()
+    assert [(m, b) for m, p, b in wide.log if m not in ("GET", "POST")] == [("PATCH", {"cpu": 2, "memory_mb": 128})]
+    assert wide.update(changed(new, "web", image="nginx:2")) == "UPDATE_COMPLETE" and wide.left() != made and len(wide.left()) == 2
+    wide.delete()
+    assert wide.left() == []
+    wide.sick = {"web"}
+    assert wide.create(t) == "ROLLBACK_COMPLETE" and "went to error: no such image" in wide.why() and wide.left() == []
+
+
 @pytest.mark.parametrize("name,props", [("zone", {"name": "other.example"}), ("files", {"name": "other"}), ("jobs", {"name": "other"}), ("share", {"share_network": "x"}), ("share", {"size": 0.5})])
 def test_what_holds_data_is_not_replaced(wide, name, props):
     wide.create(SMALL)
@@ -210,6 +236,8 @@ def test_every_default_is_the_one_of_the_service():
     from services.load_balancer.app import schemas as lb
     from services.messaging.app.schemas import QueueIn
     from services.object_store.app.schemas import BucketIn
+    fields = dict(re.findall(r"    (cpu|memory_mb|restart_policy): \S+ = (\S+)", Path("services/container/app/main.py").read_text()))
+    assert {k: str(v) for k, v in eng.KINDS["OS::Zun::Container"].unset.items()} == {"cpu": fields["cpu"], "memory": fields["memory_mb"], "restart_policy": fields["restart_policy"].strip('"')}
     for rtype, model in (("OS::Octavia::PoolMember", lb.MemberIn), ("OS::Octavia::Pool", lb.PoolIn), ("OS::Octavia::HealthMonitor", lb.HealthMonitorIn),
                          ("OS::Octavia::Listener", lb.ListenerIn), ("OS::Zaqar::Queue", QueueIn), ("OS::Swift::Container", BucketIn), ("OS::Designate::Zone", ZoneIn)):
         kind = eng.KINDS[rtype]

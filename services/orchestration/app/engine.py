@@ -24,7 +24,7 @@ from shared.refs import path_ref
 
 POLL = 3  # seconds between status polls (tests set 0)
 SERVICES = {"net": "network", "compute": "compute", "block": "volume", "lb": "load-balancer", "dns": "dns", "messaging": "messaging", "object": "object-store",
-            "share": "file-store"}
+            "share": "file-store", "container": "container"}
 
 
 class TemplateError(ValueError):
@@ -395,7 +395,7 @@ def _wait(api, svc, path, want, bad=("ERROR", "error"), key="status"):
         if r.get(key) in want:
             return r
         if r.get(key) in bad:
-            raise ResourceFailure(f"{path} went to {r.get(key)}: {r.get('error_message') or r.get('status_reason') or ''}".strip())
+            raise ResourceFailure(f"{path} went to {r.get(key)}: {r.get('error_message') or r.get('status_reason') or r.get('error') or ''}".strip())
         time.sleep(POLL)
     raise ResourceFailure(f"timed out waiting for {path}")
 
@@ -784,7 +784,7 @@ class Kind:
     stays: tuple[str, ...] = ()     # those that stay as they are then
     preset: tuple = ()              # fields with a value that the service has no default for
     shows: tuple[str, ...] = ()     # fields that become attributes besides those of `props`
-    ready: tuple = ()               # (field, value) to wait for
+    ready: tuple = ()               # (field, values...) to wait for
     data: str = ""                  # what is lost when it is replaced, so that it is not done unasked
     also: dict[str, str] = field(default_factory=dict)   # other names of properties, as Heat has them
 
@@ -834,6 +834,11 @@ KINDS = {
                                  shows=("endpoint_url",), data="its objects"),
     "OS::Manila::Share": Kind("share", "/shares", {"name": "name", "share_network": "share_network_id", "size": "size_gb", "snapshot": "snapshot_id"}, ("share_network", "size"),
                               shows=("export_location",), ready=("status", "available"), data="its files"),
+    # `stopped`: one that ends by itself. What it writes goes with it in any case, so it can be replaced
+    "OS::Zun::Container": Kind("container", "/containers", {**_same_name("name", "image", "command", "cpu", "restart_policy"), "network": "network_id", "subnet": "subnet_id", "memory": "memory_mb",
+                                                            "environment": "env", "security_groups": "security_group_ids"},
+                               ("name", "image", "network"), change=("name", "cpu", "memory", "restart_policy"), how="PATCH", unset={"cpu": 0.5, "memory": 128, "restart_policy": "always"},
+                               shows=("ip", "host"), ready=("status", "running", "stopped")),
 }
 
 
@@ -871,7 +876,7 @@ def _kind_c(kind: Kind):
         pid = "/".join({**above, "id": _seg(r[kind.by])}[n] for n in kind.where())
         _made(api, pid)
         if kind.ready:
-            r = _wait(api, kind.svc, kind.where(pid), (kind.ready[1],), key=kind.ready[0])
+            r = _wait(api, kind.svc, kind.where(pid), kind.ready[1:], key=kind.ready[0])
         return pid, _seen(kind, r)
     return make
 
