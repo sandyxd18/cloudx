@@ -1,4 +1,5 @@
 import pytest
+import yaml
 
 from shared.k8s_cfg import render_master, render_worker
 
@@ -47,14 +48,18 @@ def test_worker_rejects_unsafe_values():
         render_worker("cls-1", "10.0.0.7", "a'b", CB, "ct_0123456789abcdef")
 
 
-def test_boot_scripts_wait_for_k3s_so_systemd_run_does_not_kill_it():
-    from shared.k8s_cfg import render_master, render_worker
+def test_k3s_starts_again_after_a_reboot():
+    """cloud-init runs `runcmd` once in the life of a server, so what it starts has to be a unit that is installed and enabled."""
     m = render_master('cls-1', 'c1', 'j' * 16, 'a' * 16, 'http://10.0.0.1:8015', 't' * 16)
     w = render_worker('cls-1', '10.0.0.5', 'j' * 16, 'http://10.0.0.1:8015', 't' * 16)
-    for cfg in (m, w):
-        assert cfg.index('      wait') > cfg.index('/ready')
-        assert 'systemd-run' in cfg and 'nohup' not in cfg
-        assert '--property=Delegate=yes' in cfg  # kubelet needs the cgroup subtree, else kubepods is missing
+    for cfg in map(yaml.safe_load, (m, w)):
+        files = {f["path"]: f for f in cfg["write_files"]}
+        script, unit = files["/usr/local/bin/cloudx-k3s-boot.sh"], files["/etc/systemd/system/cloudx-k3s-boot.service"]["content"]
+        assert script["permissions"] == "0700" and script["content"].endswith("\nwait\n")   # its exit would end k3s
+        for line in ("ExecStart=/usr/local/bin/cloudx-k3s-boot.sh", "Restart=always", "WantedBy=multi-user.target",
+                     "Delegate=yes"):   # kubelet needs the cgroup subtree, else kubepods is missing
+            assert line in unit.splitlines(), line
+        assert cfg["runcmd"] == [["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", "--no-block", "cloudx-k3s-boot.service"]]
 
 
 # --- the worker only reports ready once its own node is Ready in the cluster ---------------------------------------
@@ -66,7 +71,7 @@ import textwrap
 
 def _boot_script(cfg: str) -> str:
     """The body of /usr/local/bin/cloudx-k3s-boot.sh from a rendered cloud-config."""
-    lines = cfg.split("    content: |\n", 1)[1].split("runcmd:", 1)[0].splitlines()
+    lines = cfg.split("    content: |\n", 1)[1].split("  - path: /etc/systemd", 1)[0].splitlines()
     return textwrap.dedent("\n".join(lines)) + "\n"
 
 

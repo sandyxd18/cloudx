@@ -74,7 +74,8 @@ Workers are numbered, and a number is never used again: K3s keeps the password o
 
 - A cluster stuck in `CREATING` that has fewer nodes than expected: a worker that cannot reach the master never reports ready, so the cluster ends in `ERROR` at the timeout instead of showing `ACTIVE`. Check the security group of the cluster, and `/var/log/k3s.log` on the worker.
 - A cluster stuck in `CREATING`: check `cloudx cluster show <id>` (`status_reason`), `journalctl -u cloudx-k8s-engine-worker`, and whether the VMs can reach `callback_url`.
-- On the VM: `/var/log/cloudx-k3s-boot.log` and `/var/log/k3s.log`.
+- On the VM: `journalctl -u cloudx-k3s-boot` and `/var/log/k3s.log`.
+- **The nodes of a cluster made before 1.0.42 do not start K3s again after a reboot**, a stop or a move by instance HA, while CloudX still shows `ACTIVE`. The nodes have no login, so such a cluster has to be made again. Until then do not reboot or stop its servers.
 - `ERROR`: the recorded VMs are cleaned up when the cluster is deleted; delete the cluster and create it again.
 
 ## Limitations
