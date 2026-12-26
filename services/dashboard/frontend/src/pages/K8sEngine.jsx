@@ -12,6 +12,7 @@ import Table from '@cloudscape-design/components/table'
 import Tabs from '@cloudscape-design/components/tabs'
 import TextFilter from '@cloudscape-design/components/text-filter'
 import Textarea from '@cloudscape-design/components/textarea'
+import { clusterBody, clusterProblem } from '../utils/clusters.js'
 import { imageOptions } from '../utils/images.js'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
@@ -51,15 +52,14 @@ export default function K8sEnginePage() {
   // Auxiliary data for dropdowns
   const [images, setImages] = useState([])
   const [flavors, setFlavors] = useState([])
-  const [keypairs, setKeypairs] = useState([])
+  const [networks, setNetworks] = useState([])
 
   // Create Cluster form
   const [clusterForm, setClusterForm] = useState({
     name: '',
     template: null,
-    master_count: '1',
+    network: null,
     worker_count: '2',
-    keypair: null,
   })
   const [creatingCluster, setCreatingCluster] = useState(false)
   const [clusterError, setClusterError] = useState('')
@@ -97,11 +97,11 @@ export default function K8sEnginePage() {
     Promise.allSettled([
       api.getImages(),
       api.getFlavors(),
-      api.getKeypairs(),
-    ]).then(([im, fl, kp]) => {
+      api.getNetworks(),
+    ]).then(([im, fl, nw]) => {
       if (im.status === 'fulfilled') setImages(im.value?.items || [])
       if (fl.status === 'fulfilled') setFlavors(fl.value?.items || [])
-      if (kp.status === 'fulfilled') setKeypairs(kp.value?.items || [])
+      if (nw.status === 'fulfilled') setNetworks((nw.value?.items || []).filter(n => n['router:external'] !== 'External'))
     })
   }, [])
 
@@ -112,22 +112,17 @@ export default function K8sEnginePage() {
   }, [loadClusters, loadTemplates, loadAux])
 
   const handleCreateCluster = async () => {
-    if (!clusterForm.name.trim() || !clusterForm.template) {
-      setClusterError('Name and Cluster Template are required.')
+    const problem = clusterProblem(clusterForm)
+    if (problem) {
+      setClusterError(problem)
       return
     }
     setCreatingCluster(true); setClusterError('')
     try {
-      await api.createK8sCluster({
-        name: clusterForm.name.trim(),
-        template_id: clusterForm.template.value,
-        master_count: parseInt(clusterForm.master_count, 10) || 1,
-        worker_count: parseInt(clusterForm.worker_count, 10) || 2,
-        keypair: clusterForm.keypair?.value || undefined,
-      })
+      await api.createK8sCluster(clusterBody(clusterForm))
       toast('Kubernetes cluster creation started', 'success')
       setShowCreateCluster(false)
-      setClusterForm({ name: '', template: null, master_count: '1', worker_count: '2', keypair: null })
+      setClusterForm({ name: '', template: null, network: null, worker_count: '2' })
       loadClusters()
     } catch (e) {
       setClusterError(e.message)
@@ -303,7 +298,6 @@ export default function K8sEnginePage() {
                   { id: 'status', header: 'Status', cell: item => <ResourceStatus status={item.status} /> },
                   { id: 'masters', header: 'Master Nodes', cell: item => item.master_count ?? 1 },
                   { id: 'workers', header: 'Worker Nodes', cell: item => item.worker_count ?? 0 },
-                  { id: 'keypair', header: 'Key Pair', cell: item => item.keypair || '—' },
                   {
                     id: 'actions',
                     header: 'Actions',
@@ -428,7 +422,7 @@ export default function K8sEnginePage() {
         >
           <SpaceBetween size="m">
             {clusterError && <Box color="text-status-error">{clusterError}</Box>}
-            <FormField label="Cluster Name">
+            <FormField label="Cluster Name" constraintText="Lower case letters, digits and -, at most 40">
               <Input
                 value={clusterForm.name}
                 onChange={({ detail }) => setClusterForm(f => ({ ...f, name: detail.value }))}
@@ -449,11 +443,13 @@ export default function K8sEnginePage() {
                 empty="No cluster templates available"
               />
             </FormField>
-            <FormField label="Master Node Count">
-              <Input
-                type="number"
-                value={clusterForm.master_count}
-                onChange={({ detail }) => setClusterForm(f => ({ ...f, master_count: detail.value }))}
+            <FormField label="Network" description="The nodes get their addresses here. They have to reach the controller, so the network needs a router with a way out.">
+              <Select
+                selectedOption={clusterForm.network}
+                onChange={({ detail }) => setClusterForm(f => ({ ...f, network: detail.selectedOption }))}
+                options={networks.map(n => ({ value: n.id, label: n.name }))}
+                placeholder="Select a network"
+                empty="No networks"
               />
             </FormField>
             <FormField label="Worker Node Count">
@@ -461,15 +457,6 @@ export default function K8sEnginePage() {
                 type="number"
                 value={clusterForm.worker_count}
                 onChange={({ detail }) => setClusterForm(f => ({ ...f, worker_count: detail.value }))}
-              />
-            </FormField>
-            <FormField label="Key Pair (Optional)">
-              <Select
-                selectedOption={clusterForm.keypair}
-                onChange={({ detail }) => setClusterForm(f => ({ ...f, keypair: detail.selectedOption }))}
-                options={keypairs.map(k => ({ value: k.name, label: k.name }))}
-                placeholder="Select keypair for SSH node access"
-                empty="No keypairs"
               />
             </FormField>
           </SpaceBetween>
