@@ -30,7 +30,7 @@ The two BIND units (`cloudx-named-auth`, `cloudx-named-resolver`) ship inside `c
 
 `cloudx-file-store-worker` and `cloudx-container-worker` belong to no role: both are tied to one specific node and are installed on their own.
 
-The meta packages also `Recommends` `cloudx-cli` and the distro packages CloudX does not configure: PostgreSQL, RabbitMQ, memcached and OVN Central on the controller; libvirt, QEMU, Open vSwitch, `ovn-host` and `qemu-utils` on compute. `apt install` installs `Recommends` by default. For `cloudx-controller` that would pull in `cloudx-dns-worker` and `bind9`, and the distro's own `named` would immediately fight for port 53 before the host is prepared (section 8). That is why section 4.1 installs the controller with `--no-install-recommends` and names its Recommends one by one, except `cloudx-dns-worker`. Drop PostgreSQL and RabbitMQ from that list when they run on another host.
+The meta packages also `Recommends` `cloudx-cli` and the distro packages CloudX does not configure: PostgreSQL, RabbitMQ, memcached and OVN Central on the controller; libvirt, QEMU, Open vSwitch, `ovn-host` and `qemu-utils` on compute, with `cryptsetup-bin`, `open-iscsi`, `nfs-common` and `busybox-static` for the volumes and shares of containers. `apt install` installs `Recommends` by default. For `cloudx-controller` that would pull in `cloudx-dns-worker` and `bind9`, and the distro's own `named` would immediately fight for port 53 before the host is prepared (section 8). That is why section 4.1 installs the controller with `--no-install-recommends` and names its Recommends one by one, except `cloudx-dns-worker`. Drop PostgreSQL and RabbitMQ from that list when they run on another host.
 
 ### APIs and ports
 
