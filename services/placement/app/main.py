@@ -767,8 +767,11 @@ class ClaimIn(BaseModel):
 
 @app.post("/internal/claim", dependencies=[InternalAuth])
 def claim(payload: ClaimIn, db: DB):
-    """Scheduler: pick the provider with most free MEMORY_MB that fits every requested class, and allocate there."""
+    """Scheduler: pick the provider with most free MEMORY_MB that fits every requested class, and allocate there.
+
+    A server that changes its size where it is claims its own node."""
     _lock(db)
+    mine = db.scalars(select(Allocation).where(Allocation.consumer_uuid == payload.consumer_uuid)).all()
     best, best_free, seen_inventory = None, -1, False
     for rp in db.scalars(select(ResourceProvider)):
         inv = {i.resource_class: i for i in db.scalars(select(Inventory).where(Inventory.resource_provider_id == rp.uuid))}
@@ -778,13 +781,16 @@ def claim(payload: ClaimIn, db: DB):
         if rp.name in payload.exclude_hosts or (payload.only_hosts is not None and rp.name not in payload.only_hosts):
             continue
         free = {rc: int((i.total - i.reserved) * i.allocation_ratio) - _get_used(db, rp.uuid, rc) for rc, i in inv.items()}
+        for a in mine:   # what it has here it can use again; and it can shrink where there is too much
+            if a.resource_provider_id == rp.uuid and a.resource_class in free:
+                free[a.resource_class] = max(free[a.resource_class] + a.used, a.used)
         if all(rc in free and free[rc] >= amt for rc, amt in payload.resources.items()):
             if free.get("MEMORY_MB", 0) > best_free:
                 best, best_free = rp, free.get("MEMORY_MB", 0)
     if not best:
         # 503 = nothing reports inventory yet (caller falls back); 409 = real capacity/filter failure
         raise HTTPException(status_code=409 if seen_inventory else 503, detail="No valid host: insufficient resources or filtered out")
-    for a in db.scalars(select(Allocation).where(Allocation.consumer_uuid == payload.consumer_uuid)):
+    for a in mine:
         db.delete(a)
     for rc, amt in payload.resources.items():
         db.add(Allocation(consumer_uuid=payload.consumer_uuid, project_id=payload.project_id,

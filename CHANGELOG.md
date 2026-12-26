@@ -4,6 +4,15 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.41 (2026-12-26)
+
+Fixes the quota and room for a resize, the size of volume copies, and idle database connections. No schema change. See `docs/releases/v1.0.41.md`.
+
+### Fixed
+- A resize was checked against neither the quota nor the room on the node, and unshelving a server was not checked against the quota.
+- A volume made from a snapshot or another volume with a larger size kept the size of its source on Ceph and NFS.
+- The services kept so many idle connections that three controllers with all services came close to the limit of PostgreSQL.
+
 ## 1.0.40 (2026-12-25)
 
 Fixes project quotas. No schema change. See `docs/releases/v1.0.40.md`.
