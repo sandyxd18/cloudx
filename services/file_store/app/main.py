@@ -14,13 +14,14 @@ import requests
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint, create_engine, func, select, update
+from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from shared import catalog
 from shared.auth_middleware import CurrentUser, InternalAuth
 from shared.cors import cors_origins
+from shared.db import make_engine
 from shared.domain import can_see, owns, visible_projects
 from shared.fs_validate import check_access, check_size
 from shared.internal import internal_headers, on_behalf_headers
@@ -31,7 +32,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127
 HOST = os.getenv("FILE_STORE_HOST", "")
 log = logging.getLogger("file-store-api")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 
 class Base(DeclarativeBase):

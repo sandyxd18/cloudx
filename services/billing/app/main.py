@@ -1,7 +1,7 @@
 from __future__ import annotations
 import os
 from shared.domain import can_see, visible_projects
-from shared.db import get_db_url
+from shared.db import get_db_url, make_engine
 from shared.config import load_service_config
 load_service_config("billing-api")
 os.environ.setdefault("ACCEPT_DOMAIN_SCOPE", "true")  # billing handles domain-scoped tokens (no project_id)
@@ -26,7 +26,7 @@ from jinja2 import Template
 from pydantic import BaseModel
 from sqlalchemy import (
     Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text,
-    create_engine, delete, func, select, text
+    delete, func, select, text
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
@@ -49,7 +49,7 @@ DATABASE_URL = get_db_url("cloudx_billing", "BILLING_DATABASE_URL")
 AUTH_API_URL = os.getenv("AUTH_API_URL", "http://auth-api:8000").rstrip("/")
 AUTH_SECRET_KEY = os.environ["AUTH_SECRET_KEY"]
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 

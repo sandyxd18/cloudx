@@ -14,12 +14,13 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, UniqueConstraint, create_engine, delete, func, or_, select
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, UniqueConstraint, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from shared.auth_middleware import CurrentUser
 from shared.cors import cors_origins
+from shared.db import make_engine
 from shared.domain import owns, visible_projects
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
@@ -29,7 +30,7 @@ MAX_BODY = 64 * 1024
 MAX_ACTIVE = 10000
 NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 
 class Base(DeclarativeBase):

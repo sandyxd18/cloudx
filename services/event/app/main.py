@@ -1,7 +1,7 @@
 from __future__ import annotations
 import os
 from shared.domain import owns, visible_projects
-from shared.db import get_db_url
+from shared.db import get_db_url, make_engine
 from shared.config import load_service_config
 load_service_config("event-api")
 
@@ -24,7 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
 from sqlalchemy import (
     Boolean, DateTime, ForeignKey, Integer, String, Text,
-    create_engine, or_, select
+    or_, select
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
@@ -39,7 +39,7 @@ log = logging.getLogger("event-api")
 
 DATABASE_URL = get_db_url("cloudx_events", "EVENT_DATABASE_URL")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 

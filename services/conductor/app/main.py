@@ -40,7 +40,8 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from sqlalchemy import create_engine, text
+from shared.db import make_engine
+from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
 # Append parent path so shared/ is importable
@@ -62,7 +63,7 @@ log = logging.getLogger("conductor")
 
 # ── Database ──────────────────────────────────────────────────────────────────
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_size=5)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 
 # ── RPC Client (for publishing events) ────────────────────────────────────────

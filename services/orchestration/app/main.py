@@ -1,6 +1,6 @@
 from __future__ import annotations
 from shared.domain import owns, visible_projects
-from shared.db import get_db_url
+from shared.db import get_db_url, make_engine
 from shared.config import load_service_config
 load_service_config("orchestration-api")
 
@@ -26,7 +26,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import (
-    Boolean, DateTime, ForeignKey, Integer, String, create_engine, select
+    Boolean, DateTime, ForeignKey, Integer, String, select
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
@@ -41,7 +41,7 @@ log = logging.getLogger("orchestration-api")
 
 DATABASE_URL = get_db_url("cloudx_orchestration", "ORCHESTRATION_DATABASE_URL")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 

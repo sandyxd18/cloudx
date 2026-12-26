@@ -16,12 +16,13 @@ import requests
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, UniqueConstraint, create_engine, func, select
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, UniqueConstraint, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from shared.auth_middleware import CurrentUser, InternalAuth
 from shared.cors import cors_origins
+from shared.db import make_engine
 from shared.domain import can_see, check_domain_caps, lock_domain, owns, sees_all, visible_projects
 from shared.dns_validate import check_cname_rules, check_record, normalize_name, normalize_zone_name
 from shared.internal import internal_headers
@@ -45,7 +46,7 @@ PRIVATE_SUFFIXES = _suffixes(os.getenv("DNS_PRIVATE_SUFFIXES", "internal,lan,hom
 REVERSE = ("in-addr.arpa", "ip6.arpa")
 PROOF_LOST = timedelta(days=7)   # how long a proof may be missing before it does not count any more
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 
 

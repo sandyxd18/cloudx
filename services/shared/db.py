@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 
+from sqlalchemy import Engine, create_engine
+
 
 def get_db_url(default_db_name: str = "cloudx", env_var: str = "DATABASE_URL") -> str:
     """
@@ -18,3 +20,14 @@ def get_db_url(default_db_name: str = "cloudx", env_var: str = "DATABASE_URL") -
         f"Database configuration error: {env_var} and DATABASE_URL are unset. "
         "Set DATABASE_URL in environment/cloudx.conf, or set CLOUDX_ALLOW_DEFAULT_DB=1 to allow default credentials."
     )
+
+
+def make_engine(url: str, most: int = 15) -> Engine:
+    """The engine of one process of a service, with at most `most` connections at a time.
+
+    One of them is kept while there is nothing to do, the others are closed after use. Some 50 processes run on a controller, and
+    PostgreSQL counts what they all keep: with the 5 of SQLAlchemy that were up to 250 connections for each controller.
+    """
+    if url.startswith("sqlite"):
+        return create_engine(url, pool_pre_ping=True)
+    return create_engine(url, pool_pre_ping=True, pool_size=1, max_overflow=most - 1)

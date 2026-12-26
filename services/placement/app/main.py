@@ -1,5 +1,5 @@
 import logging
-from shared.db import get_db_url
+from shared.db import get_db_url, make_engine
 from shared.config import load_service_config
 load_service_config("placement-api")
 
@@ -30,14 +30,14 @@ from pydantic import BaseModel
 from sqlalchemy import (
     text,
     Float, Integer, JSON, String, ForeignKey, DateTime,
-    create_engine, delete, select, UniqueConstraint,
+    delete, select, UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 log = logging.getLogger("placement-api")
 
 DATABASE_URL = get_db_url("cloudx")
 
-engine       = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine       = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 

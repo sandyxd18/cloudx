@@ -32,11 +32,12 @@ from fastapi.middleware.cors import CORSMiddleware
 import ipaddress
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, create_engine, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
 from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal
+from shared.db import make_engine
 from shared.schema import require_schema
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.catalog_http import install_catalog_error_handler
@@ -64,7 +65,7 @@ log = logging.getLogger("load-balancer-api")
 
 # ── Database ──────────────────────────────────────────────────────────────────
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_size=5)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 
 
