@@ -410,6 +410,7 @@ cloudx billing summary [project_id]
 | `dns.zone.delete` | dns_zone | A zone is gone |
 | `container.create` | container | A container was made and is being started on its node |
 | `container.error` | container | A container does not run; `reason` says why. Sent once, it is tried again unless its restart policy says no |
+| `container.exec` | container | A user opened a command in a container; the command is not in the payload |
 | `container.delete` | container | A container is gone |
 | `share.create` | share | A file share is being created |
 | `share.update` | share | A file share is being resized or put back to a snapshot; `change` is `extend`, `shrink` or `revert` |

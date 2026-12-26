@@ -76,6 +76,7 @@ TYPES: dict[str, EventType] = {
     "dns.zone.delete": _zone("A DNS zone was deleted", ends_resource=True),
     "container.create": _container("A container was created and is being started on its node"),
     "container.error": _container("A container does not run; the reason is in the payload, and it is tried again unless its restart policy says no"),
+    "container.exec": _container("A user opened a command in a container; the command itself is not in the payload"),
     "container.delete": _container("A container was deleted", ends_resource=True),
     "share.create": _share("A file share is being created"),
     "share.update": _share("A file share is being resized or put back to a snapshot; `change` says what"),
