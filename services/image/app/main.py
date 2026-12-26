@@ -1,6 +1,6 @@
 import os
 from shared.domain import owns, visible_projects
-from shared.db import get_db_url
+from shared.db import get_db_url, make_engine
 from shared.config import load_service_config
 load_service_config("image-api")
 
@@ -22,7 +22,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text, UniqueConstraint, create_engine, select, text
+from sqlalchemy import BigInteger, Boolean, DateTime, Integer, String, Text, UniqueConstraint, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from shared import image_signature, key_client, policy
@@ -79,7 +79,7 @@ def _cache_invalidate(image_id: str | None = None) -> None:
         log.debug("Cache invalidated: %d entries", len(keys_to_del))
 
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 

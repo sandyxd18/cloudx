@@ -7,7 +7,7 @@ def make_db(monkeypatch, tmp_path):
     db_path = tmp_path / "conductor.sqlite"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
     conductor_main.engine.dispose()
-    conductor_main.engine = conductor_main.create_engine(f"sqlite:///{db_path}", pool_pre_ping=True)
+    conductor_main.engine = conductor_main.make_engine(f"sqlite:///{db_path}")
     conductor_main.SessionLocal = conductor_main.sessionmaker(bind=conductor_main.engine)
     with conductor_main.SessionLocal() as db:
         db.execute(conductor_main.text(

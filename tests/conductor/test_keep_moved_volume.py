@@ -6,7 +6,7 @@ from services.conductor.app import main as c
 
 @pytest.fixture
 def rows(monkeypatch, tmp_path):
-    engine = c.create_engine(f"sqlite:///{tmp_path}/c.sqlite")
+    engine = c.make_engine(f"sqlite:///{tmp_path}/c.sqlite")
     monkeypatch.setattr(c, "SessionLocal", c.sessionmaker(bind=engine))
     with c.SessionLocal() as db:
         db.execute(c.text("CREATE TABLE block_store_volumes (id VARCHAR, host VARCHAR)"))

@@ -258,7 +258,7 @@ bootstrap:
     maximum_lag_on_failover: 1048576
     postgresql:
       use_pg_rewind: true
-      parameters: {{max_connections: 300, shared_buffers: 256MB, wal_level: replica, hot_standby: "on", wal_keep_size: 512MB, max_wal_senders: 10, max_replication_slots: 10}}
+      parameters: {{max_connections: 500, shared_buffers: 256MB, wal_level: replica, hot_standby: "on", wal_keep_size: 512MB, max_wal_senders: 10, max_replication_slots: 10}}
   initdb: [{{encoding: UTF8}}, data-checksums]
   pg_hba:
 {rules}postgresql:

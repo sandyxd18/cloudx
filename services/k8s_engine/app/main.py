@@ -6,7 +6,8 @@ import datetime
 from typing import Optional
 from fastapi import FastAPI, HTTPException, Depends, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import create_engine, Column, String, Integer, DateTime, ForeignKey, Boolean, func, select
+from shared.db import make_engine
+from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Boolean, func, select
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from shared.auth_middleware import CurrentUser, InternalAuth, _internal_token_matches
 from shared.domain import owns, visible_projects
@@ -16,7 +17,7 @@ from shared.schema import require_schema
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/cloudx_k8s_engine")
 if DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
-engine = create_engine(DATABASE_URL)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 

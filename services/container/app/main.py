@@ -15,13 +15,14 @@ import requests
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, UniqueConstraint, create_engine, delete, func, select
+from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, UniqueConstraint, delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from shared import catalog, console_token, key_client, policy, segments
 from shared.auth_middleware import InternalAuth
 from shared.cors import cors_origins
+from shared.db import make_engine
 from shared.ct_validate import check_command, check_data_path, check_env, check_image, check_limits, check_registry, registry_of
 from shared.domain import can_see, check_domain_caps, lock_domain, owns, visible_projects
 from shared.events import about
@@ -38,7 +39,7 @@ NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 LOG_CAP = 16 * 1024
 log = logging.getLogger("container-api")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 
 class Base(DeclarativeBase):

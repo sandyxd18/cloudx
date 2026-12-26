@@ -4,14 +4,14 @@ from typing import Annotated
 
 from fastapi import Depends
 from shared.config import load_service_config
-from shared.db import get_db_url
-from sqlalchemy import create_engine, text
+from shared.db import get_db_url, make_engine
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 load_service_config("billing-api")
 os.environ.setdefault("ACCEPT_DOMAIN_SCOPE", "true")   # billing handles domain-scoped tokens (no project_id)
 
-engine = create_engine(get_db_url("cloudx_billing", "BILLING_DATABASE_URL"), pool_pre_ping=True)
+engine = make_engine(get_db_url("cloudx_billing", "BILLING_DATABASE_URL"))
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 SEED, INVOICES, COLLECT, PRICES, BUDGETS = 5011, 724017, 724018, 724019, 724020   # what lock() keeps to one process at a time

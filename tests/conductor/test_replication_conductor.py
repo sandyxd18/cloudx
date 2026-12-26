@@ -8,7 +8,7 @@ def test_handle_update_volume_replication_fields(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
 
     conductor_main.engine.dispose()
-    conductor_main.engine = conductor_main.create_engine(f"sqlite:///{db_path}", pool_pre_ping=True)
+    conductor_main.engine = conductor_main.make_engine(f"sqlite:///{db_path}")
     conductor_main.SessionLocal = conductor_main.sessionmaker(bind=conductor_main.engine)
 
     with conductor_main.SessionLocal() as db:
@@ -52,7 +52,7 @@ def test_handle_update_volume_garbage_datetime_ignored(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
 
     conductor_main.engine.dispose()
-    conductor_main.engine = conductor_main.create_engine(f"sqlite:///{db_path}", pool_pre_ping=True)
+    conductor_main.engine = conductor_main.make_engine(f"sqlite:///{db_path}")
     conductor_main.SessionLocal = conductor_main.sessionmaker(bind=conductor_main.engine)
 
     with conductor_main.SessionLocal() as db:
@@ -95,7 +95,7 @@ def test_list_all_volumes_carries_created_at_for_the_reconciler(monkeypatch, tmp
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
 
     conductor_main.engine.dispose()
-    conductor_main.engine = conductor_main.create_engine(f"sqlite:///{db_path}", pool_pre_ping=True)
+    conductor_main.engine = conductor_main.make_engine(f"sqlite:///{db_path}")
     conductor_main.SessionLocal = conductor_main.sessionmaker(bind=conductor_main.engine)
 
     with conductor_main.SessionLocal() as db:
@@ -122,7 +122,7 @@ def test_list_all_volumes_carries_created_at_for_the_reconciler(monkeypatch, tmp
 def test_a_failover_moves_the_volume_to_the_replicas_backend_and_type(monkeypatch, tmp_path):
     db_path = tmp_path / "conductor.sqlite"
     conductor_main.engine.dispose()
-    conductor_main.engine = conductor_main.create_engine(f"sqlite:///{db_path}", pool_pre_ping=True)
+    conductor_main.engine = conductor_main.make_engine(f"sqlite:///{db_path}")
     conductor_main.SessionLocal = conductor_main.sessionmaker(bind=conductor_main.engine)
     with conductor_main.SessionLocal() as db:
         db.execute(conductor_main.text(
@@ -151,7 +151,7 @@ def test_a_failover_moves_the_volume_to_the_replicas_backend_and_type(monkeypatc
 def test_a_cold_move_that_ends_clears_its_cancel_request(monkeypatch, tmp_path):
     db_path = tmp_path / "conductor.sqlite"
     conductor_main.engine.dispose()
-    conductor_main.engine = conductor_main.create_engine(f"sqlite:///{db_path}", pool_pre_ping=True)
+    conductor_main.engine = conductor_main.make_engine(f"sqlite:///{db_path}")
     conductor_main.SessionLocal = conductor_main.sessionmaker(bind=conductor_main.engine)
     with conductor_main.SessionLocal() as db:
         db.execute(conductor_main.text(
