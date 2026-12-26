@@ -16,6 +16,8 @@ import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { PageLoading, TableEmpty, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
+import ContainerTerminal from '../components/ContainerTerminal.jsx'
+import RegistriesModal from '../components/RegistriesModal.jsx'
 
 const stateType = s => (s === 'running' ? 'success' : s === 'error' ? 'error' : s === 'stopped' ? 'stopped' : s === 'unknown' ? 'warning' : 'pending')
 const POLICIES = [
@@ -31,7 +33,7 @@ export default function ContainersPage() {
   const [items, setItems] = useState([])
   const [networks, setNetworks] = useState([])
   const [selected, setSelected] = useState([])
-  const [modal, setModal] = useState(null) // 'create' | 'edit' | 'logs' | 'delete'
+  const [modal, setModal] = useState(null) // 'create' | 'edit' | 'logs' | 'shell' | 'registries' | 'delete'
   const [busy, setBusy] = useState(false)
   const [logs, setLogs] = useState('')
   const [name, setName] = useState('')
@@ -41,13 +43,16 @@ export default function ContainersPage() {
   const [mem, setMem] = useState('128')
   const [policy, setPolicy] = useState(POLICIES[0])
   const [force, setForce] = useState(false)
+  const [registries, setRegistries] = useState([])
+  const [registry, setRegistry] = useState(null)
 
   const one = selected.length === 1 ? selected[0] : null
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [c, t] = await Promise.all([api.getContainers(), api.getNetworks()])
+      const [c, t, r] = await Promise.all([api.getContainers(), api.getNetworks(), api.getRegistries().catch(() => ({ items: [] }))])
+      setRegistries(r.items || [])
       setItems(c.items || [])
       setNetworks((t.networks || t.items || t || []).filter(x => !x.external))
     } catch (e) {
@@ -73,7 +78,7 @@ export default function ContainersPage() {
     }
   }
 
-  const openCreate = () => { setName(''); setImage(''); setCpu('0.5'); setMem('128'); setPolicy(POLICIES[0]); setModal('create') }
+  const openCreate = () => { setName(''); setImage(''); setCpu('0.5'); setMem('128'); setPolicy(POLICIES[0]); setRegistry(null); setModal('create') }
   const openEdit = () => { setName(one.name); setCpu(String(one.cpu)); setMem(String(one.memory_mb)); setPolicy(policyOf(one.restart_policy)); setModal('edit') }
   const openDelete = () => { setForce(false); setModal('delete') }
   const settings = { name, cpu: Number(cpu), memory_mb: Number(mem), restart_policy: policy.value }
@@ -94,7 +99,9 @@ export default function ContainersPage() {
           actions={
             <SpaceBetween direction="horizontal" size="xs">
               <Button iconName="refresh" onClick={load} ariaLabel="Refresh" />
+              <Button onClick={() => setModal('registries')}>Registries</Button>
               <Button disabled={!one} onClick={showLogs}>Logs</Button>
+              <Button disabled={!one || one.status !== 'running'} onClick={() => setModal('shell')}>Shell</Button>
               <Button disabled={!one || one.status === 'running'} onClick={() => run(() => api.containerAction(one.id, 'start'))}>Start</Button>
               <Button disabled={!one || one.status !== 'running'} onClick={() => run(() => api.containerAction(one.id, 'stop'))}>Stop</Button>
               <Button disabled={!one} onClick={() => run(() => api.containerAction(one.id, 'restart'))}>Restart</Button>
@@ -134,12 +141,16 @@ export default function ContainersPage() {
             <Button variant="link" onClick={() => setModal(null)}>Cancel</Button>
             {modal === 'edit' && <Button variant="primary" loading={busy} disabled={!name || !one} onClick={() => run(() => api.updateContainer(one.id, settings), () => setSelected([]))}>Save</Button>}
             {modal === 'create' && <Button variant="primary" loading={busy} disabled={!name || !image || !net}
-              onClick={() => run(() => api.createContainer({ ...settings, image, network_id: net.value }))}>Create</Button>}
+              onClick={() => run(() => api.createContainer({ ...settings, image, network_id: net.value, ...(registry?.value ? { registry: registry.value } : {}) }))}>Create</Button>}
           </SpaceBetween>}>
           <SpaceBetween size="m">
             <FormField label="Name"><Input value={name} onChange={({ detail }) => setName(detail.value)} /></FormField>
             {modal === 'create' && <FormField label="Image" description="For example nginx:1.27. The node pulls it from the registry.">
               <Input value={image} onChange={({ detail }) => setImage(detail.value)} />
+            </FormField>}
+            {modal === 'create' && registries.length > 0 && <FormField label="Registry login" description="For a private image. It has to be a login at the registry in the name of the image.">
+              <Select selectedOption={registry} onChange={({ detail }) => setRegistry(detail.selectedOption)} placeholder="None"
+                options={[{ value: '', label: 'None' }, ...registries.map(r => ({ value: r.id, label: r.name, description: r.domain }))]} />
             </FormField>}
             {modal === 'create' && <FormField label="Network">
               <Select selectedOption={net} onChange={({ detail }) => setNet(detail.selectedOption)}
@@ -159,6 +170,8 @@ export default function ContainersPage() {
           <Box variant="code"><pre style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{logs}</pre></Box>
         </Modal>
       )}
+      {modal === 'shell' && one && <ContainerTerminal container={one} onDismiss={() => setModal(null)} />}
+      {modal === 'registries' && <RegistriesModal items={registries} reload={load} onDismiss={() => setModal(null)} />}
       {modal === 'delete' && (
         <DeleteModal
           visible

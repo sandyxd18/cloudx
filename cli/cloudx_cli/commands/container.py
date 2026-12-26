@@ -1,3 +1,6 @@
+import os
+import sys
+
 import click
 
 from cloudx_cli.app import cli
@@ -34,11 +37,13 @@ def container_show(ctx, ref):
 @click.option("--memory", "memory_mb", type=int, default=128, help="MB")
 @click.option("--security-group", "security_group_ids", multiple=True)
 @click.option("--restart-policy", type=POLICIES, default=None, help="Whether it is started again when it ends; always when left out")
+@click.option("--registry", default=None, help="Login for a private image (see `container registry`)")
 @click.pass_context
-def container_create(ctx, name, image, network_id, subnet_id, command, env, cpu, memory_mb, security_group_ids, restart_policy):
+def container_create(ctx, name, image, network_id, subnet_id, command, env, cpu, memory_mb, security_group_ids, restart_policy, registry):
     body = {"name": name, "image": image, "network_id": network_id, "cpu": cpu, "memory_mb": memory_mb,
             "command": list(command), "env": dict(e.split("=", 1) for e in env),
-            "security_group_ids": list(security_group_ids), **({"subnet_id": subnet_id} if subnet_id else {}), **({"restart_policy": restart_policy} if restart_policy else {})}
+            "security_group_ids": list(security_group_ids), **({"subnet_id": subnet_id} if subnet_id else {}), **({"restart_policy": restart_policy} if restart_policy else {}),
+            **({"registry": registry} if registry else {})}
     _output(_api("post", _u("/containers"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
 
 @container.command("update")
@@ -71,6 +76,63 @@ for _n in ("start", "stop", "restart"):
 @click.pass_context
 def container_logs(ctx, ref):
     click.echo(_api("get", _u(f"/containers/{ref}/logs"), ctx.obj["profile"])["logs"])
+
+@container.command("exec", context_settings={"ignore_unknown_options": True})
+@click.argument("ref")
+@click.argument("command", nargs=-1, type=click.UNPROCESSED)
+@click.option("--no-tty", is_flag=True, help="Without a terminal; that is also so when the input or the output is not one")
+@click.pass_context
+def container_exec(ctx, ref, command, no_tty):
+    """Run a command in a container, a shell when none is given: cloudx container exec web -- ls -l /"""
+    from cloudx_cli import terminal
+    tty = not no_tty and sys.stdin.isatty() and sys.stdout.isatty()
+    link = _api("post", _u(f"/containers/{ref}/exec"), ctx.obj["profile"], json={"command": list(command) or ["sh"], "tty": tty})
+    sys.exit(terminal.run(link["url"], tty, os.environ.get("REQUESTS_CA_BUNDLE")))
+
+@container.group("registry")
+def registry():
+    """Logins for private images"""
+
+REGISTRY = ["id", "name", "domain", "username"]
+
+@registry.command("list")
+@click.pass_context
+def registry_list(ctx):
+    _output(_api("get", _u("/registries"), ctx.obj["profile"])["items"], ctx.obj["fmt"], REGISTRY)
+
+@registry.command("show")
+@click.argument("ref")
+@click.pass_context
+def registry_show(ctx, ref):
+    _output(_api("get", _u(f"/registries/{ref}"), ctx.obj["profile"]), ctx.obj["fmt"])
+
+def _password(from_stdin: bool) -> str:
+    return sys.stdin.readline().rstrip("\n") if from_stdin else click.prompt("Password or token", hide_input=True)
+
+@registry.command("create")
+@click.argument("name")
+@click.option("--domain", required=True, help="As in the name of the image: ghcr.io, registry.example.com:5000, docker.io")
+@click.option("--username", required=True)
+@click.option("--password-stdin", is_flag=True, help="Read the password from the input instead of asking for it")
+@click.pass_context
+def registry_create(ctx, name, domain, username, password_stdin):
+    body = {"name": name, "domain": domain, "username": username, "password": _password(password_stdin)}
+    _output(_api("post", _u("/registries"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+@registry.command("login")
+@click.argument("ref")
+@click.option("--username", required=True)
+@click.option("--password-stdin", is_flag=True, help="Read the password from the input instead of asking for it")
+@click.pass_context
+def registry_login(ctx, ref, username, password_stdin):
+    """Another username or password for a registry"""
+    _output(_api("put", _u(f"/registries/{ref}/login"), ctx.obj["profile"], json={"username": username, "password": _password(password_stdin)}), ctx.obj["fmt"])
+
+@registry.command("delete")
+@click.argument("ref")
+@click.pass_context
+def registry_delete(ctx, ref):
+    _api("delete", _u(f"/registries/{ref}"), ctx.obj["profile"])
 
 @container.command("delete")
 @click.argument("ref")

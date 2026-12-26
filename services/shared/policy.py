@@ -348,7 +348,13 @@ _PROJECT_USER_ACTIONS = (
     "container:container:stop",
     "container:container:restart",
     "container:container:logs",
+    "container:container:exec",
     "container:container:delete",
+    "container:registry:create",
+    "container:registry:list",
+    "container:registry:show",
+    "container:registry:update",
+    "container:registry:delete",
     # messaging
     "messaging:queue:create",
     "messaging:queue:list",

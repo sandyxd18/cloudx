@@ -94,6 +94,8 @@ file_store_mount_root = /var/lib/cloudx/fs
 container_host =
 # How much memory such a node gives to containers, in MB; half of its memory when left out, because servers run on it too.
 # container_memory_mb = 4096
+# After how many hours an image that no container uses is removed from the node; 0 keeps them. Only images that the worker pulled.
+# container_image_keep_hours = 24
 # database_api_url = http://127.0.0.1:8019
 # messaging_api_url = http://127.0.0.1:8022
 # reservation_api_url = http://127.0.0.1:8023

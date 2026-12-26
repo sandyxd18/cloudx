@@ -79,7 +79,7 @@ Package names are `cloudx-<service>`. APIs marked *nginx* listen on a unix socke
 | `orchestration-api`, `orchestration-worker` | 8013 nginx | C | Stacks and auto-scaling groups |
 | `k8s-engine-api`, `k8s-engine-worker` | 8015 nginx | C | K3s clusters on CloudX VMs |
 | `container-api` | 8018 nginx | C | Single containers with a tenant IP |
-| `container-worker` | - | any node | Runs Docker containers (needs `docker.io`) |
+| `container-worker` | 6081 direct | any node | Runs Docker containers (needs `docker.io`), and the commands that users run in them ([container.md](container.md#commands-in-a-container)) |
 | `database-api` | 8019 nginx | C | PostgreSQL and MariaDB instances on a VM or container |
 | `messaging-api` | 8022 nginx | C | Message queues, topics and webhooks |
 | `reservation-api` | 8023 nginx | C | Capacity leases |

@@ -157,3 +157,47 @@ def test_the_dashboards_own_console_page_is_still_served_to_a_browser_that_reloa
 
     assert r.status_code != 404 or r.text != "Not found"
     assert r.status_code in (200, 503)   # the page, or "Dashboard not built yet" where the tests have no static files
+
+
+# ── a command in a container ────────────────────────────────────────────────────
+
+def test_a_command_in_a_container_is_piped_to_its_node(dash, monkeypatch):
+    opened = []
+    upstream = FakeUpstream(opened)
+    monkeypatch.setattr(dash.websockets, "connect", lambda url, **kw: opened.append(url) or upstream)
+    t = console_token.issue_exec_token("s1", "https://comp01.test:6081", 60)
+
+    with TestClient(dash.app).websocket_connect(f"/container-exec/{t}") as ws:
+        ws.receive_bytes()
+        ws.send_bytes(b"\0ls\n")
+        for _ in range(100):
+            if upstream.sent:
+                break
+            __import__("time").sleep(0.01)
+    assert opened == [f"wss://comp01.test:6081/exec/{t}"] and upstream.sent == [b"\0ls\n"]
+
+
+def test_a_console_token_and_an_exec_token_do_not_open_each_other(dash, monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+    opened = []
+    monkeypatch.setattr(dash.websockets, "connect", lambda url, **kw: opened.append(url))
+    execs = console_token.issue_exec_token("s1", "http://comp01.test:6081", 60)
+    for path in (f"/container-exec/{token()}", f"/console/{execs}/websockify", "/container-exec/garbage"):
+        with pytest.raises(WebSocketDisconnect), TestClient(dash.app).websocket_connect(path):
+            pass
+    assert opened == [] and TestClient(dash.app).get(f"/console/{execs}/vnc.html").status_code == 403
+
+
+def test_the_browser_hears_why_the_node_ended_it(dash, monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+
+    class Refuses(FakeUpstream):
+        close_code, close_reason = 1008, "this link is not valid any more"
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+    monkeypatch.setattr(dash.websockets, "connect", lambda url, **kw: Refuses([]))
+    t = console_token.issue_exec_token("s1", "http://comp01.test:6081", 60)
+    with TestClient(dash.app).websocket_connect(f"/container-exec/{t}") as ws, pytest.raises(WebSocketDisconnect) as e:
+        ws.receive_bytes()
+    assert (e.value.code, e.value.reason) == (1008, "this link is not valid any more")
