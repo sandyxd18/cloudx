@@ -66,6 +66,12 @@ CREATE DATABASE cloudx_key_manager OWNER cloudx;
 EOF
 ```
 
+The default limit of 100 connections is little for all services together:
+
+```bash
+sudo -u postgres psql -c "ALTER SYSTEM SET max_connections = 300" && sudo systemctl restart postgresql
+```
+
 RabbitMQ: the `cloudx` user.
 
 ```bash

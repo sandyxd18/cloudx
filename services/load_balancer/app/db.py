@@ -4,7 +4,8 @@ from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import Depends
-from sqlalchemy import create_engine, text
+from shared.db import make_engine
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -12,7 +13,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127
 CONTROLLER, TURN = 80_240_001, 80_240_002   # advisory locks: the one controller, and one load balancer at a time
 WAIT = "10s"
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_size=5, max_overflow=15)
+engine = make_engine(DATABASE_URL, most=20)
 SessionLocal = sessionmaker(bind=engine)
 
 

@@ -2,13 +2,12 @@
 from typing import Annotated
 
 from fastapi import Depends
-from shared.db import get_db_url
-from sqlalchemy import create_engine
+from shared.db import get_db_url, make_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 DATABASE_URL = get_db_url("cloudx_key_manager", "KEY_MANAGER_DATABASE_URL")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 

@@ -16,7 +16,8 @@ import requests
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import DateTime, Integer, String, UniqueConstraint, create_engine, select, text
+from shared.db import make_engine
+from sqlalchemy import DateTime, Integer, String, UniqueConstraint, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -33,7 +34,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127
 MAX_WINDOW = timedelta(days=30)
 NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 
 class Base(DeclarativeBase):

@@ -4,7 +4,8 @@ from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import Depends
-from sqlalchemy import create_engine, text
+from shared.db import make_engine
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/cloudx")
@@ -13,7 +14,7 @@ TYPES = ("lvm", "ceph")
 DEFAULT_TYPE = os.getenv("FILE_STORE_DEFAULT_TYPE", "").strip() or "lvm"
 CONTROLLER = 80_170_001   # advisory lock
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 
 

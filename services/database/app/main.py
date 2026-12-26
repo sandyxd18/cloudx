@@ -16,7 +16,8 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import Boolean, DateTime, Integer, String, UniqueConstraint, create_engine, func, or_, select, update
+from shared.db import make_engine
+from sqlalchemy import Boolean, DateTime, Integer, String, UniqueConstraint, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -37,7 +38,7 @@ PUBLIC_URL = os.getenv("DATABASE_PUBLIC_URL", "http://127.0.0.1:8019").rstrip("/
 ADMIN_USER = {"postgresql": "postgres", "mariadb": "root"}
 log = logging.getLogger("database-api")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 
 class Base(DeclarativeBase):

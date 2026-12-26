@@ -391,6 +391,17 @@ sudo systemctl restart cloudx-compute-api
 
 A value that is not a positive integer (`0`, `-1`, `abc`, empty) makes the unit stop with a message naming the unit and the key, and it is retried every 5 seconds. This key only applies to API units.
 
+### Connections to PostgreSQL
+
+Each API process keeps one connection and opens up to 15 (`load-balancer-api` 20) while it is busy. A controller with all services runs about 50 processes, so one controller keeps about 50 connections and three keep about 150. The default limit of PostgreSQL is 100, which a busy single controller can reach; what comes on top is refused with `sorry, too many clients already` and the API answers 500. Raise it:
+
+```bash
+sudo -u postgres psql -c "ALTER SYSTEM SET max_connections = 300"
+sudo systemctl restart postgresql     # the services connect again by themselves
+```
+
+See what is in use with `sudo -u postgres psql -c "select state, count(*) from pg_stat_activity group by 1"`. With the HA controllers the limit is set in Patroni, see [the HA tutorial](tutorials/ha-control-plane.md#8-day-two-notes).
+
 ### 6.2 Status and logs
 
 ```bash

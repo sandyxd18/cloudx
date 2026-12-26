@@ -6,7 +6,7 @@ from services.conductor.app import main as conductor
 
 @pytest.fixture
 def sent(monkeypatch, tmp_path):
-    engine = conductor.create_engine(f"sqlite:///{tmp_path / 'c.sqlite'}")
+    engine = conductor.make_engine(f"sqlite:///{tmp_path / 'c.sqlite'}")
     monkeypatch.setattr(conductor, "engine", engine)
     monkeypatch.setattr(conductor, "SessionLocal", conductor.sessionmaker(bind=engine))
     with engine.begin() as db:

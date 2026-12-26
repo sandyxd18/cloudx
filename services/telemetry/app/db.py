@@ -4,14 +4,14 @@ from typing import Annotated
 
 from fastapi import Depends
 from shared.config import load_service_config
-from shared.db import get_db_url
-from sqlalchemy import create_engine, text
+from shared.db import get_db_url, make_engine
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 load_service_config("telemetry-api")
 
 DATABASE_URL = get_db_url("cloudx")
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 

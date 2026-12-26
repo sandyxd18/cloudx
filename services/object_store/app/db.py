@@ -3,12 +3,12 @@ import os
 from typing import Annotated
 
 from fastapi import Depends
-from sqlalchemy import create_engine
+from shared.db import make_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/cloudx")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_size=5)
+engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
 
 
