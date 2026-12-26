@@ -27,8 +27,28 @@ def _callback(cluster_id: str, role: str, callback_url: str, callback_token: str
     )
 
 
-# the unit owns k3s: when the boot script exits systemd kills the whole cgroup, so every script ends here
+# The unit owns k3s: when the boot script exits systemd kills the whole cgroup, so every script ends here.
 _WAIT = "      wait\n"
+
+# An installed unit, and not `systemd-run`: cloud-init runs `runcmd` once, so after a reboot nothing would start k3s.
+_UNIT = """  - path: /etc/systemd/system/cloudx-k3s-boot.service
+    content: |
+      [Unit]
+      Description=K3s node of a CloudX cluster
+      After=network-online.target
+      Wants=network-online.target
+      StartLimitIntervalSec=0
+      [Service]
+      ExecStart=/usr/local/bin/cloudx-k3s-boot.sh
+      Delegate=yes
+      Restart=always
+      RestartSec=5
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - [ systemctl, daemon-reload ]
+  - [ systemctl, enable, --now, --no-block, cloudx-k3s-boot.service ]
+"""
 
 
 def render_master(cluster_id: str, name: str, join_token: str, admin_token: str, callback_url: str, callback_token: str) -> str:
@@ -54,7 +74,7 @@ def render_master(cluster_id: str, name: str, join_token: str, admin_token: str,
         "      done\n"
         + _callback(cluster_id, "master", callback_url, callback_token)
         + _WAIT
-        + "runcmd:\n  - [ systemd-run, --unit=cloudx-k3s-boot, --property=Delegate=yes, /usr/local/bin/cloudx-k3s-boot.sh ]\n"
+        + _UNIT
     )
 
 
@@ -84,5 +104,5 @@ def render_worker(cluster_id: str, master_ip: str, join_token: str, callback_url
         + _callback(cluster_id, "worker", callback_url, callback_token)
         + "      fi\n"
         + _WAIT
-        + "runcmd:\n  - [ systemd-run, --unit=cloudx-k3s-boot, --property=Delegate=yes, /usr/local/bin/cloudx-k3s-boot.sh ]\n"
+        + _UNIT
     )
