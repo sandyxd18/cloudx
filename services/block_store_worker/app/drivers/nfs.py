@@ -81,6 +81,11 @@ def delete(volume_name: str) -> None:
         log.warning("NFS: delete requested for non-existent volume %s", path)
 
 
+def size_bytes(volume_name: str) -> int:
+    """How large the disk in the file is."""
+    return int(json.loads(run(["qemu-img", "info", "-f", "qcow2", "--output=json", str(_vol_path(volume_name))], timeout=QEMU_IMG_TIMEOUT).stdout)["virtual-size"])
+
+
 def extend(volume_name: str, new_size_gb: int) -> None:
     """Resize volume file to new_size_gb."""
     path = _vol_path(volume_name)

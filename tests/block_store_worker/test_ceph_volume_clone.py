@@ -21,6 +21,7 @@ def test_copy_runs_rbd_cp_between_the_two_images(rbd):
 
 def test_a_ceph_volume_clone_copies_the_source_and_protects_nothing(rbd, monkeypatch):
     done = []
+    monkeypatch.setattr(ceph, "size_bytes", lambda name: 2 * 2 ** 30)
     monkeypatch.setattr(w, "conductor_update_volume", lambda vid, f: done.append(f))
     monkeypatch.setattr(w, "conductor_mark_volume_error", lambda vid, msg: done.append(("error", msg)))
 
