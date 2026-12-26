@@ -11,6 +11,7 @@ Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate k8s_engine`) f
 
 ### Fixed
 - A Kubernetes cluster that was made smaller could not grow again, and stayed in `SCALING`.
+- The servers of a Kubernetes cluster did not start K3s again after a reboot. Clusters made before have to be made again.
 - The dashboard could not make a Kubernetes cluster.
 - A cluster whose nodes were ready after the timeout stayed in `ERROR`.
 - A cluster accepted a number of masters other than one, names that no server can have, and the template of another project.
