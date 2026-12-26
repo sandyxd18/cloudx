@@ -32,7 +32,7 @@ from ..schemas import (
     VolumeAttachIn,
 )
 from ..serializers import obj_to_dict
-from ..service import (comma_list, format_comma_list, release_allocation, require_reach, segment_hosts, server_worker_payload,
+from ..service import (check_resize_quota, claim_size, comma_list, format_comma_list, release_allocation, require_reach, segment_hosts, server_worker_payload,
                        trusted_certificates)
 
 router = APIRouter()
@@ -130,6 +130,9 @@ def resize_server(ref: str, payload: ServerResizeIn, current: Annotated[dict, De
         raise HTTPException(status_code=409, detail=f"server must be ACTIVE or SHUTOFF to resize; current status is {server.status}")
     refuse_while_root_moves(server)
     flavor = require_flavor(db, payload.flavor, current)
+    check_resize_quota(db, server, flavor.vcpus, flavor.ram_mb)
+    # the larger of both until it is confirmed, so that a revert always fits
+    claim_size(server, max(flavor.vcpus, server.vcpus or 0), max(flavor.ram_mb, server.ram_mb or 0))
     # Snapshot original flavor for potential revert
     server.original_flavor = server.flavor
     server.original_vcpus = server.vcpus
@@ -156,6 +159,12 @@ def confirm_resize(ref: str, current: CurrentUser, db: DB):
     waiting = server.status == "VERIFY_RESIZE" or (server.status == "ACTIVE" and server.original_flavor)
     if not waiting:
         raise HTTPException(status_code=409, detail=f"server is not in VERIFY_RESIZE status (current: {server.status})")
+    try:
+        claim_size(server, server.vcpus, server.ram_mb)
+    except (HTTPException, requests.RequestException) as exc:   # it keeps the larger place, which is safe
+        log.warning("resize of %s confirmed, but placement did not change its place: %s", server.id, exc)
+    if (server.vcpus, server.ram_mb) != (server.original_vcpus, server.original_ram_mb):
+        server.lease_id = None   # a lease has places of one size
     server.status = server.original_status or "ACTIVE"
     server.original_flavor = None
     server.original_vcpus = None
@@ -176,6 +185,9 @@ def revert_resize(ref: str, current: CurrentUser, db: DB):
         raise HTTPException(status_code=409, detail="no resize snapshot found for this server")
     if server.status not in ("VERIFY_RESIZE", "ACTIVE", "ERROR"):
         raise HTTPException(status_code=409, detail=f"server must be in VERIFY_RESIZE status to revert a resize (current: {server.status})")
+    vcpus, ram_mb = server.original_vcpus or server.vcpus, server.original_ram_mb or server.ram_mb
+    check_resize_quota(db, server, vcpus, ram_mb)
+    claim_size(server, vcpus, ram_mb)
     # original_flavor is a name, or an id on a server resized before the name was stored
     original_flavor = get_flavor(db, server.original_flavor)
     server.flavor = server.original_flavor

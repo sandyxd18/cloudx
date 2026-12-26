@@ -65,4 +65,4 @@ Schema changes in `reservation`, `placement` and `compute`. Update `placement-ap
 
 - Leases cannot be changed after creation, and there are no quota, policy rules, events or billing for them yet.
 - No reservation of physical hosts or floating IPs, and no server is stopped to make room for a lease.
-- A resize changes nothing in placement, so a server of a lease that is resized keeps its slot of the old size until it moves.
+- A server of a lease that is resized leaves the lease: it needs an ordinary place on its node beside its slot, which stays with the lease. A revert takes it back; a confirm ends it.
