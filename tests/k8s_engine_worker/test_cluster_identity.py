@@ -21,7 +21,7 @@ TOKEN = "s3cret"
 COMPUTE_URL = "http://compute.test"
 IMAGE_URL = "http://image.test"
 CLUSTER = {"id": "cls-1234567890ab", "name": "c1", "project_id": "p2", "network_id": "net-p2",
-           "created_at": "2026-01-01T00:00:00", "join_token": "j", "admin_token": "a"}
+           "created_at": "2026-01-01T00:00:00", "key_id": "key-1", "agent": True, "image": "k3s", "master_flavor": "small", "worker_flavor": "small"}
 IDENTITY = {"sub": "k8s-cluster:cls-1234567890ab", "username": "k8s-engine", "role": "member", "roles": ["member"],
             "project_id": "p2", "scope_type": "project"}
 
@@ -83,7 +83,7 @@ def test_vm_calls_state_the_project_of_the_cluster_they_are_given(monkeypatch, c
 def test_record_status_and_read_calls_send_the_internal_token_only(monkeypatch, captured):
     monkeypatch.setenv("INTERNAL_TOKEN", TOKEN)
 
-    w._record_node("cls-1", "srv9", "master")
+    w._record_node("cls-1", "srv9", "master", "c1-master")
     w._delete_node_record("cls-1", "node-1")
     w._set_status("cls-1", "ACTIVE")
     w.tick()
@@ -207,7 +207,7 @@ def env(monkeypatch, tmp_path):
         with svc.SessionLocal() as db:
             return db.get(svc.Server, server_id).status
 
-    monkeypatch.setattr(w, "VM_IMAGE", p2_image["id"])
+    monkeypatch.setitem(CLUSTER, "image", p2_image["id"])
     return SimpleNamespace(projects=projects, status=status)
 
 

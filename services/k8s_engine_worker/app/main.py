@@ -6,6 +6,7 @@ from shared.config import load_service_config
 load_service_config("k8s-engine-worker")
 
 import datetime
+import json
 import logging
 import os
 import time
@@ -14,14 +15,17 @@ import requests
 from shared import catalog
 from shared.internal import internal_headers, on_behalf_headers
 from shared.k8s_cfg import render_master, render_worker
+from shared.key_client import fetch_passphrase
 
 log = logging.getLogger("k8s-engine-worker")
 CALLBACK_URL = os.getenv("CALLBACK_URL", "http://127.0.0.1:8015")
+# These three are for the workers of clusters made before 2.0: the others follow their template.
 VM_IMAGE = os.getenv("VM_IMAGE", "img-k3s-default")
 MASTER_FLAVOR = os.getenv("MASTER_FLAVOR", "m1.medium")
 WORKER_FLAVOR = os.getenv("WORKER_FLAVOR", "m1.small")
 INTERVAL = int(os.getenv("K8S_ENGINE_WORKER_INTERVAL", "5"))
 READY_TIMEOUT = int(os.getenv("READY_TIMEOUT", "900"))
+DRAIN_TIMEOUT = 300   # then a worker goes with what still runs on it
 TIMEOUT = "timeout waiting for nodes"
 _unanswered: set[str] = set()   # names of servers that were asked for without an answer: they can exist
 
@@ -36,6 +40,17 @@ def _compute() -> str:
 
 def _networking() -> str:
     return catalog.url("network").rstrip("/")
+
+
+class _NoKey(Exception):
+    """key-manager does not give the tokens of the cluster now."""
+
+
+def _tokens(cluster: dict) -> dict:
+    try:
+        return json.loads(fetch_passphrase(cluster["key_id"]))
+    except RuntimeError as exc:
+        raise _NoKey(str(exc)) from None
 
 
 def _sg_name(cluster_id: str) -> str:
@@ -111,7 +126,7 @@ def _passes(exc: Exception) -> bool:
     """A service that is away for a moment, for example while a controller goes: tried again until READY_TIMEOUT."""
     if isinstance(exc, requests.HTTPError) and exc.response is not None:
         return exc.response.status_code in (502, 503, 504)
-    return isinstance(exc, (requests.ConnectionError, requests.Timeout, catalog.CatalogError))
+    return isinstance(exc, (requests.ConnectionError, requests.Timeout, catalog.CatalogError, _NoKey))
 
 
 def _made_before(cluster: dict, name: str) -> str | None:
@@ -127,7 +142,7 @@ def _made_before(cluster: dict, name: str) -> str | None:
 
 def _create_vm(cluster: dict, name: str, flavor: str, user_data: str, security_groups: list[str] | None = None) -> str:
     """Create a VM on the cluster's network, as a member of the cluster's project."""
-    payload = {"name": name, "image": VM_IMAGE, "flavor": flavor, "network": cluster["network_id"], "user_data": user_data}
+    payload = {"name": name, "image": cluster.get("image") or VM_IMAGE, "flavor": flavor, "network": cluster["network_id"], "user_data": user_data}
     if security_groups:
         payload["security_groups"] = security_groups
     if name in _unanswered and (there := _made_before(cluster, name)):
@@ -157,8 +172,8 @@ def _delete_vm(server_id: str) -> bool:
     return True
 
 
-def _record_node(cluster_id: str, server_id: str, role: str, number: int | None = None) -> None:
-    payload = {"server_id": server_id, "role": role} | ({"number": number} if number else {})
+def _record_node(cluster_id: str, server_id: str, role: str, name: str, number: int | None = None) -> None:
+    payload = {"server_id": server_id, "role": role, "name": name} | ({"number": number} if number else {})
     r = requests.post(f"{_api()}/internal/k8s-engine/clusters/{cluster_id}/nodes",
                       json=payload, headers=internal_headers(), timeout=10)
     r.raise_for_status()
@@ -182,7 +197,7 @@ def _spawn(cluster: dict, role: str, name: str, flavor: str, user_data: str, num
     """Create the VM, then record it; a VM that cannot be recorded would be invisible to cleanup, so drop it."""
     server_id = _create_vm(cluster, name, flavor, user_data, [_cluster_sg(cluster)])
     try:
-        _record_node(cluster["id"], server_id, role, number)
+        _record_node(cluster["id"], server_id, role, name, number)
     except Exception:  # best-effort: the original error is re-raised after the orphan VM is removed
         _delete_vm(server_id)
         raise
@@ -192,18 +207,28 @@ def _spawn_workers(cluster: dict, master_ip: str, have: int, want: int) -> None:
     """Every worker gets a number that none had before: K3s keeps the password of a node under the node's name, so
     another server with the name of a deleted one is refused and never joins."""
     last = max(cluster.get("worker_serial") or 0, have)
+    ud = render_worker(cluster["id"], master_ip, _tokens(cluster)["join"], CALLBACK_URL)
     for n in range(last + 1, last + 1 + want - have):
-        ud = render_worker(cluster["id"], master_ip, cluster["join_token"], CALLBACK_URL, cluster["join_token"])
-        _spawn(cluster, "worker", f"{cluster['name']}-{cluster['id'][-6:]}-worker-{n}", WORKER_FLAVOR, ud, n)
+        _spawn(cluster, "worker", f"{cluster['name']}-{cluster['id'][-6:]}-worker-{n}", cluster.get("worker_flavor") or WORKER_FLAVOR, ud, n)
 
 
-def _expired(since: str | None) -> bool:
+def _expired(since: str | None, limit: int | None = None) -> bool:
     if not since:   # an API service before 1.0.42 does not say when a scale began
         return False
     at = datetime.datetime.fromisoformat(since.replace("Z", "+00:00"))
     if at.tzinfo is None:  # the API stores naive UTC
         at = at.replace(tzinfo=datetime.timezone.utc)
-    return (datetime.datetime.now(datetime.timezone.utc) - at).total_seconds() > READY_TIMEOUT
+    return (datetime.datetime.now(datetime.timezone.utc) - at).total_seconds() > (limit or READY_TIMEOUT)
+
+
+def _emptied(cluster: dict, node: dict) -> bool:
+    """Whether a worker can go. The first time, the agent of the cluster is asked to move its pods to other nodes."""
+    if not cluster.get("agent") or not node["ready"] or node.get("drained"):
+        return True
+    if not node.get("drain_since"):
+        requests.post(f"{_api()}/internal/k8s-engine/clusters/{cluster['id']}/nodes/{node['id']}/drain", headers=internal_headers(), timeout=10).raise_for_status()
+        return False
+    return _expired(node["drain_since"], DRAIN_TIMEOUT)
 
 
 def _remove_nodes(cluster_id: str, nodes: list[dict]) -> bool:
@@ -219,6 +244,9 @@ def reconcile_cluster(cluster: dict) -> None:
     masters = [n for n in nodes if n["role"] == "master"]
     workers = [n for n in nodes if n["role"] == "worker"]
     want = cluster.get("worker_count", 0)
+    if not cluster["key_id"] and status != "DELETING":   # a cluster of before: its tokens leave the database
+        requests.post(f"{_api()}/internal/k8s-engine/clusters/{cid}/seal", headers=internal_headers(), timeout=20).raise_for_status()
+        return
     master_ip = cluster.get("master_ip") or next((n["ip"] for n in masters if n["ip"]), None)
 
     if status == "DELETING":
@@ -236,8 +264,9 @@ def reconcile_cluster(cluster: dict) -> None:
             _set_status(cid, "ERROR", TIMEOUT)
             return
         if not masters:
-            ud = render_master(cid, cluster["name"], cluster["join_token"], cluster["admin_token"], CALLBACK_URL, cluster["join_token"])
-            _spawn(cluster, "master", f"{cluster['name']}-{cid[-6:]}-master", MASTER_FLAVOR, ud)
+            t = _tokens(cluster)
+            _spawn(cluster, "master", f"{cluster['name']}-{cid[-6:]}-master", cluster["master_flavor"] or MASTER_FLAVOR,
+                   render_master(cid, t["join"], t["admin"], t["agent"], CALLBACK_URL))
             return
         if not (any(n["ready"] for n in masters) and master_ip):
             return
@@ -252,7 +281,7 @@ def reconcile_cluster(cluster: dict) -> None:
             return
         late = [n for n in workers if not n["ready"]]
         if len(workers) > want:
-            _remove_nodes(cid, workers[want:])  # newest last
+            _remove_nodes(cid, [n for n in workers[want:] if _emptied(cluster, n)])  # newest last
         elif len(workers) == want and not late:
             _set_status(cid, "ACTIVE", "")
         elif _expired(cluster.get("scaling_since")):   # the cluster works with those that joined, and can be scaled again
@@ -271,6 +300,9 @@ def tick() -> None:
         r.raise_for_status()
         clusters = r.json()
         for cls in clusters:
+            if "key_id" not in cls:   # the API service is still of the release before
+                log.warning("k8s-engine-api is older than this worker: waiting")
+                return
             try:
                 reconcile_cluster(cls)
             except Exception as exc:  # best-effort: one cluster failing must not block the others

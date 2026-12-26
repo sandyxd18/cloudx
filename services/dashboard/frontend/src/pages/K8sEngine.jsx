@@ -40,6 +40,19 @@ export default function K8sEnginePage() {
   const [kubeconfigText, setKubeconfigText] = useState('')
   const [loadingKubeconfig, setLoadingKubeconfig] = useState(false)
 
+  // Nodes modal state
+  const [nodesOf, setNodesOf] = useState(null)
+  const [nodes, setNodes] = useState(null)
+
+  useEffect(() => {
+    if (!nodesOf) return undefined
+    let open = true
+    const load = () => api.getK8sNodes(nodesOf.id).then(r => open && setNodes(r)).catch(e => open && toast(e.message, 'error'))
+    load()
+    const timer = setInterval(load, 10000)
+    return () => { open = false; clearInterval(timer); setNodes(null) }
+  }, [nodesOf, toast])
+
   // Templates state
   const [templates, setTemplates] = useState([])
   const [loadingTemplates, setLoadingTemplates] = useState(true)
@@ -312,6 +325,9 @@ export default function K8sEnginePage() {
                         >
                           Scale
                         </Button>
+                        <Button variant="inline-link" onClick={() => setNodesOf(item)}>
+                          Nodes
+                        </Button>
                         <Button
                           variant="inline-link"
                           onClick={() => handleDownloadKubeconfig(item)}
@@ -553,6 +569,27 @@ export default function K8sEnginePage() {
               />
             </FormField>
           </SpaceBetween>
+        </Modal>
+      )}
+
+      {/* Modal: Nodes */}
+      {nodesOf && (
+        <Modal visible size="large" onDismiss={() => setNodesOf(null)} header={`Nodes: ${nodesOf.name}`}>
+          <Table
+            variant="embedded"
+            trackBy="id"
+            items={nodes || []}
+            loading={!nodes}
+            loadingText="Loading nodes"
+            empty={<TableEmpty title="No nodes yet" />}
+            columnDefinitions={[
+              { id: 'name', header: 'Name', cell: n => n.name || n.server_id },
+              { id: 'role', header: 'Role', cell: n => n.role },
+              { id: 'status', header: 'Status', cell: n => <ResourceStatus status={n.status} /> },
+              { id: 'ip', header: 'Address', cell: n => n.ip || '-' },
+              { id: 'version', header: 'Version', cell: n => n.version || '-' },
+            ]}
+          />
         </Modal>
       )}
 

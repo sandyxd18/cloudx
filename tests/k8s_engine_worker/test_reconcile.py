@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 from types import SimpleNamespace
 
@@ -8,13 +9,13 @@ import pytest
 
 from services.k8s_engine_worker.app import main as w
 
-JT, AT, IT = "jointoken_0123456", "admintoken_0123456", "internal_0123456789"
+JT, AT, GT, IT = "jointoken_0123456", "admintoken_0123456", "agenttoken_0123456", "internal_0123456789"
 
 
 def cluster(status="CREATING", nodes=None, workers=1, master_ip=None, age=10):
     created = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=age)).replace(tzinfo=None).isoformat()
     return {"id": "cls-1234567890ab", "name": "c1", "worker_count": workers, "network_id": "net-1", "project_id": "p1", "status": status,
-            "master_ip": master_ip, "created_at": created, "join_token": JT, "admin_token": AT, "nodes": nodes or []}
+            "master_ip": master_ip, "created_at": created, "nodes": nodes or [], "key_id": "key-1", "agent": True, "image": "img-t", "master_flavor": "big", "worker_flavor": "mid"}
 
 
 def n(role, sid, ready=False, ip=None, nid=None):
@@ -35,9 +36,15 @@ class Env:
         mp.setenv("K8S_ENGINE_API_URL", "http://k8s-engine.test:8015")
         mp.setenv("COMPUTE_API_URL", "http://compute.test:8003")
         w.CALLBACK_URL = "http://172.17.0.1:8015"
+        self.tokens = {"join": JT, "admin": AT, "agent": GT}
+        mp.setattr(w, "fetch_passphrase", lambda key: json.dumps(self.tokens) if self.tokens else self.no_key(key))
         mp.setattr(w.requests, "get", self.get)
         mp.setattr(w.requests, "post", self.post)
         mp.setattr(w.requests, "delete", self.delete)
+
+    @staticmethod
+    def no_key(key):
+        raise RuntimeError(f"key-manager unreachable while reading key {key}")
 
     @staticmethod
     def _r(code, body=None):
@@ -116,10 +123,10 @@ def test_master_first_with_exact_payload_then_node_recorded(env):
     (_, _, body), = env.servers()
     assert set(body) == {"name", "image", "flavor", "network", "user_data", "security_groups"}
     assert body["name"] == "c1-7890ab-master"
-    assert body["network"] == "net-1" and body["flavor"] == w.MASTER_FLAVOR and body["image"] == w.VM_IMAGE
-    assert "k3s server" in body["user_data"]
+    assert body["network"] == "net-1" and body["flavor"] == "big" and body["image"] == "img-t"
+    assert "k3s server" in body["user_data"] and all(t in body["user_data"] for t in (JT, AT, GT))
     (_, _, rec), = env.of("POST", "/nodes")
-    assert rec == {"server_id": "srv-1", "role": "master"}
+    assert rec == {"server_id": "srv-1", "role": "master", "name": "c1-7890ab-master"}
     assert len(env.servers()) == 1  # no worker before the master is ready
 
 
@@ -136,7 +143,8 @@ def test_workers_only_after_master_ready_and_only_missing_ones(env):
     env.clusters = [cluster(nodes=[n("master", "srv-1", True, "10.0.0.5"), n("worker", "srv-2")], workers=2, master_ip="10.0.0.5")]
     w.tick()
     (_, _, body), = env.servers()
-    assert "k3s agent --server https://10.0.0.5:6443" in body["user_data"] and body["name"].endswith("-worker-2")
+    assert "https://10.0.0.5:6443" in body["user_data"] and body["name"].endswith("-worker-2") and (body["flavor"], body["image"]) == ("mid", "img-t")
+    assert JT in body["user_data"] and AT not in body["user_data"] and GT not in body["user_data"]   # a worker is not the master
 
 
 def test_active_only_when_everything_ready(env):
@@ -179,6 +187,7 @@ def test_scale_up_down_and_active(env):
     w.tick()
     assert len(env.servers()) == 1 and env.servers()[0][2]["name"].endswith("-worker-3")
     env.calls.clear()
+    ws[1]["drained"] = True
     env.clusters = [cluster("SCALING", [ms] + ws, workers=1, master_ip="10.0.0.5")]
     w.tick()
     assert env.of("DELETE", "/servers/srv-w2") and not env.of("DELETE", "/servers/srv-w1")
@@ -191,7 +200,7 @@ def test_scale_up_down_and_active(env):
 
 def test_scale_down_to_zero_then_up_again(env):
     ms = n("master", "srv-m", True, "10.0.0.5")
-    env.clusters = [cluster("SCALING", [ms, n("worker", "srv-w1", True, "10.0.0.6", "node-w1")], workers=0, master_ip="10.0.0.5")]
+    env.clusters = [cluster("SCALING", [ms, {**n("worker", "srv-w1", True, "10.0.0.6", "node-w1"), "drained": True}], workers=0, master_ip="10.0.0.5")]
     w.tick()
     assert env.of("DELETE", "/servers/srv-w1")
     env.calls.clear()
@@ -210,7 +219,8 @@ def test_a_new_worker_gets_a_number_that_none_had_before(env):
     env.clusters = [scaling([n("worker", "srv-w2", True)], workers=3, worker_serial=4)]
     w.tick()
     assert [c[2]["name"][-8:] for c in env.servers()] == ["worker-5", "worker-6"]
-    assert [c[2] for c in env.of("POST", "/nodes")] == [{"server_id": "srv-1", "role": "worker", "number": 5}, {"server_id": "srv-2", "role": "worker", "number": 6}]
+    assert [c[2] for c in env.of("POST", "/nodes")] == [
+        {"server_id": f"srv-{i}", "role": "worker", "number": i + 4, "name": f"c1-7890ab-worker-{i + 4}"} for i in (1, 2)]
 
 
 def test_a_scale_that_takes_too_long_ends_with_the_workers_that_joined(env):
@@ -317,7 +327,7 @@ def test_delete_retries_a_migrating_vm_on_the_next_tick_and_keeps_the_cluster_ro
 def test_scale_down_keeps_the_node_record_of_a_migrating_vm(env):
     env.busy = {"srv-w2"}
     env.clusters = [cluster("SCALING", [n("master", "srv-m", True, "10.0.0.5"), n("worker", "srv-w1", True),
-                                        n("worker", "srv-w2", True)], workers=1, master_ip="10.0.0.5")]
+                                        {**n("worker", "srv-w2", True), "drained": True}], workers=1, master_ip="10.0.0.5")]
 
     w.tick()
 
@@ -466,7 +476,7 @@ def test_a_server_that_was_made_although_the_answer_got_lost_is_taken(env):
     w.tick()
     env.answer, env.named = None, {"c1-7890ab-master": "srv-9"}
     w.tick()
-    assert len(env.servers()) == 1 and env.of("POST", "/nodes")[0][2] == {"server_id": "srv-9", "role": "master"}
+    assert len(env.servers()) == 1 and env.of("POST", "/nodes")[0][2] == {"server_id": "srv-9", "role": "master", "name": "c1-7890ab-master"}
 
 
 @pytest.mark.parametrize("known,status", [(True, "ACTIVE"), (False, "DELETED"), (False, "ERROR"), (False, "DELETING")])
@@ -493,3 +503,76 @@ def test_a_scale_that_is_refused_goes_back_to_what_there_is(env):
     [(_, _, body)] = env.of("POST", "/status")
     assert body == {"status": "ACTIVE", "status_reason": "scaling failed: 413 Quota exceeded: max_instances", "count_workers": True}
     assert [c for c in env.calls if c[0] == "DELETE"] == []
+
+
+# --- the template, the tokens and the drain -------------------------------------------------------------------------
+
+def ago(seconds):
+    return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds)).replace(tzinfo=None).isoformat()
+
+
+def test_a_cluster_of_before_gets_workers_of_the_configuration(env):
+    before = {"agent": False, "image": None, "master_flavor": None, "worker_flavor": None}
+    env.clusters = [{**scaling([], workers=1), **before}]
+    w.tick()
+    (_, _, body), = env.servers()
+    assert (body["flavor"], body["image"]) == (w.WORKER_FLAVOR, w.VM_IMAGE)
+
+
+def test_tokens_in_the_database_are_moved_first(env):
+    env.clusters = [{**cluster(), "key_id": None}, {**cluster("ACTIVE"), "id": "cls-active", "key_id": None}]
+    w.tick()
+    assert len(env.of("POST", "/seal")) == 2 and env.servers() == []
+
+
+def test_a_cluster_that_is_deleted_needs_no_key(env):
+    env.clusters = [{**cluster("DELETING", [n("master", "srv-m")]), "key_id": None}]
+    w.tick()
+    assert env.of("POST", "/seal") == [] and env.of("DELETE", "/servers/srv-m")
+
+
+def test_an_older_api_service_is_waited_for(env):
+    c = cluster()
+    del c["key_id"]
+    env.clusters = [c]
+    w.tick()
+    assert env.calls == []
+
+
+def test_a_key_manager_that_is_away_does_not_end_a_cluster(env):
+    env.tokens = None
+    env.clusters = [cluster(nodes=[n("master", "srv-m", True, "10.0.0.5")], master_ip="10.0.0.5")]
+    w.tick()
+    assert env.of("POST", "/status") == [] and not env.of("DELETE", "/servers/srv-m") and env.servers() == []
+
+
+def shrink(env, **node):
+    env.calls.clear()
+    env.clusters = [scaling([n("worker", "srv-w1", True), {**n("worker", "srv-w2", True), **node}], workers=1)]
+    w.tick()
+    return bool(env.of("POST", "/nodes/node-srv-w2/drain")), bool(env.of("DELETE", "/servers/srv-w2"))
+
+
+def test_a_worker_is_emptied_before_it_goes(env):
+    assert shrink(env) == (True, False)
+    assert shrink(env, drain_since=ago(20)) == (False, False)
+    assert shrink(env, drain_since=ago(20), drained=True) == (False, True)
+    assert not env.of("DELETE", "/servers/srv-w1") and not env.of("POST", "/nodes/node-srv-w1/drain")
+
+
+def test_a_drain_ends_after_five_minutes(env):
+    assert shrink(env, drain_since=ago(290)) == (False, False) and shrink(env, drain_since=ago(310)) == (False, True)
+
+
+def test_a_worker_that_never_joined_or_has_no_agent_goes_at_once(env):
+    assert shrink(env, ready=False) == (False, True)
+    env.calls.clear()
+    env.clusters = [{**scaling([n("worker", "srv-w1", True)], workers=0), "agent": False}]
+    w.tick()
+    assert env.of("DELETE", "/servers/srv-w1") and not env.of("POST", "/nodes/node-srv-w1/drain")
+
+
+def test_all_that_go_are_emptied_together(env):
+    env.clusters = [scaling([n("worker", f"srv-w{i}", True) for i in range(3)], workers=0)]
+    w.tick()
+    assert len([c for c in env.calls if c[1].endswith("/drain")]) == 3

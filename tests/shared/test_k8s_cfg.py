@@ -1,137 +1,122 @@
+import json
+import os
+import re
+import subprocess
+
 import pytest
 import yaml
 
-from shared.k8s_cfg import render_master, render_worker
+from shared.k8s_cfg import REPORTED, render_master, render_worker
 
 CB = "http://172.17.0.1:8015"
-M = dict(cluster_id="cls-abc123", name="prod-1", join_token="jt_0123456789abcdef", admin_token="at_0123456789abcdef",
-         callback_url=CB, callback_token="ct_0123456789abcdef")
+URL = f"{CB}/internal/k8s-engine/clusters/cls-abc123"
+JOIN, ADMIN, AGENT = "jt_0123456789abcdef", "at_0123456789abcdef", "gt_0123456789abcdef"
+MASTER = dict(cluster_id="cls-abc123", join_token=JOIN, admin_token=ADMIN, agent_token=AGENT, callback_url=CB)
+WORKER = dict(cluster_id="cls-abc123", master_ip="10.0.0.7", join_token=JOIN, callback_url=CB)
 
 
-def test_master_cloud_config():
-    out = render_master(**M)
-    assert out.startswith("#cloud-config\n")
-    assert "k3s server --token jt_0123456789abcdef" in out
-    assert "token-auth-file=/etc/rancher/k3s/token-auth" in out
-    assert "at_0123456789abcdef,admin,admin,system:masters" in out
-    assert f"{CB}/internal/k8s-engine/clusters/cls-abc123/ready" in out
-    assert "X-Cluster-Token: ct_0123456789abcdef" in out
-    assert "X-Internal-Token" not in out
-    assert "/readyz" in out
+def files(text):
+    assert text.startswith("#cloud-config\n")
+    return {f["path"]: f for f in yaml.safe_load(text)["write_files"]}
 
 
-def test_worker_cloud_config():
-    out = render_worker("cls-abc123", "10.0.0.7", "jt_0123456789abcdef", CB, "ct_0123456789abcdef")
-    assert out.startswith("#cloud-config\n")
-    assert "k3s agent --server https://10.0.0.7:6443 --token jt_0123456789abcdef" in out
-    assert f"{CB}/internal/k8s-engine/clusters/cls-abc123/ready" in out
-    assert "X-Cluster-Token: ct_0123456789abcdef" in out
-    assert "X-Internal-Token" not in out
-    assert '\\"role\\":\\"worker\\"' in out
-    assert '\\"role\\":\\"master\\"' in render_master(**M)
+M, W = files(render_master(**MASTER)), files(render_worker(**WORKER))
 
 
-@pytest.mark.parametrize("field,bad", [
-    ("name", "Bad Name"), ("name", "a;rm -rf /"), ("cluster_id", "cls-1; id"),
-    ("join_token", "a'b"), ("join_token", "a\nb"), ("admin_token", "a b"), ("callback_token", "x$(id)"),
-    ("callback_url", "http://x;id"),
-])
-def test_master_rejects_unsafe_values(field, bad):
-    with pytest.raises(ValueError):
-        render_master(**{**M, field: bad})
+def test_the_configuration_of_k3s():
+    path = "/etc/rancher/k3s/config.yaml"
+    assert yaml.safe_load(M[path]["content"]) == {"token": JOIN, "kube-apiserver-arg": ["token-auth-file=/etc/rancher/k3s/token-auth"]}
+    assert yaml.safe_load(W[path]["content"]) == {"server": "https://10.0.0.7:6443", "token": JOIN}
+    assert M["/etc/rancher/k3s/token-auth"]["content"] == f"{ADMIN},admin,admin,system:masters\n"
 
 
-def test_worker_rejects_unsafe_values():
-    with pytest.raises(ValueError):
-        render_worker("cls-1", "10.0.0.7; id", "jt_0123456789abcdef", CB, "ct_0123456789abcdef")
-    with pytest.raises(ValueError):
-        render_worker("cls-1", "10.0.0.7", "a'b", CB, "ct_0123456789abcdef")
+def test_who_can_read_the_tokens():
+    for f in (*M.values(), *W.values()):
+        if any(t in f["content"] for t in (JOIN, ADMIN, AGENT)):
+            assert f["permissions"] in ("0600", "0700"), f["path"]
+
+
+def test_a_worker_has_only_the_token_to_join():
+    text = render_worker(**WORKER)
+    assert JOIN in text and "token-auth" not in text and "agent.py" not in text
 
 
 def test_k3s_starts_again_after_a_reboot():
     """cloud-init runs `runcmd` once in the life of a server, so what it starts has to be a unit that is installed and enabled."""
-    m = render_master('cls-1', 'c1', 'j' * 16, 'a' * 16, 'http://10.0.0.1:8015', 't' * 16)
-    w = render_worker('cls-1', '10.0.0.5', 'j' * 16, 'http://10.0.0.1:8015', 't' * 16)
-    for cfg in map(yaml.safe_load, (m, w)):
-        files = {f["path"]: f for f in cfg["write_files"]}
-        script, unit = files["/usr/local/bin/cloudx-k3s-boot.sh"], files["/etc/systemd/system/cloudx-k3s-boot.service"]["content"]
-        assert script["permissions"] == "0700" and script["content"].endswith("\nwait\n")   # its exit would end k3s
-        for line in ("ExecStart=/usr/local/bin/cloudx-k3s-boot.sh", "Restart=always", "WantedBy=multi-user.target",
-                     "Delegate=yes"):   # kubelet needs the cgroup subtree, else kubepods is missing
-            assert line in unit.splitlines(), line
-        assert cfg["runcmd"] == [["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", "--no-block", "cloudx-k3s-boot.service"]]
+    for got, role, cfg, more in ((M, "server", render_master(**MASTER), ["cloudx-k8s-agent"]), (W, "agent", render_worker(**WORKER), [])):
+        unit = got["/etc/systemd/system/k3s.service"]["content"].splitlines()
+        for line in (f"ExecStart=/usr/local/bin/k3s {role}", "Restart=always", "Delegate=yes", "KillMode=process", "WantedBy=multi-user.target"):
+            assert line in unit, line
+        assert yaml.safe_load(cfg)["runcmd"] == [["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", "--no-block", "k3s", "cloudx-k3s-report", *more]]
+        for path, f in got.items():
+            if path.endswith(".service"):
+                assert "WantedBy=multi-user.target" in f["content"] and not re.search(r"[{}]", f["content"]), path
 
 
-# --- the worker only reports ready once its own node is Ready in the cluster ---------------------------------------
-import os
-import stat
-import subprocess
-import textwrap
+def test_the_agent_program_comes_from_the_service():
+    unit, curl = M["/etc/systemd/system/cloudx-k8s-agent.service"]["content"], M["/etc/cloudx-k8s-agent.curl"]["content"]
+    assert "-K /etc/cloudx-k8s-agent.curl" in unit and AGENT not in unit   # not in the list of processes
+    assert f'url = "{URL}/agent"' in curl and f"X-Cluster-Agent: {AGENT}" in curl
+    assert json.loads(M["/etc/cloudx-k8s-agent.json"]["content"]) == {"url": URL, "token": AGENT}
 
 
-def _boot_script(cfg: str) -> str:
-    """The body of /usr/local/bin/cloudx-k3s-boot.sh from a rendered cloud-config."""
-    lines = cfg.split("    content: |\n", 1)[1].split("  - path: /etc/systemd", 1)[0].splitlines()
-    return textwrap.dedent("\n".join(lines)) + "\n"
+def test_pods_do_not_get_the_user_data_of_their_node():
+    for got in (M, W):
+        assert "ExecStartPre=/usr/local/sbin/cloudx-node-guard" in got["/etc/systemd/system/k3s.service"]["content"]
+        guard = got["/usr/local/sbin/cloudx-node-guard"]
+        assert guard["permissions"] == "0755" and "-i cni0 -d 169.254.169.254 -j DROP" in guard["content"]
+        assert subprocess.run(["bash", "-n"], input=guard["content"], text=True).returncode == 0
 
 
-def _run_boot_script(tmp_path, cfg, ready_after):
-    """Run the worker boot script with stand-ins for k3s, curl and sleep. `k3s kubectl` answers False until it was asked
-    `ready_after` times, then True (a node that never joins: ready_after=None). Returns (kubectl asks, curl calls)."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    state = tmp_path / "asked"
-    state.write_text("0")
-    curl_log = tmp_path / "curl.log"
-    stubs = {
-        "k3s": f"""#!/bin/bash
-case "$1" in
-  agent) exit 0 ;;
-  kubectl)
-    n=$(( $(cat {state}) + 1 )); echo $n > {state}
-    echo "$@" >> {tmp_path}/kubectl.log
-    if [ "{ready_after}" != "None" ] && [ $n -ge {ready_after if ready_after is not None else 0} ]; then echo True; else echo False; fi ;;
-esac
-""",
-        "curl": f"#!/bin/bash\necho \"$@\" >> {curl_log}\nexit 0\n",
-        "sleep": "#!/bin/bash\nexit 0\n",
-    }
-    for name, body in stubs.items():
-        path = bin_dir / name
-        path.write_text(body)
-        path.chmod(path.stat().st_mode | stat.S_IEXEC)
-    script = tmp_path / "boot.sh"
-    script.write_text(_boot_script(cfg))
-    subprocess.run(["bash", str(script)], env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}, check=True, timeout=30)
-    calls = curl_log.read_text().splitlines() if curl_log.exists() else []
-    return int(state.read_text()), calls
+@pytest.mark.parametrize("render, base, field, bad", [
+    (render_master, MASTER, "cluster_id", "cls-1; id"), (render_master, MASTER, "join_token", "a'b"), (render_master, MASTER, "admin_token", "a b"),
+    (render_master, MASTER, "agent_token", "x$(id)"), (render_master, MASTER, "callback_url", "http://x;id"), (render_master, MASTER, "join_token", "a\nb"),
+    (render_worker, WORKER, "master_ip", "10.0.0.7; id"), (render_worker, WORKER, "join_token", "a'b"), (render_worker, WORKER, "cluster_id", "")])
+def test_unsafe_values_are_refused(render, base, field, bad):
+    with pytest.raises(ValueError):
+        render(**{**base, field: bad})
 
 
-WORKER = ("cls-abc123", "10.0.0.7", "jt_0123456789abcdef", CB, "ct_0123456789abcdef")
+def report(tmp_path, got, ready=True, heard=True):
+    """Runs the script with stand-ins for k3s, curl and the rest. Returns (exit code, call of curl, calls of k3s, whether it is marked as done)."""
+    b = tmp_path / "bin"
+    b.mkdir(exist_ok=True)
+    log = {n: tmp_path / n for n in ("curl.log", "k3s.log")}
+    [p.unlink(missing_ok=True) for p in log.values()]
+    for name, body in {
+        "k3s": f'echo "$@" >> {log["k3s.log"]}; [ {int(ready)} = 1 ] || {{ echo False; case "$*" in *readyz*) exit 1;; esac; exit 0; }}; echo True',
+        "curl": f'printf "%s\\n" "$@" > {log["curl.log"]}; exit {0 if heard else 22}',
+        "hostname": 'if [ "$1" = -I ]; then echo "10.0.0.5 10.42.0.1"; else echo C1-Master; fi',
+        "base64": "cat >/dev/null; echo Q0E=",
+    }.items():
+        (b / name).write_text(f"#!/bin/bash\n{body}\n")
+        (b / name).chmod(0o755)
+    ca, done = tmp_path / "ca.crt", tmp_path / "reported"
+    ca.write_text("CA")
+    done.unlink(missing_ok=True)
+    script = got["/usr/local/sbin/cloudx-k3s-report"]["content"].replace("/var/lib/rancher/k3s/server/tls/server-ca.crt", str(ca)).replace(REPORTED, str(done))
+    rc = subprocess.run(["bash", "-c", script], env={**os.environ, "PATH": f"{b}:{os.environ['PATH']}"}, timeout=20).returncode
+    return rc, log["curl.log"].read_text().splitlines() if log["curl.log"].exists() else [], log["k3s.log"].read_text(), done.exists()
 
 
-def test_the_worker_reports_ready_only_after_its_node_is_ready(tmp_path):
-    asked, curl_calls = _run_boot_script(tmp_path, render_worker(*WORKER), ready_after=3)
-
-    assert asked == 3                      # it kept asking until the node answered Ready
-    assert len(curl_calls) == 1 and "/clusters/cls-abc123/ready" in curl_calls[0]
-
-
-def test_a_worker_whose_node_never_joins_never_reports_ready(tmp_path):
-    asked, curl_calls = _run_boot_script(tmp_path, render_worker(*WORKER), ready_after=None)
-
-    assert asked >= 100                    # about ten minutes of five-second checks, then it gives up
-    assert curl_calls == []                # the cluster then ends in ERROR at the ready timeout, not in a false ACTIVE
+def test_the_master_reports_with_its_ca(tmp_path):
+    rc, curl, k3s, done = report(tmp_path, M)
+    assert (rc, done) == (0, True) and "/readyz" in k3s and curl[-1] == f"{URL}/ready" and f"X-Cluster-Agent: {AGENT}" in curl
+    assert json.loads(curl[curl.index("-d") + 1]) == {"role": "master", "ip": "10.0.0.5", "node_name": "c1-master", "ca": "Q0E="}
 
 
-def test_the_worker_asks_its_own_node_through_the_kubelet_credentials(tmp_path):
-    _run_boot_script(tmp_path, render_worker(*WORKER), ready_after=1)
+def test_a_worker_reports_when_its_own_node_is_ready(tmp_path):
+    """A node that cannot join must not report: the cluster would be ACTIVE without it."""
+    rc, curl, k3s, done = report(tmp_path, W)
+    assert (rc, done) == (0, True) and "--kubeconfig /var/lib/rancher/k3s/agent/kubelet.kubeconfig get node c1-master" in k3s
+    assert f"X-Cluster-Token: {JOIN}" in curl and json.loads(curl[curl.index("-d") + 1]) == {"role": "worker", "ip": "10.0.0.5", "node_name": "c1-master"}
 
-    asked = (tmp_path / "kubectl.log").read_text()
-    assert "--kubeconfig /var/lib/rancher/k3s/agent/kubelet.kubeconfig" in asked
-    assert "get node" in asked and "Ready" in asked
 
-
-def test_the_worker_script_has_no_fixed_sleep_before_the_callback():
-    script = _boot_script(render_worker(*WORKER))
-    assert "sleep 20" not in script
+@pytest.mark.parametrize("got", [M, W])
+def test_what_did_not_work_is_tried_again(tmp_path, got):
+    rc, curl, _, done = report(tmp_path, got, ready=False)
+    assert rc != 0 and curl == [] and not done
+    rc, curl, _, done = report(tmp_path, got, heard=False)
+    assert rc != 0 and curl and not done
+    unit = got["/etc/systemd/system/cloudx-k3s-report.service"]["content"]
+    assert "Restart=on-failure" in unit and "StartLimitIntervalSec=0" in unit and f"ConditionPathExists=!{REPORTED}" in unit

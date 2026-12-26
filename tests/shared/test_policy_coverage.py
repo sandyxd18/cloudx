@@ -16,7 +16,7 @@ INLINE_ACTIONS = {"dns:zone:trust", "block-store:volume:force-delete", "block-st
                   "object-store:version:get", "object-store:version:delete"}   # GET and DELETE of an object with a version_id
 
 # services whose app is one main.py; they are imported anew so that every require() runs again
-SINGLE_MODULE_SERVICES = ("placement", "ha", "image", "event", "container", "reservation")
+SINGLE_MODULE_SERVICES = ("placement", "ha", "image", "event", "container", "reservation", "k8s_engine")
 
 
 def _import_every_service(monkeypatch, tmp_path):
@@ -46,4 +46,4 @@ def test_every_action_is_used_by_a_route_or_is_a_known_inline_action(monkeypatch
         f"in the table but gated nowhere: {sorted(set(policy.DEFAULT_RULES) - used)}; "
         f"gated but not in the table: {sorted(used - set(policy.DEFAULT_RULES))}"
     )
-    assert len(policy.DEFAULT_RULES) == 380
+    assert len(policy.DEFAULT_RULES) == 390

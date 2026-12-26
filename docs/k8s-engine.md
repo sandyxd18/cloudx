@@ -4,15 +4,38 @@
 
 ## Flow
 
-1. `cloudx cluster create` creates a cluster row with status `CREATING`, along with a random `join_token` and `admin_token`. The API only records the intent.
+1. `cloudx cluster create` checks that the image and the flavors of the template still exist, makes the tokens of the cluster, keeps them in key-manager, and creates a cluster row with status `CREATING`. The API only records the intent.
 2. `cloudx-k8s-engine-worker` (controller, polls every 5 seconds) creates the master VM through the compute API with cloud-config `user_data`.
-3. The master VM runs `k3s server`, waits for `/readyz`, then calls the callback `POST /internal/k8s-engine/clusters/{id}/ready` on the controller.
-4. Once the master is ready, the worker creates `worker_count` worker VMs. Each worker runs `k3s agent`, waits until its own node is `Ready` in the cluster (it asks the master with the kubelet's credentials, for up to ten minutes), and only then calls the same callback. A worker that cannot join never calls back.
+3. On the master, systemd starts K3s, the agent, and a unit that reports. That one waits for `/readyz`, then calls `POST /internal/k8s-engine/clusters/{id}/ready` on the controller with the address of the master and the CA certificate of the cluster.
+4. Once the master is ready, the worker creates `worker_count` worker VMs. Each one waits until its own node is `Ready` in the cluster (it asks the master with the kubelet's credentials), and only then calls the same callback. A worker that cannot join never reports.
 5. All nodes ready: status `ACTIVE`. Past `READY_TIMEOUT` (900 seconds): status `ERROR` with the `status_reason` `timeout waiting for nodes`. The nodes stay, and when all of them report ready after all, the cluster goes on by itself: to `ACTIVE`, or to `SCALING` when workers were not made yet.
 
 A service that does not answer for a moment (no connection, 502, 503, 504) does not end a cluster: the worker tries again every 5 seconds, until that timeout. What is refused, such as a quota, ends the creation at once, with the reason.
 
 A callback is used because the controller and compute have no route to the tenant network. The VM must be able to reach `callback_url`.
+
+## Agent
+
+The master runs a small program, `cloudx-k8s-agent`. Every 10 seconds it tells the API how the nodes are and asks what there is to do: drain a node, or delete the node object of a server that is gone. It only makes connections to `callback_url`, with a token of its own, and nothing connects to it.
+
+The master gets the program from the API at every start of the agent, and the agent starts again by itself when the API has another version. So an upgrade of CloudX also upgrades the agents.
+
+`cloudx cluster node list <id>` shows what it sees:
+
+| Status | Meaning |
+|---|---|
+| `BUILDING` | the server exists, its node did not join yet |
+| `READY`, `NOT_READY` | what Kubernetes says |
+| `DRAINING` | its pods are moved to other nodes, and then it is deleted |
+| `UNKNOWN` | the agent has said nothing for a minute, or the cluster has none |
+
+## Tokens
+
+A cluster has three tokens: one to join, one of the administrator (it is in the kubeconfig), one of the agent. They are one secret in key-manager, which belongs to the service and not to the project; the database has only hashes of the first and the last. Without key-manager no cluster can be made and no kubeconfig be read; clusters that run are not affected. The secret is deleted with the cluster.
+
+The servers get the tokens in their user data. Pods cannot read that: the nodes drop what pods send to `169.254.169.254`. A pod with `hostNetwork: true` still can.
+
+The kubeconfig has the CA of the cluster, and `tls-server-name: kubernetes.default.svc`. With that name it also works through a floating IP: change only the address in `server`.
 
 ## Security group
 
@@ -34,7 +57,7 @@ sudo scripts/build-k3s-image.sh --base-image /var/lib/cloudx/images/ubuntu-24.04
 sudo scripts/build-k3s-image.sh --base-image ubuntu.img --dry-run   # only prints the steps
 ```
 
-The script copies the `k3s` binary and the airgap tarball into a copy of the image, then uploads it as `k3s-ubuntu`. The base image is not changed. The default K3s version is `v1.30.2+k3s1`.
+The script copies the `k3s` binary and the airgap tarball into a copy of the image, then uploads it as `k3s-ubuntu`. The base image is not changed. The default K3s version is `v1.30.2+k3s1`. The `k8s_version` of a template is a label: the image decides which version runs, and `cloudx cluster node list` shows it.
 
 ## Worker configuration
 
@@ -51,42 +74,52 @@ worker_flavor = m1.small
 ready_timeout = 900
 ```
 
-`internal_token` is taken from `/etc/cloudx/cloudx.conf`.
+`vm_image`, `master_flavor` and `worker_flavor` are only for new workers of clusters that were made before the agent existed; every other cluster follows its template. `internal_token` is taken from `/etc/cloudx/cloudx.conf`.
 
 ## Usage
 
 ```bash
-cloudx k8s-template create tpl-k3s --image k3s-ubuntu
+cloudx k8s-template create tpl-k3s --image k3s-ubuntu --master-flavor medium --worker-flavor small
 cloudx cluster create demo --template <tpl-id> --network <net-id> --workers 1
 cloudx cluster list            # columns status, master_ip, status_reason
 cloudx cluster scale <id> --workers 2
+cloudx cluster node list <id>
 cloudx cluster kubeconfig <id> > kubeconfig
 cloudx cluster delete <id>     # status DELETING; the worker deletes all VMs and then the row
 ```
 
-The name of a cluster is part of the host names of its nodes: lower case letters, digits and `-` (not first or last), at most 40 characters. The template has to be one that you can see.
+The name of a cluster is part of the host names of its nodes: lower case letters, digits and `-` (not first or last), at most 40 characters. The template has to be one that you can see, and its image and flavors have to be there for you: this is checked when the template is made and again for every cluster. A master needs at least 2 GB of memory.
 
 `scale` is only accepted when `ACTIVE` (409 otherwise), with 0 to 100 workers. A scale that is refused, for example by a quota, puts the cluster back to `ACTIVE` with the workers that are there and the reason in `status_reason`. So does a scale whose new workers did not join within `READY_TIMEOUT`; those workers are deleted. A smaller number deletes the newest workers first.
 
+A cluster that gets smaller loses its newest workers. Each one is drained first, as `kubectl drain` does, for at most 5 minutes; then it is deleted with what still runs on it, and its node object goes too. Pods without a controller and data in `emptyDir` are lost.
+
 Workers are numbered, and a number is never used again: K3s keeps the password of a node under its name, and refuses another server with the name of a deleted one. The workers that a cluster gets after the upgrade from a release before 1.0.42 start at 101. A template that a cluster uses cannot be deleted (409). `kubeconfig` only when `ACTIVE` or `SCALING` and once `master_ip` is set.
+
+## Quota, policy and events
+
+`max_clusters` (5) is a quota of the project, and of the domain. The servers of a cluster also count as servers. The actions are `k8s:cluster:*` and `k8s:template:*`, see [policy.md](policy.md); a rule on `k8s:cluster:kubeconfig` decides who can be administrator of the clusters of a project. The events are `cluster.create`, `cluster.update`, `cluster.error` and `cluster.delete`.
+
+## Clusters made before the agent
+
+They go on, can be scaled, and their tokens go from the database to key-manager by themselves. They get no agent: their nodes show `UNKNOWN`, a worker is deleted without a drain and its node object stays (`kubectl delete node`), and their kubeconfig has `insecure-skip-tls-verify`. New workers follow the configuration of the worker service and not the template. Make a new cluster to get the rest.
+
+Upgrade `cloudx-k8s-engine-api` on every controller before `cloudx-k8s-engine-worker`, and make or scale no clusters in between: a worker service of the release before cannot read the tokens.
 
 ## Troubleshooting
 
-- A cluster stuck in `CREATING` that has fewer nodes than expected: a worker that cannot reach the master never reports ready, so the cluster ends in `ERROR` at the timeout instead of showing `ACTIVE`. Check the security group of the cluster, and `/var/log/k3s.log` on the worker.
+- A cluster stuck in `CREATING` that has fewer nodes than expected: a worker that cannot reach the master never reports ready, so the cluster ends in `ERROR` at the timeout instead of showing `ACTIVE`. Check the security group of the cluster, and `journalctl -u k3s` on the worker.
 - A cluster stuck in `CREATING`: check `cloudx cluster show <id>` (`status_reason`), `journalctl -u cloudx-k8s-engine-worker`, and whether the VMs can reach `callback_url`.
-- On the VM: `journalctl -u cloudx-k3s-boot` and `/var/log/k3s.log`.
+- On the VM: `journalctl -u k3s -u cloudx-k3s-report -u cloudx-k8s-agent`.
+- Nodes stay `UNKNOWN`: the agent does not reach `callback_url`, or the cluster is older than the agent.
 - **The nodes of a cluster made before 1.0.42 do not start K3s again after a reboot**, a stop or a move by instance HA, while CloudX still shows `ACTIVE`. The nodes have no login, so such a cluster has to be made again. Until then do not reboot or stop its servers.
 - `ERROR`: the recorded VMs are cleaned up when the cluster is deleted; delete the cluster and create it again.
 
 ## Limitations
 
 - No control plane HA (`master_count` other than 1 is refused), no version upgrades, no autoscaler.
-- A deleted worker stays in `kubectl get nodes` as `NotReady`: delete it there with `kubectl delete node`.
 - The K3s image is built by hand; the K3s version is fixed by the image.
-- Tokens are stored in plaintext in the DB; the kubeconfig uses a bearer token with `insecure-skip-tls-verify`.
-- `master_flavor`, `worker_flavor` and `vm_image` come from the worker configuration, not from the cluster template.
-- Cluster VMs are created as a member of the cluster's project and count against its quota. `VM_IMAGE` must be public or owned by that project, and `MASTER_FLAVOR` and `WORKER_FLAVOR` must be public. VMs of clusters created by earlier versions stay in the `admin` project; the worker deletes them with the internal identity.
-- The `ready` callback matches nodes by role and IP; the first node that is not ready is used when the IP is not yet known.
+- Cluster VMs are created as a member of the cluster's project and count against its quota. VMs of clusters created by earlier versions stay in the `admin` project; the worker deletes them with the internal identity.
 - The existing CSI/CCM are not yet connected to a real cluster.
 - Lab size: 1 master + 1-2 small workers (compute with 8 GB).
 - Depends on VMs being able to reach the k8s-engine API on the controller.

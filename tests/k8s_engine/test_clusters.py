@@ -35,7 +35,7 @@ def test_k8s_engine_crud(monkeypatch, tmp_path: Path):
         "k8s_version": "v1.30.2+k3s1",
         "master_flavor": "m1.medium",
         "worker_flavor": "m1.small",
-        "image_id": "img-ubuntu-2204",
+        "image_id": "img-1",
         "network_driver": "ovn",
         "volume_driver": "cloudx-csi"
     }

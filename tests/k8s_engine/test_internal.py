@@ -41,7 +41,6 @@ def test_user_api_never_leaks_tokens(ctx):
     c, _, cid = ctx
     for r in (c.get("/clusters", headers=AUTH).json()[0], c.get(f"/clusters/{cid}", headers=AUTH).json()):
         assert "join_token" not in r and "admin_token" not in r
-    assert "join_token" in c.get("/internal/k8s-engine/clusters", headers=IH).json()[0]
 
 
 def test_ready_callback_as_vm_sends_it(ctx):
@@ -55,26 +54,26 @@ def test_ready_callback_as_vm_sends_it(ctx):
     assert got["master_ip"] == "10.0.0.50" and [n["ready"] for n in got["nodes"]] == [True]
 
 
-def cluster_token(c, cid):
-    return {"X-Cluster-Token": next(x["join_token"] for x in c.get("/internal/k8s-engine/clusters", headers=IH).json() if x["id"] == cid)}
+def cluster_token(peers, nth=1):
+    return {"X-Cluster-Token": peers.tokens(nth)["join"]}
 
 
-def test_ready_accepts_the_clusters_own_token(ctx):
+def test_ready_accepts_the_clusters_own_token(ctx, peers):
     c, _, cid = ctx
-    node(c, cid, "master", "srv-m")
-    r = c.post(f"/internal/k8s-engine/clusters/{cid}/ready", json={"role": "master", "ip": "10.0.0.50"}, headers=cluster_token(c, cid))
+    node(c, cid, "worker", "srv-w")
+    r = c.post(f"/internal/k8s-engine/clusters/{cid}/ready", json={"role": "worker", "ip": "10.0.0.50"}, headers=cluster_token(peers))
     assert r.status_code == 200
-    assert c.get("/internal/k8s-engine/clusters", headers=IH).json()[0]["master_ip"] == "10.0.0.50"
+    assert c.get("/internal/k8s-engine/clusters", headers=IH).json()[0]["nodes"][0]["ip"] == "10.0.0.50"
 
 
-def test_ready_rejects_the_token_of_another_cluster(ctx):
+def test_ready_rejects_the_token_of_another_cluster(ctx, peers):
     c, _, cid = ctx
-    other = c.post("/clusters", json={"name": "c2", "template_id": c.get("/cluster-templates", headers=AUTH).json()[0]["id"],
-                                      "worker_count": 1, "network_id": "n1"}, headers=AUTH).json()["id"]
-    node(c, cid, "master", "srv-m")
-    r = c.post(f"/internal/k8s-engine/clusters/{cid}/ready", json={"role": "master", "ip": "10.0.0.50"}, headers=cluster_token(c, other))
+    c.post("/clusters", json={"name": "c2", "template_id": c.get("/cluster-templates", headers=AUTH).json()[0]["id"],
+                                      "worker_count": 1, "network_id": "n1"}, headers=AUTH)
+    node(c, cid, "worker", "srv-w")
+    r = c.post(f"/internal/k8s-engine/clusters/{cid}/ready", json={"role": "worker", "ip": "10.0.0.50"}, headers=cluster_token(peers, 2))
     assert r.status_code == 401
-    assert c.get("/internal/k8s-engine/clusters", headers=IH).json()[0]["master_ip"] in (None, "")
+    assert not c.get("/internal/k8s-engine/clusters", headers=IH).json()[0]["nodes"][0]["ready"]
 
 
 @pytest.mark.parametrize("headers", [{}, {"X-Cluster-Token": "wrong-token-value"}, {"X-Cluster-Token": ""}, {"X-Internal-Token": "x" * 32}])
@@ -118,14 +117,14 @@ def test_delete_node(ctx):
     assert c.delete(url, headers=IH).status_code == 404
 
 
-def test_kubeconfig_needs_active_and_master_ip(ctx):
+def test_kubeconfig_needs_active_and_master_ip(ctx, peers):
     c, _, cid = ctx
     assert c.get(f"/clusters/{cid}/kubeconfig", headers=AUTH).status_code == 409
     c.post(f"/internal/k8s-engine/clusters/{cid}/status", json={"status": "ACTIVE"}, headers=IH)
     assert c.get(f"/clusters/{cid}/kubeconfig", headers=AUTH).status_code == 409  # no master_ip yet
     c.post(f"/internal/k8s-engine/clusters/{cid}/status", json={"master_ip": "10.0.0.50"}, headers=IH)
     kc = c.get(f"/clusters/{cid}/kubeconfig", headers=AUTH).json()["kubeconfig"]
-    tok = c.get("/internal/k8s-engine/clusters", headers=IH).json()[0]["admin_token"]
+    tok = peers.tokens()["admin"]
     assert "server: https://10.0.0.50:6443" in kc and f"token: {tok}" in kc
 
 

@@ -67,6 +67,7 @@ class ProjectQuota(Base):
     max_container_ram_mb: Mapped[int] = mapped_column(Integer, default=20480, server_default="20480")
     max_leases: Mapped[int] = mapped_column(Integer, default=10, server_default="10")
     max_lease_instances: Mapped[int] = mapped_column(Integer, default=20, server_default="20")   # servers in all leases that did not end
+    max_clusters: Mapped[int] = mapped_column(Integer, default=5, server_default="5")   # of Kubernetes; their servers count as servers
     updated_at:    Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -195,6 +196,7 @@ class DomainQuota(Base):
     max_container_ram_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_leases: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_lease_instances: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_clusters: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
