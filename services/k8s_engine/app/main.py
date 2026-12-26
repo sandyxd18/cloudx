@@ -53,6 +53,8 @@ class K8sCluster(Base):
     status_reason = Column(String)
     master_ip = Column(String)
     ready_at = Column(DateTime)
+    scaling_since = Column(DateTime)
+    worker_serial = Column(Integer, default=0)   # the highest number that a worker ever had
 
 class K8sNode(Base):
     __tablename__ = "k8s_nodes"
@@ -62,6 +64,7 @@ class K8sNode(Base):
     role = Column(String, nullable=False)
     ip = Column(String)
     ready = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)   # empty: made before 1.0.42
 
 app = FastAPI(title="CloudX Kubernetes Engine Service API", version="1.0.0")
 
@@ -99,9 +102,10 @@ class TemplateCreate(BaseModel):
     volume_driver: Optional[str] = "cloudx-csi"
 
 class ClusterCreate(BaseModel):
-    name: str
+    # part of the names of its servers, which are host names: `<name>-<6 of the id>-worker-<number>`
+    name: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$", description="lower case letters, digits and `-`, at most 40")
     template_id: str
-    master_count: Optional[int] = 1
+    master_count: Optional[int] = Field(1, ge=1, le=1, description="one master is made")
     worker_count: int = Field(2, ge=0, le=100)
     network_id: str
 
@@ -166,12 +170,12 @@ def delete_cluster_template(tpl_id: str, x_project_id: str = Depends(project_id)
 @app.post("/clusters", status_code=201)
 def create_cluster(body: ClusterCreate, x_project_id: str = Depends(project_id), db: Session = Depends(get_db)):
     tpl = db.get(ClusterTemplate, body.template_id)
-    if not tpl:
+    if not tpl or tpl.project_id != x_project_id:
         raise HTTPException(status_code=400, detail="Invalid template_id")
     cls = K8sCluster(
         name=body.name,
         template_id=body.template_id,
-        master_count=body.master_count,
+        master_count=body.master_count or 1,
         worker_count=body.worker_count,
         network_id=body.network_id,
         status="CREATING",
@@ -204,7 +208,7 @@ def scale_cluster(cls_id: str, body: ClusterScale, x_project_id: str = Depends(p
     if cls.status != "ACTIVE":
         raise HTTPException(status_code=409, detail="Cluster must be ACTIVE to scale")
     cls.worker_count = body.worker_count
-    cls.status, cls.status_reason = "SCALING", None
+    cls.status, cls.status_reason, cls.scaling_since = "SCALING", None, datetime.datetime.utcnow()
     db.commit()
     db.refresh(cls)
     return cluster_out(cls)
@@ -256,7 +260,10 @@ def internal_list_clusters(db: Session = Depends(get_db)):
     result = []
     for c in clusters:
         nodes = db.scalars(select(K8sNode).where(K8sNode.cluster_id == c.id)).all()
+        nodes = sorted(nodes, key=lambda n: (n.created_at or datetime.datetime.min, n.id))
         d = cluster_out(c)
+        d["scaling_since"] = c.scaling_since.isoformat() if c.scaling_since else None
+        d["worker_serial"] = c.worker_serial or 0
         d["join_token"] = c.join_token
         d["admin_token"] = c.admin_token
         d["nodes"] = [{"id": n.id, "server_id": n.server_id, "role": n.role, "ip": n.ip, "ready": n.ready} for n in nodes]
@@ -266,12 +273,16 @@ def internal_list_clusters(db: Session = Depends(get_db)):
 class NodeCreateInternal(BaseModel):
     server_id: str
     role: str
+    number: Optional[int] = None   # of a worker; a worker service before 1.0.42 does not send it
 
 @app.post("/internal/k8s-engine/clusters/{cls_id}/nodes", status_code=201, dependencies=[InternalAuth])
 def internal_create_node(cls_id: str, body: NodeCreateInternal, db: Session = Depends(get_db)):
-    cls = db.get(K8sCluster, cls_id)
+    cls = db.get(K8sCluster, cls_id, with_for_update=True)
     if not cls:
         raise HTTPException(status_code=404, detail="Cluster not found")
+    if body.role == "worker":
+        serial = cls.worker_serial or 0
+        cls.worker_serial = max(serial, body.number or serial + 1)
     node = K8sNode(cluster_id=cls_id, server_id=body.server_id, role=body.role, ready=False)
     db.add(node)
     db.commit()
@@ -333,6 +344,7 @@ def internal_update_status(cls_id: str, body: ClusterStatusInternal, db: Session
         cls.worker_count = db.scalar(select(func.count()).select_from(K8sNode).where(K8sNode.cluster_id == cls_id, K8sNode.role == "worker"))
     if body.status:
         cls.status = body.status
+        cls.scaling_since = datetime.datetime.utcnow() if body.status == "SCALING" else None
     if body.status_reason is not None:
         cls.status_reason = body.status_reason
     if body.master_ip:

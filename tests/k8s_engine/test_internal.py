@@ -197,3 +197,78 @@ def test_a_template_that_is_used_stays(ctx):
     assert c.delete(f"/cluster-templates/{tpl}", headers=AUTH).status_code == 409
     c.delete(f"/internal/k8s-engine/clusters/{cid}", headers=IH)
     assert c.delete(f"/cluster-templates/{tpl}", headers=AUTH).status_code == 204
+
+
+def make(c, headers=AUTH, **body):
+    tpl = c.get("/cluster-templates", headers=AUTH).json()[0]["id"]
+    return c.post("/clusters", json={"name": "c9", "template_id": tpl, "network_id": "n1", **body}, headers=headers)
+
+
+@pytest.mark.parametrize("name", ["My Cluster", "a_b", "-a", "a-", "", "a" * 41, "a\nb"])
+def test_a_name_that_no_node_can_have_is_refused(ctx, name):
+    assert make(ctx[0], name=name).status_code == 422
+
+
+@pytest.mark.parametrize("name", ["a", "web-1", "a" * 40])
+def test_names_that_nodes_can_have(ctx, name):
+    assert make(ctx[0], name=name).status_code == 201
+
+
+@pytest.mark.parametrize("masters, code", [(1, 201), (None, 201), (0, 422), (3, 422)])
+def test_one_master_is_made_so_no_other_number_is_accepted(ctx, masters, code):
+    r = make(ctx[0], master_count=masters)
+    assert r.status_code == code
+    assert code != 201 or r.json()["master_count"] == 1
+
+
+def test_the_template_of_another_project_does_not_exist(ctx):
+    other = {"Authorization": "Bearer " + jwt.encode({"project_id": "proj-2", "role": "member", "user_id": "u2"}, os.environ["AUTH_SECRET_KEY"], algorithm="HS256")}
+    r = make(ctx[0], headers=other)
+    assert r.status_code == 400 and r.json()["detail"] == "Invalid template_id"
+
+
+def internal(c, cid):
+    return next(x for x in c.get("/internal/k8s-engine/clusters", headers=IH).json() if x["id"] == cid)
+
+
+def test_the_number_of_a_worker_is_never_used_again(ctx):
+    c, _, cid = ctx
+    assert internal(c, cid)["worker_serial"] == 0
+    for number in (1, 2):
+        c.post(f"/internal/k8s-engine/clusters/{cid}/nodes", json={"server_id": f"w{number}", "role": "worker", "number": number}, headers=IH)
+    assert internal(c, cid)["worker_serial"] == 2
+    c.delete(f"/internal/k8s-engine/clusters/{cid}/nodes/{internal(c, cid)['nodes'][-1]['id']}", headers=IH)
+    assert internal(c, cid)["worker_serial"] == 2
+    node(c, cid, "worker", "w-of-an-older-worker-service")
+    assert internal(c, cid)["worker_serial"] == 3
+    node(c, cid, "master", "m")
+    assert internal(c, cid)["worker_serial"] == 3
+
+
+def test_nodes_come_in_the_order_they_were_made(ctx):
+    c, m, cid = ctx
+    for s in ("w1", "w2", "w3"):
+        node(c, cid, "worker", s)
+    with m.SessionLocal() as db:   # w2 is the oldest, w3 is of a release that did not note the time
+        at = {"w1": m.datetime.datetime(2026, 1, 2), "w2": m.datetime.datetime(2026, 1, 1), "w3": None}
+        for x in db.scalars(m.select(m.K8sNode)):
+            x.created_at = at[x.server_id]
+        db.commit()
+    assert [x["server_id"] for x in internal(c, cid)["nodes"]] == ["w3", "w2", "w1"]
+
+
+def status(c, cid, **body):
+    assert c.post(f"/internal/k8s-engine/clusters/{cid}/status", json=body, headers=IH).status_code == 200
+
+
+def test_a_scale_has_a_start(ctx):
+    c, _, cid = ctx
+    assert internal(c, cid)["scaling_since"] is None
+    status(c, cid, status="ACTIVE")
+    c.post(f"/clusters/{cid}/scale", json={"worker_count": 3}, headers=AUTH)
+    first = internal(c, cid)["scaling_since"]
+    assert first
+    status(c, cid, status="ACTIVE")
+    assert internal(c, cid)["scaling_since"] is None
+    status(c, cid, status="SCALING")   # a cluster that goes on after its timeout
+    assert internal(c, cid)["scaling_since"] > first

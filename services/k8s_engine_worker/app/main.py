@@ -22,6 +22,7 @@ MASTER_FLAVOR = os.getenv("MASTER_FLAVOR", "m1.medium")
 WORKER_FLAVOR = os.getenv("WORKER_FLAVOR", "m1.small")
 INTERVAL = int(os.getenv("K8S_ENGINE_WORKER_INTERVAL", "5"))
 READY_TIMEOUT = int(os.getenv("READY_TIMEOUT", "900"))
+TIMEOUT = "timeout waiting for nodes"
 _unanswered: set[str] = set()   # names of servers that were asked for without an answer: they can exist
 
 
@@ -156,9 +157,10 @@ def _delete_vm(server_id: str) -> bool:
     return True
 
 
-def _record_node(cluster_id: str, server_id: str, role: str) -> None:
+def _record_node(cluster_id: str, server_id: str, role: str, number: int | None = None) -> None:
+    payload = {"server_id": server_id, "role": role} | ({"number": number} if number else {})
     r = requests.post(f"{_api()}/internal/k8s-engine/clusters/{cluster_id}/nodes",
-                      json={"server_id": server_id, "role": role}, headers=internal_headers(), timeout=10)
+                      json=payload, headers=internal_headers(), timeout=10)
     r.raise_for_status()
 
 
@@ -176,27 +178,40 @@ def _set_status(cluster_id: str, status: str, reason: str | None = None, **more)
     r.raise_for_status()
 
 
-def _spawn(cluster: dict, role: str, name: str, flavor: str, user_data: str) -> None:
+def _spawn(cluster: dict, role: str, name: str, flavor: str, user_data: str, number: int | None = None) -> None:
     """Create the VM, then record it; a VM that cannot be recorded would be invisible to cleanup, so drop it."""
     server_id = _create_vm(cluster, name, flavor, user_data, [_cluster_sg(cluster)])
     try:
-        _record_node(cluster["id"], server_id, role)
+        _record_node(cluster["id"], server_id, role, number)
     except Exception:  # best-effort: the original error is re-raised after the orphan VM is removed
         _delete_vm(server_id)
         raise
 
 
 def _spawn_workers(cluster: dict, master_ip: str, have: int, want: int) -> None:
-    for n in range(have + 1, want + 1):
+    """Every worker gets a number that none had before: K3s keeps the password of a node under the node's name, so
+    another server with the name of a deleted one is refused and never joins."""
+    last = max(cluster.get("worker_serial") or 0, have)
+    for n in range(last + 1, last + 1 + want - have):
         ud = render_worker(cluster["id"], master_ip, cluster["join_token"], CALLBACK_URL, cluster["join_token"])
-        _spawn(cluster, "worker", f"{cluster['name']}-{cluster['id'][-6:]}-worker-{n}", WORKER_FLAVOR, ud)
+        _spawn(cluster, "worker", f"{cluster['name']}-{cluster['id'][-6:]}-worker-{n}", WORKER_FLAVOR, ud, n)
 
 
-def _expired(cluster: dict) -> bool:
-    created = datetime.datetime.fromisoformat(cluster["created_at"].replace("Z", "+00:00"))
-    if created.tzinfo is None:  # the API stores naive UTC
-        created = created.replace(tzinfo=datetime.timezone.utc)
-    return (datetime.datetime.now(datetime.timezone.utc) - created).total_seconds() > READY_TIMEOUT
+def _expired(since: str | None) -> bool:
+    if not since:   # an API service before 1.0.42 does not say when a scale began
+        return False
+    at = datetime.datetime.fromisoformat(since.replace("Z", "+00:00"))
+    if at.tzinfo is None:  # the API stores naive UTC
+        at = at.replace(tzinfo=datetime.timezone.utc)
+    return (datetime.datetime.now(datetime.timezone.utc) - at).total_seconds() > READY_TIMEOUT
+
+
+def _remove_nodes(cluster_id: str, nodes: list[dict]) -> bool:
+    """False when a VM is busy: it keeps its record, and the next tick tries again."""
+    gone = [n for n in nodes if _delete_vm(n["server_id"])]
+    for n in gone:
+        _delete_node_record(cluster_id, n["id"])
+    return len(gone) == len(nodes)
 
 
 def reconcile_cluster(cluster: dict) -> None:
@@ -217,9 +232,8 @@ def reconcile_cluster(cluster: dict) -> None:
         return
 
     if status == "CREATING":
-        # ponytail: no timeout for SCALING (no scale start time stored); add a column when stuck scales matter
-        if _expired(cluster):
-            _set_status(cid, "ERROR", "timeout waiting for nodes")
+        if _expired(cluster["created_at"]):
+            _set_status(cid, "ERROR", TIMEOUT)
             return
         if not masters:
             ud = render_master(cid, cluster["name"], cluster["join_token"], cluster["admin_token"], CALLBACK_URL, cluster["join_token"])
@@ -236,14 +250,20 @@ def reconcile_cluster(cluster: dict) -> None:
     elif status == "SCALING":
         if not master_ip:
             return
-        if len(workers) < want:
-            _spawn_workers(cluster, master_ip, len(workers), want)
-        elif len(workers) > want:
-            for w in workers[want:]:  # newest last
-                if _delete_vm(w["server_id"]):  # a busy VM keeps its record: the next tick tries again
-                    _delete_node_record(cid, w["id"])
-        elif all(n["ready"] for n in nodes):
+        late = [n for n in workers if not n["ready"]]
+        if len(workers) > want:
+            _remove_nodes(cid, workers[want:])  # newest last
+        elif len(workers) == want and not late:
             _set_status(cid, "ACTIVE", "")
+        elif _expired(cluster.get("scaling_since")):   # the cluster works with those that joined, and can be scaled again
+            if _remove_nodes(cid, late):
+                _set_status(cid, "ACTIVE", f"scaling failed: {TIMEOUT}", count_workers=True)
+        elif len(workers) < want:
+            _spawn_workers(cluster, master_ip, len(workers), want)
+
+    elif status == "ERROR" and cluster.get("status_reason") == TIMEOUT:   # its nodes are still there, and can be ready by now
+        if masters and all(n["ready"] for n in nodes):
+            _set_status(cid, "ACTIVE" if len(workers) == want else "SCALING", "")
 
 def tick() -> None:
     try:
