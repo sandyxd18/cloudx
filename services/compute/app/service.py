@@ -182,6 +182,25 @@ def claim_host(db: Session, server_id: str, project_id: str, flavor: Flavor, dis
     return r.json()["host"]
 
 
+def claim_size(server: Server, vcpus: int, ram_mb: int) -> None:
+    """Placement counts the server with this size on the node where it is, or 409 when that has no room for it. As for a create, an
+    unreachable placement does not stop it. Names no other filter: a disabled node keeps the servers it has."""
+    if not server.host:
+        return
+    try:
+        r = requests.post(f"{placement_api_url()}/internal/claim", headers=internal_headers(), timeout=10, json={
+            "consumer_uuid": server.id, "project_id": server.project_id, "resources": {"VCPU": vcpus, "MEMORY_MB": ram_mb},
+            "exclude_hosts": [], "only_hosts": [server.host], **({"lease_id": server.lease_id} if server.lease_id else {})})
+    except (requests.RequestException, CatalogError) as exc:
+        log.warning("placement unreachable (%s): the size of %s there stays as it was", exc, server.id)
+        return
+    if r.status_code == 409:
+        raise HTTPException(status_code=409, detail=f"node {server.host} has no room for {vcpus} vCPU and {ram_mb} MB; "
+                                                    "the server has to move to another node first")
+    if r.status_code != 503:   # 503: no node has reported what it has
+        r.raise_for_status()
+
+
 def release_allocation(server_id: str) -> None:
     try:
         requests.delete(f"{placement_api_url()}/internal/allocations/{server_id}", headers=internal_headers(), timeout=5)
@@ -282,7 +301,9 @@ def server_metadata_payload(server: Server) -> dict:
     }
 
 
-LIVE_STATES = {"BUILD", "ACTIVE", "SHUTOFF", "REBOOT", "PAUSED", "SUSPENDED", "RESCUE", "RESIZE", "VERIFY_RESIZE"}
+# States that count for the quota: all but DELETED, DELETING, ERROR and SHELVED_OFFLOADED (which unshelve checks).
+LIVE_STATES = {"BUILD", "ACTIVE", "SHUTOFF", "REBOOT", "PAUSED", "SUSPENDED", "RESCUE", "RESIZE", "VERIFY_RESIZE", "MIGRATING", "REBUILD",
+               "STARTING", "STOPPING", "PAUSING", "SUSPENDING", "RESUMING", "UNRESCUING", "SHELVING", "UNSHELVING"}
 
 
 def _check_project_quota(db: Session, project_id: str, requested_vcpus: int, requested_ram_mb: int, count: int = 1):
@@ -294,7 +315,19 @@ def _check_project_quota(db: Session, project_id: str, requested_vcpus: int, req
     It runs twice per create: early (fail fast) and again just before the insert, so the locks (of the project, and of a domain with caps)
     are held until that insert commits. The early check alone would let parallel creates both pass.
     """
-    requested_vcpus, requested_ram_mb = requested_vcpus * count, requested_ram_mb * count
+    _check_quota(db, project_id, count, requested_vcpus * count, requested_ram_mb * count)
+
+
+def check_resize_quota(db: Session, server: Server, vcpus: int, ram_mb: int) -> None:
+    """The quota for `server` with another size. What does not grow is not looked at: a project over its quota can shrink."""
+    counted = server.status in LIVE_STATES
+    _check_quota(db, server.project_id, 0 if counted else 1, vcpus - (server.vcpus or 0) * counted, ram_mb - (server.ram_mb or 0) * counted)
+
+
+def _check_quota(db: Session, project_id: str, count: int, vcpus: int, ram_mb: int) -> None:
+    more = {"max_instances": count, "max_vcpus": vcpus, "max_ram_mb": ram_mb}
+    if not any(n > 0 for n in more.values()):
+        return
     try:
         resp = requests.get(f"{AUTH_API_URL}/internal/projects/{project_id}/quota", headers=internal_headers(), timeout=5)
         resp.raise_for_status()
@@ -306,20 +339,18 @@ def _check_project_quota(db: Session, project_id: str, requested_vcpus: int, req
     live = db.scalars(select(Server).where(
         Server.project_id == project_id, Server.status.in_(LIVE_STATES))).all()
     checks = (
-        ("max_instances", len(live) + count, quota.get("max_instances", 10)),
-        ("max_vcpus", sum(s.vcpus or 0 for s in live) + requested_vcpus, quota.get("max_vcpus", 20)),
-        ("max_ram_mb", sum(s.ram_mb or 0 for s in live) + requested_ram_mb, quota.get("max_ram_mb", 32768)),
+        ("max_instances", len(live), quota.get("max_instances", 10)),
+        ("max_vcpus", sum(s.vcpus or 0 for s in live), quota.get("max_vcpus", 20)),
+        ("max_ram_mb", sum(s.ram_mb or 0 for s in live), quota.get("max_ram_mb", 32768)),
     )
-    for name, wanted, limit in checks:
-        if wanted > limit:
+    for name, used, limit in checks:
+        if more[name] > 0 and used + more[name] > limit:
             raise HTTPException(status_code=413, detail=f"Quota exceeded: {name} ({limit}) reached")
     live_in = lambda ids: Server.project_id.in_(ids) & Server.status.in_(LIVE_STATES)  # noqa: E731
     total = lambda col: lambda ids: db.scalar(select(func.coalesce(func.sum(col), 0)).where(live_in(ids)))  # noqa: E731
-    check_domain_caps(db, quota.get("domain"), {
-        "max_instances": (lambda ids: db.scalar(select(func.count()).select_from(Server).where(live_in(ids))), count),
-        "max_vcpus": (total(Server.vcpus), requested_vcpus),
-        "max_ram_mb": (total(Server.ram_mb), requested_ram_mb),
-    })
+    used_in = {"max_instances": lambda ids: db.scalar(select(func.count()).select_from(Server).where(live_in(ids))),
+               "max_vcpus": total(Server.vcpus), "max_ram_mb": total(Server.ram_mb)}
+    check_domain_caps(db, quota.get("domain"), {name: (used_in[name], n) for name, n in more.items() if n > 0})
 
 
 # Actions that move a server to another node. A new one supersedes a live_migrate row that is still open (its report

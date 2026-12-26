@@ -169,3 +169,34 @@ def test_each_change_of_a_lease_waits_for_the_one_before(pl):
     finally:
         pl.m._lock = monkey
     assert len(calls) == 4
+
+
+def test_a_server_that_grows_where_it_is_needs_room_for_the_difference_only(pl):
+    """n1 has 2048 MB and 8 vCPU."""
+    def size(cid, vcpu, ram):
+        return pl.claim(cid, only_hosts=["n1"], resources={"VCPU": vcpu, "MEMORY_MB": ram}).status_code
+    assert size("a", 2, 1024) == size("b", 1, 512) == 200
+    assert size("a", 2, 1536) == 200                                      # 512 were free
+    assert size("a", 2, 1600) == 409
+    used = {n["name"]: (n["used_vcpus"], n["used_ram_mb"]) for n in pl.get("/internal/leases").json()["nodes"]}
+    assert used["n1"] == (3, 2048)
+
+
+def test_a_server_can_always_shrink_even_on_a_node_with_too_much_on_it(pl):
+    for cid in ("a", "b"):
+        assert pl.claim(cid, only_hosts=["n1"]).status_code == 200
+    pl.put("/internal/resource_providers/n1/inventories", json={"inventories": {
+        "VCPU": {"total": 2, "max_unit": 2, "allocation_ratio": 1.0}, "MEMORY_MB": {"total": 1024, "max_unit": 1024, "allocation_ratio": 1.0}}})
+    assert pl.claim("a", only_hosts=["n1"], resources={"VCPU": 1, "MEMORY_MB": 512}).status_code == 200
+    assert pl.claim("a", only_hosts=["n1"], resources={"VCPU": 1, "MEMORY_MB": 513}).status_code == 409
+
+
+def test_a_server_that_goes_back_to_its_size_goes_back_to_its_lease(pl):
+    pl.hold(amount=1, only_hosts=["n1"])
+    pl.claim("a", lease_id="L", lease_only=True)
+    big = {"VCPU": 3, "MEMORY_MB": 1024}
+    assert pl.claim("a", lease_id="L", only_hosts=["n1"], resources=big).status_code == 200
+    assert pl.seen() == {"held": 1, "servers": {}, "slots": {"n1": 1}}     # the lease keeps its place, the server has another
+    assert pl.claim("a", lease_id="L", only_hosts=["n1"], resources={"VCPU": 3, "MEMORY_MB": 1025}).status_code == 409
+    assert pl.claim("a", lease_id="L", only_hosts=["n1"]).status_code == 200
+    assert pl.seen() == {"held": 1, "servers": {"a": "n1"}, "slots": {}}

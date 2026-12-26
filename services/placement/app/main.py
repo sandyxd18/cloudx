@@ -853,19 +853,27 @@ def _slot_of(db, lease_id: str, payload: ClaimIn) -> list[Allocation] | None:
 def claim(payload: ClaimIn, db: DB):
     """Scheduler: pick the provider with most free MEMORY_MB that fits every requested class, and allocate there.
 
-    A server that starts in a lease takes one of its slots. One that moves gets an ordinary place on the other node and takes the room
-    of the lease along; when that node is full it changes places with a slot there."""
+    A server that changes its size where it is claims its own node. One that starts in a lease takes one of its slots. One that moves
+    gets an ordinary place on the other node and takes the room of the lease along; when that node is full it changes places with a
+    slot there."""
     _lock(db)
     mine = db.scalars(select(Allocation).where(Allocation.consumer_uuid == payload.consumer_uuid)).all()
     lease = payload.lease_id or next((a.lease_id for a in mine if a.lease_id), None)
-    slot = _slot_of(db, lease, payload) if lease and (payload.lease_only or not mine) else None
+    leased = bool(mine and mine[0].lease_id)
+    same = bool(mine) and _resources(mine) == payload.resources
+    slot = _slot_of(db, lease, payload) if lease and (payload.lease_only or not leased) else None
     if slot is None and payload.lease_only:
         raise HTTPException(status_code=409, detail="No valid host: the lease has no free place on a node that will do")
     target = None
     if slot is None:
         free, seen_inventory = _free(db, payload.exclude_hosts, payload.only_hosts)
+        if same or not leased:   # what it has on a node it can use again there; a lease would keep it
+            for a in mine:
+                room = free.get(a.resource_provider_id, {})
+                if a.resource_class in room:
+                    room[a.resource_class] = max(room[a.resource_class] + a.used, a.used)   # it can shrink where there is too much
         target = _roomiest(free, payload.resources)
-        if target is None and lease and mine:
+        if target is None and leased:
             slot = _slot_of(db, lease, payload)
         if target is None and slot is None:
             # 503 = nothing reports inventory yet (caller falls back); 409 = real capacity/filter failure
@@ -876,9 +884,8 @@ def claim(payload: ClaimIn, db: DB):
         for a in slot:
             a.consumer_uuid, a.lease_slot = payload.consumer_uuid, False
     else:
-        stays = bool(mine) and _resources(mine) == payload.resources
-        kept = {"lease_id": mine[0].lease_id, "lease_until": mine[0].lease_until} if stays else {}
-        if stays:
+        kept = {"lease_id": mine[0].lease_id, "lease_until": mine[0].lease_until} if same else {}
+        if same:
             for a in mine:
                 db.delete(a)
         else:
