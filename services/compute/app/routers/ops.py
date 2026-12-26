@@ -23,6 +23,7 @@ from ..service import (
     segment_hosts,
     server_port_ids,
     MOVE_ACTIONS,
+    _constraints,
     claim_host,
     compute_hosts,
     fallback_host,
@@ -155,6 +156,16 @@ def internal_list_servers(db: DB):
                          "live_migrate_action_id": live_action(s.id), "port_ids": port_ids(s)} for s in rows]}
 
 
+@router.get("/internal/schedulable-hosts", dependencies=[InternalAuth])
+def internal_schedulable_hosts(flavor: str, db: DB):
+    """The nodes a new server of this flavor may go to, for reservation-api (which keeps room on them)."""
+    try:
+        exclude, only = _constraints(db, get_flavor(db, flavor) or Flavor(name=flavor))
+    except HTTPException:   # none at all
+        exclude, only = [s.host for s in db.scalars(select(ComputeService)) if s.disabled or s.forced_down], []
+    return {"exclude_hosts": exclude, "only_hosts": only}
+
+
 @router.get("/internal/resize-pending", dependencies=[InternalAuth])
 def internal_resize_pending(seconds: int, db: DB):
     """Servers that have sat in VERIFY_RESIZE for at least `seconds` (the reaper confirms them). The status filter is
@@ -254,7 +265,7 @@ def place_and_build(db, server, status: str, target_status: str, host: str | Non
     require_reach(reach, host)
     if within is not None:
         reach = set(within) if reach is None else reach & set(within)
-    target = claim_host(db, server.id, server.project_id, flavor, host=host, avoid=avoid, reach=reach)
+    target = claim_host(db, server.id, server.project_id, flavor, host=host, avoid=avoid, reach=reach, lease=server.lease_id)
     if target is None:
         target = fallback_host(db, flavor, host=host, avoid=avoid, reach=reach)
     if target is None:

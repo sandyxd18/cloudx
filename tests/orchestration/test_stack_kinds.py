@@ -126,13 +126,15 @@ SMALL = stack(
     share={"type": "OS::Manila::Share", "properties": {"name": "docs", "share_network": "sn", "size": 1}},
     key={"type": "OS::Nova::KeyPair", "properties": {"name": "me", "public_key": "ssh-ed25519 AAAA"}},
     group={"type": "OS::Nova::ServerGroup", "properties": {"name": "apart", "policy": "anti-affinity"}},
-    vm={"type": "OS::Nova::Server", "properties": {**SRV["properties"], "key_name": ref("key"), "server_group": ref("group")}},
+    vm={"type": "OS::Nova::Server", "properties": {**SRV["properties"], "key_name": ref("key"), "server_group": ref("group"),
+                                                     "scheduler_hints": {"reservation": "L1"}}},
     disk={"type": "OS::Cinder::VolumeAttachment", "properties": {"volume_id": ref("vol"), "instance_uuid": ref("vm")}}, **VOL["resources"])
 
 
 def test_the_others(wide):
     assert wide.create(SMALL) == "CREATE_COMPLETE", wide.why()
     [vm], [vol], [group] = wide.left("servers"), wide.left("volumes"), wide.left("server-groups")
+    assert wide.things[vm]["lease_id"] == "L1"
     assert (wide.things[vm]["key_name"], wide.things[vm]["server_group"], wide.things[vol]["attached_to_server_id"]) == ("me", group, vm)
     assert tuple(eng.SERVICES[wide.svcs[k]] for k in ("zones", "shares", "queues", "buckets")) == ("dns", "file-store", "messaging", "object-store")
     assert wide.things[wide.left("shares")[0]]["size_gb"] == 1 and {d for d, _ in drift(wide).values()} == {"IN_SYNC"}

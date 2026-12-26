@@ -157,19 +157,24 @@ def fallback_host(db: Session, flavor, **kw) -> str | None:
 
 def claim_host(db: Session, server_id: str, project_id: str, flavor: Flavor, disk_gb: int = 0,
                group: "ServerGroup | None" = None, az: str | None = None, host: str | None = None,
-               avoid: tuple = (), reach: set[str] | None = None) -> str | None:
+               avoid: tuple = (), reach: set[str] | None = None, lease: str | None = None, lease_only: bool = False) -> str | None:
     """Placement picks a node and records the allocation. Returns the host, or None to use the legacy
-    least-servers path (placement down, or no node has reported inventory yet)."""
+    least-servers path (placement down, or no node has reported inventory yet). With `lease` the server takes a place of that lease if
+    there is one; with `lease_only` nothing else will do."""
     exclude, only = _constraints(db, flavor, group, az, host, avoid, reach)
     resources = {"VCPU": flavor.vcpus, "MEMORY_MB": flavor.ram_mb}
     try:
         r = requests.post(f"{placement_api_url()}/internal/claim", headers=internal_headers(), timeout=10, json={
             "consumer_uuid": server_id, "project_id": project_id, "resources": resources,
-            "exclude_hosts": exclude, "only_hosts": only})
+            "exclude_hosts": exclude, "only_hosts": only, **({"lease_id": lease, "lease_only": lease_only} if lease else {})})
     except (requests.RequestException, CatalogError) as exc:
+        if lease_only:
+            raise HTTPException(status_code=503, detail=f"placement does not answer, so the lease cannot be used: {exc}") from exc
         log.warning("placement unreachable (%s): falling back to least-servers scheduling", exc)
         return None
     if r.status_code == 503:
+        if lease_only:
+            raise HTTPException(status_code=503, detail="placement knows no node yet, so the lease cannot be used")
         return None
     if r.status_code == 409:
         raise HTTPException(status_code=409, detail={"message": "No valid host was found", "detail": response_detail(r)})

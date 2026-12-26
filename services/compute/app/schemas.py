@@ -18,6 +18,7 @@ class ServerIn(BaseModel):
     user_data: str | None = None
     security_groups: list[str] = Field(default_factory=list)
     server_group: str | None = None   # server group id or name
+    lease_id: str | None = None       # reservation lease, id or name: the server takes one of its places
     availability_zone: str | None = None
     volume_size: int | None = None    # root volume size override (GB)
     volume_type: str | None = None    # root volume type override (gp2, gp3, io1, sc1)

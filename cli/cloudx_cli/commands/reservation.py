@@ -8,12 +8,12 @@ def _u(path: str) -> str:
 
 @cli.group("reservation")
 def reservation():
-    """Capacity leases (Blazar-like)"""
+    """Capacity leases (Blazar-like): places for servers on the nodes, for a time"""
 
 @reservation.command("list")
 @click.pass_context
 def reservation_list(ctx):
-    _output(_api("get", _u("/leases"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["id", "name", "flavor", "amount", "start_at", "end_at", "status"])
+    _output(_api("get", _u("/leases"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["id", "name", "flavor", "amount", "held", "used", "start_at", "end_at", "status"])
 
 @reservation.command("show")
 @click.argument("ref")

@@ -33,11 +33,12 @@ def server(ctx):
 @click.option("--count", type=int, help="Create this many servers, named NAME-1 .. NAME-N, or none")
 @click.option("--min-count", type=int, help="Create at least this many servers, or none")
 @click.option("--max-count", type=int, help="Create up to this many servers, as many as the quota and the nodes allow (at most 20)")
+@click.option("--lease", help="Reservation lease (name or ID) to take the place from; it has to run and to be for this flavor")
 @click.option("--trusted-image-certificate", "trusted", multiple=True, metavar="CERT_ID",
               help="A key-manager certificate the image's signer must chain to, repeatable (the image must be signed)")
 @click.pass_context
 def server_create(ctx, name, image, flavor, networks, key_name, security_groups, user_data, volume_size, ipv6, volume_type,
-                  encrypted_root, count, min_count, max_count, trusted):
+                  encrypted_root, count, min_count, max_count, lease, trusted):
     if count is not None:
         if min_count is not None or max_count is not None:
             raise click.UsageError("--count sets both limits; use it without --min-count and --max-count")
@@ -54,6 +55,7 @@ def server_create(ctx, name, image, flavor, networks, key_name, security_groups,
     if ipv6:              payload["ipv6"] = True
     if volume_type:       payload["volume_type"] = volume_type
     if encrypted_root:    payload["encrypted_root"] = True
+    if lease:             payload["lease_id"] = lease
     if min_count is not None: payload["min_count"] = min_count
     if max_count is not None: payload["max_count"] = max_count
     if trusted:           payload["trusted_image_certificates"] = list(trusted)

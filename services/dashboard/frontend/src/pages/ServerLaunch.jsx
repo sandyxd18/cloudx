@@ -17,6 +17,7 @@ import { launchCount, MAX_INSTANCES } from '../utils/launch.js'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import FormPage from '../components/FormPage.jsx'
+import { leaseOptions } from '../utils/leases.js'
 import { KeypairModal, SecurityGroupModal } from '../components/QuickCreateModals.jsx'
 
 const DEFAULT_ROOT_GB = 8
@@ -34,6 +35,8 @@ export default function ServerLaunchPage() {
   const [encryptedRoot, setEncryptedRoot] = useState(false)
   const [selectedSecGroups, setSelectedSecGroups] = useState([])
   const [selectedServerGroup, setSelectedServerGroup] = useState(null)
+  const [lease, setLease] = useState(null)
+  const [leases, setLeases] = useState([])
   const [userData, setUserData]     = useState('')
   const [scriptFile, setScriptFile] = useState([])
   const [modal, setModal]           = useState(null)
@@ -85,6 +88,11 @@ export default function ServerLaunchPage() {
     })
   }, [])
 
+  // Without reservation-api there are no leases to choose from, and the field is not shown.
+  useEffect(() => { api.getLeases().then(r => setLeases(r?.items || [])).catch(() => {}) }, [])
+  const usableLeases = leaseOptions(leases, form.flavor?.value)
+  const chosenLease = usableLeases.find(o => o.value === lease?.value) || null   // another flavor drops the choice
+
   const refreshKeypairs = () =>
     api.getKeypairs().then(r => setKeypairs(r?.items || [])).catch(e => toast(e.message, 'error'))
 
@@ -128,6 +136,7 @@ export default function ServerLaunchPage() {
         encrypted_root: encryptedRoot || undefined,
         security_groups: selectedSecGroups.map(s => s.value),
         server_group: selectedServerGroup?.value || undefined,
+        lease_id: chosenLease?.value || undefined,
         user_data: userData.trim() || undefined,
       })
 
@@ -255,6 +264,18 @@ export default function ServerLaunchPage() {
               controlId="server-servergroup"
             />
           </FormField>
+
+          {usableLeases.length > 0 && (
+            <FormField label="Reservation" description="Optional: take the place from an active lease for this flavor.">
+              <Select
+                selectedOption={chosenLease}
+                onChange={({ detail }) => setLease(detail.selectedOption.value ? detail.selectedOption : null)}
+                options={[{ value: '', label: 'None' }, ...usableLeases]}
+                placeholder="None"
+                controlId="server-lease"
+              />
+            </FormField>
+          )}
         </SpaceBetween>
       </Container>
 
