@@ -82,7 +82,7 @@ Package names are `cloudx-<service>`. APIs marked *nginx* listen on a unix socke
 | `container-worker` | 6081 direct | any node | Runs Docker containers (needs `docker.io`), and the commands that users run in them ([container.md](container.md#commands-in-a-container)) |
 | `database-api` | 8019 nginx | C | PostgreSQL and MariaDB instances on a VM or container |
 | `messaging-api` | 8022 nginx | C | Message queues, topics and webhooks |
-| `reservation-api` | 8023 nginx | C | Capacity leases |
+| `reservation-api` | 8023 nginx | C | Capacity leases; one process keeps their room in placement |
 | `ha-api` | 8020 nginx | C | Host monitor and instance recovery (a second instance is allowed) |
 | `ha-watchdog` | 8021 | N | Self-fencing of protected VMs when a node is isolated |
 | `telemetry-api`, `telemetry-worker` | 8010 nginx | C, N | Metrics of servers, volumes and load balancers, alarms |

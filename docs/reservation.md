@@ -1,34 +1,68 @@
 # Reservation (Blazar-like)
 
-Flavor capacity leases for a time window. A lease is rejected when the cluster cannot hold it.
+A lease keeps places for servers of one flavor on the nodes, for a time. While it runs nobody else gets these places, and a server of the project takes one by naming the lease.
 
-## Architecture
+## How it works
 
-- `reservation-api` (controller, port 8023), table `rsv_leases`. No worker or background thread.
+- `reservation-api` (controller, port 8023), table `rsv_leases`. One of its processes, the leader, looks after the leases: every 5 seconds it starts and ends those that are due, every 30 seconds it looks at the ones that run. Another process takes over when the leader is gone.
 - A lease is flavor x `amount`; `vcpus` and `ram_mb` are computed at creation and stored, so a flavor that changes later does not change the lease.
-- The status (`pending`, `active`, `expired`) is computed at read time from the current time.
-- Admission: at any point in the new lease's window, the total vCPU or RAM of all overlapping leases (all projects) must not exceed capacity. Capacity = the sum of (total - reserved) x allocation_ratio for `VCPU` and `MEMORY_MB` over all resource providers in Placement. Empty inventory: 503, not a guessed number. On PostgreSQL, admission uses an advisory lock so two simultaneous requests cannot both pass.
-- Limits: window at most 30 days, `start_at` not in the past, `amount` 1 to 100. A time without an offset is taken as UTC.
+- **At the start** `placement-api` makes one slot for each server of the lease: an allocation on a node, chosen as for a server (most free memory, nodes that are enabled and that the flavor may use). The scheduler sees a slot as room in use.
+- **A server with `lease_id`** takes over a slot, node included, in one transaction. It has to belong to the project of the lease and have its flavor. Without a free slot the answer is 409, even when there is room elsewhere. The quota of the project counts as for any server.
+- **A server that is deleted or shelved** gives its slot back to the lease. Unshelve takes a slot again if there is one, else an ordinary place. A server that moves to another node takes the room along; when that node is full it changes places with a slot there.
+- **At the end** the free slots go. Servers that run stay, as ordinary servers.
+- A slot on a node that is disabled or down is moved to another node, if one has room.
+
+### Status
+
+| Status | Meaning |
+|---|---|
+| `pending` | not started |
+| `starting` | due; the slots are made within seconds, or when placement and compute answer again |
+| `active` | room for all servers is kept |
+| `partial` | the nodes have room for some only; `held` and `reason` say how many. Tried again every 30 seconds. Servers of others are not touched |
+| `expired` | ended |
+
+### Admission
+
+A new lease is accepted when the nodes, one by one, can hold its servers together with all other leases of the same time. Two nodes with 12 GB free do not hold a server of 16 GB. The check rehearses what placement does: each server goes to the node with most free memory when its lease starts.
+
+- A lease that starts **within 24 hours** is counted beside the servers that run now. For a later one only leases count, because nobody knows which servers will still be there. So a later lease can turn out `partial`.
+- Nodes that are disabled or down now do not count.
+- Limits: at most 30 days, `start_at` not in the past, `amount` 1 to 100. A time without an offset is UTC.
+- On PostgreSQL an advisory lock admits one lease at a time.
 
 ## API
 
 ```
 POST   /leases   {"name","flavor","amount","start_at","end_at"}      GET /leases   GET /leases/{id|name}
-DELETE /leases/{id|name}
-GET    /capacity?start=&end=      (total, peak reserved, remaining)
+DELETE /leases/{id|name}          (also while it runs: its free slots go, its servers stay)
+GET    /capacity?start=&end=      (total, used by servers outside leases, peak reserved, free; of the whole cloud)
 ```
+
+A lease has `held` (places on the nodes) and `used` (those with a server); `servers` lists the servers while it runs.
+
+`POST /servers` of compute takes `lease_id` (id or name). In a stack: `lease_id` of `OS::Nova::Server`, or `scheduler_hints: {reservation: ...}`.
 
 ## CLI
 
 ```
 cloudx reservation create weekend --flavor small --amount 3 --start 2026-11-01T08:00 --end 2026-11-03T08:00
+cloudx server create web --image ubuntu --flavor small --network net --lease weekend
 cloudx reservation list | show | delete | capacity
 ```
 
+Dashboard: the Reservations page (Compute), and the Reservation field of the launch form when a lease for the chosen flavor runs.
+
 ## Configuration
 
-`reservation_api_url`, `compute_api_url`, `placement_api_url` in `cloudx.conf`. Dashboard: the Reservations page (Compute).
+`reservation_api_url`, `compute_api_url`, `placement_api_url` in `cloudx.conf`. compute-api needs `reservation_api_url` too.
+
+## Upgrading
+
+Schema changes in `reservation`, `placement` and `compute`. Update `placement-api` before `reservation-api`. A lease that runs during the upgrade gets its room from then on, as far as there is any.
 
 ## Limits
 
-**Leases are not yet enforced against compute.** Ordinary VMs can still use capacity that has been reserved, and an active lease does not create a VM. It is a capacity ledger that rejects conflicts between leases. Flavor type only; no physical host reservation, lease extension or notifications. Capacity is read from Placement without counting VMs that are already running, so the real remaining capacity can be smaller. Next step (not done): create an allocation in Placement when a lease starts, and let `create server` name a lease.
+- Leases cannot be changed after creation, and there are no quota, policy rules, events or billing for them yet.
+- No reservation of physical hosts or floating IPs, and no server is stopped to make room for a lease.
+- A resize changes nothing in placement, so a server of a lease that is resized keeps its slot of the old size until it moves.

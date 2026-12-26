@@ -26,5 +26,9 @@ def block_store_api_url() -> str:
     return catalog.url("volume").rstrip("/")
 
 
+def reservation_api_url() -> str:
+    return catalog.url("reservation").rstrip("/")
+
+
 def placement_api_url() -> str:
     return catalog.url("placement").rstrip("/")

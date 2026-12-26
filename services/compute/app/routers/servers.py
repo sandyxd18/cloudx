@@ -9,7 +9,7 @@ from shared.refs import path_ref
 from sqlalchemy import and_, false, or_, select
 
 from .. import clients
-from ..config import block_store_api_url, image_api_url, networking_api_url, log
+from ..config import block_store_api_url, image_api_url, networking_api_url, reservation_api_url, log
 from ..db import DB
 from ..lookups import (
     free_deleted_server_name,
@@ -66,6 +66,7 @@ class _Launch:
     ipv6_fixed_ips: dict[str, list[dict]]  # by network id
     reach: set[str] | None
     trusted: list[str] | None = None       # trusted image certificates, for the worker that makes the root volume
+    lease: str | None = None               # id of the reservation lease
 
 
 @dataclass
@@ -92,6 +93,20 @@ def _out_of_room(exc: Exception) -> bool:
     """A quota or the nodes allow no further server, as opposed to something being wrong."""
     return isinstance(exc, HTTPException) and (
         exc.status_code == 413 or (exc.status_code == 409 and "No valid host" in str(exc.detail)))
+
+
+def _lease_for(ref: str, current: dict, flavor) -> str:
+    """The id of a lease that runs, belongs to the project of the new server and is for its flavor."""
+    lease = clients.api_get(f"{reservation_api_url()}/leases/{path_ref(ref)}", caller=current)
+    if lease.get("project_id") != current["project_id"]:
+        raise HTTPException(status_code=404, detail=f"lease '{ref}' not found")
+    if lease["flavor"] != flavor.name:
+        raise HTTPException(status_code=400, detail=f"lease '{ref}' is for servers of flavor {lease['flavor']}, not {flavor.name}")
+    if lease["status"] == "pending":
+        raise HTTPException(status_code=409, detail=f"lease '{ref}' starts at {lease['start_at']} (UTC)")
+    if lease["status"] == "expired":
+        raise HTTPException(status_code=409, detail=f"lease '{ref}' has ended")
+    return lease["id"]
 
 
 @router.post("/servers", status_code=201)
@@ -121,6 +136,7 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
     _check_project_quota(db, project_id, flavor.vcpus, flavor.ram_mb, count=payload.min_count)
     db.commit()  # lets go of the domain quota lock: block-store and networking take the same one for the volume and the ports
     group = require_server_group(db, payload.server_group, current) if payload.server_group else None
+    lease = _lease_for(payload.lease_id, current, flavor) if payload.lease_id else None
     networking_url = networking_api_url()
     block_store_api_url()
     if payload.image:
@@ -144,7 +160,7 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
     reach = segment_hosts(network_ids=list(dict.fromkeys(n["id"] for n in networks.values())))
     launch = _Launch(payload=payload, current=current, reservation_id=f"r-{new_id()[:8]}", backend=backend, flavor=flavor,
                      keypair=keypair, group=group, networks=list(networks.values()), ipv6_fixed_ips=ipv6_fixed_ips, reach=reach,
-                     trusted=trusted)
+                     trusted=trusted, lease=lease)
 
     # First make everything the servers need, and tell the compute workers only when there are enough of them: until then
     # all of it can be taken back.
@@ -180,7 +196,8 @@ def _prepare_server(db, launch: _Launch, name: str, index: int) -> _Made:
     made = _Made(server_id)
     image_id = ""
     try:
-        host = claim_host(db, server_id, project_id, flavor, group=launch.group, az=payload.availability_zone, reach=launch.reach)
+        host = claim_host(db, server_id, project_id, flavor, group=launch.group, az=payload.availability_zone, reach=launch.reach,
+                          lease=launch.lease, lease_only=bool(launch.lease))
         made.claimed = host is not None
         if host is None:
             host = fallback_host(db, flavor, group=launch.group, az=payload.availability_zone, reach=launch.reach)
@@ -272,6 +289,7 @@ def _prepare_server(db, launch: _Launch, name: str, index: int) -> _Made:
             ip_address=port.get("fixed_ip") or port.get("ip_address") or port.get("ipv6_address"),
             reservation_id=launch.reservation_id,
             launch_index=index,
+            lease_id=launch.lease,
             trusted_image_certificates=launch.trusted,
             status="BUILD",
         )

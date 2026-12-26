@@ -32,8 +32,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import (
     text,
-    Float, Integer, JSON, String, ForeignKey, DateTime,
-    delete, select, UniqueConstraint,
+    Boolean, Float, Integer, JSON, String, ForeignKey, DateTime,
+    delete, false, func, select, update, UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 log = logging.getLogger("placement-api")
@@ -83,12 +83,15 @@ class Inventory(Base):
 class Allocation(Base):
     __tablename__ = "placement_allocations"
     id:                  Mapped[str] = mapped_column(String, primary_key=True, default=new_uuid)
-    consumer_uuid:       Mapped[str] = mapped_column(String, index=True)   # server id
+    consumer_uuid:       Mapped[str] = mapped_column(String, index=True)   # server id, or an id of its own for a slot
     project_id:          Mapped[str] = mapped_column(String, index=True)
     resource_provider_id:Mapped[str] = mapped_column(String, ForeignKey("placement_resource_providers.uuid"))
     resource_class:      Mapped[str] = mapped_column(String)
     used:                Mapped[int] = mapped_column(Integer)
     created_at:          Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    lease_id:            Mapped[str | None] = mapped_column(String, nullable=True, index=True)   # reservation-api's lease
+    lease_until:         Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    lease_slot:          Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # kept for a server of the lease
 
 
 class Trait(Base):
@@ -786,41 +789,189 @@ class ClaimIn(BaseModel):
     resources: dict[str, int]
     exclude_hosts: list[str] = []
     only_hosts: list[str] | None = None
+    lease_id: str | None = None      # take a slot of this lease if there is one
+    lease_only: bool = False         # and nothing else
+
+
+def _allowed(name: str, exclude: list[str], only: list[str] | None) -> bool:
+    return name not in exclude and (only is None or name in only)
+
+
+def _free(db, exclude: list[str], only: list[str] | None) -> tuple[dict[str, dict[str, int]], bool]:
+    """({provider uuid: what is free on it by resource class} of the allowed nodes, whether any node reports inventory)."""
+    free, seen_inventory = {}, False
+    for rp in db.scalars(select(ResourceProvider).order_by(ResourceProvider.name)):
+        inv = db.scalars(select(Inventory).where(Inventory.resource_provider_id == rp.uuid)).all()
+        if not inv:
+            continue
+        seen_inventory = True  # before the host filters: a node that anti-affinity excluded still reported inventory
+        if _allowed(rp.name, exclude, only):
+            free[rp.uuid] = {i.resource_class: int((i.total - i.reserved) * i.allocation_ratio) - _get_used(db, rp.uuid, i.resource_class)
+                             for i in inv}
+    return free, seen_inventory
+
+
+def _roomiest(free: dict[str, dict[str, int]], resources: dict[str, int]) -> str | None:
+    """The provider with most free MEMORY_MB that fits every requested class."""
+    fits = [u for u, f in free.items() if all(rc in f and f[rc] >= amt for rc, amt in resources.items())]
+    return max(fits, key=lambda u: free[u].get("MEMORY_MB", 0), default=None)
+
+
+def _by_consumer(rows) -> dict[str, list[Allocation]]:
+    out: dict[str, list[Allocation]] = {}
+    for a in rows:
+        out.setdefault(a.consumer_uuid, []).append(a)
+    return out
+
+
+def _resources(rows: list[Allocation]) -> dict[str, int]:
+    return {a.resource_class: a.used for a in rows}
+
+
+def _let_go(db, rows: list[Allocation]) -> None:
+    """The consumer does not need these any more. While its lease runs the lease keeps the room, as a slot."""
+    slot = new_uuid()
+    for a in rows:
+        if a.lease_id and a.lease_until and a.lease_until > utcnow():
+            a.consumer_uuid, a.lease_slot = slot, True
+        else:
+            db.delete(a)
+
+
+def _slot_of(db, lease_id: str, payload: ClaimIn) -> list[Allocation] | None:
+    """A slot of the lease that this consumer can have, on a node that will do."""
+    names = {rp.uuid: rp.name for rp in db.scalars(select(ResourceProvider))}
+    rows = db.scalars(select(Allocation).where(Allocation.lease_id == lease_id, Allocation.lease_slot, Allocation.lease_until > utcnow(),
+                                               Allocation.project_id == payload.project_id).order_by(Allocation.consumer_uuid))
+    for slot in _by_consumer(rows).values():
+        if _resources(slot) == payload.resources and _allowed(names[slot[0].resource_provider_id], payload.exclude_hosts, payload.only_hosts):
+            return slot
+    return None
 
 
 @app.post("/internal/claim", dependencies=[InternalAuth])
 def claim(payload: ClaimIn, db: DB):
-    """Scheduler: pick the provider with most free MEMORY_MB that fits every requested class, and allocate there."""
+    """Scheduler: pick the provider with most free MEMORY_MB that fits every requested class, and allocate there.
+
+    A server that starts in a lease takes one of its slots. One that moves gets an ordinary place on the other node and takes the room
+    of the lease along; when that node is full it changes places with a slot there."""
     _lock(db)
-    best, best_free, seen_inventory = None, -1, False
-    for rp in db.scalars(select(ResourceProvider)):
-        inv = {i.resource_class: i for i in db.scalars(select(Inventory).where(Inventory.resource_provider_id == rp.uuid))}
-        if not inv:
-            continue
-        seen_inventory = True  # before the host filters: a node that anti-affinity excluded still reported inventory
-        if rp.name in payload.exclude_hosts or (payload.only_hosts is not None and rp.name not in payload.only_hosts):
-            continue
-        free = {rc: int((i.total - i.reserved) * i.allocation_ratio) - _get_used(db, rp.uuid, rc) for rc, i in inv.items()}
-        if all(rc in free and free[rc] >= amt for rc, amt in payload.resources.items()):
-            if free.get("MEMORY_MB", 0) > best_free:
-                best, best_free = rp, free.get("MEMORY_MB", 0)
-    if not best:
-        # 503 = nothing reports inventory yet (caller falls back); 409 = real capacity/filter failure
-        raise HTTPException(status_code=409 if seen_inventory else 503, detail="No valid host: insufficient resources or filtered out")
-    for a in db.scalars(select(Allocation).where(Allocation.consumer_uuid == payload.consumer_uuid)):
-        db.delete(a)
-    for rc, amt in payload.resources.items():
-        db.add(Allocation(consumer_uuid=payload.consumer_uuid, project_id=payload.project_id,
-                          resource_provider_id=best.uuid, resource_class=rc, used=amt))
+    mine = db.scalars(select(Allocation).where(Allocation.consumer_uuid == payload.consumer_uuid)).all()
+    lease = payload.lease_id or next((a.lease_id for a in mine if a.lease_id), None)
+    slot = _slot_of(db, lease, payload) if lease and (payload.lease_only or not mine) else None
+    if slot is None and payload.lease_only:
+        raise HTTPException(status_code=409, detail="No valid host: the lease has no free place on a node that will do")
+    target = None
+    if slot is None:
+        free, seen_inventory = _free(db, payload.exclude_hosts, payload.only_hosts)
+        target = _roomiest(free, payload.resources)
+        if target is None and lease and mine:
+            slot = _slot_of(db, lease, payload)
+        if target is None and slot is None:
+            # 503 = nothing reports inventory yet (caller falls back); 409 = real capacity/filter failure
+            raise HTTPException(status_code=409 if seen_inventory else 503, detail="No valid host: insufficient resources or filtered out")
+    if slot is not None:
+        target = slot[0].resource_provider_id
+        _let_go(db, mine)
+        for a in slot:
+            a.consumer_uuid, a.lease_slot = payload.consumer_uuid, False
+    else:
+        stays = bool(mine) and _resources(mine) == payload.resources
+        kept = {"lease_id": mine[0].lease_id, "lease_until": mine[0].lease_until} if stays else {}
+        if stays:
+            for a in mine:
+                db.delete(a)
+        else:
+            _let_go(db, mine)
+        for rc, amt in payload.resources.items():
+            db.add(Allocation(consumer_uuid=payload.consumer_uuid, project_id=payload.project_id,
+                              resource_provider_id=target, resource_class=rc, used=amt, **kept))
+    host = db.get(ResourceProvider, target).name
     db.commit()
-    return {"host": best.name, "resource_provider": best.uuid}
+    return {"host": host, "resource_provider": target}
 
 
 @app.delete("/internal/allocations/{consumer_uuid}", status_code=204, dependencies=[InternalAuth])
 def release_allocations(consumer_uuid: str, db: DB):
-    for a in db.scalars(select(Allocation).where(Allocation.consumer_uuid == consumer_uuid)):
-        db.delete(a)
+    _lock(db)
+    _let_go(db, db.scalars(select(Allocation).where(Allocation.consumer_uuid == consumer_uuid)).all())
     db.commit()
+
+
+# ── Leases of reservation-api ─────────────────────────────────────────────────
+class LeaseHoldIn(BaseModel):
+    project_id: str
+    resources: dict[str, int]        # of one server
+    amount: int
+    until: datetime                  # UTC
+    exclude_hosts: list[str] = []
+    only_hosts: list[str] | None = None
+
+
+def _lease_out(names: dict[str, str], rows) -> dict:
+    slots, servers = {}, {}
+    for consumer, held in _by_consumer(rows).items():
+        host = names[held[0].resource_provider_id]
+        if held[0].lease_slot:
+            slots[host] = slots.get(host, 0) + 1
+        else:
+            servers[consumer] = host
+    return {"held": len(servers) + sum(slots.values()), "slots": slots, "servers": servers}
+
+
+@app.put("/internal/leases/{lease_id}", dependencies=[InternalAuth])
+def hold_lease(lease_id: str, payload: LeaseHoldIn, db: DB):
+    """Keep room for `amount` servers, as far as there is any. Asked again it adds what is missing, and moves the slots away from
+    nodes that take no servers now."""
+    _lock(db)
+    names = {rp.uuid: rp.name for rp in db.scalars(select(ResourceProvider))}
+    held = _by_consumer(db.scalars(select(Allocation).where(Allocation.lease_id == lease_id)))
+    until = payload.until.astimezone(timezone.utc).replace(tzinfo=None) if payload.until.tzinfo else payload.until
+    for consumer, rows in list(held.items()):
+        if rows[0].lease_slot and not _allowed(names[rows[0].resource_provider_id], payload.exclude_hosts, payload.only_hosts):
+            for a in held.pop(consumer):
+                db.delete(a)
+            continue
+        for a in rows:
+            a.lease_until = until
+    db.flush()
+    free, _ = _free(db, payload.exclude_hosts, payload.only_hosts)
+    for _n in range(payload.amount - len(held)):
+        target = _roomiest(free, payload.resources)
+        if target is None:
+            break
+        slot = new_uuid()
+        for rc, amt in payload.resources.items():
+            free[target][rc] -= amt
+            db.add(Allocation(consumer_uuid=slot, project_id=payload.project_id, resource_provider_id=target, resource_class=rc, used=amt,
+                              lease_id=lease_id, lease_until=until, lease_slot=True))
+    db.commit()
+    return _lease_out(names, db.scalars(select(Allocation).where(Allocation.lease_id == lease_id)))
+
+
+@app.delete("/internal/leases/{lease_id}", status_code=204, dependencies=[InternalAuth])
+def end_lease(lease_id: str, db: DB):
+    """The free slots go. Servers that run stay where they are, as ordinary ones."""
+    _lock(db)
+    db.execute(delete(Allocation).where(Allocation.lease_id == lease_id, Allocation.lease_slot))
+    db.execute(update(Allocation).where(Allocation.lease_id == lease_id).values(lease_id=None, lease_until=None))
+    db.commit()
+
+
+@app.get("/internal/leases", dependencies=[InternalAuth])
+def list_leases_internal(db: DB):
+    """What every lease holds, and of every node what it has and what servers (not slots) use of it."""
+    names = {rp.uuid: rp.name for rp in db.scalars(select(ResourceProvider))}
+    leases: dict[str, list[Allocation]] = {}
+    for a in db.scalars(select(Allocation).where(Allocation.lease_id.is_not(None))):
+        leases.setdefault(a.lease_id, []).append(a)
+    used = {(rp, rc): n for rp, rc, n in db.execute(select(Allocation.resource_provider_id, Allocation.resource_class, func.sum(Allocation.used))
+            .where(Allocation.lease_slot.is_(False)).group_by(Allocation.resource_provider_id, Allocation.resource_class))}
+    has = {(i.resource_provider_id, i.resource_class): int((i.total - i.reserved) * i.allocation_ratio) for i in db.scalars(select(Inventory))}
+    nodes = [{"name": name, "vcpus": has[uuid, "VCPU"], "ram_mb": has[uuid, "MEMORY_MB"],
+              "used_vcpus": used.get((uuid, "VCPU"), 0), "used_ram_mb": used.get((uuid, "MEMORY_MB"), 0)}
+             for uuid, name in sorted(names.items(), key=lambda x: x[1]) if (uuid, "VCPU") in has and (uuid, "MEMORY_MB") in has]
+    return {"nodes": nodes, "leases": {lease: _lease_out(names, rows) for lease, rows in leases.items()}}
 
 
 @app.put("/internal/resource_providers/{name}/inventories", dependencies=[InternalAuth])
@@ -848,12 +999,7 @@ def delete_allocations(
     db: DB,
 ):
     """Release all resources for a consumer (server deleted)."""
-    allocations = db.scalars(
-        select(Allocation).where(Allocation.consumer_uuid == consumer_uuid)
-    ).all()
-    for a in allocations:
-        db.delete(a)
-    db.commit()
+    release_allocations(consumer_uuid, db)
 
 
 # ── Usages ────────────────────────────────────────────────────────────────────
@@ -872,7 +1018,8 @@ def get_usages(current: Gate("placement:usage:list"), db: DB, project_id: str | 
     consumer_ids = set()
     for a in allocations:
         usages[a.resource_class] = usages.get(a.resource_class, 0) + a.used
-        consumer_ids.add(a.consumer_uuid)
+        if not a.lease_slot:   # a slot is room that is kept, not a server
+            consumer_ids.add(a.consumer_uuid)
 
     usages["instances"] = len(consumer_ids)
 

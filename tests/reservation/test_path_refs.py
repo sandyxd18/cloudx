@@ -13,7 +13,8 @@ def rv(monkeypatch, tmp_path):
     import services.reservation.app.main as m
     m = importlib.reload(m)
     m.Base.metadata.create_all(bind=m.engine)
-    m.cluster_capacity = lambda request: (8, 8192)
+    m._state = lambda: {"nodes": [{"name": "n1", "vcpus": 8, "ram_mb": 8192, "used_vcpus": 0, "used_ram_mb": 0}], "leases": {}}
+    m._hosts = lambda flavor: {"exclude_hosts": [], "only_hosts": None}
     m.sent = []
 
     def call(request, base, path):

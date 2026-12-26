@@ -23,3 +23,13 @@ def test_calls(monkeypatch):
         ("get", "/capacity", None, {"start": "2030-01-01"}),
         ("delete", "/leases/l1", None, None),
     ]
+
+
+def test_a_server_of_a_lease(monkeypatch):
+    from cloudx_cli.commands import compute
+    sent = []
+    monkeypatch.setattr(compute, "_api", lambda method, url, profile="default", **kw: sent.append(kw.get("json")) or {"id": "s1"})
+    for args in (["--lease", "weekend"], []):
+        res = CliRunner().invoke(cli, ["-o", "json", "server", "create", "web", "--image", "i", "--network", "n", *args])
+        assert res.exit_code == 0, res.output
+    assert sent[0]["lease_id"] == "weekend" and "lease_id" not in sent[1]

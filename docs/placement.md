@@ -49,6 +49,6 @@ Every route is gated by the central policy (`docs/policy.md`, section placement)
 
 - Admin by default: providers, inventories, traits, aggregates, resource classes, allocations (including reading `GET /allocations/{consumer}`), candidates, `select_destination`, the reshaper and the heartbeat. A member gets `403 Policy does not allow placement:...`. Until 2.0 these reads were open to every member; scripts of project members that read them must be given an admin, or the operator opens one action in `/etc/cloudx/policy.yaml`, for example `"placement:compute-node:list": "@"`.
 - `GET /usages` (`placement:usage:list`): any member, for the own project. `?project_id=` of another project answers `403 admin role required`; an admin reads any project.
-- A service that holds the internal token (`X-Internal-Token`) passes as the admin: compute-api (`migration-candidates`) and reservation-api (the capacity of a lease) read placement this way.
+- A service that holds the internal token (`X-Internal-Token`) passes as the admin: compute-api reads `migration-candidates` this way. The slots of leases (`/internal/leases`, see [reservation](reservation.md)) are for reservation-api only.
 
 `cloudx hypervisor list|show` and `cloudx placement provider-list|provider-show` need an admin; `cloudx placement usage` works for members. The dashboard page Hypervisors is an admin page.

@@ -532,9 +532,11 @@ def _server_c(api, p):
     if not nets:
         raise ResourceFailure("OS::Nova::Server needs 'networks' (or 'network')")
     body = {**_pick(p, "name", "image", "flavor", "key_name", "user_data", "security_groups", "availability_zone",
-                    "volume_size", "server_group"), "network": nets[0], "networks": nets[1:]}
+                    "volume_size", "server_group", "lease_id"), "network": nets[0], "networks": nets[1:]}
     if group := (p.get("scheduler_hints") or {}).get("group"):
         body.setdefault("server_group", group)
+    if lease := (p.get("scheduler_hints") or {}).get("reservation"):   # as with Blazar
+        body.setdefault("lease_id", lease)
     r = api.call("compute", "POST", "/servers", body)
     _made(api, r["id"])
     s = _wait(api, "compute", f"/servers/{r['id']}", ("ACTIVE",))

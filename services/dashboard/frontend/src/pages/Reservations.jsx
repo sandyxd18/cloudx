@@ -13,8 +13,8 @@ import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { PageLoading, TableEmpty, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
+import { leasePlaces, leaseState } from '../utils/leases.js'
 
-const stateType = s => (s === 'active' ? 'success' : s === 'expired' ? 'stopped' : 'pending')
 const local = d => new Date(d + 'Z').toLocaleString() // the API sends UTC without an offset
 
 export default function ReservationsPage() {
@@ -71,7 +71,7 @@ export default function ReservationsPage() {
         <Header
           variant="h1"
           counter={counterText(items.length, selected.length)}
-          description="Reserve flavor capacity for a time window. A lease is refused when the cluster cannot hold it. It is a capacity record: it does not block or create instances."
+          description="Reserve places for instances for a time window. While a lease runs nobody else gets its places: choose the lease when you launch an instance. Instances keep running when the lease ends."
           actions={
             <SpaceBetween direction="horizontal" size="xs">
               <Button iconName="refresh" onClick={load} ariaLabel="Refresh" />
@@ -94,9 +94,10 @@ export default function ReservationsPage() {
           { id: 'name', header: 'Name', cell: i => i.name, sortingField: 'name' },
           { id: 'flavor', header: 'Flavor', cell: i => `${i.flavor} x ${i.amount}` },
           { id: 'res', header: 'Reserved', cell: i => `${i.vcpus} vCPU, ${i.ram_mb} MB` },
+          { id: 'places', header: 'Places', cell: leasePlaces },
           { id: 'start', header: 'Start', cell: i => local(i.start_at) },
           { id: 'end', header: 'End', cell: i => local(i.end_at) },
-          { id: 'status', header: 'Status', cell: i => <StatusIndicator type={stateType(i.status)}>{i.status}</StatusIndicator> },
+          { id: 'status', header: 'Status', cell: i => <StatusIndicator type={leaseState(i.status)}>{i.reason ? `${i.status}: ${i.reason}` : i.status}</StatusIndicator> },
         ]}
         items={items}
         loading={loading}
