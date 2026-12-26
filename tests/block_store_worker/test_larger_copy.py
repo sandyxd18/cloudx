@@ -1,6 +1,7 @@
 """A copy that is asked to be larger than its source is larger. On Ceph and NFS it kept the size of the source, while the volume
 was recorded, and counted in the quota, with the size that was asked for."""
 import json
+import shutil
 import subprocess
 
 import pytest
@@ -33,6 +34,7 @@ def test_ceph(monkeypatch, done, source, key, asked, grown):
     assert seen == grown and done[-1]["status"] == "available"
 
 
+@pytest.mark.skipif(not shutil.which("qemu-img"), reason="needs qemu-img")
 @pytest.mark.parametrize("source", FROM)
 @pytest.mark.parametrize("asked", [1, 3])
 def test_nfs_with_real_files(monkeypatch, done, tmp_path, source, asked):
