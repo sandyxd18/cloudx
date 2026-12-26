@@ -139,6 +139,10 @@ def _rbd_json(*args: str):
     return json.loads(out) if out.strip() else None
 
 
+def size_bytes(name: str) -> int:
+    return int((_rbd_json("info", f"{pool()}/{name}") or {})["size"])
+
+
 def _children(spec: str) -> list[str]:
     """`pool/image` of every image cloned from the snapshot `spec` (newer rbd prints objects, older ones strings)."""
     found = []
