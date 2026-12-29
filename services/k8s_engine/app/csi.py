@@ -21,7 +21,7 @@ KUBELET = "/var/lib/kubelet"
 SOCKET = f"{KUBELET}/plugins/{NAME}/csi.sock"
 REGISTER = f"{KUBELET}/plugins_registry/{NAME}-reg.sock"
 SYS = "/sys/block"
-OBJECTS = "/usr/local/share/cloudx/csi.yaml"   # for Kubernetes; it names the versions of the helpers that are in the same image
+SHARE = "/usr/local/share/cloudx"   # of the image of the node: csi.yaml with the objects for Kubernetes, and the helpers that it names, *.tar
 MANIFEST = "/var/lib/rancher/k3s/server/manifests/cloudx-csi.yaml"   # K3s applies what is there
 GIB = 1024 ** 3
 WAIT = 50          # seconds; the helpers and kubelet ask again after a minute or two
@@ -425,14 +425,24 @@ def serve(path, table):
 
 
 def tell_k3s():
-    with open(OBJECTS) as f:
+    """The helpers first, or their pods look for them in the registry. K3s is not left to import them: it would do that on every node, before
+    the node joins, and it takes a minute."""
+    with open(f"{SHARE}/csi.yaml") as f:
         text = f.read()
     if os.path.exists(MANIFEST):
         with open(MANIFEST) as f:
             if f.read() == text:
                 return
+    for name in sorted(n for n in os.listdir(SHARE) if n.endswith(".tar")):
+        while True:
+            try:
+                run("/usr/local/bin/k3s", "ctr", "-n", "k8s.io", "images", "import", f"{SHARE}/{name}")
+                break
+            except (Failed, OSError, subprocess.SubprocessError) as exc:   # K3s is still starting
+                print(name, "is not imported yet:", str(exc)[-200:], flush=True)
+                time.sleep(5)
     os.makedirs(os.path.dirname(MANIFEST), mode=0o700, exist_ok=True)
-    new = f"{os.path.dirname(OBJECTS)}/.csi.new"   # not beside it: K3s would apply half a file
+    new = f"{SHARE}/.csi.new"   # not beside it: K3s would apply half a file
     with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         f.write(text)
     os.replace(new, MANIFEST)
@@ -443,7 +453,7 @@ def main():
     if os.path.exists(CONF):
         with open(CONF) as f:
             conf = json.load(f)
-        tell_k3s()
+        threading.Thread(target=tell_k3s, daemon=True).start()
     failed = threading.Event()
     keep = [serve(SOCKET, methods(Cloud(conf), socket.gethostname().lower())), serve(REGISTER, registration(failed))]
     print("ready,", "with" if conf else "without", "the part of a master", flush=True)

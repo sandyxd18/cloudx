@@ -281,16 +281,43 @@ def test_mounted_reads_the_table_of_the_kernel():
     assert csi.mounted("/proc") and not csi.mounted("/proc/self") and not csi.mounted("/not/there")
 
 
-def test_a_master_hands_the_objects_of_the_image_to_k3s(monkeypatch, tmp_path):
-    objects, there = tmp_path / "csi.yaml", tmp_path / "server" / "manifests" / "cloudx-csi.yaml"
-    objects.write_text("kind: CSIDriver\n")
-    monkeypatch.setattr(csi, "OBJECTS", str(objects))
-    monkeypatch.setattr(csi, "MANIFEST", str(there))
+@pytest.fixture
+def master(monkeypatch, tmp_path):
+    share = tmp_path / "share"
+    share.mkdir()
+    (share / "csi.yaml").write_text("kind: CSIDriver\n")
+    for n in ("csi-a-v1.tar", "csi-b-v1.tar"):
+        (share / n).write_text("x")
+    m = SimpleNamespace(share=share, there=tmp_path / "server" / "manifests" / "cloudx-csi.yaml", ran=[], down=0, slept=0)
+
+    def run(*cmd, ok=(0,)):
+        assert not m.there.exists() or m.done, "the pods would look for the images in the registry"
+        if m.down:
+            m.down -= 1
+            raise csi.Failed("INTERNAL", "no containerd yet")
+        m.ran.append(" ".join(cmd))
+    m.done = False
+    monkeypatch.setattr(csi, "SHARE", str(share))
+    monkeypatch.setattr(csi, "MANIFEST", str(m.there))
+    monkeypatch.setattr(csi, "run", run)
+    monkeypatch.setattr(csi.time, "sleep", lambda s: setattr(m, "slept", m.slept + 1))
+    return m
+
+
+def test_a_master_gets_the_helpers_and_then_the_objects(master):
+    """K3s does not import them itself: that would hold up every node, and workers do not need them."""
+    master.down = 3
     csi.tell_k3s()
-    assert there.read_text() == "kind: CSIDriver\n" and there.stat().st_mode & 0o777 == 0o600
-    before = there.stat().st_mtime_ns
+    assert master.ran == [f"/usr/local/bin/k3s ctr -n k8s.io images import {master.share}/csi-{n}-v1.tar" for n in "ab"] and master.slept == 3
+    assert master.there.read_text() == "kind: CSIDriver\n" and master.there.stat().st_mode & 0o777 == 0o600
+
+
+def test_what_k3s_has_is_not_written_again(master):
     csi.tell_k3s()
-    assert there.stat().st_mtime_ns == before   # K3s applies a file again when it changes
-    objects.write_text("kind: StorageClass\n")
+    before, master.done = master.there.stat().st_mtime_ns, True
+    master.ran.clear()
     csi.tell_k3s()
-    assert there.read_text() == "kind: StorageClass\n" and [p.name for p in there.parent.iterdir()] == ["cloudx-csi.yaml"]
+    assert master.there.stat().st_mtime_ns == before and master.ran == []
+    (master.share / "csi.yaml").write_text("kind: StorageClass\n")   # another image of the node has other helpers
+    csi.tell_k3s()
+    assert master.there.read_text() == "kind: StorageClass\n" and len(master.ran) == 2 and [p.name for p in master.there.parent.iterdir()] == ["cloudx-csi.yaml"]

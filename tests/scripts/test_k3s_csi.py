@@ -58,5 +58,6 @@ def test_the_image_gets_every_helper_and_what_the_driver_needs():
     assert len(set(images)) == 3 and all(re.fullmatch(r"registry\.k8s\.io/sig-storage/csi-[a-z]+:v\d+\.\d+\.\d+", i) for i in images)
     for image in images:
         assert re.search(rf"skopeo copy .*docker://{re.escape(image)} docker-archive:\S+\.tar:{re.escape(image)}", out.stdout), image
+        assert re.search(rf"cp \S+/{image.split('/')[-1].replace(':', '-')}\.tar \S+/usr/local/share/cloudx/", out.stdout), "not with the images of K3s: every node would import it before it joins"
     assert "/usr/local/share/cloudx/csi.yaml" in out.stdout and re.search(r"apt-get install .*python3-grpcio", out.stdout) and "xfsprogs" in out.stdout
     assert out.stdout.index("python3-grpcio") < out.stdout.index("umount") < out.stdout.index("cloudx image upload")

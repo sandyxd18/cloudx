@@ -75,11 +75,11 @@ run mount /dev/nbd0p1 "$MNT"
 run install -m 0755 "$WORK/k3s" "$MNT/usr/local/bin/k3s"
 run mkdir -p "$MNT/var/lib/rancher/k3s/agent/images"
 run cp "$WORK/airgap.tar.zst" "$MNT/var/lib/rancher/k3s/agent/images/"
-for image in $HELPERS; do
-    name="${image##*/}"
-    run cp "$WORK/${name/:/-}.tar" "$MNT/var/lib/rancher/k3s/agent/images/"
-done
 run install -D -m 0644 "$CSI" "$MNT/usr/local/share/cloudx/csi.yaml"
+for image in $HELPERS; do   # not with those of K3s, which every node imports before it joins: only masters need them
+    name="${image##*/}"
+    run cp "$WORK/${name/:/-}.tar" "$MNT/usr/local/share/cloudx/"
+done
 # The driver of the volumes is a Python program that speaks gRPC. /run is empty in the image; at boot another one covers it.
 run mkdir -p "$MNT/run/systemd/resolve"
 run cp -L /etc/resolv.conf "$MNT/run/systemd/resolve/stub-resolv.conf"
