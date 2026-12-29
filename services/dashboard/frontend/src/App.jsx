@@ -58,6 +58,7 @@ import TopicsPage from './pages/Topics.jsx'
 import TopicDetailPage from './pages/TopicDetail.jsx'
 import ReservationsPage from './pages/Reservations.jsx'
 import DatabasesPage from './pages/Databases.jsx'
+import DatabaseDetailPage from './pages/DatabaseDetail.jsx'
 import HighAvailabilityPage from './pages/HighAvailability.jsx'
 import DnsZoneDetailPage from './pages/DnsZoneDetail.jsx'
 import LoadBalancersPage from './pages/LoadBalancers.jsx'
@@ -261,6 +262,7 @@ function AppRoutes() {
           <Route path="topics/:id" element={<TopicDetailPage />} />
           <Route path="reservations" element={<ReservationsPage />} />
         <Route path="databases" element={<DatabasesPage />} />
+          <Route path="databases/:id" element={<DatabaseDetailPage />} />
         <Route path="ha" element={<HighAvailabilityPage />} />
           <Route path="dns/:id" element={<DnsZoneDetailPage />} />
           <Route path="load-balancers" element={<LoadBalancersPage />} />

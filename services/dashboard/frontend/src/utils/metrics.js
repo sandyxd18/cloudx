@@ -24,6 +24,11 @@ export const CHARTS = {
     { title: 'Traffic', metrics: { lb_bytes_in: 'From clients', lb_bytes_out: 'To clients' } },
     { title: 'Open connections', metrics: { lb_connections: 'Connections' } },
   ],
+  database: [
+    { title: 'Answers', metrics: { db_up: '1: yes, 0: no' } },
+    { title: 'Open connections', metrics: { db_connections: 'Connections' } },
+    { title: 'Use of limits', metrics: { db_disk_percent: 'Disk of the data', db_connections_percent: 'Connections' } },
+  ],
 }
 
 const short = (n, digits = 2) => Number(n).toLocaleString('en-US', { maximumFractionDigits: digits })

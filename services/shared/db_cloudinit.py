@@ -14,6 +14,20 @@ _URL = re.compile(r"\Ahttps?://[A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?\Z")
 _TOKEN = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
 _NFS = re.compile(r"\A[0-9.]+:/[A-Za-z0-9._/-]+\Z")
 
+# An image of scripts/build-db-image.sh has the packages of both engines, and neither is running. What it was made with is the same on every
+# server, so the key of its certificate is made again.
+_PACKAGES = """
+if ! dpkg -s {pkgs} >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  for i in 1 2 3 4 5; do
+    apt-get -q update && apt-get -q -y -o DPkg::Lock::Timeout=300 install {pkgs} && break; sleep 10
+  done
+  dpkg -s {pkgs} >/dev/null
+elif [ -e /etc/cloudx-db-image ] && command -v make-ssl-cert >/dev/null; then
+  make-ssl-cert generate-default-snakeoil --force-overwrite
+fi
+systemctl enable {service}
+"""
 _DATA = """
 DATA=/srv/dbdata
 mkdir -p $DATA
@@ -144,7 +158,8 @@ def render(engine: str, storage: str, password: str, agent_url: str, token: str,
     pkg = "postgresql" if engine == "postgresql" else "mariadb-server"
     pkgs = [pkg] + (["nfs-common"] if storage == "file" else [])
     local = storage == "local"
-    body = "" if local else _DATA.format(mount=_MOUNT[storage].format(nfs=nfs))
+    body = _PACKAGES.format(pkgs=" ".join(pkgs + ["curl", "openssl"]), service="postgresql" if engine == "postgresql" else "mariadb")
+    body += "" if local else _DATA.format(mount=_MOUNT[storage].format(nfs=nfs))
     if engine == "postgresql":
         move = "" if local else (_PG_RESTORE if restore else _PG_MOVE)
         body += _PG.format(move=move, cidr=cidr, secret=secret)
@@ -156,8 +171,6 @@ def render(engine: str, storage: str, password: str, agent_url: str, token: str,
     ind = "\n".join("      " + ln if ln else "" for ln in script.splitlines())
     return (
         "#cloud-config\n"
-        "package_update: true\n"
-        "packages: [" + ", ".join(pkgs) + ", curl]\n"
         "write_files:\n"
         "  - path: /usr/local/sbin/cloudx-db-setup.sh\n"
         "    permissions: '0700'\n"

@@ -1,11 +1,12 @@
 import { useEffect, useState, useCallback } from 'react'
+import { useNavigate } from 'react-router-dom'
 import Alert from '@cloudscape-design/components/alert'
-import Box from '@cloudscape-design/components/box'
 import Button from '@cloudscape-design/components/button'
 import ContentLayout from '@cloudscape-design/components/content-layout'
 import FormField from '@cloudscape-design/components/form-field'
 import Header from '@cloudscape-design/components/header'
 import Input from '@cloudscape-design/components/input'
+import Link from '@cloudscape-design/components/link'
 import Modal from '@cloudscape-design/components/modal'
 import Select from '@cloudscape-design/components/select'
 import SpaceBetween from '@cloudscape-design/components/space-between'
@@ -16,6 +17,8 @@ import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { PageLoading, TableEmpty, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
+import DatabaseHealth from '../components/databases/DatabaseHealth.jsx'
+import PasswordModal from '../components/databases/PasswordModal.jsx'
 
 const stateType = s => (s === 'active' ? 'success' : s === 'error' ? 'error' : s === 'stopped' ? 'stopped' : 'pending')
 const opt = v => ({ value: v, label: v })
@@ -25,6 +28,7 @@ const STORAGES = ['local', 'block', 'file'].map(opt)
 
 export default function DatabasesPage() {
   const toast = useToast()
+  const navigate = useNavigate()
   const [loading, setLoading] = useState(true)
   const [items, setItems] = useState([])
   const [backups, setBackups] = useState([])
@@ -122,11 +126,12 @@ export default function DatabasesPage() {
         onSelectionChange={({ detail }) => setSelected(detail.selectedItems)}
         trackBy="id"
         columnDefinitions={[
-          { id: 'name', header: 'Name', cell: i => i.name, sortingField: 'name' },
+          { id: 'name', header: 'Name', cell: i => <Link href={`/databases/${i.id}`} onFollow={e => { e.preventDefault(); navigate(`/databases/${i.id}`) }}>{i.name}</Link>, sortingField: 'name', isRowHeader: true },
           { id: 'engine', header: 'Engine', cell: i => i.engine },
           { id: 'backend', header: 'Backend', cell: i => `${i.backend} / ${i.storage}` },
           { id: 'endpoint', header: 'Endpoint', cell: i => (i.host ? `${i.host}:${i.port}` : '-') },
           { id: 'status', header: 'Status', cell: i => <StatusIndicator type={stateType(i.status)}>{i.status}</StatusIndicator> },
+          { id: 'health', header: 'Database', cell: i => <DatabaseHealth instance={i} /> },
           { id: 'error', header: 'Error', cell: i => i.error || '-' },
         ]}
         items={items}
@@ -196,7 +201,7 @@ export default function DatabasesPage() {
             </FormField>
             {vm && (
               <>
-                <FormField label="Image" description="An Ubuntu cloud image.">
+                <FormField label="Image" description="An Ubuntu cloud image. One made by scripts/build-db-image.sh is ready sooner.">
                   <Select selectedOption={image} onChange={({ detail }) => setImage(detail.selectedOption)}
                     options={imageOptions(images)} placeholder="Choose an image" />
                 </FormField>
@@ -216,13 +221,7 @@ export default function DatabasesPage() {
         </Modal>
       )}
       {secret && (
-        <Modal visible onDismiss={() => setSecret(null)} header="Save the admin password"
-          footer={<Button variant="primary" onClick={() => setSecret(null)}>Done</Button>}>
-          <SpaceBetween size="m">
-            <Alert type="warning">This password is shown once and is not stored. Copy it now.</Alert>
-            <Box variant="code">{secret.admin_user} / {secret.password}</Box>
-          </SpaceBetween>
-        </Modal>
+        <PasswordModal user={secret.admin_user} password={secret.password} onDismiss={() => setSecret(null)} />
       )}
       {modal === 'delete' && (
         <DeleteModal

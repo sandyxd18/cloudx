@@ -1,0 +1,44 @@
+// Database instances: what the pages say, and what the forms send
+
+const HEALTH = { up: ['success', 'Answers'], down: ['error', 'Does not answer'], unknown: ['warning', 'Not known'], restarting: ['in-progress', 'Restarting'] }
+
+/** [type, text] of a status indicator for the database itself; null when there is nothing to say (a container, or one that is stopped). */
+export const healthOf = i => HEALTH[i.health] || null
+
+/** Users, databases and settings need the agent, which only an instance on a server has. */
+export const canManage = i => Boolean(i.agent) && i.status === 'active'
+
+export const usedPercent = disk => (disk?.size ? Math.round(100 * disk.used / disk.size) : null)
+
+/** What is wrong with the name of a user or a database, or ''. */
+export function objectNameProblem(name) {
+  return /^[a-z][a-z0-9_]{0,31}$/.test(name) ? '' : 'Lower case letters, digits and _, a letter first, at most 32.'
+}
+
+/** What is wrong with the form for another size, or ''. */
+export function resizeProblem(instance, { flavor, size }) {
+  if (instance.storage === 'block' && size !== '' && !(/^\d+$/.test(size) && Number(size) >= instance.size_gb)) return `The volume can only grow: ${instance.size_gb} GB or more.`
+  return Object.keys(resizeBody(instance, { flavor, size })).length ? '' : 'Choose another flavor or a larger volume.'
+}
+
+export function resizeBody(instance, { flavor, size }) {
+  return {
+    ...(flavor && flavor !== instance.flavor ? { flavor } : {}),
+    ...(instance.storage === 'block' && Number(size) > instance.size_gb ? { size_gb: Number(size) } : {}),
+  }
+}
+
+/** The settings as text for the fields of the form: '' is the default of the engine. */
+export const settingsForm = s => Object.fromEntries(s.available.map(a => [a.name, s.settings[a.name] === undefined ? '' : String(s.settings[a.name])]))
+
+/** What is wrong with one field, or ''. */
+export function settingProblem({ min, max, unit }, text) {
+  if (text === '') return ''
+  return /^-?\d+$/.test(text) && Number(text) >= min && Number(text) <= max ? '' : `A whole number from ${min} to ${max}${unit ? ` ${unit}` : ''}.`
+}
+
+/** Only what differs from what is set; null goes back to the default. */
+export function settingsChange(s, form) {
+  const before = settingsForm(s)
+  return Object.fromEntries(Object.entries(form).filter(([k, v]) => v !== before[k]).map(([k, v]) => [k, v === '' ? null : Number(v)]))
+}
