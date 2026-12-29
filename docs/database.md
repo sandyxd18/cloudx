@@ -7,7 +7,9 @@ PostgreSQL and MariaDB as a VM or a container, created with one call. It covers 
 - `database-api` (controller, port 8019): table `db_instances`. No new worker; the service calls compute, block-store, file-store, container and networking through their APIs with the caller's token.
 - Create and delete run in a background thread. Statuses: `building`, `active`, `stopped`, `deleting`, `error`. The thread says every 15 seconds that it is there. A `building`/`deleting` row that nobody has worked on for 2 minutes, because its database-api was restarted, is marked `error` (delete it again to clean up); what the database-api of another controller works on goes on. A backup is followed by another database-api. An instance can be deleted while it is being built: the build stops at its next step, and the delete then removes what it made.
 - Every instance gets its own security group: ingress on the engine port from `allowed_cidr` (default: the CIDR of the network's first subnet), egress allow-all. `0.0.0.0/0`, IPv6 and prefixes wider than /8 are rejected.
-- The admin password is randomised when not given (`A-Za-z0-9_-`, 12-64 characters), returned once at create, and not stored.
+- The admin password is randomised when not given (`A-Za-z0-9_-`, 12-64 characters), returned once at create, and not stored. The server and the container are given only the hash that the engine keeps (SCRAM-SHA-256 for PostgreSQL, `mysql_native_password` for MariaDB), because every member of the project, a `reader` too, can read the user data of a server and the environment of a container. A hash can be guessed offline when the password is weak: leave the password out, or choose a random one.
+- Instances made by 1.0.43 or older show their password there. Change it in the database (`ALTER USER`); what is shown is then of no use.
+- Every 30 seconds the state of the server or container is followed: `stopped` when it was shut off, `error` when it failed or was deleted (`error` says which), and `active` again when it is back. This says nothing about the database process itself.
 
 ## Matrix
 
@@ -21,7 +23,7 @@ Postgres on NFS failed at `pg_createcluster` (root squash) in the lab, so that c
 
 ## Readiness
 
-- VM: cloud-init calls `POST {database_public_url}/internal/db-ready/<id>` with a single-use `X-Ready-Token` header (only its sha256 is stored). Limit 900 seconds.
+- VM: cloud-init calls `POST {database_public_url}/internal/db-ready/<id>` with a single-use `X-Ready-Token` header (only its sha256 is stored). Limit 900 seconds from when the server is `ACTIVE`; before that the server may take 900 seconds too (its image may have to be copied first), and the volume of a restore an hour.
 - Container: the log is watched until the ready line appears after the init-finished line. Limit 300 seconds.
 
 ## Configuration
@@ -48,7 +50,7 @@ cloudx database backup delete <backup>
 
 - A restore always creates a new instance (volume from the backup, new VM, new security group). A new admin password is randomised and shown once; the old password is no longer used (`ALTER USER` at boot).
 - Use the same Ubuntu image as the source instance: the engine's major version must match.
-- A backup stays after the instance is deleted and must be deleted separately. A backup that a restore is using cannot be deleted (409; the guard is in memory only and is lost when database-api restarts).
+- A backup stays after the instance is deleted and must be deleted separately. A backup that a restore is using cannot be deleted (409).
 - Container, local storage and file are rejected (422).
 
 For comparison: Trove stores backups in Swift and a restore creates a new instance (docs.openstack.org/trove, "Backup and restore a database"). The difference: a backup here is a volume copy, not a logical dump taken through a guest agent.

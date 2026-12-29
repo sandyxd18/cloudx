@@ -1,4 +1,8 @@
 """cloud-config for a database VM. Every substituted value is validated first; nothing user-typed is interpolated raw."""
+import base64
+import hashlib
+import hmac
+import os
 import re
 
 from shared.db_validate import check_cidr, check_engine, check_password
@@ -36,7 +40,7 @@ PGC=/etc/postgresql/$V/main
 sed -i "s/^#\\?listen_addresses.*/listen_addresses = '*'/" $PGC/postgresql.conf
 echo "host all all {cidr} scram-sha-256" >> $PGC/pg_hba.conf
 systemctl start postgresql
-runuser -u postgres -- psql -c "ALTER USER postgres PASSWORD '{pw}'"
+runuser -u postgres -- psql -c "ALTER USER postgres PASSWORD '{secret}'"
 """
 _PG_MOVE = """pg_dropcluster --stop $V main
 chown postgres:postgres $DATA || true
@@ -51,7 +55,7 @@ cat > /etc/mysql/mariadb.conf.d/99-cloudx.cnf <<CNF
 bind-address = 0.0.0.0
 CNF
 systemctl start mariadb
-mariadb -e "ALTER USER 'root'@'localhost' IDENTIFIED VIA mysql_native_password USING PASSWORD('{pw}'); CREATE USER IF NOT EXISTS 'root'@'%' IDENTIFIED BY '{pw}'; ALTER USER 'root'@'%' IDENTIFIED BY '{pw}'; GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES"
+mariadb -e "ALTER USER 'root'@'localhost' IDENTIFIED VIA mysql_native_password USING '{secret}'; CREATE USER IF NOT EXISTS 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; ALTER USER 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES"
 """
 _MY_MOVE = """echo "alias /var/lib/mysql/ -> $DATA/mysql/," >> /etc/apparmor.d/tunables/alias
 systemctl reload apparmor || true
@@ -72,14 +76,26 @@ grep -q "^datadir" /etc/mysql/mariadb.conf.d/50-server.cnf || echo -e "[mysqld]\
 # the backup's root@localhost has the old password and no socket login: reset it with grants off, no network
 systemctl set-environment MYSQLD_OPTS="--skip-grant-tables --skip-networking"
 systemctl start mariadb
-mariadb -e "FLUSH PRIVILEGES; ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('{pw}')"
+mariadb -e "FLUSH PRIVILEGES; ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING '{secret}'"
 systemctl stop mariadb
 systemctl unset-environment MYSQLD_OPTS"""
+
+def verifier(engine: str, password: str) -> str:
+    """What the engine stores to check a password. It is given this and never the password: whoever may read a server or a container of the
+    project can read its user data or its environment. It does not log in by itself."""
+    check_password(password)
+    if engine == "mariadb":   # mysql_native_password, the one that both the image and every client take
+        return "*" + hashlib.sha1(hashlib.sha1(password.encode()).digest()).hexdigest().upper()
+    salt = os.urandom(16)
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 4096)
+    stored, server = hashlib.sha256(hmac.digest(salted, b"Client Key", "sha256")).digest(), hmac.digest(salted, b"Server Key", "sha256")
+    salt, stored, server = (base64.b64encode(x).decode() for x in (salt, stored, server))
+    return f"SCRAM-SHA-256$4096:{salt}${stored}:{server}"
 
 def render(engine: str, storage: str, password: str, callback_url: str, token: str, *, cidr: str,
            nfs: str | None = None, restore: bool = False) -> str:
     check_engine(engine)
-    check_password(password)
+    secret = verifier(engine, password).replace("$", "\\$")   # inside double quotes of the shell
     cidr = check_cidr(cidr)
     if storage not in ("local", "block", "file"):
         raise ValueError("storage must be local, block or file")
@@ -93,10 +109,10 @@ def render(engine: str, storage: str, password: str, callback_url: str, token: s
     body = "" if local else _DATA.format(mount=_MOUNT[storage].format(nfs=nfs))
     if engine == "postgresql":
         move = "" if local else (_PG_RESTORE if restore else _PG_MOVE)
-        body += _PG.format(move=move, cidr=cidr, pw=password)
+        body += _PG.format(move=move, cidr=cidr, secret=secret)
     else:
-        move = "" if local else (_MY_RESTORE.format(pw=password) if restore else _MY_MOVE)
-        body += _MY.format(move=move, pw=password)
+        move = "" if local else (_MY_RESTORE.format(secret=secret) if restore else _MY_MOVE)
+        body += _MY.format(move=move, secret=secret)
     body += f"""for i in $(seq 1 30); do curl -fsS -X POST -H 'X-Ready-Token: {token}' '{callback_url}' && break; sleep 10; done
 """
     script = "#!/bin/bash\nset -eu\nexec > >(tee -a /var/log/cloudx-db-setup.log >/dev/console) 2>&1\ntrap 'echo \"cloudx-db-setup FAILED at line $LINENO\"' ERR\n" + body

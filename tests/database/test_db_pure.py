@@ -38,7 +38,7 @@ def r(engine="postgresql", storage="local", **kw):
 
 def test_render():
     pg = r()
-    assert pg.startswith("#cloud-config") and PW in pg and URL in pg and "tok_-1" in pg
+    assert pg.startswith("#cloud-config") and PW not in pg and URL in pg and "tok_-1" in pg
     assert "postgresql" in pg and "mariadb" not in pg and "lsblk" not in pg and "nfs4" not in pg
     assert "10.0.0.0/24" in pg
     blk = r("mariadb", "block")
@@ -46,7 +46,6 @@ def test_render():
     assert "alias /var/lib/mysql/" in blk
     nfs = r("postgresql", "file", nfs="10.0.0.9:/fs-1")
     assert "mount -t nfs4" in nfs and "10.0.0.9:/fs-1" in nfs and "nfs-common" in nfs and "runuser -u postgres" in nfs
-    assert r() == r()
     assert PORTS == {"postgresql": 5432, "mariadb": 3306} and set(READY) == set(PORTS)
 
 
