@@ -4,6 +4,12 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.43 (2026-12-29)
+
+A security fix for network load balancers. No schema change. See `docs/releases/v1.0.43.md`.
+
+- A router could answer on its external network for the private address of a network load balancer.
+
 ## 1.0.42 (2026-12-26)
 
 Fixes Kubernetes clusters, the quota and room for a resize, the size of volume copies, and idle database connections. Contains 1.0.41, which was tagged but never published.

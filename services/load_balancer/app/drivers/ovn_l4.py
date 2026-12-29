@@ -8,6 +8,7 @@ ponytail: delete + re-add on every change (a flap of a few ms); in-place `set vi
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -76,10 +77,11 @@ class OVNL4Driver(LoadBalancerDriver):
         out = _nb("--bare", "--columns=name", "find", "load_balancer", f"external_ids:cloudx_lb={lb_id}")
         return [n for n in out.split() if n]
 
-    def _attach(self, switch: str, lb_name: str) -> None:
+    def _attach(self, switch: str, lb_name: str, address: str) -> None:
         """Like ovn-octavia-provider: LB on the VIP switch, on every router joined to it, and on each of that router's
         non-gateway switches (the reply is un-DNATed by conntrack on the client's own switch; lr_out_undnat only covers the
-        gateway port)."""
+        gateway port). Not on a router with a gateway in a network that has the `address` too: it would answer there for an address
+        that is somebody else's."""
         short = lambda s: s.split("(")[-1].rstrip(")")  # noqa: E731  "uuid (name)" -> name
         lsp_switch = {short(p): short(s) for s in _nb("ls-list").splitlines() for p in _nb("lsp-list", short(s)).splitlines()}
         _nb("--may-exist", "ls-lb-add", switch, lb_name)
@@ -89,19 +91,36 @@ class OVNL4Driver(LoadBalancerDriver):
             lrps = [short(p) for p in _nb("lrp-list", r).splitlines()]
             if not vip_lrps & set(lrps):
                 continue
+            if any(self._is_gateway(p) and self._has(p, address) for p in lrps if p not in vip_lrps):
+                _nb("--if-exists", "lr-lb-del", r, lb_name)
+                continue
             _nb("--may-exist", "lr-lb-add", r, lb_name)
             for lsp, sw in lsp_switch.items():
                 lrp = lrp_of(lsp)
-                if lrp in lrps and _nb("get", "logical_router_port", lrp, "gateway_chassis") == "[]" \
-                        and _nb("get", "logical_router_port", lrp, "ha_chassis_group") == "[]":
+                if lrp in lrps and not self._is_gateway(lrp):
                     _nb("--may-exist", "ls-lb-add", sw, lb_name)
 
+    @staticmethod
+    def _is_gateway(lrp: str) -> bool:
+        return any(_nb("get", "logical_router_port", lrp, column) != "[]" for column in ("gateway_chassis", "ha_chassis_group"))
+
+    @staticmethod
+    def _has(lrp: str, address: str) -> bool:
+        """The network of a router port has the address."""
+        return any(ipaddress.ip_address(address) in ipaddress.ip_interface(n).network for n in json.loads(_nb("get", "logical_router_port", lrp, "networks")))
+
     def repair_health_checks(self, lb: dict, listeners: list[dict]) -> None:
-        """Point the health checks of an NLB that exists at the ports of its members. Nothing else of it is touched, so no connection breaks."""
+        """Point the health checks of an NLB that exists at the ports of its members, and put it on the routers that it has to be on. Nothing
+        else of it is touched, so no connection breaks."""
         have = _balancers()
         for ls in listeners:
             name = _name(ls["id"])
             pool = next((p for p in ls["pools"] if p["id"] == ls["default_pool_id"]), None)
+            if name in have and lb.get("vip_switch"):
+                try:
+                    self._attach(lb["vip_switch"], name, lb["vip_address"])
+                except RuntimeError as exc:   # best-effort: the others have to get their turn
+                    log.warning("routers of %s: %s", name, exc)
             if name not in have or not pool or not pool.get("health_monitor"):
                 continue
             want = {m["address"]: f"{m['port_name']}:{lb['vip_address']}" for m in pool["members"] if m.get("port_name")}
@@ -114,7 +133,7 @@ class OVNL4Driver(LoadBalancerDriver):
         if not lb.get("vip_switch"):
             return
         for ls in listeners:
-            self._attach(lb["vip_switch"], _name(ls["id"]))
+            self._attach(lb["vip_switch"], _name(ls["id"]), lb["vip_address"])
 
     def apply(self, lb: dict, listeners: list[dict]) -> None:
         want = {}
@@ -144,7 +163,7 @@ class OVNL4Driver(LoadBalancerDriver):
                     if m.get("port_name"):  # source ip = the VIP: ovn-controller probes from there
                         _nb("set", "load_balancer", name, f'ip_port_mappings:{m["address"]}={m["port_name"]}:{lb["vip_address"]}')
             if lb.get("vip_switch"):
-                self._attach(lb["vip_switch"], name)
+                self._attach(lb["vip_switch"], name, lb["vip_address"])
 
     def delete(self, lb: dict) -> None:
         for name in self._existing(lb["id"]):
