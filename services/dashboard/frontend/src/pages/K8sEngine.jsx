@@ -64,27 +64,29 @@ export default function K8sEnginePage() {
   const [scaling, setScaling] = useState(false)
   const [deleteClusterModal, setDeleteClusterModal] = useState(false)
   const [deletingCluster, setDeletingCluster] = useState(false)
+  const [dropVolumes, setDropVolumes] = useState(false)
 
   // Kubeconfig modal state
   const [kubeconfigModal, setKubeconfigModal] = useState(null)
   const [kubeconfigText, setKubeconfigText] = useState('')
   const [loadingKubeconfig, setLoadingKubeconfig] = useState(false)
 
-  // Nodes and Services modal state
+  // Nodes, Services and Volumes modal state
   const [nodesOf, setNodesOf] = useState(null)
   const [servicesOf, setServicesOf] = useState(null)
+  const [volumesOf, setVolumesOf] = useState(null)
   const [parts, setParts] = useState(null)
 
   useEffect(() => {
-    const cluster = nodesOf || servicesOf
+    const cluster = nodesOf || servicesOf || volumesOf
     if (!cluster) return undefined
     let open = true
-    const get = nodesOf ? api.getK8sNodes : api.getK8sServices
+    const get = nodesOf ? api.getK8sNodes : servicesOf ? api.getK8sServices : api.getK8sVolumes
     const load = () => get(cluster.id).then(r => open && setParts(r)).catch(e => open && toast(e.message, 'error'))
     load()
     const timer = setInterval(load, 10000)
     return () => { open = false; clearInterval(timer); setParts(null) }
-  }, [nodesOf, servicesOf, toast])
+  }, [nodesOf, servicesOf, volumesOf, toast])
 
   // Templates state
   const [templates, setTemplates] = useState([])
@@ -263,7 +265,7 @@ export default function K8sEnginePage() {
     if (!selectedClusters.length) return
     setDeletingCluster(true)
     for (const c of selectedClusters) {
-      try { await api.deleteK8sCluster(c.id) } catch (e) { toast(e.message, 'error') }
+      try { await api.deleteK8sCluster(c.id, dropVolumes) } catch (e) { toast(e.message, 'error') }
     }
     setDeletingCluster(false)
     setDeleteClusterModal(false)
@@ -354,7 +356,7 @@ export default function K8sEnginePage() {
                     actions={
                       <SpaceBetween direction="horizontal" size="xs">
                         <Button iconName="refresh" onClick={loadClusters} ariaLabel="Refresh clusters" />
-                        <Button disabled={!selectedClusters.length} onClick={() => setDeleteClusterModal(true)}>
+                        <Button disabled={!selectedClusters.length} onClick={() => { setDropVolumes(false); setDeleteClusterModal(true) }}>
                           Delete
                         </Button>
                         <Button variant="primary" onClick={() => setShowCreateCluster(true)}>
@@ -395,6 +397,9 @@ export default function K8sEnginePage() {
                         </Button>
                         <Button variant="inline-link" onClick={() => setServicesOf(item)}>
                           Services
+                        </Button>
+                        <Button variant="inline-link" onClick={() => setVolumesOf(item)}>
+                          Volumes
                         </Button>
                         <Button
                           variant="inline-link"
@@ -709,6 +714,25 @@ export default function K8sEnginePage() {
         </Modal>
       )}
 
+      {/* Modal: Volumes */}
+      {volumesOf && (
+        <Modal visible size="large" onDismiss={() => setVolumesOf(null)} header={`Volumes: ${volumesOf.name}`}>
+          <Table
+            variant="embedded"
+            trackBy="id"
+            items={parts || []}
+            loading={!parts}
+            loadingText="Loading volumes"
+            empty={<TableEmpty title="No volumes" description="A claim (PVC) with the storage class cloudx in the cluster gets one." />}
+            columnDefinitions={[
+              { id: 'claim', header: 'Claim', cell: v => v.claim || '-' },
+              { id: 'size', header: 'Size', cell: v => `${v.size_gb} GB` },
+              { id: 'volume', header: 'Volume ID', cell: v => v.id },
+            ]}
+          />
+        </Modal>
+      )}
+
       {/* Modal: Upgrade, or replace a node */}
       {roll && (
         <Modal
@@ -791,7 +815,12 @@ export default function K8sEnginePage() {
           loading={deletingCluster}
           onDismiss={() => setDeleteClusterModal(false)}
           onConfirm={handleDeleteClusters}
-        />
+        >
+          <Checkbox checked={dropVolumes} onChange={({ detail }) => setDropVolumes(detail.checked)}
+            description="Otherwise the volumes stay in the project, and count in its quota">
+            Delete the volumes of its claims too, with what is in them
+          </Checkbox>
+        </DeleteModal>
       )}
 
       {deleteTemplateModal && (
