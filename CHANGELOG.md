@@ -4,6 +4,12 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.45 (2026-12-29)
+
+Fixes for ports and volumes that stayed behind when something failed or was deleted midway. No schema change. See `docs/releases/v1.0.45.md`.
+
+- A port that OVN could not finish, the port of a deleted server when networking was slow, and a volume that was deleted while it was still being made.
+
 ## 1.0.44 (2026-12-29)
 
 Fixes for database instances, one of them a security fix. No schema change. Change the admin password of existing instances: see `docs/releases/v1.0.44.md`.

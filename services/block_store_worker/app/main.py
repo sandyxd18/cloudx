@@ -245,6 +245,18 @@ def _fill_out(backend: str, lv: str, size_gb: int, key_id: str | None) -> None:
         driver.extend(lv, size_gb)
 
 
+def _deleted_meanwhile(volume_id: str) -> bool:
+    """Whether block-store says that the volume was deleted while it was being made. Not when it only cannot be asked."""
+    try:
+        r = requests.get(f"{catalog.url('volume').rstrip('/')}/internal/volumes/{volume_id}", headers=internal_headers(), timeout=10)
+        if r.status_code == 404:
+            return r.json().get("detail") == f"volume '{volume_id}' not found"   # not the 404 of a proxy or a wrong address
+        return r.status_code == 200 and r.json().get("status") == "deleting"
+    except Exception as exc:
+        log.warning("Cannot ask whether volume %s is still wanted: %s", volume_id, exc)
+        return False
+
+
 def handle_create_volume(args: dict) -> None:
     volume_id      = args["volume_id"]
     backend        = args.get("backend", "lvm")
@@ -336,6 +348,8 @@ def handle_create_volume(args: dict) -> None:
             except Exception as qos_exc:
                 log.warning("Ceph QoS apply failed for volume %s: %s (volume is still usable)", volume_id, qos_exc)
 
+        if _deleted_meanwhile(volume_id):
+            return handle_delete_volume(args)   # that delete came before there was anything to remove
         conductor_update_volume(volume_id, {
             "status": "available",
             "path": path,
@@ -1118,6 +1132,8 @@ def handle_restore_backup(args: dict) -> None:
             tmp = f.name
         _mc(["cp", f"cloudx/{BACKUP_BUCKET}/{object_key}", tmp], timeout=7200)
         new_path = _import_file_to_volume(tmp, backend, volume_id, size_gb, encrypted=bool(args.get("encrypted")))
+        if _deleted_meanwhile(volume_id):
+            return handle_delete_volume(args)
         conductor_update_volume(volume_id, {"status": "available", "path": new_path})
         log.info("Backup %s restored into volume %s at %s", backup_id, volume_id, new_path)
     except Exception as exc:
