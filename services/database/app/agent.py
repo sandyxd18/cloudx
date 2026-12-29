@@ -121,8 +121,9 @@ class PostgreSQL(Engine):
     def configure(self, settings):
         self.path = path = self.conf()   # also for when it does not answer
         write(path, lines(settings))
-        (ok, wrong), = self.sql("SELECT pg_reload_conf(), (SELECT string_agg(name || ': ' || error, ', ') FROM pg_file_settings WHERE error IS NOT NULL AND sourcefile LIKE '%90-cloudx.conf')")
-        if wrong and "restarting" not in wrong:
+        (ok, wrong), = self.sql("SELECT pg_reload_conf(), (SELECT string_agg(f.name || ': ' || f.error, ', ') FROM pg_file_settings f LEFT JOIN pg_settings s USING (name) "
+                                "WHERE f.error IS NOT NULL AND f.sourcefile LIKE '%90-cloudx.conf' AND s.context IS DISTINCT FROM 'postmaster')")   # those wait for a restart
+        if wrong:
             write(path, read(path + ".good"))
             self.sql("SELECT pg_reload_conf()")
             raise RuntimeError(wrong[:300])
