@@ -210,6 +210,7 @@ cloudx cluster create prod --template <template-id> --network app-net --masters 
 cloudx cluster scale <cluster-id> --workers 5
 cloudx cluster autoscaler set <cluster-id> --min 2 --max 8     # the number of workers follows the pods
 cloudx cluster service list <cluster-id>                       # load balancers of its Services
+cloudx cluster volume list <cluster-id>                        # volumes of its claims (PVC); they stay, unless: cluster delete --volumes
 cloudx cluster upgrade <cluster-id> --template <id of a newer template>
 cloudx cluster node replace <cluster-id> <node>
 cloudx cluster kubeconfig <cluster-id> > ~/.kube/config

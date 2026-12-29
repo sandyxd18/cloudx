@@ -86,6 +86,52 @@ A worker stays when it has a pod without a controller, a pod with required affin
 
 `cluster scale` works within the limits. The autoscaler waits while the cluster is anything but `ACTIVE`, and for 10 minutes after a scale or an upgrade that failed. With `--min 0` the last worker can go too; the pods then have to fit on the masters, which run pods in K3s.
 
+## Volumes
+
+A claim (PVC) with the storage class `cloudx` gets a volume of CloudX, in the project of the cluster. It is attached to the server of the node where the pod runs, and follows the pod to another node.
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+spec:
+  storageClassName: cloudx
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+```
+
+- **`local-path` stays the default class.** A claim that names no class gets a folder on the disk of a node, which is lost with that node.
+- The class `cloudx` uses the default volume type. For another one, make a class of your own:
+
+  ```yaml
+  apiVersion: storage.k8s.io/v1
+  kind: StorageClass
+  metadata:
+    name: fast
+  provisioner: csi.cloudx.io
+  parameters:
+    type: ceph-rbd                             # a volume type, see `cloudx volume type list`
+    csi.storage.k8s.io/fstype: xfs             # ext4 without this line
+  allowVolumeExpansion: true
+  volumeBindingMode: WaitForFirstConsumer
+  ```
+
+- One node at a time (`ReadWriteOnce`, `ReadWriteOncePod`). For files that pods on several nodes share, use a share of the [file store](file-store.md). `volumeMode: Block` gives the pod the disk itself.
+- Sizes are rounded up to whole GB. A claim can get larger, and only while no pod uses it: change the size, stop the pod, and start it again. Until then `kubectl describe pvc` says that the volume is in use.
+- A node takes at most 20 volumes.
+- The volumes count in the quota of the project. A claim that is refused stays `Pending`, with the reason in `kubectl describe pvc`, and is tried again.
+- A deleted claim deletes its volume, unless the class has `reclaimPolicy: Retain`.
+- **When a node dies**, Kubernetes waits before it takes the volume away from it: about 5 minutes until it gives up the pods of the node, and 6 more until it detaches. `cloudx cluster node replace` is faster. So is the taint `node.kubernetes.io/out-of-service=nodeshutdown:NoExecute` on the node, once you know that its server is off.
+
+`cloudx cluster volume list <cluster id>` shows the volumes and their claims. `cloudx volume list` shows them too, with the name of the cluster in front. Leave attaching, detaching and deleting them to Kubernetes.
+
+**The volumes stay when the cluster is deleted**, and go on counting in the quota. `cloudx cluster delete <id> --volumes` deletes them too. One that you attached to another server stays in any case.
+
+The driver is a service on every node, `cloudx-csi`; it comes from the API like the agent, and starts again by itself when the API has another version. Three helpers of Kubernetes run in the pods `cloudx-csi` on the masters. They are part of the K3s image, so a cluster needs an image that was built with this release: build one, and [upgrade](#upgrades) the cluster to a template with it. Clusters of an older image go on without volumes.
+
 ## Agent
 
 Every master runs a small program, `cloudx-k8s-agent`; one of them at a time has the work, and another takes over when it is silent for 30 seconds. Every 10 seconds it tells the API how the nodes are, which Services want a load balancer, and, with the autoscaler, whether pods wait. It asks what there is to do: drain a node, take a master out of etcd, delete the node object of a server that is gone, or write an address into a Service. It only makes connections to `callback_url`, with a token of its own, and nothing connects to it.
@@ -129,7 +175,7 @@ sudo scripts/build-k3s-image.sh --base-image /var/lib/cloudx/images/ubuntu-24.04
 sudo scripts/build-k3s-image.sh --base-image ubuntu.img --dry-run   # only prints the steps
 ```
 
-The script copies the `k3s` binary and the airgap tarball into a copy of the image, then uploads it as `k3s-ubuntu`. The base image is not changed. The default K3s version is `v1.36.8+k3s1`; `--k3s-version` and `--name` make others. The upload writes the version in the image property `k3s_version`. A template takes its `k8s_version` from there, and refuses another one. For an image without the property, `k8s_version` is what you say; without it a template cannot be the target of an upgrade.
+The script copies the `k3s` binary, the airgap tarball and what volumes need (three images of `registry.k8s.io`, fetched with `skopeo`, and the Ubuntu package `python3-grpcio`) into a copy of the image, then uploads it as `k3s-ubuntu`. It needs `skopeo` (`apt install skopeo`) and a way to the internet. The base image is not changed. The default K3s version is `v1.36.8+k3s1`; `--k3s-version` and `--name` make others. The upload writes the version in the image property `k3s_version`. A template takes its `k8s_version` from there, and refuses another one. For an image without the property, `k8s_version` is what you say; without it a template cannot be the target of an upgrade.
 
 ## Worker configuration
 
@@ -157,7 +203,8 @@ cloudx cluster list            # columns status, api_address, public_address, st
 cloudx cluster scale <id> --workers 2
 cloudx cluster node list <id>
 cloudx cluster kubeconfig <id> > kubeconfig
-cloudx cluster delete <id>     # status DELETING; the worker deletes all VMs and then the row
+cloudx cluster volume list <id>
+cloudx cluster delete <id>     # status DELETING; the worker deletes all VMs and then the row. With --volumes, those of its claims too
 ```
 
 The name of a cluster is part of the host names of its nodes: lower case letters, digits and `-` (not first or last), at most 40 characters. The template has to be one that you can see, and its image and flavors have to be there for you: this is checked when the template is made and again for every cluster. A master needs at least 2 GB of memory.
@@ -178,13 +225,14 @@ They go on, can be scaled, and their tokens go from the database to key-manager 
 
 Clusters made between that and the release with three masters have no load balancer: they go on and can be scaled, but not be upgraded, and none of their nodes can be replaced (409).
 
-Upgrade `cloudx-networking-api`, `cloudx-load-balancer-api`, `cloudx-compute-api` and `cloudx-k8s-engine-api` on every controller before `cloudx-k8s-engine-worker`, and make or scale no clusters in between: a worker service of the release before cannot read the tokens.
+Upgrade `cloudx-compute-worker` on every compute node, and `cloudx-networking-api`, `cloudx-load-balancer-api`, `cloudx-block-store-api`, `cloudx-compute-api` and `cloudx-k8s-engine-api` on every controller before `cloudx-k8s-engine-worker`, and make or scale no clusters in between: a worker service of the release before cannot read the tokens.
 
 ## Troubleshooting
 
 - A cluster stuck in `CREATING` that has fewer nodes than expected: a worker that cannot reach the master never reports ready, so the cluster ends in `ERROR` at the timeout instead of showing `ACTIVE`. Check the security group of the cluster, and `journalctl -u k3s` on the worker.
 - A cluster stuck in `CREATING`: check `cloudx cluster show <id>` (`status_reason`), `journalctl -u cloudx-k8s-engine-worker`, and whether the VMs can reach `callback_url`.
-- On the VM: `journalctl -u k3s -u cloudx-k3s-report -u cloudx-k8s-agent`.
+- On the VM: `journalctl -u k3s -u cloudx-k3s-report -u cloudx-k8s-agent -u cloudx-csi`.
+- A pod with a claim stays `ContainerCreating` or `Pending`: `kubectl describe pod` and `kubectl describe pvc` have what CloudX answered. No class `cloudx` in `kubectl get storageclass`: the image of the masters was built before there were volumes.
 - Nodes stay `UNKNOWN`: the agent does not reach `callback_url`, or the cluster is older than the agent.
 - **The nodes of a cluster made before 1.0.42 do not start K3s again after a reboot**, a stop or a move by instance HA, while CloudX still shows `ACTIVE`. The nodes have no login, so such a cluster has to be made again. Until then do not reboot or stop its servers.
 - `ERROR`: the recorded VMs are cleaned up when the cluster is deleted; delete the cluster and create it again.
@@ -198,6 +246,6 @@ Upgrade `cloudx-networking-api`, `cloudx-load-balancer-api`, `cloudx-compute-api
 - The load balancer only checks that port 6443 of a master takes connections. While K3s on a master starts again, that master can answer some requests with 503, for up to a minute; `kubectl` and controllers try again.
 - Three masters write every change to the disks of at least two of them. On slow storage etcd loses its leader, and K3s starts again on a master whose controllers cannot renew their leases for 40 seconds (`leader-elect-renew-deadline`; Kubernetes itself has 10). In return, about 60 seconds pass before the controllers of a master that died run on another one. Use fast storage for their volumes, and a flavor with 4 GB of memory or more for real work.
 - Cluster VMs are created as a member of the cluster's project and count against its quota. VMs of clusters created by earlier versions stay in the `admin` project; the worker deletes them with the internal identity.
-- No storage class for CloudX volumes: `local-path` keeps data on the disk of a node.
+- Volumes of claims have no snapshots or clones through Kubernetes (`VolumeSnapshot`), and do not grow while a pod uses them.
 - Lab size: 1 master + 1-2 small workers (compute with 8 GB).
 - Depends on VMs being able to reach the k8s-engine API on the controller.
