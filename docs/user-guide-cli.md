@@ -208,6 +208,8 @@ cloudx k8s-template create k3s-default --image k3s-ubuntu \
     --master-flavor medium --worker-flavor small
 cloudx cluster create prod --template <template-id> --network app-net --masters 3 --workers 3
 cloudx cluster scale <cluster-id> --workers 5
+cloudx cluster autoscaler set <cluster-id> --min 2 --max 8     # the number of workers follows the pods
+cloudx cluster service list <cluster-id>                       # load balancers of its Services
 cloudx cluster upgrade <cluster-id> --template <id of a newer template>
 cloudx cluster node replace <cluster-id> <node>
 cloudx cluster kubeconfig <cluster-id> > ~/.kube/config

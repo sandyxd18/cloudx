@@ -70,7 +70,7 @@ def show_pool(ref: str, current: Caller("pool:show"), db: DB):
 
 
 @router.put("/pools/{ref}")
-def update_pool(ref: str, payload: PoolUpdate, current: Caller("pool:update"), db: DB):
+def update_pool(ref: str, payload: PoolUpdate, current: Service("pool:update"), db: DB):
     """A new protocol_port is for members that come later."""
     given = changes(payload, "name", "lb_algorithm", "protocol_port", "member_tls")
     pool, lb = pool_of(db, current, ref, change=True)
@@ -84,7 +84,7 @@ def update_pool(ref: str, payload: PoolUpdate, current: Caller("pool:update"), d
 
 
 @router.delete("/pools/{ref}", status_code=204)
-def delete_pool(ref: str, current: Caller("pool:delete"), db: DB):
+def delete_pool(ref: str, current: Service("pool:delete"), db: DB):
     pool, lb = pool_of(db, current, ref, change=True)
     if db.scalar(select(L7Policy.id).where(L7Policy.redirect_pool_id == pool.id).limit(1)):
         raise HTTPException(409, "pool is the target of an L7 policy")

@@ -108,7 +108,7 @@ def _target(db, lb: LoadBalancer, ls: Listener, pool_id: str, field: str) -> Poo
 
 
 @router.delete("/listeners/{ref}", status_code=204)
-def delete_listener(ref: str, current: Caller("listener:delete"), db: DB):
+def delete_listener(ref: str, current: Service("listener:delete"), db: DB):
     ls, lb = listener_of(db, current, ref, change=True)
     if db.scalar(select(func.count()).select_from(Pool).where(Pool.listener_id == ls.id)):
         raise HTTPException(409, "delete the listener's pools first")

@@ -39,9 +39,56 @@ An upgrade replaces every node by a new server from another template: of a newer
 
 `node replace` does the same for one node, and is the way to repair a cluster whose master or worker is broken: that node may be away. The only master of a cluster can be replaced while it works, but not when it is broken, because the state of the cluster was on it.
 
+## Services of the type LoadBalancer
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  annotations:
+    cloudx.io/floating-network: public      # optional: a public address from this external network
+spec:
+  type: LoadBalancer
+  loadBalancerSourceRanges: [203.0.113.0/24]   # optional
+  selector: {app: web}
+  ports: [{port: 80, targetPort: 8080}]
+```
+
+Every Service of the type `LoadBalancer` gets a network load balancer in the project of the cluster, usually within half a minute. Its address is in the network of the cluster, or public with the annotation. The agent writes it into the Service, so `kubectl get service` shows it. The cluster itself has no credentials of CloudX.
+
+- The load balancer passes the ports of the Service on to its node ports, on every node that is `READY`. A node that is drained gets no new connections.
+- TCP ports are checked every 5 seconds. A UDP port is not: its nodes go when Kubernetes calls them `NOT_READY`.
+- `externalTrafficPolicy: Local` keeps the address of the client. Connections then only go to nodes with a pod of the Service.
+- `sessionAffinity: ClientIP` keeps a client on its node and pod.
+- The node ports are opened in the security group `k8s-<cluster id>-services`, for everybody or for `loadBalancerSourceRanges` alone (IPv4). Do not add rules there, they are deleted; the group `k8s-<cluster id>` is the place for yours.
+- Another network in the annotation makes another load balancer, with another address.
+- `loadBalancerIP`, SCTP and `allocateLoadBalancerNodePorts: false` do not work. A Service with a `loadBalancerClass` is left alone.
+
+`cloudx cluster service list <cluster id>` shows the load balancers, and why a Service has none, such as a quota. `kubectl describe service` says it too, as an event. What was refused is tried again every minute. Each Service counts against the quota of load balancers (10 for a project, together with the one of the cluster itself). They are deleted with the Service, and all of them with the cluster.
+
+New clusters do not have the Traefik and the ServiceLB of K3s: Traefik would take a load balancer in every cluster. Install the ingress controller that you want; its Service gets a load balancer like any other. A cluster that was made with them keeps them, also after an upgrade, and gets no load balancers of CloudX.
+
+## Autoscaler
+
+```bash
+cloudx cluster create demo --template <tpl-id> --network <net-id> --workers 1 --min-workers 1 --max-workers 5
+cloudx cluster autoscaler set <cluster id> --min 1 --max 5
+cloudx cluster autoscaler unset <cluster id>      # keep the workers that there are
+```
+
+- **More workers** when pods have waited 30 seconds because no node has enough processor, memory or pod slots for what they request. As many are made as the pods need. Pods without `resources.requests` always find room, so they never ask for one.
+- **One worker fewer** when one had less than half of its processor and its memory requested for 10 minutes, its pods fit on the other nodes, and no pod waits. The least used goes first. It is drained like any other.
+
+Pods that a new worker would not help ask for none: those that are larger than a worker, and those that still wait a minute after there was room for them, for example because their volume is on the disk of another node.
+
+A worker stays when it has a pod without a controller, a pod with required affinity rules, a pod that does not fit elsewhere, a volume of `local-path`, a `PodDisruptionBudget` that allows no disruption, or a pod with the annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Data in `emptyDir` is lost, as with every drain. Pods of `kube-system` move too: when CoreDNS does, names in the cluster do not resolve for some seconds, so give it a second replica if that matters.
+
+`cluster scale` works within the limits. The autoscaler waits while the cluster is anything but `ACTIVE`, and for 10 minutes after a scale or an upgrade that failed. With `--min 0` the last worker can go too; the pods then have to fit on the masters, which run pods in K3s.
+
 ## Agent
 
-Every master runs a small program, `cloudx-k8s-agent`; one of them at a time has the work, and another takes over when it is silent for 30 seconds. Every 10 seconds it tells the API how the nodes are and asks what there is to do: drain a node, take a master out of etcd, or delete the node object of a server that is gone. It only makes connections to `callback_url`, with a token of its own, and nothing connects to it.
+Every master runs a small program, `cloudx-k8s-agent`; one of them at a time has the work, and another takes over when it is silent for 30 seconds. Every 10 seconds it tells the API how the nodes are, which Services want a load balancer, and, with the autoscaler, whether pods wait. It asks what there is to do: drain a node, take a master out of etcd, delete the node object of a server that is gone, or write an address into a Service. It only makes connections to `callback_url`, with a token of its own, and nothing connects to it.
 
 The master gets the program from the API at every start of the agent, and the agent starts again by itself when the API has another version. So an upgrade of CloudX also upgrades the agents.
 
@@ -64,7 +111,7 @@ The kubeconfig has the CA of the cluster, and `tls-server-name: kubernetes.defau
 
 ## Security group
 
-Before the first VM of a cluster, the worker creates a security group `k8s-<cluster id>` in the cluster's project and puts every node of the cluster in it (the default group is not used). It has these ingress rules: every port from the group's own members (the agents join at the master's port 6443; kubelet and flannel use more ports), ssh (tcp 22) from anywhere, and icmp from anywhere. Egress is open. The first rule names the group itself (`remote_group_id`), so only the cluster's nodes get in on every port; another server on the same network does not. (Release 1.0.15 named the network's IPv4 subnets instead, because a rule that named its own group did not work between compute nodes before that release's fix; a cluster made then keeps that rule until it is deleted.) The group is deleted with the cluster, after its VMs. Each cluster counts one security group against the project's quota.
+Before the first VM of a cluster, the worker creates a security group `k8s-<cluster id>` in the cluster's project and puts every node of the cluster in it (the default group is not used). It has these ingress rules: every port from the group's own members (the agents join at the master's port 6443; kubelet and flannel use more ports), ssh (tcp 22) from anywhere, and icmp from anywhere. Egress is open. The first rule names the group itself (`remote_group_id`), so only the cluster's nodes get in on every port; another server on the same network does not. (Release 1.0.15 named the network's IPv4 subnets instead, because a rule that named its own group did not work between compute nodes before that release's fix; a cluster made then keeps that rule until it is deleted.) The group is deleted with the cluster, after its VMs. Each cluster counts two security groups against the project's quota: this one, and `k8s-<cluster id>-services` for what its Services open.
 
 Lab result (2026-11-29, 8-node lab, a cluster of one master and one worker on a network that also had two ordinary servers): the worker made the group with the three rules above, the worker node joined the master, and the cluster was `ACTIVE` after about 10 minutes. From an ordinary server of the same network, ssh to a node answered, while the master's port 6443 and the worker's port 10250 did not. Deleting the cluster removed its servers, the group and the cluster row. The tenant network's replies to the controller needed a route on the lab's controllers (`172.22.0.0/24` via the lab gateway); that is the lab's NAT and not part of CloudX.
 
@@ -131,7 +178,7 @@ They go on, can be scaled, and their tokens go from the database to key-manager 
 
 Clusters made between that and the release with three masters have no load balancer: they go on and can be scaled, but not be upgraded, and none of their nodes can be replaced (409).
 
-Upgrade `cloudx-load-balancer-api`, `cloudx-compute-api` and `cloudx-k8s-engine-api` on every controller before `cloudx-k8s-engine-worker`, and make or scale no clusters in between: a worker service of the release before cannot read the tokens.
+Upgrade `cloudx-networking-api`, `cloudx-load-balancer-api`, `cloudx-compute-api` and `cloudx-k8s-engine-api` on every controller before `cloudx-k8s-engine-worker`, and make or scale no clusters in between: a worker service of the release before cannot read the tokens.
 
 ## Troubleshooting
 
@@ -144,12 +191,13 @@ Upgrade `cloudx-load-balancer-api`, `cloudx-compute-api` and `cloudx-k8s-engine-
 
 ## Limitations
 
-- No autoscaler. The number of masters of a cluster cannot be changed.
+- The number of masters of a cluster cannot be changed.
+- The autoscaler has one kind of worker, that of the template.
 - The K3s image is built by hand; the K3s version is fixed by the image.
 - An upgrade cannot be cancelled or taken back.
 - The load balancer only checks that port 6443 of a master takes connections. While K3s on a master starts again, that master can answer some requests with 503, for up to a minute; `kubectl` and controllers try again.
 - Three masters write every change to the disks of at least two of them. On slow storage etcd loses its leader, and K3s starts again on a master whose controllers cannot renew their leases for 40 seconds (`leader-elect-renew-deadline`; Kubernetes itself has 10). In return, about 60 seconds pass before the controllers of a master that died run on another one. Use fast storage for their volumes, and a flavor with 4 GB of memory or more for real work.
 - Cluster VMs are created as a member of the cluster's project and count against its quota. VMs of clusters created by earlier versions stay in the `admin` project; the worker deletes them with the internal identity.
-- The existing CSI/CCM are not yet connected to a real cluster.
+- No storage class for CloudX volumes: `local-path` keeps data on the disk of a node.
 - Lab size: 1 master + 1-2 small workers (compute with 8 GB).
 - Depends on VMs being able to reach the k8s-engine API on the controller.

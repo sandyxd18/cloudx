@@ -91,7 +91,7 @@ class Env:
             if method == "POST":
                 self.members[json["instance_id"]] = json["address"]
                 return self._r(201, {})
-            return self._r(200, {"members": [{"instance_id": i} for i in self.members]})
+            return self._r(200, {"members": [{"id": i, "instance_id": i, "protocol_port": 6443} for i in self.members]})
         if method == "DELETE" and path.startswith("/pools/pool-1/members/"):
             del self.members[path.rsplit("/", 1)[-1]]
             return self._r(204)
@@ -249,6 +249,22 @@ def test_scale_up_down_and_active(env):
     env.clusters = [cluster("SCALING", [ms, ws[0]], workers=1, master_ip="10.0.0.5")]
     w.tick()
     assert env.of("POST", "/status")[0][2]["status"] == "ACTIVE"
+
+
+def test_the_worker_that_is_not_needed_goes_first(env):
+    m, workers = n("master", "srv-m", True, "10.0.0.5"), [n("worker", f"srv-w{i}", True) for i in range(1, 4)]
+    workers[0] |= {"surplus": True, "drained": True}
+    env.clusters = [cluster(status="SCALING", nodes=[m, *workers], workers=2, master_ip="10.0.0.5")]
+    w.tick()
+    assert [c[1].rsplit("/", 1)[-1] for c in env.calls if c[0] == "DELETE" and "/servers/" in c[1]] == ["srv-w1"]
+
+
+def test_every_node_of_a_new_cluster_is_in_the_group_of_its_services(env):
+    env.clusters = [{**cluster(), "service_lb": True}]
+    w.tick()
+    ((_, _, body),) = env.servers()
+    assert body["security_groups"] == [env.sgs["k8s-cls-1234567890ab"], env.sgs["k8s-cls-1234567890ab-services"]]
+    assert '"disable": ["traefik", "servicelb"]' in json.loads(json.dumps(body["user_data"])).replace('\\"', '"')
 
 
 def test_scale_down_to_zero_then_up_again(env):
@@ -615,6 +631,24 @@ def test_a_worker_is_emptied_before_it_goes(env):
     assert shrink(env, drain_since=ago(20)) == (False, False)
     assert shrink(env, drain_since=ago(20), drained=True) == (False, True)
     assert not env.of("DELETE", "/servers/srv-w1") and not env.of("POST", "/nodes/node-srv-w1/drain")
+
+
+def test_a_node_leaves_the_load_balancers_before_its_pods_do(env, monkeypatch):
+    svc = {"id": "svc-1", "lb_id": "lb-2", "floating_network": None, "gone": False, "applied": None, "rules": [], "spec": {"ports": [["TCP", 80, 30080]], "sources": [], "sticky": False, "on": None}}
+    env.clusters = [{**cluster("SCALING", [n("master", "srv-m", True, "10.0.0.5"), n("worker", "srv-w1", True, "10.0.0.6"), n("worker", "srv-w2", True, "10.0.0.7")], workers=1), "service_lb": True, "services": [svc]}]
+    monkeypatch.setattr(w, "_open", lambda *a: None)
+    monkeypatch.setattr(w, "_serve", lambda c, s, members: env.calls.append(("SERVE", ",".join(sorted(members)), None)) or {"lb_id": "lb-2", "address": "10.0.0.9", "rules": []})
+    w.tick()
+    seen = [url.rsplit("/", 1)[-1] for method, url, _ in env.calls if method == "SERVE" or url.endswith("/drain")]
+    assert seen == ["srv-m,srv-w1,srv-w2", "srv-m,srv-w1", "drain"]
+
+    def refused(*a):
+        raise RuntimeError("load balancer: 500")
+    monkeypatch.setattr(w, "_serve", refused)
+    env.calls.clear()
+    svc["applied"], env.clusters[0]["nodes"][2]["drain_since"] = None, None
+    w.tick()
+    assert [c for c in env.calls if c[1].endswith("/drain")]   # it goes all the same
 
 
 def test_a_drain_ends_after_five_minutes(env):

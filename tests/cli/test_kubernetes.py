@@ -18,6 +18,23 @@ def test_the_nodes_of_a_cluster(monkeypatch):
     assert calls == [("get", "/clusters/cls-1/nodes")] and "READY" in res.output and "c1-ab-worker-1" in res.output
 
 
+def test_services_and_the_autoscaler(monkeypatch):
+    calls = []
+    web = {"namespace": "shop", "name": "web", "status": "ACTIVE", "address": "10.0.0.50", "ports": [{"protocol": "TCP", "port": 80, "node_port": 30080}, {"protocol": "UDP", "port": 53, "node_port": 30053}],
+           "load_balancer_id": "lb-1", "reason": None}
+    monkeypatch.setattr(kc, "_api", lambda method, url, profile="default", **kw: calls.append((method, url.replace(kc.DEFAULT_URLS["k8s-engine"], ""), kw.get("json"))) or ([web] if url.endswith("/services") else {"id": "cls-1"}))
+    run = lambda *a: CliRunner().invoke(cli, ["cluster", *a])   # noqa: E731
+    out = run("service", "list", "cls-1")
+    assert out.exit_code == 0 and "TCP/80, UDP/53" in out.output and "10.0.0.50" in out.output
+    assert run("autoscaler", "set", "cls-1", "--min", "1", "--max", "5").exit_code == 0
+    assert run("autoscaler", "set", "cls-1").exit_code == 2
+    assert run("autoscaler", "unset", "cls-1").exit_code == 0
+    assert run("create", "c1", "--template", "t", "--network", "n", "--max-workers", "4").exit_code == 0
+    assert calls == [
+        ("get", "/clusters/cls-1/services", None), ("put", "/clusters/cls-1/autoscaler", {"min_workers": 1, "max_workers": 5}), ("delete", "/clusters/cls-1/autoscaler", None),
+        ("post", "/clusters", {"name": "c1", "template_id": "t", "network_id": "n", "master_count": 1, "worker_count": 2, "max_workers": 4})]
+
+
 def test_three_masters_an_upgrade_and_a_new_node(monkeypatch):
     calls = []
     monkeypatch.setattr(kc, "_api", lambda method, url, profile="default", **kw: calls.append((method, url.replace(kc.DEFAULT_URLS["k8s-engine"], ""), kw.get("json"))) or {"id": "cls-1"})

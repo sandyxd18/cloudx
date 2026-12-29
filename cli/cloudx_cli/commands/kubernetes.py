@@ -77,8 +77,10 @@ def k8s_cluster_list(ctx):
 @click.option("--masters", "master_count", default="1", type=click.Choice(["1", "3"]), help="Of three, one can fail")
 @click.option("--workers", "worker_count", default=2, type=int)
 @click.option("--floating-network", help="External network: the API of the cluster gets a floating IP from it and is open to everybody")
+@click.option("--min-workers", type=int, help="With --max-workers: the number of workers follows the pods  [default: 0]")
+@click.option("--max-workers", type=int)
 @click.pass_context
-def k8s_cluster_create(ctx, name, template_id, network_id, master_count, worker_count, floating_network):
+def k8s_cluster_create(ctx, name, template_id, network_id, master_count, worker_count, floating_network, min_workers, max_workers):
     body = {
         "name": name,
         "template_id": template_id,
@@ -86,8 +88,8 @@ def k8s_cluster_create(ctx, name, template_id, network_id, master_count, worker_
         "master_count": int(master_count),
         "worker_count": worker_count
     }
-    if floating_network:
-        body["floating_network"] = floating_network
+    given = {"floating_network": floating_network or None, "min_workers": min_workers, "max_workers": max_workers}
+    body |= {k: v for k, v in given.items() if v is not None}
     data = _api("post", f"{DEFAULT_URLS['k8s-engine']}/clusters", ctx.obj["profile"], json=body)
     _output(data, ctx.obj["fmt"])
 
@@ -108,6 +110,46 @@ def k8s_cluster_scale(ctx, cluster_id, worker_count):
     body = {"worker_count": worker_count}
     data = _api("post", f"{DEFAULT_URLS['k8s-engine']}/clusters/{cluster_id}/scale", ctx.obj["profile"], json=body)
     _output(data, ctx.obj["fmt"])
+
+
+@k8s_cluster.group("autoscaler")
+def k8s_cluster_autoscaler():
+    """A number of workers that follows the pods"""
+
+
+@k8s_cluster_autoscaler.command("set")
+@click.argument("cluster_id")
+@click.option("--min", "min_workers", default=0, show_default=True, type=int)
+@click.option("--max", "max_workers", required=True, type=int)
+@click.pass_context
+def k8s_cluster_autoscaler_set(ctx, cluster_id, min_workers, max_workers):
+    """More workers when pods have no room, fewer when a worker is hardly used"""
+    body = {"min_workers": min_workers, "max_workers": max_workers}
+    _output(_api("put", f"{DEFAULT_URLS['k8s-engine']}/clusters/{cluster_id}/autoscaler", ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+
+@k8s_cluster_autoscaler.command("unset")
+@click.argument("cluster_id")
+@click.pass_context
+def k8s_cluster_autoscaler_unset(ctx, cluster_id):
+    """Keep the workers that there are now"""
+    _output(_api("delete", f"{DEFAULT_URLS['k8s-engine']}/clusters/{cluster_id}/autoscaler", ctx.obj["profile"]), ctx.obj["fmt"])
+
+
+@k8s_cluster.group("service")
+def k8s_cluster_service():
+    """Services of the type LoadBalancer"""
+
+
+@k8s_cluster_service.command("list")
+@click.argument("cluster_id")
+@click.pass_context
+def k8s_cluster_service_list(ctx, cluster_id):
+    """The load balancers that the Services of the cluster have, and why one has none"""
+    data = _api("get", f"{DEFAULT_URLS['k8s-engine']}/clusters/{cluster_id}/services", ctx.obj["profile"])
+    if ctx.obj["fmt"] == "table":
+        data = [{**s, "ports": ", ".join(f"{p['protocol']}/{p['port']}" for p in s["ports"])} for s in data]
+    _output(data, ctx.obj["fmt"], ["namespace", "name", "status", "address", "ports", "load_balancer_id", "reason"])
 
 
 LOCAL = click.option("--delete-local-volumes", is_flag=True, help="Volumes on the disk of a node (storage class local-path) may go with it")

@@ -608,6 +608,9 @@ export const api = {
   upgradeK8sCluster: (id, b) => request('POST', `/k8s-engine/clusters/${id}/upgrade`, b),
   replaceK8sNode: (id, node, b) => request('POST', `/k8s-engine/clusters/${id}/nodes/${node}/replace`, b),
   getK8sNodes: (id) => request('GET', `/k8s-engine/clusters/${id}/nodes`),
+  getK8sServices: (id) => request('GET', `/k8s-engine/clusters/${id}/services`),
+  setK8sAutoscaler: (id, b) => request('PUT', `/k8s-engine/clusters/${id}/autoscaler`, b),
+  unsetK8sAutoscaler: (id) => request('DELETE', `/k8s-engine/clusters/${id}/autoscaler`),
   getKubeconfig: (id) => request('GET', `/k8s-engine/clusters/${id}/kubeconfig`),
 
   // Orchestration & Auto Scaling
