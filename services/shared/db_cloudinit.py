@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import hmac
+import json
 import os
 import re
 
@@ -56,7 +57,7 @@ bind-address = 0.0.0.0
 skip-name-resolve
 CNF
 systemctl start mariadb
-mariadb -e "ALTER USER 'root'@'localhost' IDENTIFIED VIA mysql_native_password USING '{secret}'; CREATE USER IF NOT EXISTS 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; ALTER USER 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES"
+mariadb -e "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING '{secret}'; CREATE USER IF NOT EXISTS 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; ALTER USER 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES"
 """
 _MY_MOVE = """echo "alias /var/lib/mysql/ -> $DATA/mysql/," >> /etc/apparmor.d/tunables/alias
 systemctl reload apparmor || true
@@ -81,6 +82,38 @@ mariadb -e "FLUSH PRIVILEGES; ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_
 systemctl stop mariadb
 systemctl unset-environment MYSQLD_OPTS"""
 
+# The user data can be read by the whole project, so it has a token that works once: the server makes the one that stays, and gives CloudX its hash.
+_AGENT = """umask 077
+T=$(openssl rand -hex 32)
+H=$(printf %s "$T" | sha256sum | cut -d" " -f1)
+JOINED=
+for i in $(seq 1 60); do
+  curl -fsS --max-time 30 -X POST -H 'X-Ready-Token: {token}' -H 'Content-Type: application/json' -d '{{"hash": "'$H'"}}' '{url}/join' && JOINED=1 && break; sleep 10
+done
+[ -n "$JOINED" ] || {{ echo "CloudX did not take the agent"; exit 1; }}
+echo '{conf}, "token": "'$T'"}}' > /etc/cloudx-db-agent.json
+printf 'header = "X-Database-Agent: %s"\\nurl = "{url}/agent"\\n' "$T" > /etc/cloudx-db-agent.curl
+umask 022
+cat > /etc/systemd/system/cloudx-db-agent.service <<'UNIT'
+[Unit]
+Description=CloudX agent of this database
+After=network-online.target postgresql.service mariadb.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStartPre=/usr/bin/curl -sf --max-time 30 -K /etc/cloudx-db-agent.curl -o /usr/local/lib/cloudx-db-agent.py
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cloudx-db-agent.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now cloudx-db-agent
+"""
+
 def verifier(engine: str, password: str) -> str:
     """What the engine stores to check a password. It is given this and never the password: whoever may read a server or a container of the
     project can read its user data or its environment. It does not log in by itself."""
@@ -93,14 +126,14 @@ def verifier(engine: str, password: str) -> str:
     salt, stored, server = (base64.b64encode(x).decode() for x in (salt, stored, server))
     return f"SCRAM-SHA-256$4096:{salt}${stored}:{server}"
 
-def render(engine: str, storage: str, password: str, callback_url: str, token: str, *, cidr: str,
+def render(engine: str, storage: str, password: str, agent_url: str, token: str, *, cidr: str,
            nfs: str | None = None, restore: bool = False) -> str:
     check_engine(engine)
     secret = verifier(engine, password).replace("$", "\\$")   # inside double quotes of the shell
     cidr = check_cidr(cidr)
     if storage not in ("local", "block", "file"):
         raise ValueError("storage must be local, block or file")
-    if not _URL.match(callback_url) or not _TOKEN.match(token):
+    if not _URL.match(agent_url) or not _TOKEN.match(token):
         raise ValueError("invalid callback url or token")
     if storage == "file" and not (nfs and _NFS.match(nfs)):
         raise ValueError("file storage needs a valid nfs target host:/path")
@@ -114,8 +147,7 @@ def render(engine: str, storage: str, password: str, callback_url: str, token: s
     else:
         move = "" if local else (_MY_RESTORE.format(secret=secret) if restore else _MY_MOVE)
         body += _MY.format(move=move, secret=secret)
-    body += f"""for i in $(seq 1 30); do curl -fsS -X POST -H 'X-Ready-Token: {token}' '{callback_url}' && break; sleep 10; done
-"""
+    body += _AGENT.format(token=token, url=agent_url, conf=json.dumps({"url": agent_url, "engine": engine, "data": "/" if local else "/srv/dbdata"})[:-1])
     script = "#!/bin/bash\nset -eu\nexec > >(tee -a /var/log/cloudx-db-setup.log >/dev/console) 2>&1\ntrap 'echo \"cloudx-db-setup FAILED at line $LINENO\"' ERR\n" + body
     ind = "\n".join("      " + ln if ln else "" for ln in script.splitlines())
     return (

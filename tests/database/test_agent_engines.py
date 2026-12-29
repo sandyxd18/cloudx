@@ -85,6 +85,7 @@ def test_users_and_databases(db):
     db.set_password("ana", h(NEW))
     assert db.login("ana", PW, "toko") is None and db.login("ana", NEW, "toko") == "1"
     db.revoke("budi", "toko")
+    db.revoke("budi", "toko")      # the answer to CloudX was lost
     assert db.login("budi", PW, "toko") is None and users(db)["budi"] == []
     db.grant("budi", "toko")
     assert db.login("budi", PW, "toko", "SELECT n FROM t") == "7"

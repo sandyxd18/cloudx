@@ -14,6 +14,7 @@ import urllib.request
 
 CONF = "/etc/cloudx-db-agent.json"
 EVERY = 10
+MOST = 2000   # users, and databases, that are told to CloudX
 CLIENT = {"postgresql": ["runuser", "-u", "postgres", "--", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-d"],
           "mariadb": ["mariadb", "--batch", "--skip-column-names", "--database"]}
 FIRST = {"postgresql": "postgres", "mariadb": "mysql"}   # a database that is always there
@@ -164,7 +165,8 @@ class MariaDB:
 
     def revoke(self, user, database):
         u, d = name(user), name(database)
-        self.sql(f"REVOKE ALL PRIVILEGES ON `{self.pattern(d)}`.* FROM '{u}'@'%'")
+        if d in next((x["databases"] for x in self.look()["users"] if x["name"] == u), []):   # else MariaDB says that there is no such grant
+            self.sql(f"REVOKE ALL PRIVILEGES ON `{self.pattern(d)}`.* FROM '{u}'@'%'")
         for i, in self.sql(f"SELECT id FROM information_schema.processlist WHERE user = '{u}' AND db = '{d}'"):
             self.sql(f"KILL {int(i)}")   # a connection keeps the rights on the database that it uses
 
@@ -204,6 +206,7 @@ class Agent:
         """False when there is a newer version of this program, None when there may be more to do."""
         try:
             seen, error = self.db.look(), None
+            seen = {k: v[:MOST] if isinstance(v, list) else v for k, v in seen.items()}
         except Exception as exc:   # the database is down: that is what CloudX has to hear
             seen, error = None, str(exc)[:300]
         said = dict(self.done)

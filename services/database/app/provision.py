@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 
 import requests
 from fastapi import HTTPException
-from sqlalchemy import or_, update
+from sqlalchemy import or_, text, update
 
 from shared import catalog
 from shared.db_cloudinit import PORTS, READY, render, verifier
@@ -232,7 +232,7 @@ def _build(sf, Inst, iid, api, s):
         nfs = f"{sn['ip']}:/{share_id}"
     token = secrets.token_urlsafe(24)
     up(token_hash=token_hash(token))
-    user_data = render(engine, storage, s["password"], f"{s['public_url']}/internal/db-ready/{iid}", token, cidr=cidr, nfs=nfs, restore=bool(s.get("restore")))
+    user_data = render(engine, storage, s["password"], f"{s['public_url']}/internal/db-agent/{iid}", token, cidr=cidr, nfs=nfs, restore=bool(s.get("restore")))
     srv = api.call("compute", "POST", "/servers", {"name": name, "image": s["image"], "flavor": s["flavor"],
                                                    "network": s["network_id"], "security_groups": [sg["id"]],
                                                    "user_data": user_data})
@@ -314,5 +314,6 @@ def _teardown(sf, Inst, iid, api):
         wait(del_sg, TIMEOUT["step"], "the security group to be deletable")
         _upd(sf, Inst, iid, sg_id=None)
     with sf() as db:
+        db.execute(text("DELETE FROM db_tasks WHERE instance_id = :i"), {"i": iid})
         db.delete(db.get(Inst, iid))
         db.commit()

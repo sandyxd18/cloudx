@@ -5,29 +5,30 @@ load_service_config("database-api")
 
 """cloudx database API (Trove/RDS-like): PostgreSQL and MariaDB on a VM or in a container, built from the other CloudX APIs."""
 
-import hmac
+import hashlib
 import logging
 import threading
 import time
 import uuid
 from datetime import datetime, timedelta
-from typing import Annotated
+from pathlib import Path
+from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator, model_validator
 from shared.db import make_engine
-from sqlalchemy import Boolean, DateTime, Integer, String, UniqueConstraint, func, or_, select, update
+from sqlalchemy import JSON, Boolean, DateTime, Integer, String, UniqueConstraint, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from shared.auth_middleware import CurrentUser, InternalAuth
 from shared.catalog_http import install_catalog_error_handler
 from shared.cors import cors_origins
-from shared.db_cloudinit import PORTS
-from shared.db_validate import check_backend_storage, check_cidr, check_engine, check_name, check_password, check_size, gen_password
+from shared.db_cloudinit import PORTS, verifier
+from shared.db_validate import check_backend_storage, check_cidr, check_engine, check_name, check_object, check_password, check_size, gen_password
 from shared.domain import can_see, owns, visible_projects
-from shared.internal import internal_headers
+from shared.internal import internal_headers, token_matches
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 
@@ -37,6 +38,10 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127
 PUBLIC_URL = os.getenv("DATABASE_PUBLIC_URL", "http://127.0.0.1:8019").rstrip("/")
 ADMIN_USER = {"postgresql": "postgres", "mariadb": "root"}
 log = logging.getLogger("database-api")
+AGENT = (Path(__file__).parent / "agent.py").read_bytes()   # the program that runs on the server of every instance
+AGENT_VERSION = hashlib.sha256(AGENT).hexdigest()
+SILENT = timedelta(seconds=60)   # an agent that says nothing for so long: how its database is, is not known
+WAITING = 100                    # tasks of one instance
 
 engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
@@ -77,6 +82,21 @@ class Instance(Base):
     backup_keep: Mapped[int | None] = mapped_column(Integer, nullable=True)
     worker: Mapped[str | None] = mapped_column(String, nullable=True)       # the thread that works on it, of any database-api
     beat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=datetime.utcnow)  # when that was last heard
+    agent_hash: Mapped[str | None] = mapped_column(String, nullable=True)    # empty: a container, or made before there was an agent
+    agent_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    agent_error: Mapped[str | None] = mapped_column(String, nullable=True)   # why the database does not answer its agent
+    seen: Mapped[dict | None] = mapped_column(JSON, nullable=True)           # version, users, databases, disk, as the agent saw them last
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+class Task(Base):
+    """What the agent has to do. It goes when it is done: the agent then sees the result itself. One that failed stays to be shown."""
+    __tablename__ = "db_tasks"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)   # their order
+    instance_id: Mapped[str] = mapped_column(String, index=True)
+    kind: Mapped[str] = mapped_column(String)
+    target: Mapped[str] = mapped_column(String)   # user/<name>, database/<name>, admin/
+    args: Mapped[dict] = mapped_column(JSON)
+    error: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 class Backup(Base):
@@ -181,10 +201,21 @@ def health():
 def _pid(current: dict) -> str:
     return current.get("project_id") or current.get("tenant_id") or ""   # "" for a domain token: no fixed project
 
+def _health(i: Instance) -> str | None:
+    """What the agent says of the database itself; None without an agent, or when the server is not meant to run."""
+    if not i.agent_hash or i.status != "active":
+        return None
+    if not i.agent_seen_at or i.agent_seen_at < datetime.utcnow() - SILENT:
+        return "unknown"
+    return "down" if i.agent_error else "up"
+
 def _out(i: Instance, password: str | None = None) -> dict:
+    seen = i.seen or {}
     d = {"id": i.id, "name": i.name, "project_id": i.project_id, "engine": i.engine, "backend": i.backend,
          "storage": i.storage, "status": i.status, "error": i.error, "network_id": i.network_id, "size_gb": i.size_gb,
          "host": i.ip, "port": PORTS[i.engine], "admin_user": ADMIN_USER[i.engine], "allowed_cidr": i.allowed_cidr,
+         "health": _health(i), "health_error": i.agent_error if _health(i) == "down" else None, "agent": bool(i.agent_hash),
+         **{k: seen.get(k) for k in ("version", "connections", "max_connections", "disk")},
          "backup_every_hours": i.backup_every_hours, "backup_keep": i.backup_keep,
          "created_at": i.created_at.isoformat() if i.created_at else None}
     if password:
@@ -321,16 +352,211 @@ def start_instance(iid: str, request: Request, current: CurrentUser, db: DB):
 def stop_instance(iid: str, request: Request, current: CurrentUser, db: DB):
     return _power(iid, "stop", request, current, db)
 
-@app.post("/internal/db-ready/{iid}")
-def db_ready(iid: str, db: DB, x_ready_token: Annotated[str, Header()] = ""):
-    """Called by cloud-init in the VM. Only flips a building row to active, with the one-time token."""
-    i = db.get(Instance, iid)
-    if not i or i.status != "building" or not i.token_hash or not x_ready_token \
-            or not hmac.compare_digest(provision.token_hash(x_ready_token), i.token_hash):
+# ── the agent on the server, and through it the users and databases ──
+
+class Join(BaseModel):
+    hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+@app.post("/internal/db-agent/{iid}/join")
+def agent_join(iid: str, body: Join, request: Request, db: DB):
+    """The server gives the hash of the token that it made, once, with the token of its user data."""
+    i = db.get(Instance, iid, with_for_update=True)
+    shown = provision.token_hash(request.headers.get("X-Ready-Token", ""))
+    if i and i.status == "building" and token_matches(shown, i.token_hash or ""):
+        i.agent_hash, i.token_hash = body.hash, None
+    elif not (i and token_matches(body.hash, i.agent_hash or "")):   # it joined already, and did not hear so
         raise HTTPException(403, "Not allowed")
-    i.status, i.token_hash, i.ready_at = "active", None, datetime.utcnow()
     db.commit()
     return {"ok": True}
+
+def _of_agent(iid: str, request: Request, db: DB) -> Instance:
+    i = db.get(Instance, iid)
+    if not i or not token_matches(provision.token_hash(request.headers.get("X-Database-Agent", "")), i.agent_hash or ""):
+        raise HTTPException(401, "Invalid or missing token")
+    return i
+
+Agent = Annotated[Instance, Depends(_of_agent)]
+
+@app.get("/internal/db-agent/{iid}/agent")
+def agent_program(i: Agent):
+    return Response(AGENT, media_type="text/x-python")
+
+class SeenUser(BaseModel):
+    name: str = Field(max_length=128)
+    databases: list[Annotated[str, Field(max_length=128)]] = Field(max_length=2000)
+
+class Seen(BaseModel):
+    version: str = Field(max_length=64)
+    connections: int = Field(ge=0)
+    max_connections: int = Field(ge=0)
+    databases: list[Annotated[str, Field(max_length=128)]] = Field(max_length=2000)
+    users: list[SeenUser] = Field(max_length=2000)
+
+class Disk(BaseModel):
+    size: int = Field(ge=0)
+    used: int = Field(ge=0)
+
+class Report(BaseModel):
+    seen: Seen | None                  # null: the database does not answer
+    error: str | None = Field(None, max_length=300)
+    disk: Disk
+    done: dict[int, Annotated[str, Field(max_length=300)] | None] = Field({}, max_length=WAITING)   # id of a task -> what went wrong
+
+@app.post("/internal/db-agent/{iid}/sync")
+def agent_sync(body: Report, i: Agent, db: DB):
+    """How the database is, and what there is to do."""
+    now, new = datetime.utcnow(), {"agent_seen_at": datetime.utcnow(), "agent_error": None if body.seen else body.error or "it does not answer"}
+    if body.seen:
+        new["seen"] = {**body.seen.model_dump(), "disk": body.disk.model_dump()}
+    db.execute(update(Instance).where(Instance.id == i.id).values(**new), execution_options={"synchronize_session": False})
+    if body.seen:   # the first time: it is ready
+        db.execute(update(Instance).where(Instance.id == i.id, Instance.status == "building").values(status="active", ready_at=now), execution_options={"synchronize_session": False})
+    for tid, error in body.done.items():
+        mine = (Task.id == tid, Task.instance_id == i.id)
+        db.execute(update(Task).where(*mine).values(error=error) if error else delete(Task).where(*mine))
+    db.commit()
+    return {"version": AGENT_VERSION, "tasks": [{"id": t.id, "kind": t.kind, "args": t.args} for t in _tasks(db, i.id) if not t.error]}
+
+def _tasks(db: Session, iid: str) -> list[Task]:
+    return list(db.scalars(select(Task).where(Task.instance_id == iid).order_by(Task.id)))
+
+def _guest(db: Session, iid: str, current: dict, write: bool = False) -> Instance:
+    i = _get(db, iid, current, write)
+    if not i.agent_hash:
+        raise HTTPException(409, "This instance has no agent: only one on a vm that was made by CloudX 2.0 has. A backup of a vm can be restored into a new instance")
+    if write and _health(i) != "up":
+        raise HTTPException(409, f"The database cannot be changed now: the instance is {i.status}, and the database is {_health(i) or 'not running'}")
+    return i
+
+def _ask(db: Session, i: Instance, kind: str, target: str, **args) -> None:
+    """Something for the agent. What failed for the same user or database before is not of interest any more."""
+    db.scalar(select(Instance.id).where(Instance.id == i.id).with_for_update())
+    db.execute(delete(Task).where(Task.instance_id == i.id, Task.target == target, Task.error.is_not(None)))
+    if db.scalar(select(func.count()).select_from(Task).where(Task.instance_id == i.id, Task.error.is_(None))) >= WAITING:
+        raise HTTPException(429, "The agent has enough to do; try again later")
+    db.add(Task(instance_id=i.id, kind=kind, target=target, args=args))
+    db.commit()
+
+DOING = {"create_user": "creating", "create_database": "creating", "delete_user": "deleting", "delete_database": "deleting"}
+
+def _objects(db: Session, i: Instance, kind: Literal["user", "database"]) -> dict[str, dict]:
+    """What the agent saw, and over it what it has to do still, or could not do."""
+    seen = i.seen or {}
+    out = {u["name"]: {**u, "status": "active", "error": None} for u in seen.get("users", [])} if kind == "user" else \
+        {d: {"name": d, "status": "active", "error": None} for d in seen.get("databases", [])}
+    for t in _tasks(db, i.id):
+        what, _, name = t.target.partition("/")
+        if what == kind:
+            row = out.setdefault(name, {"name": name, **({"databases": t.args.get("databases", [])} if kind == "user" else {})})
+            row.update(status="error" if t.error else DOING.get(t.kind, "updating"), error=t.error)
+    return out
+
+def _object(db: Session, i: Instance, kind: Literal["user", "database"], name: str) -> dict:
+    if not (row := _objects(db, i, kind).get(name)):
+        raise HTTPException(404, f"There is no {kind} {name}")
+    return row
+
+def _password(given: str | None) -> str:
+    return given or gen_password()
+
+class PasswordIn(BaseModel):
+    password: str | None = None
+
+    @field_validator("password")
+    @classmethod
+    def _pw(cls, v):
+        return check_password(v) if v is not None else v
+
+class DatabaseIn(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v):
+        return check_object(v)
+
+class UserIn(PasswordIn, DatabaseIn):
+    databases: list[str] = Field([], max_length=50)
+
+@app.get("/instances/{iid}/databases")
+def list_databases(iid: str, current: CurrentUser, db: DB):
+    return {"items": sorted(_objects(db, _guest(db, iid, current), "database").values(), key=lambda d: d["name"])}
+
+@app.post("/instances/{iid}/databases", status_code=202)
+def create_database(iid: str, body: DatabaseIn, current: CurrentUser, db: DB):
+    i = _guest(db, iid, current, write=True)
+    if _objects(db, i, "database").get(body.name, {"status": "error"})["status"] != "error":
+        raise HTTPException(409, f"There is a database {body.name} already")
+    _ask(db, i, "create_database", f"database/{body.name}", database=body.name)
+    return _object(db, i, "database", body.name)
+
+@app.delete("/instances/{iid}/databases/{name}", status_code=202)
+def delete_database(iid: str, name: str, current: CurrentUser, db: DB):
+    i = _guest(db, iid, current, write=True)
+    _object(db, i, "database", name)
+    _ask(db, i, "delete_database", f"database/{_named(name)}", database=name)
+    return _object(db, i, "database", name)
+
+@app.get("/instances/{iid}/users")
+def list_users(iid: str, current: CurrentUser, db: DB):
+    return {"items": sorted(_objects(db, _guest(db, iid, current), "user").values(), key=lambda u: u["name"])}
+
+@app.post("/instances/{iid}/users", status_code=202)
+def create_user(iid: str, body: UserIn, current: CurrentUser, db: DB):
+    """The password is in this answer only."""
+    i = _guest(db, iid, current, write=True)
+    if _objects(db, i, "user").get(body.name, {"status": "error"})["status"] != "error":
+        raise HTTPException(409, f"There is a user {body.name} already")
+    for d in body.databases:
+        _object(db, i, "database", _named(d))
+    pw = _password(body.password)
+    _ask(db, i, "create_user", f"user/{body.name}", user=body.name, password_hash=verifier(i.engine, pw), databases=body.databases)
+    return {**_object(db, i, "user", body.name), "password": pw}
+
+@app.delete("/instances/{iid}/users/{name}", status_code=202)
+def delete_user(iid: str, name: str, current: CurrentUser, db: DB):
+    i = _guest(db, iid, current, write=True)
+    _object(db, i, "user", name)
+    _ask(db, i, "delete_user", f"user/{_named(name)}", user=name)
+    return _object(db, i, "user", name)
+
+@app.post("/instances/{iid}/users/{name}/password", status_code=202)
+def change_password(iid: str, name: str, body: PasswordIn, current: CurrentUser, db: DB):
+    i = _guest(db, iid, current, write=True)
+    _object(db, i, "user", name)
+    pw = _password(body.password)
+    _ask(db, i, "set_password", f"user/{_named(name)}", user=name, password_hash=verifier(i.engine, pw))
+    return {**_object(db, i, "user", name), "password": pw}
+
+def _access(iid: str, name: str, database: str, kind: str, current: dict, db: Session) -> dict:
+    i = _guest(db, iid, current, write=True)
+    _object(db, i, "user", name)
+    _object(db, i, "database", database)
+    _ask(db, i, kind, f"user/{_named(name)}", user=name, database=_named(database))
+    return _object(db, i, "user", name)
+
+@app.put("/instances/{iid}/users/{name}/databases/{database}", status_code=202)
+def grant_access(iid: str, name: str, database: str, current: CurrentUser, db: DB):
+    return _access(iid, name, database, "grant", current, db)
+
+@app.delete("/instances/{iid}/users/{name}/databases/{database}", status_code=202)
+def revoke_access(iid: str, name: str, database: str, current: CurrentUser, db: DB):
+    return _access(iid, name, database, "revoke", current, db)
+
+@app.post("/instances/{iid}/reset-password", status_code=202)
+def reset_password(iid: str, body: PasswordIn, current: CurrentUser, db: DB):
+    """A new password of the admin, in this answer only."""
+    i = _guest(db, iid, current, write=True)
+    pw = _password(body.password)
+    _ask(db, i, "reset_admin", "admin/", password_hash=verifier(i.engine, pw))
+    return {"admin_user": ADMIN_USER[i.engine], "password": pw}
+
+def _named(name: str) -> str:
+    """Of what SQL made there can be any name; only those that the API could have given are changed here."""
+    try:
+        return check_object(name)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 # ── backup / restore (VM + block only: a crash-consistent copy of the data volume) ──

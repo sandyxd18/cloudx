@@ -1,3 +1,4 @@
+import hashlib
 import importlib
 
 import pytest
@@ -102,8 +103,18 @@ def db(monkeypatch, tmp_path):
 VM = {"name": "d1", "engine": "postgresql", "backend": "vm", "network_id": "n1", "image": "ubuntu", "flavor": "small"}
 
 
-def ready_cb(c, iid, token):
-    return c.post(f"/internal/db-ready/{iid}", headers={"X-Ready-Token": token})
+AGENT = "a" * 64      # the token that the server makes
+SEEN = {"seen": {"version": "16.4", "connections": 1, "max_connections": 100, "databases": [], "users": []}, "disk": {"size": 100, "used": 7}}
+
+
+def sync(c, iid, token=AGENT, **more):
+    return c.post(f"/internal/db-agent/{iid}/sync", headers={"X-Database-Agent": token}, json={**SEEN, **more})
+
+
+def ready_cb(c, iid, token, agent=AGENT):
+    """The server joins, and its agent sees the database."""
+    r = c.post(f"/internal/db-agent/{iid}/join", headers={"X-Ready-Token": token}, json={"hash": hashlib.sha256(agent.encode()).hexdigest()})
+    return sync(c, iid, agent) if r.status_code == 200 else r
 
 
 def vm_ready(c, body):
@@ -114,7 +125,7 @@ def vm_ready(c, body):
         import re
         ud = [x[3]["user_data"] for x in c.fake.calls if x[2] == "/servers"][-1]
         tok = re.search(r"X-Ready-Token: (\S+)'", ud).group(1)
-        iid = re.search(r"db-ready/([^']+)'", ud).group(1)
+        iid = re.search(r"db-agent/([^/']+)/join'", ud).group(1)
         seen["r"] = ready_cb(c, iid, tok)
     c.fake.on_server = cb
     r = c.post("/instances", json=body)
@@ -177,14 +188,15 @@ def test_callback_single_use_and_wrong_token(db):
         import re
         ud = [x[3]["user_data"] for x in db.fake.calls if x[2] == "/servers"][-1]
         seen["tok"] = re.search(r"X-Ready-Token: (\S+)'", ud).group(1)
-        seen["id"] = re.search(r"db-ready/([^']+)'", ud).group(1)
+        seen["id"] = re.search(r"db-agent/([^/']+)/join'", ud).group(1)
         seen["bad"] = ready_cb(db, seen["id"], "wrong").status_code
         seen["ok"] = ready_cb(db, seen["id"], seen["tok"]).status_code
-        seen["again"] = ready_cb(db, seen["id"], seen["tok"]).status_code
+        seen["again"] = ready_cb(db, seen["id"], seen["tok"]).status_code      # it did not hear the answer
+        seen["other"] = ready_cb(db, seen["id"], seen["tok"], agent="b" * 64).status_code
     db.fake.on_server = cb
     db.post("/instances", json=VM)
-    assert (seen["bad"], seen["ok"], seen["again"]) == (403, 200, 403)
-    assert db.post("/internal/db-ready/nope").status_code == 403
+    assert (seen["bad"], seen["ok"], seen["again"], seen["other"]) == (403, 200, 200, 403)
+    assert ready_cb(db, "nope", "").status_code == 403
 
 
 STEPS = ["POST /security-groups", "POST /volumes", "POST /servers", "POST /volumes/vol2/attach"]
@@ -302,7 +314,7 @@ def test_restore_builds_from_the_backup_volume(db):
         import re
         ud = [x[3]["user_data"] for x in db.fake.calls if x[2] == "/servers"][-1]
         seen["ud"] = ud
-        seen["r"] = ready_cb(db, re.search(r"db-ready/([^']+)'", ud).group(1), re.search(r"X-Ready-Token: (\S+)'", ud).group(1))
+        seen["r"] = ready_cb(db, re.search(r"db-agent/([^/']+)/join'", ud).group(1), re.search(r"X-Ready-Token: (\S+)'", ud).group(1))
     db.fake.on_server = cb
     r = db.post(f"/backups/{bid}/restore", json=RESTORE)
     assert r.status_code == 201 and r.json()["password"] and r.json()["engine"] == "postgresql"
