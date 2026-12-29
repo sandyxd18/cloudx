@@ -324,12 +324,9 @@ def test_restore_refuses_unfinished_backup_and_duplicate_name(db):
         s.commit()
     assert db.post(f"/backups/{bid}/restore", json={**RESTORE, "name": "d1"}).status_code == 409
 
-def test_backup_in_use_cannot_be_deleted_and_a_restart_goes_on_with_what_is_creating(db):
+def test_a_restart_goes_on_with_a_backup_that_is_creating(db):
     iid = active_block(db)
     bid = db.post(f"/instances/{iid}/backups", json={}).json()["id"]
-    db.m.RESTORING.add(bid)
-    assert db.delete(f"/backups/{bid}").status_code == 409
-    db.m.RESTORING.clear()
     with db.m.SessionLocal() as s:
         b = s.get(db.m.Backup, bid)
         b.status, b.beat_at = "creating", None

@@ -1,7 +1,7 @@
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from shared import policy
-from shared.auth_middleware import CurrentUser, InternalAuth
+from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal
 from sqlalchemy import select
 
 from .. import clients, keys
@@ -81,7 +81,7 @@ def internal_backups(db: DB):
 
 
 @router.get("/backups/{backup_id}")
-def show_backup(backup_id: str, current: CurrentUser, db: DB):
+def show_backup(backup_id: str, current: UserOrInternal, db: DB):
     b = db.get(VolumeBackup, backup_id)
     if not b or not can_access(b.project_id, current):
         raise HTTPException(status_code=404, detail=f"backup '{backup_id}' not found")
