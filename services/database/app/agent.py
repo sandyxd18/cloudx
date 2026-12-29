@@ -3,14 +3,21 @@
 CloudX has no way into the network of a project, so this program says every few seconds how the database is, and asks what there is to
 do. It has the standard library only, and is not imported by the service. No password reaches it: a user comes with the hash that the
 engine keeps."""
+import calendar
 import glob
+import gzip
 import hashlib
 import json
 import os
 import re
+import shutil
+import struct
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+import urllib.error
 import urllib.request
 
 CONF = "/etc/cloudx-db-agent.json"
@@ -22,6 +29,15 @@ FIRST = {"postgresql": "postgres", "mariadb": "mysql"}   # a database that is al
 UNIT = {"postgresql": "postgresql@{major}-main", "mariadb": "mariadb"}
 SETTINGS = {"postgresql": "/etc/postgresql/{major}/main/conf.d/90-cloudx.conf", "mariadb": "/etc/mysql/mariadb.conf.d/98-cloudx-settings.cnf"}
 STALE = "/run/cloudx-db-restart"   # MariaDB: what runs is not what its file says, until the restart
+LOGS = {"postgresql": "/etc/postgresql/{major}/main/conf.d/91-cloudx-logs.conf", "mariadb": "/etc/mysql/mariadb.conf.d/97-cloudx-logs.cnf"}
+SHIP = 45          # seconds between two rounds of sending the logs
+BATCH = 20         # logs of one request
+FULL = .9          # of the disk: logs that cannot be sent are thrown away, so that the database goes on
+PROGRAM = "/usr/local/lib/cloudx-db-agent.py"
+RECOVER = "/run/cloudx-db-recover"
+FETCH = f'python3 -I {PROGRAM} fetch "%f" "%p"'   # what PostgreSQL runs for a log that it needs
+BINLOG = ["mariadb-binlog"]
+SEGMENT = re.compile(r"[0-9A-F]{24}")
 VALUE = re.compile(r"-?\d{1,15}(MB|M)?")
 NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 HASH = {"postgresql": re.compile(r"SCRAM-SHA-256\$\d+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+"), "mariadb": re.compile(r"\*[0-9A-F]{40}")}
@@ -57,8 +73,77 @@ def lines(settings):
     return "".join(f"{k} = {v}\n" for k, v in sorted(settings.items()))
 
 
+def logs_conf(engine, spool):
+    if engine == "postgresql":   # a log is in the spool under its name only when all of it is on the disk: PostgreSQL uses its own file again
+        return (f"archive_mode = on\narchive_command = 'test -f {spool}/%f || {{ cp %p {spool}/.%f && sync {spool}/.%f && mv {spool}/.%f {spool}/%f && sync {spool}; }}'\n")
+    return "[mysqld]\nlog_bin = binlog\nserver_id = 1\nsync_binlog = 1\nbinlog_format = ROW\nexpire_logs_days = 0\nmax_binlog_size = 64M\n"
+
+
+def opened(path):
+    return open(path, "rb")
+
+
+def remove(path):
+    os.remove(path)
+
+
+def download(url, path):
+    for wait in (1, 5, 20, 60, 0):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r, gzip.open(r) as log, open(path, "wb") as f:
+                return shutil.copyfileobj(log, f)
+        except (OSError, EOFError) as exc:   # URLError is one too
+            if not wait:
+                raise RuntimeError(f"a log could not be read: {type(exc).__name__} {exc}") from None
+            time.sleep(wait)
+
+
+def upload(path, url):
+    with opened(path) as log, tempfile.TemporaryFile() as packed:
+        with gzip.GzipFile(fileobj=packed, mode="wb", compresslevel=3) as z:
+            shutil.copyfileobj(log, z)
+        size = packed.tell()
+        packed.seek(0)
+        req = urllib.request.Request(url, packed, {"Content-Type": "application/gzip", "Content-Length": str(size)}, method="PUT")
+        try:
+            urllib.request.urlopen(req, timeout=300).close()
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"the object store refused a log: {exc.code} {exc.read(200).decode(errors='replace')}") from None
+        except OSError as exc:
+            raise RuntimeError(f"the object store could not be reached: {exc}") from None
+
+
 class Engine:
     engine = ""
+
+    def __init__(self, data="/srv/dbdata"):
+        self.data = data
+
+    def spool(self):
+        return self.data.rstrip("/") + "/cloudx-logs"
+
+    def mark(self, name):
+        """Tells a log from another of the same name: MariaDB begins at 1 again after RESET MASTER."""
+        with opened(self.log(name)) as f:
+            return hashlib.sha256(f.read(4096)).hexdigest()[:16]
+
+    def logs_path(self):
+        return LOGS[self.engine].format(major=self.major())
+
+    def logs_are_on(self):
+        return read(self.logs_path()) == logs_conf(self.engine, self.spool())
+
+    def logs_on(self):
+        """The database restarts for it. When it does not start so, it goes on without logs."""
+        shutil.rmtree(self.spool(), ignore_errors=True)   # a restored volume can have what its source did not send
+        os.makedirs(self.spool(), 0o700)
+        shutil.chown(self.spool(), *[{"postgresql": "postgres", "mariadb": "mysql"}[self.engine]] * 2)
+        write(self.logs_path(), logs_conf(self.engine, self.spool()))
+        try:
+            self.restart()
+        except Exception:
+            self.logs_off()
+            raise
 
     def sql(self, text, database=None):
         return sql(self.engine, text, database)
@@ -208,6 +293,80 @@ class PostgreSQL(Engine):
     def reset_admin(self, password_hash):
         self.sql(f"ALTER ROLE postgres PASSWORD '{secret(self.engine, password_hash)}'")
 
+    def logs_off(self):
+        """Without a restart. The command says that each log was kept, else PostgreSQL would hold on to all of them."""
+        write(self.logs_path(), "archive_mode = on\narchive_command = 'true'\n")
+        shutil.rmtree(self.spool(), ignore_errors=True)
+        if self.failed():
+            self.restart()
+        else:
+            self.sql("SELECT pg_reload_conf()")
+
+    def closed(self):
+        return sorted(n for n in os.listdir(self.spool()) if SEGMENT.fullmatch(n))
+
+    def log(self, name):
+        return f"{self.spool()}/{name}"
+
+    def cut(self):
+        """Close the log that is written to. (a time up to which every change is in the closed logs, those that were not sent)"""
+        (until,), = self.sql("SELECT to_char((clock_timestamp() - interval '1 second') AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')")
+        self.sql("SELECT pg_switch_wal()")   # does nothing when nothing was written
+        end = time.monotonic() + 60
+        while self.sql("SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name ~ '^[0-9A-F]{24}[.]ready$'") != [["0"]]:
+            if time.monotonic() >= end:
+                raise RuntimeError("PostgreSQL does not hand over its logs: see its log")
+            time.sleep(.5)
+        return until, self.closed()
+
+    def drop(self, names):
+        for n in names:
+            os.remove(self.log(n))
+
+    def server(self, *options):
+        v = self.major()
+        return ["runuser", "-u", "postgres", "--", f"/usr/lib/postgresql/{v}/bin/postgres", "-c", f"config_file=/etc/postgresql/{v}/main/postgresql.conf", *options]
+
+    def halt(self):
+        subprocess.run(["runuser", "-u", "postgres", "--", f"/usr/lib/postgresql/{self.major()}/bin/pg_ctl", "stop", "-D", f"{self.data}/pgdata", "-m", "fast", "-w", "-t", "600"],
+                       check=True, capture_output=True, timeout=660)
+
+    def prepare(self, logs):
+        """For `fetch`, which PostgreSQL runs as its own user."""
+        os.makedirs(RECOVER, 0o700, exist_ok=True)
+        write(f"{RECOVER}/logs.json", json.dumps(logs))
+        write(f"{self.data}/pgdata/recovery.signal", "")
+        for path in (RECOVER, f"{RECOVER}/logs.json", f"{self.data}/pgdata/recovery.signal"):
+            shutil.chown(path, "postgres", "postgres")
+
+    def fetched(self, name):
+        return os.path.exists(f"{RECOVER}/{name}")
+
+    def recover(self, logs, until):
+        """Play the logs back into the files of a backup, and stop before the first change after `until` (UTC)."""
+        self.prepare(logs)
+        if not self.play("-c", f"recovery_target_time={until}+00"):
+            # PostgreSQL does not start when there is no change after that time. Then all that there is, is what is wanted: if it had the last log.
+            if logs and not self.fetched(list(logs)[-1]):
+                raise RuntimeError("the logs of the backup do not follow each other, or one is damaged")
+            if not self.play():
+                raise RuntimeError("PostgreSQL does not start from the backup and its logs")
+
+    def play(self, *target):
+        """Without hot standby it takes no connection before it is done, and does not mind that the source allowed more of them."""
+        p = subprocess.Popen(self.server("-c", "hot_standby=off", "-c", "listen_addresses=", "-c", "archive_mode=off", "-c", f"restore_command={FETCH}",
+                                         "-c", "recovery_target_action=promote", *target))
+        while p.poll() is None:
+            try:
+                if self.sql("SELECT pg_is_in_recovery()") == [["f"]]:
+                    self.halt()
+                    p.wait(60)
+                    return True
+            except RuntimeError:
+                pass   # it is still at it
+            time.sleep(1)
+        return False
+
 
 class MariaDB(Engine):
     engine = "mariadb"
@@ -288,6 +447,108 @@ class MariaDB(Engine):
         h = secret(self.engine, password_hash)
         self.sql(f"ALTER USER 'root'@'%' IDENTIFIED BY PASSWORD '{h}'; ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING '{h}'")
 
+    position = None   # of the last change that is in a closed log
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.dropped = {}   # the logs that were sent, and are still there
+
+    def logs_on(self):
+        version = self.sql("SELECT @@version")[0][0]
+        if tuple(int(x) for x in re.findall(r"\d+", version)[:2]) < (10, 8):
+            raise RuntimeError(f"MariaDB {version.split('-')[0]} is too old for it: 10.8 is needed")
+        super().logs_on()
+        self.sql("RESET MASTER")   # a restored volume can have the logs of its source
+
+    def logs_off(self):
+        if os.path.exists(self.logs_path()):
+            os.remove(self.logs_path())
+        shutil.rmtree(self.spool(), ignore_errors=True)
+        self.restart()
+
+    def closed(self):
+        there = [n for n, *_ in self.sql("SHOW BINARY LOGS")][:-1]
+        self.dropped = {n: m for n, m in self.dropped.items() if n in there}
+        return [n for n in there if n not in self.dropped or self.dropped[n] != self.mark(n)]
+
+    def log(self, name):
+        return self.sql("SELECT @@datadir")[0][0] + name
+
+    def cut(self):
+        (until, position), = self.sql("SELECT DATE_FORMAT(UTC_TIMESTAMP() - INTERVAL 1 SECOND, '%Y-%m-%d %H:%i:%s'), @@gtid_binlog_pos")
+        if position != self.position:
+            self.sql("FLUSH BINARY LOGS")
+            self.position = position
+        return until, self.closed()
+
+    def drop(self, names):
+        """MariaDB deletes them itself, up to the one after the last of these, but those later that it would need after a power loss."""
+        self.dropped.update({n: self.mark(n) for n in names})
+        there = [n for n, *_ in self.sql("SHOW BINARY LOGS")]
+        self.sql(f"PURGE BINARY LOGS TO '{there[there.index(names[-1]) + 1]}'")
+
+    def starting(self, options):
+        subprocess.run(["systemctl", "set-environment", f"MYSQLD_OPTS={options}"], check=True, timeout=30)
+        if not self.systemctl("start"):
+            raise RuntimeError("MariaDB does not start from the backup: see its log")
+
+    def stopping(self):
+        self.systemctl("stop")
+        subprocess.run(["systemctl", "unset-environment", "MYSQLD_OPTS"], timeout=30)
+
+    def recover(self, logs, until):
+        """Play the logs back into the files of a backup, and stop before the first change at or after `until` (UTC). The backup itself says
+        which change was its last. Nobody else can connect meanwhile."""
+        numbers = [int(n.split(".")[1]) for n in logs]
+        if numbers != list(range(numbers[0], numbers[0] + len(numbers)) if numbers else []):   # that the first goes on where the backup ends, mariadb-binlog sees
+            raise RuntimeError("the logs of the backup do not follow each other")
+        os.makedirs(self.spool(), 0o700, exist_ok=True)
+        self.starting("--log-bin=binlog --server-id=1 --skip-networking --max-allowed-packet=1G")
+        try:
+            start = self.sql("SELECT @@gtid_binlog_pos")[0]
+            start = start[0] if start else ""
+            for name, url in logs.items():
+                path = f"{self.spool()}/{name}"
+                download(url, path)
+                start, end = self.play(path, start, until), self.reaches(path, until)
+                remove(path)
+                if end:
+                    break
+            self.sql("RESET MASTER")
+        finally:
+            self.stopping()
+
+    def play(self, path, start, until):
+        """`start` again when this log ends before that change, else nothing: the next logs are played from their beginning."""
+        read_it = [*BINLOG, "--disable-log-bin", f"--stop-datetime={until}", *([f"--start-position={start}"] if start else []), path]
+        with tempfile.TemporaryFile() as said:
+            p = subprocess.Popen(read_it, stdout=subprocess.PIPE, stderr=said, env={**os.environ, "TZ": "UTC"})
+            c = subprocess.run([*CLIENT[self.engine][:-1], "--binary-mode", "--max-allowed-packet=1G"], stdin=p.stdout, capture_output=True)
+            p.stdout.close()
+            p.wait()
+            said.seek(0)
+            wrong = said.read().decode(errors="replace").strip()
+        early = bool(start) and "never reached expected GTID" in wrong   # an error for some versions, a warning for others
+        if c.returncode or (p.returncode and not early):
+            raise RuntimeError(f"a log could not be played back: {(c.stderr.decode(errors='replace').strip() or wrong)[-200:]}")
+        return start if early else ""
+
+    @staticmethod
+    def reaches(path, until):
+        """Whether mariadb-binlog stopped in this log. Then the next is not for it: a change that took long is written late, with its early time."""
+        end = calendar.timegm(time.strptime(until, "%Y-%m-%d %H:%M:%S"))
+        with opened(path) as f:
+            at, size = 4, f.seek(0, 2)
+            while at + 19 <= size:
+                f.seek(at)
+                when, _, _, length = struct.unpack("<IBII", f.read(13))
+                if when >= end:
+                    return True
+                if length < 19:
+                    raise RuntimeError("a log is damaged")
+                at += length
+        return False
+
 
 ENGINES = {"postgresql": PostgreSQL, "mariadb": MariaDB}
 TASKS = {"create_database", "delete_database", "create_user", "delete_user", "set_password", "grant", "revoke", "reset_admin", "configure", "restart"}
@@ -295,15 +556,24 @@ TASKS = {"create_database", "delete_database", "create_user", "delete_user", "se
 
 class Agent:
     def __init__(self, conf, version):
-        self.conf, self.version, self.db = conf, version, ENGINES[conf["engine"]]()
+        self.conf, self.version, self.db = conf, version, ENGINES[conf["engine"]](conf["data"])
+        self.busy = threading.Lock()   # the engine is being restarted, or its log closed
+        self.refused = None   # why the logs could not be turned on. Not tried again: each time stops the database
         self.size = None   # of the disk, when the file system was made to fill it
         self.done = {}   # id of a task -> what went wrong, or None. Said until CloudX has heard it.
 
-    def ask(self, body):
-        req = urllib.request.Request(self.conf["url"] + "/sync", json.dumps(body).encode(), {
+    def ask(self, body, path="/sync"):
+        req = urllib.request.Request(self.conf["url"] + path, None if body is None else json.dumps(body).encode(), {
             "Content-Type": "application/json", "X-Database-Agent": self.conf["token"]})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as exc:
+            try:
+                said = json.load(exc)["detail"]
+            except (ValueError, KeyError, TypeError):   # not from CloudX, but from a proxy before it
+                raise exc from None
+            raise RuntimeError(str(said)) from None
 
     def disk(self):
         s = os.statvfs(self.conf["data"])
@@ -347,13 +617,16 @@ class Agent:
         except Exception as exc:   # the database works without it
             print("the file system did not grow:", exc, flush=True)
         said = dict(self.done)
-        todo = self.ask({"seen": seen, "error": error, "disk": self.disk(), "done": said})
+        todo = self.ask({"seen": seen, "error": error, "disk": self.disk(), "done": said, "now": time.time()})
         for i in said:
             del self.done[i]
         if todo["version"] != self.version:
             return False
         for t in todo["tasks"]:
-            self.done[t["id"]] = self.work(t)
+            with self.busy:
+                self.done[t["id"]] = self.work(t)
+        if seen:
+            self.turn(todo.get("logs", False))
         return None if todo["tasks"] else True
 
     def work(self, task):
@@ -368,11 +641,96 @@ class Agent:
         return None
 
 
+    def turn(self, on):
+        if not on:
+            self.refused = None
+        if on == self.db.logs_are_on() or self.refused:
+            return
+        print("the logs are turned", "on" if on else "off", flush=True)
+        try:
+            with self.busy:
+                self.db.logs_on() if on else self.db.logs_off()
+        except Exception as exc:
+            print("failed:", exc, flush=True)
+            if on:
+                self.refused = f"the logs cannot be kept: {exc}; disable it and enable it again to try once more"[:300]
+
+    def ship(self):
+        """One round of sending the logs. CloudX hears of each before it is deleted here."""
+        try:
+            if self.refused:
+                raise RuntimeError(self.refused)
+            with self.busy:
+                until, names = self.db.cut()
+            while names:
+                batch, names = names[:BATCH], names[BATCH:]
+                urls = self.ask({"offer": [[n, self.db.mark(n)] for n in batch]}, "/logs")["urls"]
+                for n in batch:
+                    upload(self.db.log(n), urls[n])
+                self.ask({"sent": batch, "until": until}, "/logs")
+                self.db.drop(batch)
+            self.ask({"until": until}, "/logs")
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            print("the logs were not sent:", error, flush=True)
+            if not self.refused:
+                error = self.room(error)
+            self.ask({"error": error[:300]}, "/logs")
+
+    def room(self, error):
+        """Logs that pile up must not stop the database. CloudX sees that there is a gap."""
+        disk = self.disk()
+        if disk["used"] < FULL * disk["size"] or not (names := self.db.closed()):
+            return error
+        self.db.drop(names)
+        return f"the disk is almost full, so logs that were not sent were deleted: {error}"
+
+    def shipping(self):
+        """In a thread of its own: a slow upload does not silence the agent."""
+        while True:
+            time.sleep(SHIP)
+            try:
+                if self.refused or self.db.logs_are_on():
+                    self.ship()
+            except Exception as exc:   # CloudX is away for a moment
+                print("logs:", type(exc).__name__, exc, flush=True)
+
+
+def recover(agent):
+    """Once, on a new server, before its database starts: a backup and the logs after it, up to one moment."""
+    try:
+        plan = agent.ask(None, "/recover")
+        print("back to", plan["time"], "UTC with", len(plan["logs"]), "logs", flush=True)
+        agent.db.recover(plan["logs"], plan["time"])
+    except Exception as exc:
+        agent.ask({"error": f"the point in time could not be restored: {exc}"[:300]}, "/failed")
+        sys.exit(f"failed: {exc}")
+
+
+def fetch(name, path):
+    """PostgreSQL asks for a log. 1: there is none, which is how it finds the end. Above 125 it stops, and does not take this for the end."""
+    logs = json.loads(read(f"{RECOVER}/logs.json"))
+    if name not in logs:
+        return 1
+    try:
+        download(logs[name], path)
+    except Exception as exc:
+        print(exc, flush=True)
+        return 200
+    with open(f"{RECOVER}/{name}", "w"):
+        return 0
+
+
 def main():
+    if sys.argv[1:2] == ["fetch"]:
+        sys.exit(fetch(*sys.argv[2:4]))
     with open(__file__, "rb") as f:
         version = hashlib.sha256(f.read()).hexdigest()
     with open(CONF) as f:
         agent = Agent(json.load(f), version)
+    if sys.argv[1:2] == ["recover"]:
+        return recover(agent)
+    threading.Thread(target=agent.shipping, daemon=True).start()
     while True:
         more = True
         try:

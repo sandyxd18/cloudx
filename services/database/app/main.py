@@ -10,7 +10,7 @@ import logging
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -50,6 +50,7 @@ SILENT = timedelta(seconds=60)   # an agent that says nothing for so long: how i
 MEASURE = 30                     # seconds between two samples for telemetry-api
 samples = Samples()
 WAITING = 100                    # tasks of one instance
+LATE = timedelta(minutes=5)      # without logs until that is noted, and as long again until there is an event about it
 
 engine = make_engine(DATABASE_URL)
 SessionLocal = sessionmaker(bind=engine)
@@ -95,6 +96,9 @@ class Instance(Base):
     agent_error: Mapped[str | None] = mapped_column(String, nullable=True)   # why the database does not answer its agent
     seen: Mapped[dict | None] = mapped_column(JSON, nullable=True)           # version, users, databases, disk, as the agent saw them last
     settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)       # of the engine, as they were asked for
+    log_series: Mapped[str | None] = mapped_column(String, nullable=True)    # where its logs go now; empty: they are not kept
+    keep_days: Mapped[int | None] = mapped_column(Integer, nullable=True)    # how far back a point in time has to be possible
+    recover: Mapped[dict | None] = mapped_column(JSON, nullable=True)        # made from a backup and logs: which, and until when
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 class Task(Base):
@@ -120,9 +124,35 @@ class Backup(Base):
     status: Mapped[str] = mapped_column(String, default="creating")  # creating | available | error
     error: Mapped[str | None] = mapped_column(String, nullable=True)
     scheduled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # only these are deleted by retention
+    log_series: Mapped[str | None] = mapped_column(String, nullable=True)    # the logs that go on from it: those of the series
+    log_after: Mapped[int | None] = mapped_column(Integer, nullable=True)    # with a higher id than this
+    from_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # by the clock of the server: all that is in it was written before
     worker: Mapped[str | None] = mapped_column(String, nullable=True)       # the thread that works on it, of any database-api
     beat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=datetime.utcnow)  # when that was last heard
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+class LogSeries(Base):
+    """Logs of an instance without one missing between them. When one is, or was thrown away, another series begins, which needs a backup of
+    its own. It outlives the instance for as long as there is a backup to begin from."""
+    __tablename__ = "db_log_series"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    instance_id: Mapped[str] = mapped_column(String, index=True)
+    project_id: Mapped[str] = mapped_column(String)
+    bucket_id: Mapped[str] = mapped_column(String)
+    until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # by the clock of the server: every change before it is in the logs
+    error: Mapped[str | None] = mapped_column(String, nullable=True)
+    late_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # when it was first seen that nothing came
+    told: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")   # there was an event about it
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, server_default=func.now())
+
+class Log(Base):
+    __tablename__ = "db_logs"
+    __table_args__ = (UniqueConstraint("series_id", "name"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)   # their order
+    series_id: Mapped[str] = mapped_column(String, index=True)
+    name: Mapped[str] = mapped_column(String)
+    mark: Mapped[str] = mapped_column(String)                                # of what is in it
+    cut_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # every change before it is in the logs that have this time, or an earlier one; empty: it did not arrive yet
 
 app = FastAPI(title="cloudx database-api", version="1.0.0")
 install_catalog_error_handler(app)
@@ -222,7 +252,7 @@ def watch() -> None:
 def _sweeps() -> None:
     while True:
         time.sleep(30)
-        for work in (sweep, watch, samples.flush):
+        for work in (sweep, watch, samples.flush, late_logs, clean_logs):
             try:
                 work()
             except Exception as exc:  # the database is away for a moment
@@ -247,8 +277,26 @@ def _restarts(db: Session, *ids: str) -> dict[str, str | None]:
     """The restarts of the database that were asked for: what went wrong, or None while it has to be done."""
     return dict(db.execute(select(Task.instance_id, Task.error).where(Task.instance_id.in_(ids), Task.kind == "restart").order_by(Task.id)).all())
 
-def _out(i: Instance, password: str | None = None, restarts: dict | None = None) -> dict:
+def _utc(t: datetime | None) -> str | None:
+    return t and t.isoformat() + "Z"
+
+def _ranges(db: Session, *series: str) -> dict[str, dict]:
+    """From when until when each series can be used: from its oldest backup on."""
+    found = db.execute(select(LogSeries, func.min(Backup.from_at)).join(Backup, Backup.log_series == LogSeries.id).where(
+        LogSeries.id.in_(series), Backup.status == "available", Backup.from_at <= LogSeries.until).group_by(LogSeries.id)).all()
+    return {s.id: {"from": _utc(at), "until": _utc(s.until)} for s, at in found}
+
+def _pitr(db: Session, rows: list[Instance]) -> dict[str, dict]:
+    on = {i.log_series: i for i in rows if i.log_series}
+    if not on:
+        return {}
+    ranges = _ranges(db, *on)
+    return {on[s.id].id: {"keep_days": on[s.id].keep_days, "from": None, "until": _utc(s.until), "error": s.error, **ranges.get(s.id, {})}
+            for s in db.scalars(select(LogSeries).where(LogSeries.id.in_(on)))}
+
+def _out(i: Instance, password: str | None = None, restarts: dict | None = None, pitr: dict | None = None) -> dict:
     seen, health = i.seen or {}, _health(i)
+    pitr = _pitr(object_session(i), [i]) if pitr is None else pitr
     restarts = _restarts(object_session(i), i.id) if restarts is None else restarts
     if health and i.id in restarts and not restarts[i.id]:
         health = "restarting"
@@ -257,7 +305,7 @@ def _out(i: Instance, password: str | None = None, restarts: dict | None = None)
          "host": i.ip, "port": PORTS[i.engine], "admin_user": ADMIN_USER[i.engine], "allowed_cidr": i.allowed_cidr,
          "health": health, "health_error": i.agent_error if health == "down" else None, "restart_error": restarts.get(i.id), "agent": bool(i.agent_hash),
          **{k: seen.get(k) for k in ("version", "connections", "max_connections", "disk", "restart_needed")},
-         "backup_every_hours": i.backup_every_hours, "backup_keep": i.backup_keep,
+         "backup_every_hours": i.backup_every_hours, "backup_keep": i.backup_keep, "pitr": pitr.get(i.id),
          "created_at": i.created_at.isoformat() if i.created_at else None}
     if password:
         d["password"] = password
@@ -352,8 +400,8 @@ def list_instances(current: Caller("instance:list"), db: DB):
     if ids is not None:
         q = q.where(Instance.project_id.in_(ids or [_pid(current)]))
     rows = db.scalars(q).all()
-    restarts = _restarts(db, *(i.id for i in rows if i.agent_hash))
-    return {"items": [_out(i, restarts=restarts) for i in rows]}
+    restarts, pitr = _restarts(db, *(i.id for i in rows if i.agent_hash)), _pitr(db, rows)
+    return {"items": [_out(i, restarts=restarts, pitr=pitr) for i in rows]}
 
 @app.get("/instances/{iid}")
 def get_instance(iid: str, current: Caller("instance:show"), db: DB):
@@ -480,6 +528,7 @@ class Report(BaseModel):
     error: str | None = Field(None, max_length=300)
     disk: Disk
     done: dict[int, Annotated[str, Field(max_length=300)] | None] = Field({}, max_length=WAITING)   # id of a task -> what went wrong
+    now: float | None = Field(None, ge=0, le=1e11)   # its clock
 
 def _measure(i: Instance, body: Report) -> None:
     found = {"db_up": 1 if body.seen else 0}
@@ -497,7 +546,7 @@ def agent_sync(body: Report, i: Agent, db: DB):
     first = 0
     now, new = datetime.utcnow(), {"agent_seen_at": datetime.utcnow(), "agent_error": None if body.seen else body.error or "it does not answer"}
     if body.seen:
-        new["seen"] = {**body.seen.model_dump(), "disk": body.disk.model_dump()}
+        new["seen"] = {**body.seen.model_dump(), "disk": body.disk.model_dump(), "ahead": round(body.now - time.time(), 1) if body.now else 0}
     if not i.agent_seen_at or int(i.agent_seen_at.timestamp()) // MEASURE != int(now.timestamp()) // MEASURE:
         _measure(i, body)
     db.execute(update(Instance).where(Instance.id == i.id).values(**new), execution_options={"synchronize_session": False})
@@ -513,7 +562,173 @@ def agent_sync(body: Report, i: Agent, db: DB):
     db.commit()
     if ready:
         publish_event("database.update", ready)
-    return {"version": AGENT_VERSION, "tasks": [{"id": t.id, "kind": t.kind, "args": t.args} for t in _tasks(db, i.id) if not t.error]}
+    return {"version": AGENT_VERSION, "logs": bool(i.log_series), "tasks": [{"id": t.id, "kind": t.kind, "args": t.args} for t in _tasks(db, i.id) if not t.error]}
+
+class LogReport(BaseModel):
+    """One of: logs that can be sent, those that were, and until when all of them were; or why that is not possible."""
+    offer: list[tuple[Annotated[str, Field(pattern=r"^([0-9A-F]{24}|binlog\.\d{6,10})$")], Annotated[str, Field(pattern=r"^\w{1,64}$")]]] = Field([], max_length=100)
+    sent: list[Annotated[str, Field(max_length=64)]] = Field([], max_length=100)
+    until: datetime | None = None
+    error: str | None = Field(None, max_length=300)
+
+    @field_validator("until")
+    @classmethod
+    def _until(cls, v):
+        return _naive(v)
+
+def _naive(t: datetime | None) -> datetime | None:
+    """Every time in the database is UTC without saying so, and one without a zone is taken for UTC."""
+    return t.astimezone(timezone.utc).replace(tzinfo=None) if t and t.tzinfo else t
+
+def _follows(before: str, name: str) -> bool:
+    if name.startswith("binlog."):
+        return before.startswith("binlog.") and int(name[7:]) == int(before[7:]) + 1
+    if before.startswith("binlog.") or before[:8] != name[:8]:
+        return False
+    number = lambda n: int(n[8:16], 16) * 256 + int(n[16:], 16)   # noqa: E731   segments of 16 MB: 256 for each of the middle part
+    return number(name) == number(before) + 1
+
+def _new_series(db: Session, i: Instance, bucket_id: str) -> LogSeries:
+    s = LogSeries(instance_id=i.id, project_id=i.project_id, bucket_id=bucket_id)
+    db.add(s)
+    db.flush()
+    i.log_series = s.id
+    return s
+
+def _key(series_id: str, name: str) -> str:
+    return f"{series_id}/{name}.gz"
+
+def _sign(bucket_id: str, method: str, keys: dict[str, str], seconds: int) -> dict[str, str]:
+    """name -> key, to name -> URL."""
+    api, urls, all_keys = make_api(internal_headers()), {}, list(keys.values())
+    for n in range(0, len(all_keys), 1000):
+        signed = api.call("object", "POST", f"/internal/buckets/{bucket_id}/signed-urls", {"keys": all_keys[n:n + 1000], "method": method, "expires_in": seconds}, ok=(200, 404))
+        if signed is None:
+            raise HTTPException(409, "the bucket of the logs is gone")
+        urls.update(signed["urls"])
+    return {name: urls[key] for name, key in keys.items()}
+
+@app.post("/internal/db-agent/{iid}/logs")
+def agent_logs(body: LogReport, i: Agent, db: DB):
+    db.refresh(i, with_for_update=True)
+    if not i.log_series:
+        raise HTTPException(409, "The logs are not wanted")
+    s = db.get(LogSeries, i.log_series, with_for_update=True)
+    keys = {}
+    if body.offer:
+        there = {n: m for n, m in db.execute(select(Log.name, Log.mark).where(Log.series_id == s.id))}
+        last = db.scalar(select(Log.name).where(Log.series_id == s.id).order_by(Log.id.desc()).limit(1))
+        for name, mark in body.offer:
+            if there.get(name) != mark:   # else it was offered before, and the agent did not hear that it is here
+                if name in there or (last and not _follows(last, name)):
+                    log.warning("database %s: the log %s does not follow %s; a new series begins", i.id, name, last)
+                    s, there = _new_series(db, i, s.bucket_id), {}
+                db.add(Log(series_id=s.id, name=name, mark=mark))
+                db.flush()
+                there[name], last = mark, name
+            keys[name] = _key(s.id, name)
+    if body.sent:
+        db.execute(update(Log).where(Log.series_id == s.id, Log.name.in_(body.sent), Log.cut_at.is_(None)).values(cut_at=body.until))
+    elif body.until:
+        s.until, s.error = max(body.until, s.until or body.until), None
+    if body.error:
+        s.error = body.error
+    bucket_id = s.bucket_id
+    db.commit()
+    if not keys:
+        return {"urls": {}}
+    try:
+        return {"urls": _sign(bucket_id, "PUT", keys, 3600)}
+    except provision.Failure as exc:
+        log.warning("database %s: %s", i.id, exc)
+        raise HTTPException(502, "the object store does not answer: the logs wait on the server of the database") from None
+
+@app.get("/internal/db-agent/{iid}/recover")
+def agent_recover(i: Agent, db: DB):
+    """For the server that is made from a backup and the logs after it."""
+    if i.status != "building" or not (r := i.recover):
+        raise HTTPException(409, "There is nothing to recover")
+    until, names, end = datetime.fromisoformat(r["time"]), [], None
+    for name, cut_at in db.execute(select(Log.name, Log.cut_at).where(Log.series_id == r["series"], Log.id > r["after"]).order_by(Log.id)):
+        if end and cut_at != end:
+            break
+        names.append(name)
+        if cut_at and cut_at >= until:   # and the others of that round
+            end = cut_at
+    try:
+        urls = _sign(db.get(LogSeries, r["series"]).bucket_id, "GET", {n: _key(r["series"], n) for n in names}, 7 * 86400) if names else {}
+    except provision.Failure as exc:
+        raise HTTPException(502, str(exc)) from None
+    return {"time": f"{until:%Y-%m-%d %H:%M:%S}", "logs": urls}
+
+class Failed(BaseModel):
+    error: str = Field(max_length=300)
+
+@app.post("/internal/db-agent/{iid}/failed")
+def agent_failed(body: Failed, i: Agent, db: DB):
+    """The server cannot make the database out of the backup and its logs."""
+    if not i.recover or not db.execute(update(Instance).where(Instance.id == i.id, Instance.status == "building").values(status="error", error=body.error),
+                                       execution_options={"synchronize_session": False}).rowcount:
+        raise HTTPException(409, "It is not being recovered")
+    failed = event(i, reason=body.error)
+    db.commit()
+    publish_event("database.error", failed)
+    return {"ok": True}
+
+def late_logs() -> None:
+    """Logs that do not come fill the disk of their database, and a point in time is not possible any more. Not for what is over in minutes."""
+    now, late = datetime.utcnow(), []
+    with SessionLocal() as db:
+        for i, s in db.execute(select(Instance, LogSeries).join(LogSeries, LogSeries.id == Instance.log_series)).all():
+            ahead = timedelta(seconds=(i.seen or {}).get("ahead", 0))
+            if i.status != "active" or (s.until or s.created_at + ahead) - ahead > now - LATE:
+                new = {"late_at": None, "told": False}
+            elif not s.late_at:
+                new = {"late_at": now}
+            elif not s.told and s.late_at < now - LATE:
+                new = {"told": True}
+            else:
+                continue
+            if any(getattr(s, k) != v for k, v in new.items()) and db.execute(update(LogSeries).where(LogSeries.id == s.id, LogSeries.told == s.told).values(**new),
+                                                                              execution_options={"synchronize_session": False}).rowcount and new.get("told"):
+                late.append(event(i, reason=s.error or "no log has come for 10 minutes"))
+        db.commit()
+    for payload in late:
+        publish_event("database.pitr.error", payload)
+
+def clean_logs() -> None:
+    """Delete the logs that no backup needs, and what is left of an instance that has neither."""
+    with SessionLocal() as db:
+        ids = list(db.scalars(select(LogSeries.id)))
+    for sid in ids:
+        with SessionLocal() as db:
+            s = db.get(LogSeries, sid, with_for_update=True)   # a backup that begins now does not see less than what stays
+            if not s:
+                continue
+            used, after = db.execute(select(func.count(), func.min(Backup.log_after)).where(Backup.log_series == sid, Backup.status != "error")).one()
+            over = not used and not db.scalar(select(Instance.id).where(Instance.log_series == sid))
+            q = select(Log.id, Log.name).where(Log.series_id == sid).order_by(Log.id).limit(1000)
+            if used:
+                q = q.where(Log.id <= after)
+            elif not over:
+                q = q.where(Log.cut_at.is_not(None))
+            old, bucket_id = db.execute(q).all(), s.bucket_id
+            db.commit()
+        try:
+            api = make_api(internal_headers())
+            if old:
+                api.call("object", "POST", f"/internal/buckets/{bucket_id}/delete-objects", {"keys": [_key(sid, n) for _, n in old]}, ok=(204, 404))   # 404: the user deleted the bucket
+            with SessionLocal() as db:
+                db.execute(delete(Log).where(Log.id.in_([n for n, _ in old])))
+                last = over and len(old) < 1000
+                if last:
+                    db.execute(delete(LogSeries).where(LogSeries.id == sid))
+                    last = not db.scalar(select(LogSeries.id).where(LogSeries.bucket_id == bucket_id).limit(1))
+                db.commit()
+            if last:
+                api.call("object", "DELETE", f"/internal/buckets/{bucket_id}", ok=(204, 404, 409))   # 409: there is something else in it
+        except provision.Failure as exc:
+            log.warning("logs of %s were not deleted: %s", sid, exc)
 
 def _tasks(db: Session, iid: str) -> list[Task]:
     return list(db.scalars(select(Task).where(Task.instance_id == iid).order_by(Task.id)))
@@ -702,7 +917,7 @@ def _named(name: str) -> str:
 
 def _bout(b: Backup) -> dict:
     return {"id": b.id, "name": b.name, "instance_id": b.instance_id, "engine": b.engine, "size_gb": b.size_gb,
-            "status": b.status, "error": b.error, "scheduled": bool(b.scheduled),
+            "status": b.status, "error": b.error, "scheduled": bool(b.scheduled), "pitr": bool(b.log_series),
             "created_at": b.created_at.isoformat() if b.created_at else None}
 
 def _get_backup(db: Session, bid: str, current: dict, write: bool = False) -> Backup:
@@ -760,6 +975,9 @@ def create_backup(iid: str, body: BackupIn, request: Request, current: Caller("b
     b = Backup(instance_id=i.id, project_id=i.project_id,
                name=body.name or f"{i.name}-backup" + (f"-{datetime.utcnow():%Y%m%d%H%M}" if scheduled else ""), engine=i.engine,
                size_gb=i.size_gb or 1, scheduled=scheduled)
+    if i.log_series:   # the logs after those that are here now: some may be in the copy too, which does no harm
+        db.get(LogSeries, i.log_series, with_for_update=True)
+        b.log_series, b.log_after = i.log_series, db.scalar(select(func.max(Log.id)).where(Log.series_id == i.log_series, Log.cut_at.is_not(None))) or 0
     db.add(b)
     db.commit()
     try:
@@ -788,6 +1006,8 @@ def set_backup_schedule(iid: str, body: ScheduleIn, current: Caller("backup:sche
     i = _get(db, iid, current, write=True)
     if body.every_hours and (i.backend != "vm" or i.storage != "block"):
         raise HTTPException(422, "backups are only supported for a vm with block storage")
+    if i.log_series and not body.every_hours:
+        raise HTTPException(409, "A point in time needs backups to begin from: disable pitr first")
     i.backup_every_hours, i.backup_keep = body.every_hours, body.keep
     db.commit()
     return _out(i)
@@ -802,18 +1022,29 @@ def backup_due(db: DB):
         last = next((b for b in mine if b.scheduled), None)
         if any(b.status == "creating" for b in mine):
             continue
-        if last is None or last.created_at < now - timedelta(hours=i.backup_every_hours):
+        first = i.log_series and not any(b.log_series == i.log_series and b.status == "available" for b in mine)   # the logs are of no use before it
+        if first:
+            due = bool(db.get(LogSeries, i.log_series).until) and (not mine or mine[0].status != "error" or mine[0].created_at < now - timedelta(hours=1))
+        else:
+            due = last is None or last.created_at < now - timedelta(hours=i.backup_every_hours)
+        if due:
             out.append({"id": i.id, "kind": "database"})
     return {"items": out}
 
 @app.get("/internal/backup-expired", dependencies=[InternalAuth])
 def backup_expired(db: DB):
-    """Scheduled, available backups beyond the instance's `keep` newest. Manual and failed backups are never listed."""
+    """Scheduled, available backups beyond the instance's `keep` newest, and older than the point in time that has to be possible. Manual and
+    failed backups are never listed."""
     out = []
     for i in db.scalars(select(Instance).where(Instance.backup_keep.is_not(None))):
         ok = db.scalars(select(Backup).where(Backup.instance_id == i.id, Backup.scheduled.is_(True), Backup.status == "available")
                         .order_by(Backup.created_at.desc()))
-        out += [{"id": b.id, "kind": "backup"} for b in list(ok)[i.backup_keep:]]
+        ok = list(ok)
+        keep = i.backup_keep
+        if i.log_series and i.keep_days:   # also the newest one that is older than these days: they begin from it
+            start = datetime.utcnow() - timedelta(days=i.keep_days)
+            keep = max(keep, next((n for n, b in enumerate(ok, 1) if b.created_at <= start), len(ok)))
+        out += [{"id": b.id, "kind": "backup"} for b in ok[keep:]]
     return {"items": out}
 
 @app.get("/backups")
@@ -847,7 +1078,10 @@ def delete_backup(bid: str, request: Request, current: Caller("backup:delete"), 
 
 @app.post("/backups/{bid}/restore", status_code=201)
 def restore_backup(bid: str, body: RestoreIn, request: Request, current: Caller("backup:restore"), db: DB):
-    b = _get_backup(db, bid, current, write=True)
+    return _restore(db, _get_backup(db, bid, current, write=True), body, request, current)
+
+def _restore(db: Session, b: Backup, body: RestoreIn, request: Request, current: dict, until: datetime | None = None) -> dict:
+    bid = b.id
     _hold(db, bid)
     if b.status != "available" or not b.volume_backup_id:
         raise HTTPException(409, f"Backup is {b.status}; restore needs an available backup")
@@ -855,7 +1089,8 @@ def restore_backup(bid: str, body: RestoreIn, request: Request, current: Caller(
     password = body.password or gen_password()
     i = Instance(name=body.name, project_id=b.project_id, engine=b.engine, backend="vm", storage="block",
                  network_id=body.network_id, size_gb=b.size_gb, image=body.image, flavor=body.flavor,
-                 allowed_cidr=body.allowed_cidr, worker=provision.reads(bid))
+                 allowed_cidr=body.allowed_cidr, worker=provision.reads(bid),
+                 recover={"series": b.log_series, "after": b.log_after, "time": until.isoformat()} if until else None)
     _check_quota(db, i.project_id)
     db.add(i)
     try:
@@ -863,12 +1098,90 @@ def restore_backup(bid: str, body: RestoreIn, request: Request, current: Caller(
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "Database instance name already exists") from None
-    publish_event("database.create", event(i, current, backup_id=bid))
+    publish_event("database.create", event(i, current, backup_id=bid, **({"time": _utc(until)} if until else {})))
     spec = {"engine": b.engine, "backend": "vm", "storage": "block", "network_id": body.network_id, "size_gb": b.size_gb,
             "image": body.image, "flavor": body.flavor, "allowed_cidr": body.allowed_cidr, "password": password,
-            "public_url": PUBLIC_URL, "backup_volume_id": b.volume_backup_id, "backup_id": bid, "restore": True}
+            "public_url": PUBLIC_URL, "backup_volume_id": b.volume_backup_id, "backup_id": bid, "restore": True, "recover": bool(until)}
     run_async(provision.build, SessionLocal, Instance, i.id, make_api(headers), spec)
     return _out(i, password)
+
+
+# ── a point in time: a backup, and the logs that the agent sent to a bucket of the project ──
+
+class PitrIn(BaseModel):
+    keep_days: int = Field(7, ge=1, le=35)
+
+@app.put("/instances/{iid}/pitr")
+def enable_pitr(iid: str, body: PitrIn, request: Request, current: Caller("pitr:enable"), db: DB):
+    """On, or for another number of days. The agent restarts the database once for it."""
+    i = _guest(db, iid, current, write=True)
+    if i.backend != "vm" or i.storage != "block":
+        raise HTTPException(422, "a point in time is only possible for a vm with block storage")
+    if _pid(current) != i.project_id:
+        raise HTTPException(403, "The logs go to a bucket of the project of the instance: use a token of that project")
+    if not i.log_series:
+        api, bucket = make_api(_auth_headers(request)), f"cloudx-db-{i.id}"
+        try:
+            made = api.call("object", "POST", "/buckets", {"name": bucket}, ok=(201, 409)) or {}
+            bucket_id = made.get("id") or api.call("object", "GET", f"/buckets/{bucket}")["id"]   # it had logs before
+        except provision.Failure as exc:
+            raise HTTPException(502, str(exc)) from None
+        db.refresh(i, with_for_update=True)
+        if not i.log_series:
+            _new_series(db, i, bucket_id)
+    i.keep_days = body.keep_days
+    if not i.backup_every_hours:
+        i.backup_every_hours, i.backup_keep = 24, body.keep_days
+    changed = event(i, current, change="pitr", keep_days=body.keep_days)
+    db.commit()
+    publish_event("database.update", changed)
+    return _out(i)
+
+@app.delete("/instances/{iid}/pitr")
+def disable_pitr(iid: str, current: Caller("pitr:disable"), db: DB):
+    """No more logs. What there is stays usable for as long as its backups are there; the backup schedule stays too."""
+    i = _get(db, iid, current, write=True)
+    if i.log_series:
+        i.log_series = i.keep_days = None
+        changed = event(i, current, change="pitr", keep_days=None)
+        db.commit()
+        publish_event("database.update", changed)
+    return _out(i)
+
+def _series(db: Session, iid: str, current: dict) -> list[LogSeries]:
+    """Of an instance, which may be gone."""
+    found = list(db.scalars(select(LogSeries).where(LogSeries.instance_id == iid).order_by(LogSeries.created_at)))
+    if not found or not can_see(current, found[0].project_id):
+        _get(db, iid, current)   # 404 when there is no such instance
+        return []
+    return found
+
+@app.get("/instances/{iid}/restorable")
+def show_restorable(iid: str, current: Caller("pitr:show"), db: DB):
+    """The times that `restore-to-time` takes, also after the instance was deleted. There is a gap where logs were lost, or not wanted."""
+    ranges = _ranges(db, *(s.id for s in _series(db, iid, current)))
+    return {"instance_id": iid, "ranges": sorted(ranges.values(), key=lambda r: r["from"])}
+
+class RestoreToTimeIn(RestoreIn):
+    time: datetime
+
+    @field_validator("time")
+    @classmethod
+    def _time(cls, v):
+        return _naive(v).replace(microsecond=0)
+
+@app.post("/instances/{iid}/restore-to-time", status_code=201)
+def restore_to_time(iid: str, body: RestoreToTimeIn, request: Request, current: Caller("pitr:restore"), db: DB):
+    """A new instance as this one was at that second. This one is not touched, and may be gone."""
+    series = _series(db, iid, current)
+    if series and not owns(current, series[0].project_id):
+        raise HTTPException(403, "Not allowed")
+    b = db.scalar(select(Backup).join(LogSeries, LogSeries.id == Backup.log_series).where(
+        LogSeries.id.in_([s.id for s in series]), Backup.status == "available", Backup.from_at <= body.time, LogSeries.until >= body.time).order_by(Backup.from_at.desc()).limit(1))
+    if not b:
+        ranges = sorted(_ranges(db, *(s.id for s in series)).values(), key=lambda r: r["from"])
+        raise HTTPException(409, "That time cannot be restored; what can be restored: " + (", ".join(f"{r['from']} to {r['until']}" for r in ranges[-5:]) or "nothing yet"))
+    return _restore(db, b, body, request, current, until=body.time)
 
 @app.get("/internal/stale-errors", dependencies=[InternalAuth])
 def stale_errors(hours: float, db: DB):

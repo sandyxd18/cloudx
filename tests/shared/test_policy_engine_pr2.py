@@ -41,11 +41,11 @@ MEMBER = {"role": "member"}
 
 def test_the_table_has_415_actions_82_admin_only_and_303_for_project_users():
     assert len(NEW_ACTIONS) == 82
-    assert len(policy.DEFAULT_RULES) == 415
+    assert len(policy.DEFAULT_RULES) == 419
     for action in NEW_ACTIONS:
         assert policy.DEFAULT_RULES[action] == "role:admin", action
     users = {a for a, rule in policy.DEFAULT_RULES.items() if rule == "@"}
-    assert len(users) == 303 and not any(a.startswith("identity:") for a in users)
+    assert len(users) == 307 and not any(a.startswith("identity:") for a in users)
     new = set(policy.DEFAULT_RULES) - {a for a in policy.DEFAULT_RULES if a.startswith("identity:")} - users
     assert new == NEW_ACTIONS
     assert len([a for a in policy.DEFAULT_RULES if a.startswith("identity:")]) == 30

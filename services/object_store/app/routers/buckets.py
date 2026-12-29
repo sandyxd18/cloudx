@@ -16,8 +16,8 @@ from .. import quota, signing
 from ..access import buckets_of, find_bucket, own_bucket, own_project, shared_buckets
 from ..db import DB
 from ..models import Bucket, BucketType, Garbage, Grant, new_id, now
-from ..schemas import AclIn, BucketIn, BucketUpdateIn, Grantees, LifecycleIn, SignIn
-from ..storage import backend_error, claim, driver_of, in_use, locked, release, remove_bucket, sharing
+from ..schemas import AclIn, BucketIn, BucketUpdateIn, Grantees, KeysIn, LifecycleIn, SignIn, SignManyIn
+from ..storage import backend_error, claim, driver_of, find_object, in_use, locked, release, remove_bucket, remove_object, sharing
 from .bucket_types import find_type
 from .objects import checked_key
 
@@ -192,18 +192,53 @@ def delete_acl(name: str, current: Caller("object-store:acl:set"), db: DB):
 def create_signed_url(name: str, payload: SignIn, current: Caller("object-store:signed-url:create"), db: DB):
     """A URL that reads (GET, HEAD) or writes (PUT) one object without a login, for at most 7 days."""
     policy.check("object-store:object:get" if payload.method == "GET" else "object-store:object:put", current)
-    key = checked_key(payload.key)
+    urls, expires = _signed(db, own_bucket(db, name, current), payload.method, [payload.key], payload.expires_in)
+    return {"url": urls[payload.key], "method": payload.method, "key": payload.key, "expires_at": datetime.fromtimestamp(expires, timezone.utc).isoformat()}
+
+
+def _signed(db, b: Bucket, method: str, keys: list[str], seconds: int) -> tuple[dict[str, str], int]:
     base = public_base()
     if not base:
         raise HTTPException(status_code=503, detail="this service does not know its public address; set gateway_base_url in object-store-api.conf")
-    b = own_bucket(db, name, current)
     if not b.signing_key:
         b = locked(db, b)
         b.signing_key = b.signing_key or signing.new_key()
-    expires = int(time.time()) + payload.expires_in
-    url = f"{base}/signed/{b.id}/{quote(key, safe='/')}?expires={expires}&signature={signing.signature(b, payload.method, key, expires)}"
+    expires = int(time.time()) + seconds
+    urls = {k: f"{base}/signed/{b.id}/{quote(checked_key(k), safe='/')}?expires={expires}&signature={signing.signature(b, method, k, expires)}" for k in keys}
     db.commit()   # not before: the key may be cancelled as soon as others see it
-    return {"url": url, "method": payload.method, "key": key, "expires_at": datetime.fromtimestamp(expires, timezone.utc).isoformat()}
+    return urls, expires
+
+
+def _by_id(db, bucket_id: str) -> Bucket:
+    if not (b := db.get(Bucket, bucket_id)):
+        raise HTTPException(status_code=404, detail="bucket not found")
+    return b
+
+
+@router.post("/internal/buckets/{bucket_id}/signed-urls", dependencies=[InternalAuth])
+def sign_for_service(bucket_id: str, payload: SignManyIn, db: DB):
+    """For another service of CloudX, which checked its caller: database-api has the logs of a database in a bucket of the project."""
+    return {"urls": _signed(db, _by_id(db, bucket_id), payload.method, payload.keys, payload.expires_in)[0]}
+
+
+@router.post("/internal/buckets/{bucket_id}/delete-objects", status_code=204, dependencies=[InternalAuth])
+def delete_for_service(bucket_id: str, payload: KeysIn, db: DB):
+    b = locked(db, _by_id(db, bucket_id))
+    for key in payload.keys:
+        if obj := find_object(db, b, key):
+            remove_object(db, b, obj)
+    db.commit()
+
+
+@router.delete("/internal/buckets/{bucket_id}", status_code=204, dependencies=[InternalAuth])
+def delete_bucket_for_service(bucket_id: str, db: DB):
+    """Only an empty one: what else is in it belongs to the project."""
+    b = locked(db, _by_id(db, bucket_id))
+    if in_use(db, b):
+        raise HTTPException(status_code=409, detail="bucket is not empty")
+    remove_bucket(db, b)
+    db.commit()
+    dns_names.unregister(f"bucket:{bucket_id}")
 
 
 @router.delete("/buckets/{name}/signed-urls", status_code=204)

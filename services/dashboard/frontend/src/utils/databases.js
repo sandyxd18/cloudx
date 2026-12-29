@@ -42,3 +42,23 @@ export function settingsChange(s, form) {
   const before = settingsForm(s)
   return Object.fromEntries(Object.entries(form).filter(([k, v]) => v !== before[k]).map(([k, v]) => [k, v === '' ? null : Number(v)]))
 }
+
+/** A point in time needs the logs of the engine, which only an instance with an agent and a volume sends. */
+export const canPitr = i => Boolean(i.agent) && i.backend === 'vm' && i.storage === 'block'
+
+export const daysProblem = text => (/^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= 35 ? '' : 'A whole number from 1 to 35.')
+
+const pad = n => String(n).padStart(2, '0')
+
+/** A UTC time of the API as the value of a datetime-local field with seconds: the time of this browser. */
+export function timeField(utc) {
+  const d = new Date(utc)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+/** What is wrong with the chosen time, or ''. There can be a gap between two ranges. */
+export function timeProblem(ranges, field) {
+  const t = new Date(field).getTime()
+  if (Number.isNaN(t)) return 'Choose a date and a time.'
+  return ranges.some(r => new Date(r.from).getTime() <= t && t <= new Date(r.until).getTime()) ? '' : 'This time cannot be restored.'
+}

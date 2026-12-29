@@ -399,6 +399,10 @@ _PROJECT_USER_ACTIONS = (
     "database:backup:schedule",
     "database:backup:restore",
     "database:backup:delete",
+    "database:pitr:enable",
+    "database:pitr:disable",
+    "database:pitr:show",
+    "database:pitr:restore",
     # messaging
     "messaging:queue:create",
     "messaging:queue:list",

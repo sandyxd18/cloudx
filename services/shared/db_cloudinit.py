@@ -58,7 +58,7 @@ V=$(ls /usr/lib/postgresql | sort -V | tail -1)
 PGC=/etc/postgresql/$V/main
 sed -i "s/^#\\?listen_addresses.*/listen_addresses = '*'/" $PGC/postgresql.conf
 echo "host all all {cidr} scram-sha-256" >> $PGC/pg_hba.conf
-systemctl start postgresql
+{recover}systemctl start postgresql
 runuser -u postgres -- psql -c "ALTER USER postgres PASSWORD '{secret}'"
 """
 _PG_MOVE = """pg_dropcluster --stop $V main
@@ -74,7 +74,7 @@ cat > /etc/mysql/mariadb.conf.d/99-cloudx.cnf <<CNF
 bind-address = 0.0.0.0
 skip-name-resolve
 CNF
-systemctl start mariadb
+{recover}systemctl start mariadb
 mariadb -e "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING '{secret}'; CREATE USER IF NOT EXISTS 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; ALTER USER 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES"
 """
 _MY_MOVE = """echo "alias /var/lib/mysql/ -> $DATA/mysql/," >> /etc/apparmor.d/tunables/alias
@@ -93,15 +93,23 @@ _MY_RESTORE = """echo "alias /var/lib/mysql/ -> $DATA/mysql/," >> /etc/apparmor.
 systemctl reload apparmor || true
 sed -i "s|^datadir.*|datadir = $DATA/mysql|" /etc/mysql/mariadb.conf.d/50-server.cnf
 grep -q "^datadir" /etc/mysql/mariadb.conf.d/50-server.cnf || echo -e "[mysqld]\\ndatadir = $DATA/mysql" > /etc/mysql/mariadb.conf.d/60-cloudx-data.cnf
-# the backup's root@localhost has the old password and no socket login: reset it with grants off, no network
-systemctl set-environment MYSQLD_OPTS="--skip-grant-tables --skip-networking"
-systemctl start mariadb
-mariadb -e "FLUSH PRIVILEGES; ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING '{secret}'"
-systemctl stop mariadb
-systemctl unset-environment MYSQLD_OPTS"""
+# the backup's root@localhost has the old password and no socket login: reset it with grants off, no network. A source that kept its logs
+# needs them for its own recovery, and what is changed here is not to be in them.
+reset_root() {{
+  systemctl set-environment MYSQLD_OPTS="--skip-grant-tables --skip-networking $([ -e $DATA/mysql/binlog.index ] && echo "--log-bin=binlog --server-id=1")"
+  systemctl start mariadb
+  mariadb -e "SET sql_log_bin = 0; FLUSH PRIVILEGES; ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING '{secret}'"
+  systemctl stop mariadb
+  systemctl unset-environment MYSQLD_OPTS
+}}
+reset_root"""
+# The logs after the backup, up to one moment: the agent program does it, before anybody can connect.
+_RECOVER = """curl -fsS --max-time 30 --retry 5 --retry-all-errors -K /etc/cloudx-db-agent.curl -o /usr/local/lib/cloudx-db-agent.py
+python3 -I /usr/local/lib/cloudx-db-agent.py recover
+"""
 
 # The user data can be read by the whole project, so it has a token that works once: the server makes the one that stays, and gives CloudX its hash.
-_AGENT = """umask 077
+_JOIN = """umask 077
 T=$(openssl rand -hex 32)
 H=$(printf %s "$T" | sha256sum | cut -d" " -f1)
 JOINED=
@@ -112,7 +120,8 @@ done
 echo '{conf}, "token": "'$T'"}}' > /etc/cloudx-db-agent.json
 printf 'header = "X-Database-Agent: %s"\\nurl = "{url}/agent"\\n' "$T" > /etc/cloudx-db-agent.curl
 umask 022
-cat > /etc/systemd/system/cloudx-db-agent.service <<'UNIT'
+"""
+_AGENT = """cat > /etc/systemd/system/cloudx-db-agent.service <<'UNIT'
 [Unit]
 Description=CloudX agent of this database
 After=network-online.target postgresql.service mariadb.service
@@ -145,7 +154,7 @@ def verifier(engine: str, password: str) -> str:
     return f"SCRAM-SHA-256$4096:{salt}${stored}:{server}"
 
 def render(engine: str, storage: str, password: str, agent_url: str, token: str, *, cidr: str,
-           nfs: str | None = None, restore: bool = False) -> str:
+           nfs: str | None = None, restore: bool = False, recover: bool = False) -> str:
     check_engine(engine)
     secret = verifier(engine, password).replace("$", "\\$")   # inside double quotes of the shell
     cidr = check_cidr(cidr)
@@ -160,13 +169,14 @@ def render(engine: str, storage: str, password: str, agent_url: str, token: str,
     local = storage == "local"
     body = _PACKAGES.format(pkgs=" ".join(pkgs + ["curl", "openssl"]), service="postgresql" if engine == "postgresql" else "mariadb")
     body += "" if local else _DATA.format(mount=_MOUNT[storage].format(nfs=nfs))
+    body += _JOIN.format(token=token, url=agent_url, conf=json.dumps({"url": agent_url, "engine": engine, "data": "/" if local else "/srv/dbdata"})[:-1])
     if engine == "postgresql":
         move = "" if local else (_PG_RESTORE if restore else _PG_MOVE)
-        body += _PG.format(move=move, cidr=cidr, secret=secret)
+        body += _PG.format(move=move, cidr=cidr, secret=secret, recover=_RECOVER if recover else "")
     else:
         move = "" if local else (_MY_RESTORE.format(secret=secret) if restore else _MY_MOVE)
-        body += _MY.format(move=move, secret=secret)
-    body += _AGENT.format(token=token, url=agent_url, conf=json.dumps({"url": agent_url, "engine": engine, "data": "/" if local else "/srv/dbdata"})[:-1])
+        body += _MY.format(move=move, secret=secret, recover=_RECOVER + "reset_root   # the logs can have changed it\n" if recover else "")
+    body += _AGENT
     script = "#!/bin/bash\nset -eu\nexec > >(tee -a /var/log/cloudx-db-setup.log >/dev/console) 2>&1\ntrap 'echo \"cloudx-db-setup FAILED at line $LINENO\"' ERR\n" + body
     ind = "\n".join("      " + ln if ln else "" for ln in script.splitlines())
     return (

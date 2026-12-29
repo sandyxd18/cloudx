@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canManage, healthOf, objectNameProblem, resizeBody, resizeProblem, settingProblem, settingsChange, settingsForm, usedPercent } from '../databases.js'
+import { canManage, canPitr, daysProblem, healthOf, objectNameProblem, resizeBody, resizeProblem, settingProblem, settingsChange, settingsForm, timeField, timeProblem, usedPercent } from '../databases.js'
 
 const vm = { agent: true, status: 'active', storage: 'block', size_gb: 5, flavor: 'small', health: 'up' }
 
@@ -40,4 +40,17 @@ test('settings: an empty field is the default', () => {
   assert.equal(settingProblem(field, '-1'), '')
   assert.match(settingProblem(field, '101'), /-1 to 100 ms/)
   assert.notEqual(settingProblem(field, '5MB'), '')
+})
+
+test('a point in time: who can have it, and which times', () => {
+  assert.equal(canPitr({ ...vm, backend: 'vm' }), true)
+  for (const no of [{ agent: false }, { storage: 'local' }, { backend: 'container' }]) assert.equal(canPitr({ ...vm, backend: 'vm', ...no }), false)
+  assert.equal(daysProblem('7'), '')
+  for (const bad of ['', '0', '36', '1.5']) assert.notEqual(daysProblem(bad), '')
+
+  const ranges = [{ from: '2026-12-01T00:00:00Z', until: '2026-12-02T00:00:00Z' }, { from: '2026-12-03T00:00:00Z', until: '2026-12-04T00:00:30Z' }]
+  assert.equal(timeProblem(ranges, timeField('2026-12-04T00:00:30Z')), '')   // the field keeps the seconds
+  assert.match(timeProblem(ranges, timeField('2026-12-04T00:00:31Z')), /cannot be restored/)
+  assert.match(timeProblem(ranges, timeField('2026-12-02T12:00:00Z')), /cannot be restored/)
+  assert.match(timeProblem(ranges, ''), /Choose/)
 })

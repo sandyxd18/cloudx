@@ -19,9 +19,10 @@ import { PageLoading } from '../components/common.jsx'
 import DatabaseHealth from '../components/databases/DatabaseHealth.jsx'
 import ObjectsTab from '../components/databases/ObjectsTab.jsx'
 import PasswordModal from '../components/databases/PasswordModal.jsx'
+import PitrTab from '../components/databases/PitrTab.jsx'
 import SettingsTab from '../components/databases/SettingsTab.jsx'
 import ResourceMetrics from '../components/telemetry/ResourceMetrics.jsx'
-import { canManage, resizeBody, resizeProblem, usedPercent } from '../utils/databases.js'
+import { canManage, canPitr, resizeBody, resizeProblem, usedPercent } from '../utils/databases.js'
 import { sizeText } from '../utils/objects.js'
 
 const REFRESH = 5000
@@ -76,6 +77,7 @@ export default function DatabaseDetailPage() {
     ...(instance.agent ? [
       { id: 'objects', label: 'Databases and users', content: <ObjectsTab instance={instance} /> },
       { id: 'settings', label: 'Settings', content: <SettingsTab instance={instance} onRestart={restart} /> },
+      ...(canPitr(instance) ? [{ id: 'pitr', label: 'Point in time', content: <PitrTab instance={instance} onChange={load} onRestored={r => setPassword(r)} /> }] : []),
       { id: 'monitoring', label: 'Monitoring', content: <ResourceMetrics type="database" id={id} /> },
     ] : []),
   ]
@@ -116,11 +118,11 @@ export default function DatabaseDetailPage() {
       {modal === 'resize' && <Resize instance={instance} onDismiss={() => setModal(null)} onDone={() => { setModal(null); load() }} />}
       {modal === 'password' && (
         <ActionModal title="Reset the admin password" action="Reset" onDismiss={() => setModal(null)}
-          submit={async () => { const r = await api.resetDatabasePassword(id); setModal(null); setPassword(r.password) }}>
+          submit={async () => { const r = await api.resetDatabasePassword(id); setModal(null); setPassword({ admin_user: instance.admin_user, password: r.password }) }}>
           <Box>Programs that log in as {instance.admin_user} need the new password within some seconds.</Box>
         </ActionModal>
       )}
-      {password && <PasswordModal user={instance.admin_user} password={password} onDismiss={() => setPassword(null)} />}
+      {password && <PasswordModal user={password.admin_user} password={password.password} onDismiss={() => setPassword(null)} />}
     </ContentLayout>
   )
 }

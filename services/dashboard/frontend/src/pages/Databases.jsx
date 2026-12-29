@@ -19,6 +19,7 @@ import { PageLoading, TableEmpty, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
 import DatabaseHealth from '../components/databases/DatabaseHealth.jsx'
 import PasswordModal from '../components/databases/PasswordModal.jsx'
+import RestoreToTime from '../components/databases/RestoreToTime.jsx'
 
 const stateType = s => (s === 'active' ? 'success' : s === 'error' ? 'error' : s === 'stopped' ? 'stopped' : 'pending')
 const opt = v => ({ value: v, label: v })
@@ -143,6 +144,7 @@ export default function DatabasesPage() {
         header={<Header variant="h2" counter={`(${backups.length})`}
           actions={<SpaceBetween direction="horizontal" size="xs">
             <Button disabled={!oneB || oneB.status !== 'available'} onClick={() => setModal('restore')}>Restore</Button>
+            <Button disabled={!oneB?.pitr || !oneB.instance_id} onClick={() => setModal('time')}>Restore to a time</Button>
             <Button disabled={!oneB} onClick={() => run(() => api.deleteDatabaseBackup(oneB.id), () => setSelB([]))}>Delete backup</Button>
           </SpaceBetween>}>Backups</Header>}
         selectionType="single"
@@ -159,6 +161,7 @@ export default function DatabasesPage() {
         items={backups}
         empty={<TableEmpty title="No backups" description="Select an active VM database with block storage and choose Backup." />}
       />
+      {modal === 'time' && oneB && <RestoreToTime id={oneB.instance_id} onDismiss={() => setModal(null)} onDone={r => { setModal(null); setSecret(r); load() }} />}
       {modal === 'restore' && (
         <Modal visible onDismiss={() => setModal(null)} header="Restore backup as a new database"
           footer={<SpaceBetween direction="horizontal" size="xs">

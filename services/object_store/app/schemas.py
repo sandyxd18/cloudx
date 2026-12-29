@@ -63,6 +63,15 @@ class SignIn(BaseModel):
     expires_in: int = Field(default=3600, ge=1, le=MAX_SECONDS)   # seconds
 
 
+class KeysIn(BaseModel):
+    keys: list[str] = Field(min_length=1, max_length=1000)
+
+
+class SignManyIn(KeysIn):
+    method: Literal["GET", "PUT"] = "GET"
+    expires_in: int = Field(default=3600, ge=1, le=MAX_SECONDS)
+
+
 class LifecycleRule(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -4,7 +4,7 @@ PostgreSQL and MariaDB as a VM or a container, created with one call. On a VM an
 
 ## Architecture
 
-- `database-api` (controller, port 8019): tables `db_instances`, `db_tasks` and `db_backups`. No new worker; the service calls compute, block-store, file-store, container and networking through their APIs with the caller's token.
+- `database-api` (controller, port 8019): tables `db_instances`, `db_tasks`, `db_backups`, `db_log_series` and `db_logs`. No new worker; the service calls compute, block-store, file-store, container and networking through their APIs with the caller's token.
 - Create and delete run in a background thread. Statuses: `building`, `active`, `stopped`, `updating` (another size), `deleting`, `error`. The thread says every 15 seconds that it is there. A `building`/`deleting` row that nobody has worked on for 2 minutes, because its database-api was restarted, is marked `error` (delete it again to clean up); what the database-api of another controller works on goes on. A backup is followed by another database-api. An instance can be deleted while it is being built: the build stops at its next step, and the delete then removes what it made.
 - Every instance gets its own security group: ingress on the engine port from `allowed_cidr` (default: the CIDR of the network's first subnet), egress allow-all. `0.0.0.0/0`, IPv6 and prefixes wider than /8 are rejected.
 - The admin password is randomised when not given (`A-Za-z0-9_-`, 12-64 characters), returned once at create, and not stored. The server and the container are given only the hash that the engine keeps (SCRAM-SHA-256 for PostgreSQL, `mysql_native_password` for MariaDB), because every member of the project, a `reader` too, can read the user data of a server and the environment of a container. A hash can be guessed offline when the password is weak: leave the password out, or choose a random one.
@@ -68,7 +68,7 @@ cloudx database restart <instance>
 - PostgreSQL: `max_connections`, `shared_buffers`, `effective_cache_size`, `work_mem`, `maintenance_work_mem`, `statement_timeout`, `idle_in_transaction_session_timeout`, `log_min_duration_statement`. MariaDB: `max_connections`, `innodb_buffer_pool_size`, `max_allowed_packet`, `tmp_table_size`, `max_heap_table_size`, `wait_timeout`, `slow_query_log`, `long_query_time`. Values are whole numbers, sizes in MB.
 - `restart_needed` says that something takes effect at the next restart: `max_connections` and `shared_buffers` of PostgreSQL, and a setting that was taken away from MariaDB.
 - When the engine does not start with new settings, the agent puts back those of its last good start and starts it again; `restart_error` says so. The same happens when the server boots with settings that keep the engine from starting.
-- Settings are in a file on the disk of the system, so a restored backup begins with the defaults.
+- Settings are in a file on the disk of the system, so a restored backup begins with the defaults. Whether [logs are kept](#a-point-in-time) is there too.
 
 ### Another size
 
@@ -132,6 +132,39 @@ cloudx database backup schedule <instance> --off
 ```
 
 `cloudx-reaper` runs it (one cycle every `reaper_interval`, so precision is about 10 minutes): an `active` instance whose last scheduled backup is older than `--every` hours (or has none) gets a new backup. Then `available` scheduled backups beyond the newest `--keep` are deleted. Manual backups and `error` backups are never deleted automatically. Schedules are for VM + block only; `--every` is at least 1. If the reaper is down there are no scheduled backups and no retention.
+
+## A point in time
+
+VM + block instances with an agent. Between two backups the agent sends the logs of the engine (WAL of PostgreSQL, binary log of MariaDB) to the object store. A new instance can then be made as the old one was at any second.
+
+```
+cloudx database pitr enable <instance> --keep-days 7
+cloudx database pitr show <instance>
+cloudx database restore-to-time <instance> <new-name> --time "2026-12-29 14:05:00" --network <net> --image <img> --flavor <f>
+cloudx database pitr disable <instance>
+```
+
+- `pitr enable` restarts the database once, for some seconds. When it does not start with its logs, it goes on without them, and `pitr.error` of `database show` says so. A backup schedule is needed; without one, a backup every 24 hours is set.
+- The first backup is made by `cloudx-reaper` in its next round (some 10 minutes). The range begins when that backup is finished. `pitr show` lists what can be restored; `database show` has the current range under `pitr`.
+- Times are UTC unless they have an offset (`2026-12-29T21:05:00+07:00`), and are compared with the clock of the server of the database. A change is in the new instance when it was committed before that second.
+- A log is closed and sent every 45 seconds when something was written, so what is not older than about a minute can still be lost with its server.
+- The new instance is made like a restored backup: another server, volume and security group, and a new admin password. The old one is not touched. It can be gone already: its id still works for `pitr show` and `restore-to-time` for as long as one of its backups is there. `pitr` is off in the new instance.
+- A restore plays all changes since the backup back. The more there are, the longer it takes: a shorter `--every` of the backup schedule makes it faster.
+- `--keep-days` (1 to 35) keeps scheduled backups longer than `--keep` says, where these days need them.
+
+### Where the logs are
+
+In a bucket `cloudx-db-<instance id>` of the project, compressed. They count in its quota and on its bill. The server has no key of the object store: for every log it is given a [signed URL](object-storage.md#signed-urls), so the public address of the object store has to be reachable from the network of the instance (`gateway_base_url` in `object-store-api.conf`).
+
+- Logs that no backup needs are deleted by `database-api`, and the bucket too when an instance and all of its backups are gone.
+- Do not change that bucket. Deleting objects in it breaks the ranges that need them.
+- When a log is missing (deleted on the server, or `RESET MASTER` in MariaDB), a new range begins, and with it a new backup is made. The range before it stays usable. A restore never passes over a gap.
+
+### When the logs do not arrive
+
+They wait on the disk of the database, and `pitr.error` says why. After 10 minutes there is an event `database.pitr.error`. When the disk is 90% full and they still cannot be sent, the agent deletes them, so that the database goes on; a new range begins then.
+
+An administrator of the database can switch its logs off in SQL (`ALTER SYSTEM` in PostgreSQL, `SET sql_log_bin = 0` in MariaDB). What is done so cannot be brought back. MariaDB has to be 10.8 or newer (Ubuntu 24.04 has 10.11).
 
 ## Automatic cleanup
 
