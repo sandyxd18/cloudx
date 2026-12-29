@@ -245,6 +245,8 @@ All options: [load-balancer.md](load-balancer.md).
 cloudx dns zone create example.com                          # dns.md
 cloudx file-store share create data --size 5 --network <share-network-id>   # file-store.md
 cloudx database create pg --engine postgresql --backend vm --network app-net --image ubuntu --flavor small --storage block --size 5   # database.md
+cloudx database db create <instance-id> shop
+cloudx database user create <instance-id> ana --database shop
 cloudx container create web --image nginx:1.27 --network app-net --cpu 0.5 --memory 128   # container.md
 cloudx queue create jobs                                    # messaging.md
 cloudx topic create news

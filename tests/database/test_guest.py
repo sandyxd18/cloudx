@@ -268,6 +268,15 @@ def test_the_settings_shown_are_those_of_the_engine(g):
     assert s["settings"] == {"work_mem": 4} and s["status"] == "error" and "are back" in s["error"]
 
 
+def test_other_settings_end_the_message_of_a_failed_restart(g):
+    g.post(f"{g.url}/restart")
+    g.engine.fail = "it does not start: see its log"
+    run(g)
+    assert g.get(g.url).json()["restart_error"]
+    g.patch(f"{g.url}/settings", json={"settings": {"work_mem": 8}})
+    assert g.get(g.url).json()["restart_error"] is None
+
+
 def test_a_restart_is_seen(g):
     assert g.post(f"{g.url}/restart").json()["health"] == "restarting"
     assert [i["health"] for i in g.get("/instances").json()["items"]] == ["restarting"]

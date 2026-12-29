@@ -1,15 +1,15 @@
 # Database as a Service (Trove-like)
 
-PostgreSQL and MariaDB as a VM or a container, created with one call. It covers the basic Trove features, not 1:1.
+PostgreSQL and MariaDB as a VM or a container, created with one call. On a VM an agent makes users and databases, changes settings and says how the database is.
 
 ## Architecture
 
-- `database-api` (controller, port 8019): table `db_instances`. No new worker; the service calls compute, block-store, file-store, container and networking through their APIs with the caller's token.
-- Create and delete run in a background thread. Statuses: `building`, `active`, `stopped`, `deleting`, `error`. The thread says every 15 seconds that it is there. A `building`/`deleting` row that nobody has worked on for 2 minutes, because its database-api was restarted, is marked `error` (delete it again to clean up); what the database-api of another controller works on goes on. A backup is followed by another database-api. An instance can be deleted while it is being built: the build stops at its next step, and the delete then removes what it made.
+- `database-api` (controller, port 8019): tables `db_instances`, `db_tasks` and `db_backups`. No new worker; the service calls compute, block-store, file-store, container and networking through their APIs with the caller's token.
+- Create and delete run in a background thread. Statuses: `building`, `active`, `stopped`, `updating` (another size), `deleting`, `error`. The thread says every 15 seconds that it is there. A `building`/`deleting` row that nobody has worked on for 2 minutes, because its database-api was restarted, is marked `error` (delete it again to clean up); what the database-api of another controller works on goes on. A backup is followed by another database-api. An instance can be deleted while it is being built: the build stops at its next step, and the delete then removes what it made.
 - Every instance gets its own security group: ingress on the engine port from `allowed_cidr` (default: the CIDR of the network's first subnet), egress allow-all. `0.0.0.0/0`, IPv6 and prefixes wider than /8 are rejected.
 - The admin password is randomised when not given (`A-Za-z0-9_-`, 12-64 characters), returned once at create, and not stored. The server and the container are given only the hash that the engine keeps (SCRAM-SHA-256 for PostgreSQL, `mysql_native_password` for MariaDB), because every member of the project, a `reader` too, can read the user data of a server and the environment of a container. A hash can be guessed offline when the password is weak: leave the password out, or choose a random one.
 - Instances made by 1.0.43 or older show their password there. Change it in the database (`ALTER USER`); what is shown is then of no use.
-- Every 30 seconds the state of the server or container is followed: `stopped` when it was shut off, `error` when it failed or was deleted (`error` says which), and `active` again when it is back. This says nothing about the database process itself.
+- Every 30 seconds the state of the server or container is followed: `stopped` when it was shut off, `error` when it failed or was deleted (`error` says which), and `active` again when it is back. How the database itself is, is in `health` (below).
 - MariaDB on a VM does not look up the names of its clients (`skip-name-resolve`, as in the container image), so a user is limited to addresses, `'app'@'10.0.0.%'`, not to host names.
 
 ## Matrix
@@ -24,8 +24,76 @@ Postgres on NFS failed at `pg_createcluster` (root squash) in the lab, so that c
 
 ## Readiness
 
-- VM: cloud-init calls `POST {database_public_url}/internal/db-ready/<id>` with a single-use `X-Ready-Token` header (only its sha256 is stored). Limit 900 seconds from when the server is `ACTIVE`; before that the server may take 900 seconds too (its image may have to be copied first), and the volume of a restore an hour.
+- VM: when its agent (below) sees the database for the first time. Limit 900 seconds from when the server is `ACTIVE`; before that the server may take 900 seconds too (its image may have to be copied first), and the volume of a restore an hour.
 - Container: the log is watched until the ready line appears after the init-finished line. Limit 300 seconds.
+
+## The agent
+
+CloudX has no way into the network of a project, so a program on the server of the instance calls `database-api` every 10 seconds. It says how the database is, and is told what to do. It runs as root (`cloudx-db-agent.service`), logs in to the engine through its socket, and downloads its current version from `database-api` by itself.
+
+- The user data of the server holds a token that works once. With it the server registers a token that it made itself, and CloudX stores only the hash of that. Whoever reads the user data later can do nothing with it.
+- The agent is given the hash of a password, never the password. CloudX stores no password either: each one is in the answer to one request.
+- `database_public_url` has to be reachable from the server for as long as the instance lives, not only at the first boot. With internal TLS its certificate has to be one that the server trusts.
+- Containers have no agent. Instances made by an older version have none and run on as they are; everything in this chapter answers `409` for them. A backup of such an instance, restored into a new one, gives one with an agent.
+
+`GET /instances/{id}` shows `health`: `up`, `down` (`health_error` says why), `unknown` (the agent was silent for 60 seconds, or the server was just started) or `restarting`; also `version`, `connections`, `max_connections` and `disk` (bytes of the disk that holds the data).
+
+### Users and databases
+
+```
+cloudx database db create <instance> <name>
+cloudx database user create <instance> <name> --database <db> --database <other-db>
+cloudx database user grant <instance> <user> <db>
+cloudx database user revoke <instance> <user> <db>
+cloudx database user set-password <instance> <user>
+cloudx database reset-password <instance>                   # of the administrator
+```
+
+`db list`, `db delete`, `user list` and `user delete` take the same names. Every password is made at random unless `--password` gives one.
+
+- Names are lower case letters, digits and `_`, a letter first, at most 32. A request answers `202`; the agent does it within some 10 seconds and in the order of the requests, so a user can be made right after its database. What failed is shown with its `error` in the list.
+- A user may do everything in its databases and nothing in the others. In PostgreSQL the users of a database share what they make: they act as one role that owns it (`cloudx_db_<name>`).
+- What the administrator makes by hand is listed too, as far as the names allow it. The administrator, other superusers and the databases of the engine are not listed and cannot be changed here.
+- Deleting a database ends the connections to it.
+
+### Settings and restart
+
+```
+cloudx database settings <instance>
+cloudx database settings <instance> --available
+cloudx database settings <instance> --set max_connections=300 --set work_mem=16 --unset shared_buffers
+cloudx database restart <instance>
+```
+
+- PostgreSQL: `max_connections`, `shared_buffers`, `effective_cache_size`, `work_mem`, `maintenance_work_mem`, `statement_timeout`, `idle_in_transaction_session_timeout`, `log_min_duration_statement`. MariaDB: `max_connections`, `innodb_buffer_pool_size`, `max_allowed_packet`, `tmp_table_size`, `max_heap_table_size`, `wait_timeout`, `slow_query_log`, `long_query_time`. Values are whole numbers, sizes in MB.
+- `restart_needed` says that something takes effect at the next restart: `max_connections` and `shared_buffers` of PostgreSQL, and a setting that was taken away from MariaDB.
+- When the engine does not start with new settings, the agent puts back those of its last good start and starts it again; `restart_error` says so. The same happens when the server boots with settings that keep the engine from starting.
+- Settings are in a file on the disk of the system, so a restored backup begins with the defaults.
+
+### Another size
+
+```
+cloudx database resize <instance> --flavor medium --size 20
+```
+
+For a VM: another flavor, a larger volume (block storage), or both. The server stops for it; in the lab an instance was away for about 35 seconds. The status is `updating` until it is as before. When a step fails, the volume is attached again, the server is started, and `error` says what went wrong. When even that is not possible, or `database-api` restarts in the middle, the status is `error` and the same request can be made again.
+
+### Quota, policy, events and metrics
+
+- `max_databases` (10) is a quota of the project, and of the domain. Servers and volumes of an instance count in their own quotas too.
+- The actions are `database:*`, see [policy.md](policy.md). A rule on `database:instance:reset_password` decides who can become the administrator of a database.
+- Events are `database.*`, and the metrics `db_up`, `db_connections`, `db_connections_percent` and `db_disk_percent` (every 30 seconds) can be used in alarms, see [telemetry-billing-events.md](telemetry-billing-events.md).
+
+## An image with the packages
+
+An instance on a VM installs its engine with `apt` at the first boot, which needs the package mirrors and takes minutes. On a compute node, as root:
+
+```
+sudo scripts/build-db-image.sh --base-image ubuntu-24.04.img             # uploads db-ubuntu
+sudo scripts/build-db-image.sh --base-image ubuntu-24.04.img --dry-run   # only prints the steps
+```
+
+The image has both engines, neither of them running, and no database. Any Ubuntu image still works.
 
 ## Configuration
 
@@ -35,7 +103,7 @@ Postgres on NFS failed at `pg_createcluster` (root squash) in the lab, so that c
 
 ```
 cloudx database create pg --engine postgresql --backend vm --network <net> --image <img> --flavor small --storage block --size 5
-cloudx database list | show | start | stop | delete
+cloudx database list | show | start | stop | restart | resize | settings | reset-password | delete
 ```
 
 ## Backup and restore
@@ -49,12 +117,12 @@ cloudx database backup restore <backup> <new-name> --network <net> --image <img>
 cloudx database backup delete <backup>
 ```
 
-- A restore always creates a new instance (volume from the backup, new VM, new security group). A new admin password is randomised and shown once; the old password is no longer used (`ALTER USER` at boot).
+- A restore always creates a new instance (volume from the backup, new VM, new security group). A new admin password is randomised and shown once; the old password is no longer used (`ALTER USER` at boot). Users and databases come from the backup, with their passwords.
 - Use the same Ubuntu image as the source instance: the engine's major version must match.
 - A backup stays after the instance is deleted and must be deleted separately. A backup that a restore is using cannot be deleted (409).
 - Container, local storage and file are rejected (422).
 
-For comparison: Trove stores backups in Swift and a restore creates a new instance (docs.openstack.org/trove, "Backup and restore a database"). The difference: a backup here is a volume copy, not a logical dump taken through a guest agent.
+For comparison: Trove stores backups in Swift and a restore creates a new instance (docs.openstack.org/trove, "Backup and restore a database"). The difference: a backup here is a volume copy, not a dump taken through the agent.
 
 ### Schedule and retention
 

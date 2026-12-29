@@ -71,7 +71,7 @@ export default function DatabaseDetailPage() {
   const restart = () => act(() => api.databaseAction(id, 'restart'))
   const can = canManage(instance)
   const used = usedPercent(instance.disk)
-  const problem = instance.error || instance.health_error || instance.restart_error
+  const problem = instance.error || instance.health_error
   const tabs = [
     ...(instance.agent ? [
       { id: 'objects', label: 'Databases and users', content: <ObjectsTab instance={instance} /> },
@@ -93,6 +93,7 @@ export default function DatabaseDetailPage() {
         </SpaceBetween>}>{instance.name}</Header>}>
       <SpaceBetween size="l">
         {problem && <Alert type={instance.status === 'error' || instance.health === 'down' ? 'error' : 'warning'}>{problem}</Alert>}
+        {instance.restart_error && <Alert type="warning" header="The last restart of the database failed">{instance.restart_error}</Alert>}
         <Container header={<Header variant="h2">Overview</Header>}>
           <KeyValuePairs columns={4} items={[
             { label: 'Status', value: instance.status },

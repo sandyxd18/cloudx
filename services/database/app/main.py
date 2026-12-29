@@ -677,6 +677,7 @@ def change_settings(iid: str, body: SettingsIn, current: Caller("setting:update"
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     i.settings = new
+    db.execute(delete(Task).where(Task.instance_id == iid, Task.kind == "restart", Task.error.is_not(None)))   # it was about the settings of before
     _ask(db, i, current, "configure", "settings/", settings=for_engine(i.engine, new))
     return _settings(db, i)
 
