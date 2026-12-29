@@ -285,8 +285,8 @@ The last two are sub-actions of one route; its other sub-actions (`os-migrate_vo
 | `k8s:template:delete` | `DELETE /cluster-templates/{id}` |
 | `k8s:cluster:create` | `POST /clusters` |
 | `k8s:cluster:list` | `GET /clusters` |
-| `k8s:cluster:show` | `GET /clusters/{id}` and `GET /clusters/{id}/nodes` |
-| `k8s:cluster:update` | `POST /clusters/{id}/scale` and `POST /clusters/{id}/nodes/{node}/replace` |
+| `k8s:cluster:show` | `GET /clusters/{id}`, `GET /clusters/{id}/nodes` and `GET /clusters/{id}/services` |
+| `k8s:cluster:update` | `POST /clusters/{id}/scale`, `PUT` and `DELETE /clusters/{id}/autoscaler`, and `POST /clusters/{id}/nodes/{node}/replace` |
 | `k8s:cluster:upgrade` | `POST /clusters/{id}/upgrade` |
 | `k8s:cluster:delete` | `DELETE /clusters/{id}` |
 | `k8s:cluster:kubeconfig` | `GET /clusters/{id}/kubeconfig`: whoever has it is the administrator of the cluster |

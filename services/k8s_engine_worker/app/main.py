@@ -6,6 +6,7 @@ from shared.config import load_service_config
 load_service_config("k8s-engine-worker")
 
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -28,7 +29,10 @@ INTERVAL = int(os.getenv("K8S_ENGINE_WORKER_INTERVAL", "5"))
 READY_TIMEOUT = int(os.getenv("READY_TIMEOUT", "900"))
 DRAIN_TIMEOUT = 300   # then a worker goes with what still runs on it
 TIMEOUT = "timeout waiting for nodes"
+AGAIN = 60   # seconds until something that was refused for a Service is asked for again
+WORKS = ("ACTIVE", "SCALING", "UPGRADING", "REPLACING")
 _unanswered: set[str] = set()   # names of servers that were asked for without an answer: they can exist
+_later: dict[str, float] = {}   # Services that something was refused for
 
 
 def _api() -> str:
@@ -100,47 +104,58 @@ def _cluster_sg(cluster: dict) -> str:
     every port (a rule that names the group itself) and keeps ssh and icmp as before, so another server on the cluster's
     network stays out, except of the API: the load balancer passes the addresses of its clients on, and checks the masters
     from an address of the subnet. With a floating IP the API is open to everybody."""
-    name, headers = _sg_name(cluster["id"]), _cluster_headers(cluster)
+    def rules(sg_id: str) -> list[dict]:
+        cidrs = [] if not cluster.get("lb_id") else ["0.0.0.0/0"] if cluster.get("floating_network") else _cidrs(cluster)
+        return [
+            {"direction": "ingress", "protocol": "any", "remote_group_id": sg_id},
+            {"direction": "ingress", "protocol": "tcp", "port_min": 22, "port_max": 22, "remote_ip_prefix": "0.0.0.0/0"},
+            {"direction": "ingress", "protocol": "icmp", "remote_ip_prefix": "0.0.0.0/0"},
+        ] + [{"direction": "ingress", "protocol": "tcp", "port_min": 6443, "port_max": 6443, "remote_ip_prefix": cidr} for cidr in cidrs]
+    return _group(cluster, _sg_name(cluster["id"]), f"nodes of Kubernetes cluster {cluster['name']}", rules)["id"]
+
+
+def _services_sg(cluster: dict) -> dict:
+    """The group with what the Services of the cluster open, and nothing else: a rule in it that no Service wants is deleted. Rules that a
+    user adds have their place in the other group."""
+    return _group(cluster, f"{_sg_name(cluster['id'])}-services", f"Services of Kubernetes cluster {cluster['name']}", lambda _: [])
+
+
+def _group(cluster: dict, name: str, description: str, rules_of) -> dict:
+    headers = _cluster_headers(cluster)
     r = requests.get(f"{_networking()}/security-groups/{name}", headers=headers, timeout=10)
     if r.status_code == 200:
-        return r.json()["id"]
+        return r.json()
     if r.status_code != 404:
         r.raise_for_status()
-    cidrs = [] if not cluster.get("lb_id") else ["0.0.0.0/0"] if cluster.get("floating_network") else _cidrs(cluster)
-    r = requests.post(f"{_networking()}/security-groups", headers=headers, timeout=10,
-                      json={"name": name, "description": f"nodes of Kubernetes cluster {cluster['name']}"})
+    r = requests.post(f"{_networking()}/security-groups", headers=headers, timeout=10, json={"name": name, "description": description})
     r.raise_for_status()
     sg_id = r.json()["id"]
-    rules = [
-        {"direction": "ingress", "protocol": "any", "remote_group_id": sg_id},
-        {"direction": "ingress", "protocol": "tcp", "port_min": 22, "port_max": 22, "remote_ip_prefix": "0.0.0.0/0"},
-        {"direction": "ingress", "protocol": "icmp", "remote_ip_prefix": "0.0.0.0/0"},
-    ]
-    rules += [{"direction": "ingress", "protocol": "tcp", "port_min": 6443, "port_max": 6443, "remote_ip_prefix": cidr} for cidr in cidrs]
     try:
+        rules = rules_of(sg_id)
         for rule in rules:
             requests.post(f"{_networking()}/security-groups/{sg_id}/rules", json=rule, headers=headers, timeout=10).raise_for_status()
     except Exception:
         # a group without its rules would be reused as it is by the next pass: remove it and report the original error
         requests.delete(f"{_networking()}/security-groups/{sg_id}", headers=headers, timeout=10)
         raise
-    return sg_id
+    return r.json()
 
 
 def _delete_cluster_sg(cluster: dict) -> bool:
-    """Delete the cluster's security group. False when networking-api answers 409 (a port still uses it, because the
+    """Delete the cluster's security groups. False when networking-api answers 409 (a port still uses it, because the
     last VM is not fully gone yet): the caller keeps the cluster row and the next pass tries again. A cluster made
     before security groups existed has none (404), and one without a project cannot name its group: both are fine."""
     try:
         headers = _cluster_headers(cluster)
     except ValueError:
         return True
-    r = requests.delete(f"{_networking()}/security-groups/{_sg_name(cluster['id'])}", headers=headers, timeout=10)
-    if r.status_code == 409:
-        log.warning("security group of cluster %s is still in use; retrying on the next reconcile", cluster["id"])
-        return False
-    if r.status_code != 404:
-        r.raise_for_status()
+    for more in ("-services", "") if cluster.get("service_lb") else ("",):
+        r = requests.delete(f"{_networking()}/security-groups/{_sg_name(cluster['id'])}{more}", headers=headers, timeout=10)
+        if r.status_code == 409:
+            log.warning("security group of cluster %s is still in use; retrying on the next reconcile", cluster["id"])
+            return False
+        if r.status_code != 404:
+            r.raise_for_status()
     return True
 
 
@@ -171,14 +186,18 @@ def _balancer(cluster: dict) -> None:
         or _lb(cluster, "post", f"/load-balancers/{lb['id']}/listeners", json={"name": "api", "protocol": "TCP", "protocol_port": API_PORT})
     pool = next(iter(_lb(cluster, "get", f"/pools?load_balancer={lb['id']}")["pools"]), None) \
         or _lb(cluster, "post", f"/listeners/{ls['id']}/pools", json={"name": "masters", "protocol_port": API_PORT})
-    try:
-        _lb(cluster, "post", f"/pools/{pool['id']}/health-monitors", json={"type": "TCP", "delay": 5, "timeout": 5, "max_retries": 3})
-    except requests.HTTPError as exc:
-        if exc.response is None or exc.response.status_code != 409:   # it has one
-            raise
+    _checked(cluster, pool["id"])
     found = {"lb_id": lb["id"], "pool_id": pool["id"], "api_address": lb["vip_address"], "public_address": lb.get("vip_floating_ip")}
     _tell(cluster["id"], {k: v for k, v in found.items() if v})
     cluster.update(found)
+
+
+def _checked(cluster: dict, pool_id: str) -> None:
+    try:
+        _lb(cluster, "post", f"/pools/{pool_id}/health-monitors", json={"type": "TCP", "delay": 5, "timeout": 5, "max_retries": 3})
+    except requests.HTTPError as exc:
+        if exc.response is None or exc.response.status_code != 409:   # it has one
+            raise
 
 
 def _in_front(cluster: dict, masters: list[dict]) -> None:
@@ -186,25 +205,134 @@ def _in_front(cluster: dict, masters: list[dict]) -> None:
     want = {m["server_id"]: m["ip"] for m in masters if m["ready"] and m["ip"] and not m.get("drain_since")}
     if not cluster.get("lb_id") or not want:   # not even the last one is taken away
         return
-    pool = f"/pools/{cluster['pool_id']}/members"
-    have = {m["instance_id"] for m in _lb(cluster, "get", pool)["members"]}
-    for sid in want.keys() - have:
-        _lb(cluster, "post", pool, json={"address": want[sid], "protocol_port": API_PORT, "instance_id": sid})
-    for sid in have - want.keys():
-        _lb(cluster, "delete", f"{pool}/{sid}")
+    _members(cluster, cluster["pool_id"], want, API_PORT)
 
 
-def _delete_balancer(cluster: dict) -> bool:
-    """False while it is still being made. A cluster of before has none."""
+def _members(cluster: dict, pool_id: str, want: dict[str, str], port: int) -> None:
+    """`want`: the servers, by id, and their addresses."""
+    pool = f"/pools/{pool_id}/members"
+    have = {(m["instance_id"], m["protocol_port"]): m["id"] for m in _lb(cluster, "get", pool)["members"]}
+    for sid in want:
+        if (sid, port) not in have:
+            _lb(cluster, "post", pool, json={"address": want[sid], "protocol_port": port, "instance_id": sid})
+    for (sid, at), member in have.items():
+        if sid not in want or at != port:
+            _lb(cluster, "delete", f"{pool}/{member}")
+
+
+def _delete_balancer(cluster: dict, ref: str | None = None) -> bool:
+    """False while it is still being made. A cluster of before has none. `ref`: that of a Service."""
     if not cluster.get("agent") or not cluster.get("project_id"):
         return True
     try:
-        _lb(cluster, "delete", f"/load-balancers/{cluster.get('lb_id') or _sg_name(cluster['id'])}")
+        _lb(cluster, "delete", f"/load-balancers/{ref or cluster.get('lb_id') or _sg_name(cluster['id'])}")
     except requests.HTTPError as exc:
         if exc.response is None or exc.response.status_code != 409:
             raise
         return False
     return True
+
+
+# ── Services of the type LoadBalancer ─────────────────────────────────────────
+
+def _service_name(cluster: dict, s: dict) -> str:
+    return f"{_sg_name(cluster['id'])}-{s['id']}"
+
+
+def _services(cluster: dict) -> None:
+    """Each Service that the agent sees gets a network load balancer in the project, whose connections go to the port of the Service on
+    the nodes. Only what changed since the last time is looked at."""
+    nodes = [n for n in cluster["nodes"] if n["ready"] and n["ip"]]
+    if cluster["status"] not in WORKS or not cluster.get("services") or any(n["kube_ready"] is None for n in nodes):
+        return   # the last: the agent is silent, so all stays as it is
+    done = []
+    for s in cluster["services"]:
+        if time.monotonic() < _later.get(s["id"], 0):
+            continue
+        on = s["spec"]["on"]
+        members = {n["server_id"]: n["ip"] for n in nodes if n["kube_ready"] and not n["drain_since"] and (on is None or n["name"] in on)}
+        applied = hashlib.sha256(json.dumps([{**s["spec"], "on": None}, sorted(members.items())], sort_keys=True).encode()).hexdigest()
+        try:
+            if s["gone"]:
+                if _delete_balancer(cluster, s["lb_id"] or _service_name(cluster, s)):
+                    s["rules"] = []
+                    done.append((s, None))
+            elif s["applied"] != applied:
+                made = _serve(cluster, s, members)
+                s["rules"] = made["rules"]
+                done.append((s, {**made, "applied": applied, "reason": ""}))
+        except Exception as exc:
+            log.warning("service %s of cluster %s: %s", s["id"], cluster["id"], exc)
+            if not _passes(exc):
+                _later[s["id"]] = time.monotonic() + AGAIN
+                _tell_service(cluster, s, {"reason": str(exc)[:300]})
+    if done:
+        _open(cluster, {tuple(rule) for s in cluster["services"] for rule in s["rules"]})
+    for s, made in done:   # not sooner: it would not be tried again when `_open` fails
+        _tell_service(cluster, s, made)
+
+
+def _try_services(cluster: dict) -> None:
+    try:
+        _services(cluster)
+    except Exception as exc:  # best-effort: tried again at the next pass, and the cluster goes on
+        log.warning("services of cluster %s: %s", cluster.get("id"), exc)
+
+
+def _tell_service(cluster: dict, s: dict, what: dict | None) -> None:
+    """None: nothing of it is left."""
+    url = f"{_api()}/internal/k8s-engine/clusters/{cluster['id']}/services/{s['id']}"
+    r = requests.delete(url, headers=internal_headers(), timeout=10) if what is None else requests.post(url, json=what, headers=internal_headers(), timeout=10)
+    if r.status_code != 404:
+        r.raise_for_status()
+
+
+def _serve(cluster: dict, s: dict, members: dict[str, str]) -> dict:
+    """Makes the load balancer what the Service says. Every part is looked for first, so it can stop anywhere and begin again."""
+    spec, name = s["spec"], _service_name(cluster, s)
+    for kind, port, node_port in spec["ports"]:
+        if kind not in ("TCP", "UDP"):
+            raise ValueError(f"port {port}: a load balancer cannot do {kind}")
+        if not node_port:
+            raise ValueError(f"port {port} has no node port: allocateLoadBalancerNodePorts has to be true")
+    lb = s["lb_id"] and _lb(cluster, "get", f"/load-balancers/{s['lb_id']}") or next(iter(_lb(cluster, "get", f"/load-balancers?name={name}")["load_balancers"]), None) \
+        or _lb(cluster, "post", "/load-balancers", json={"name": name, "lb_type": "NLB", "vip_network_id": cluster["network_id"], "floating_network": s["floating_network"]})
+    if not lb.get("vip_address") or lb["provisioning_status"] in ("PENDING_CREATE", "PENDING_DELETE"):
+        raise _NotYet("the load balancer is still being made")
+    listeners = {(x["protocol"], x["protocol_port"]): x for x in _lb(cluster, "get", f"/load-balancers/{lb['id']}/listeners")["listeners"]}
+    pools = {x["listener_id"]: x for x in _lb(cluster, "get", f"/pools?load_balancer={lb['id']}")["pools"]}
+    spread = "SOURCE_IP" if spec["sticky"] else "ROUND_ROBIN"
+    for kind, port, node_port in spec["ports"]:
+        ls = listeners.pop((kind, port), None) \
+            or _lb(cluster, "post", f"/load-balancers/{lb['id']}/listeners", json={"name": f"{kind.lower()}-{port}", "protocol": kind, "protocol_port": port})
+        pool = pools.get(ls["id"]) or _lb(cluster, "post", f"/listeners/{ls['id']}/pools", json={"name": f"{kind.lower()}-{port}", "protocol_port": node_port, "lb_algorithm": spread})
+        if pool["lb_algorithm"] != spread:
+            _lb(cluster, "put", f"/pools/{pool['id']}", json={"lb_algorithm": spread})
+        if kind == "TCP":   # a port of UDP does not say whether anybody listens
+            _checked(cluster, pool["id"])
+        _members(cluster, pool["id"], members, node_port)
+    for ls in listeners.values():
+        if ls["id"] in pools:
+            _lb(cluster, "delete", f"/pools/{pools[ls['id']]['id']}")
+        _lb(cluster, "delete", f"/listeners/{ls['id']}")
+    sources = [c for c in spec["sources"] if ":" not in c]
+    if spec["sources"]:
+        sources += [f"{a}/32" for a in _lb(cluster, "get", f"/load-balancers/{lb['id']}")["check_addresses"]]
+    return {"lb_id": lb["id"], "address": lb.get("vip_floating_ip") or lb["vip_address"],
+            "rules": [[kind.lower(), node_port, c] for kind, _, node_port in spec["ports"] for c in (sources if spec["sources"] else ["0.0.0.0/0"])]}
+
+
+def _open(cluster: dict, want: set[tuple]) -> None:
+    """The nodes see the address of the client, so what may reach a Service is a matter of their security group."""
+    group, headers = _services_sg(cluster), _cluster_headers(cluster)
+    have = {(r["protocol"], r["port_range_min"], r["remote_ip_prefix"]): r["id"] for r in group.get("security_group_rules") or []}
+    for kind, port, cidr in sorted(want - have.keys()):
+        requests.post(f"{_networking()}/security-groups/{group['id']}/rules", headers=headers, timeout=10,
+                      json={"direction": "ingress", "protocol": kind, "port_min": port, "port_max": port, "remote_ip_prefix": cidr}).raise_for_status()
+    for rule in have.keys() - want:
+        r = requests.delete(f"{_networking()}/security-group-rules/{have[rule]}", headers=headers, timeout=10)
+        if r.status_code != 404:
+            r.raise_for_status()
 
 
 def _apart(cluster: dict) -> str | None:
@@ -299,7 +427,7 @@ def _tell(cluster_id: str, payload: dict) -> None:
 def _spawn(cluster: dict, role: str, number: int, user_data: str, tpl: dict) -> None:
     """Create the VM, then record it; a VM that cannot be recorded would be invisible to cleanup, so drop it."""
     name = f"{cluster['name']}-{cluster['id'][-6:]}-{role}-{number}"
-    more = {"security_groups": [_cluster_sg(cluster)]}
+    more = {"security_groups": [_cluster_sg(cluster), *([_services_sg(cluster)["id"]] if cluster.get("service_lb") else [])]}
     if role == "master" and (group := _apart(cluster)):
         more["server_group"] = group
     flavor = tpl.get(f"{role}_flavor") or (MASTER_FLAVOR if role == "master" else WORKER_FLAVOR)
@@ -314,7 +442,7 @@ def _spawn(cluster: dict, role: str, number: int, user_data: str, tpl: dict) -> 
 def _spawn_masters(cluster: dict, count: int, tpl: dict, first: bool = False) -> None:
     t, last = _tokens(cluster), cluster.get("master_serial") or 0
     addresses = [a for a in (cluster["api_address"], cluster.get("public_address")) if a]
-    ud = render_master(cluster["id"], t["join"], t["admin"], t["agent"], CALLBACK_URL, addresses, first)
+    ud = render_master(cluster["id"], t["join"], t["admin"], t["agent"], CALLBACK_URL, addresses, first, bool(cluster.get("service_lb")))
     for n in range(last + 1, last + 1 + count):
         _spawn(cluster, "master", n, ud, tpl)
 
@@ -359,6 +487,8 @@ def _emptied(cluster: dict, node: dict) -> bool:
     if not cluster.get("agent") or node.get("drained") or not node["ready"] and not master:
         return True
     if not node.get("drain_since"):
+        node["drain_since"] = datetime.datetime.utcnow().isoformat()
+        _try_services(cluster)   # first: the node gets no more connections when its pods go
         requests.post(f"{_api()}/internal/k8s-engine/clusters/{cluster['id']}/nodes/{node['id']}/drain", headers=internal_headers(), timeout=10).raise_for_status()
         return False
     return not master and _expired(node["drain_since"], DRAIN_TIMEOUT)
@@ -416,7 +546,7 @@ def _roll(cluster: dict, masters: list[dict], workers: list[dict]) -> None:
 def reconcile_cluster(cluster: dict) -> None:
     cid, status, nodes = cluster["id"], cluster["status"], cluster.get("nodes", [])
     masters = [n for n in nodes if n["role"] == "master"]
-    workers = [n for n in nodes if n["role"] == "worker"]
+    workers = sorted((n for n in nodes if n["role"] == "worker"), key=lambda n: bool(n.get("surplus")))   # the last ones go first
     want = cluster.get("worker_count", 0)
     if not cluster["key_id"] and status != "DELETING":   # a cluster of before: its tokens leave the database
         requests.post(f"{_api()}/internal/k8s-engine/clusters/{cid}/seal", headers=internal_headers(), timeout=20).raise_for_status()
@@ -426,7 +556,8 @@ def reconcile_cluster(cluster: dict) -> None:
     if status == "DELETING":
         # a failure keeps the row so the next tick retries; a busy VM (409) does too, after the others have gone
         busy = [n["server_id"] for n in nodes if not _delete_vm(n["server_id"])]
-        if busy or not _delete_balancer(cluster) or not _delete_cluster_sg(cluster):
+        if busy or not all([_delete_balancer(cluster, s["lb_id"] or _service_name(cluster, s)) for s in cluster.get("services") or []]) \
+                or not _delete_balancer(cluster) or not _delete_cluster_sg(cluster):
             return
         _delete_group(cluster)
         r = requests.delete(f"{_api()}/internal/k8s-engine/clusters/{cid}", headers=internal_headers(), timeout=10)
@@ -488,6 +619,7 @@ def tick() -> None:
             if "key_id" not in cls:   # the API service is still of the release before
                 log.warning("k8s-engine-api is older than this worker: waiting")
                 return
+            _try_services(cls)
             try:
                 reconcile_cluster(cls)
             except Exception as exc:  # best-effort: one cluster failing must not block the others

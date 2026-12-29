@@ -10,7 +10,7 @@ from sqlalchemy import select
 from .. import apply, nodes, peers, quota, state
 from ..access import Caller, Service, changes, lb_of, project_of, save, visible
 from ..db import DB
-from ..models import PAIR, SINGLE, LoadBalancer, now
+from ..models import PAIR, SINGLE, CheckPort, LoadBalancer, now
 from ..schemas import LoadBalancerIn, LoadBalancerUpdate
 
 router = APIRouter()
@@ -107,7 +107,9 @@ def list_load_balancers(current: Service("load-balancer:list"), db: DB, name: st
 
 @router.get("/load-balancers/{ref}")
 def show_load_balancer(ref: str, current: Service("load-balancer:show"), db: DB):
-    return state.lb_view(lb_of(db, current, ref))
+    lb = lb_of(db, current, ref)
+    # from these it looks whether the members are there: their security groups have to let them in
+    return {**state.lb_view(lb), "check_addresses": sorted(db.scalars(select(CheckPort.address).where(CheckPort.load_balancer_id == lb.id)))}
 
 
 @router.put("/load-balancers/{ref}")

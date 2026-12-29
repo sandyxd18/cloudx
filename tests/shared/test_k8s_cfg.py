@@ -36,6 +36,12 @@ def test_the_configuration_of_k3s():
     assert M["/etc/rancher/k3s/token-auth"]["content"] == f"{ADMIN},admin,admin,system:masters\n"
 
 
+def test_services_get_load_balancers_of_cloudx():
+    """Not of K3s. Every master of a cluster has to say the same, or K3s refuses it."""
+    config = lambda **more: yaml.safe_load(files(render_master(**MASTER, **more))["/etc/rancher/k3s/config.yaml"]["content"])   # noqa: E731
+    assert config(service_lb=True) == {**config(), "disable": ["traefik", "servicelb"]} and "disable" not in config()
+
+
 def test_who_can_read_the_tokens():
     for f in (*M.values(), *W.values()):
         if any(t in f["content"] for t in (JOIN, ADMIN, AGENT)):

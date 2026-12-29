@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Annotated, Literal, Optional
 import requests
 from fastapi import FastAPI, HTTPException, Depends, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from shared.db import make_engine
 from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Boolean, Text, func, or_, select, update
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
@@ -31,6 +31,7 @@ ROLLING = ("UPGRADING", "REPLACING")   # nodes are replaced one at a time
 K3S_VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)\+k3s(\d+)")
 EMPTY = datetime.timedelta(seconds=300)   # for the pods of a master to move, no matter how many agents take turns at it; then it leaves etcd
 SILENT = datetime.timedelta(seconds=60)   # an agent that says nothing for so long: how its nodes are is not known
+HOLD = datetime.timedelta(minutes=10)     # until the autoscaler tries again what did not work, such as more servers than the quota has
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/cloudx_k8s_engine")
 if DATABASE_URL.startswith("postgresql://"):
@@ -87,6 +88,11 @@ class K8sCluster(Base):
     floating_network = Column(String)
     next_template_id = Column(String)   # an upgrade goes there; it is the template once every master is new
     agent_node = Column(String)       # the master whose agent does the work
+    service_lb = Column(Boolean)      # its Services get load balancers of CloudX; empty: it has the ServiceLB and the Traefik of K3s, as it was made
+    min_workers = Column(Integer)     # the number of workers follows the pods between these two; empty: it does not
+    max_workers = Column(Integer)
+    worker_size = Column(String)      # JSON: the room of a new worker, as the agent saw it on one
+    scale_hold = Column(DateTime)     # the autoscaler waits until then
 
 class K8sNode(Base):
     __tablename__ = "k8s_nodes"
@@ -106,6 +112,25 @@ class K8sNode(Base):
     template_id = Column(String)   # it was made from this one
     replace = Column(Boolean)
     local_volumes = Column(Integer)   # volumes that are on the disk of the node, and go with it
+    surplus = Column(Boolean)      # the autoscaler does not need this one: it goes first
+
+class K8sService(Base):
+    """A Service of the type LoadBalancer in a cluster, and the load balancer that it has in CloudX."""
+    __tablename__ = "k8s_services"
+    id = Column(String, primary_key=True, default=lambda: f"svc-{uuid_hex(12)}")
+    cluster_id = Column(String, ForeignKey("k8s_clusters.id"), nullable=False, index=True)
+    uid = Column(String, nullable=False)   # in Kubernetes
+    namespace = Column(String, nullable=False)
+    name = Column(String, nullable=False)
+    floating_network = Column(String)      # a load balancer gets its public address when it is made: another network is another one
+    spec = Column(Text, nullable=False)    # JSON: ports, sources, sticky, on
+    gone = Column(Boolean, nullable=False, default=False)   # the worker deletes its load balancer, and then the row
+    lb_id = Column(String)
+    address = Column(String)               # what the agent writes into the Service
+    applied = Column(String)               # the worker's word for what it has made of `spec` and the nodes
+    rules = Column(Text)                   # JSON: what the worker has opened for it in the security group
+    reason = Column(String)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 app = FastAPI(title="CloudX Kubernetes Engine Service API", version="1.0.0")
 
@@ -213,6 +238,16 @@ class TemplateCreate(BaseModel):
     network_driver: Optional[str] = "ovn"
     volume_driver: Optional[str] = "cloudx-csi"
 
+class Autoscaler(BaseModel):
+    min_workers: int = Field(0, ge=0, le=100)
+    max_workers: int = Field(ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _in_order(self):
+        if self.min_workers > self.max_workers:
+            raise ValueError("min_workers is more than max_workers")
+        return self
+
 class ClusterCreate(BaseModel):
     # part of the names of its servers, which are host names: `<name>-<6 of the id>-worker-<number>`
     name: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$", description="lower case letters, digits and `-`, at most 40")
@@ -221,6 +256,20 @@ class ClusterCreate(BaseModel):
     worker_count: int = Field(2, ge=0, le=100)
     network_id: str
     floating_network: Optional[str] = Field(None, description="an external network: the API of the cluster gets a floating IP from it")
+    min_workers: Optional[int] = Field(None, description="with max_workers: the number of workers follows the pods; left out: 0")
+    max_workers: Optional[int] = None
+
+    @model_validator(mode="after")
+    def _limits(self):
+        if self.max_workers is None and self.min_workers is None:
+            return self
+        if self.max_workers is None:
+            raise ValueError("min_workers needs max_workers")
+        limits = Autoscaler(min_workers=self.min_workers or 0, max_workers=self.max_workers)
+        if not limits.min_workers <= self.worker_count <= limits.max_workers:
+            raise ValueError("worker_count has to be between min_workers and max_workers")
+        self.min_workers = limits.min_workers
+        return self
 
 class ClusterScale(BaseModel):
     worker_count: int = Field(ge=0, le=100)
@@ -262,6 +311,8 @@ def cluster_out(cls: K8sCluster) -> dict:
         "api_address": cls.api_address,
         "public_address": cls.public_address,
         "next_template_id": cls.next_template_id,
+        "min_workers": cls.min_workers,
+        "max_workers": cls.max_workers,
         "ready_at": cls.ready_at.isoformat() if cls.ready_at else None,
     }
 
@@ -333,6 +384,9 @@ def create_cluster(body: ClusterCreate, request: Request, current: Caller("clust
         worker_count=body.worker_count,
         network_id=body.network_id,
         floating_network=floating,
+        min_workers=body.min_workers,
+        max_workers=body.max_workers,
+        service_lb=True,
         status="CREATING",
         project_id=current["project_id"],
     )
@@ -367,12 +421,57 @@ def scale_cluster(cls_id: str, body: ClusterScale, current: Caller("cluster:upda
         raise HTTPException(status_code=404, detail="Cluster not found")
     if cls.status != "ACTIVE":
         raise HTTPException(status_code=409, detail="Cluster must be ACTIVE to scale")
-    cls.worker_count = body.worker_count
+    if cls.max_workers and not cls.min_workers <= body.worker_count <= cls.max_workers:
+        raise HTTPException(409, f"the autoscaler keeps {cls.min_workers} to {cls.max_workers} workers: change its limits, or switch it off")
+    cls.worker_count, cls.scale_hold = body.worker_count, None
     cls.status, cls.status_reason, cls.scaling_since = "SCALING", None, datetime.datetime.utcnow()
     db.commit()
     db.refresh(cls)
     publish_event("cluster.update", _event(cls, current, change="workers"))
     return cluster_out(cls)
+
+def _to_autoscale(cls_id: str, current: dict, db: Session) -> K8sCluster:
+    cls = db.get(K8sCluster, cls_id, with_for_update=True)
+    if not cls or not owns(current, cls.project_id):
+        raise HTTPException(404, "Cluster not found")
+    if not cls.agent_hash:
+        raise HTTPException(409, "the cluster was made before clusters had an agent, which looks at the pods: make a new cluster")
+    return cls
+
+@app.put("/clusters/{cls_id}/autoscaler")
+def set_cluster_autoscaler(cls_id: str, body: Autoscaler, current: Caller("cluster:update"), db: Session = Depends(get_db)):
+    """The number of workers follows the pods from now on, between these two."""
+    cls = _to_autoscale(cls_id, current, db)
+    if not body.min_workers <= cls.worker_count <= body.max_workers:
+        raise HTTPException(409, f"the cluster has {cls.worker_count} workers: scale it first, or choose limits around that")
+    cls.min_workers, cls.max_workers, cls.scale_hold = body.min_workers, body.max_workers, None
+    db.commit()
+    return cluster_out(cls)
+
+@app.delete("/clusters/{cls_id}/autoscaler")
+def unset_cluster_autoscaler(cls_id: str, current: Caller("cluster:update"), db: Session = Depends(get_db)):
+    """The cluster keeps the workers that it has now."""
+    cls = _to_autoscale(cls_id, current, db)
+    cls.min_workers = cls.max_workers = None
+    db.commit()
+    return cluster_out(cls)
+
+def _services(db: Session, cls_id: str) -> list[K8sService]:
+    return db.scalars(select(K8sService).where(K8sService.cluster_id == cls_id).order_by(K8sService.created_at, K8sService.id)).all()
+
+@app.get("/clusters/{cls_id}/services")
+def list_cluster_services(cls_id: str, current: Caller("cluster:show"), db: Session = Depends(get_db)):
+    """Its Services of the type LoadBalancer."""
+    cls = db.get(K8sCluster, cls_id)
+    if not cls or not owns(current, cls.project_id):
+        raise HTTPException(404, "Cluster not found")
+    out = []
+    for s in _services(db, cls_id):
+        spec = json.loads(s.spec)
+        out.append({"id": s.id, "namespace": s.namespace, "name": s.name, "address": s.address, "load_balancer_id": s.lb_id, "floating_network": s.floating_network,
+                    "status": "DELETING" if s.gone else "ERROR" if s.reason else "ACTIVE" if s.address else "PENDING", "reason": s.reason or None,
+                    "ports": [{"protocol": kind, "port": port, "node_port": node} for kind, port, node in spec["ports"]], "source_ranges": spec["sources"]})
+    return out
 
 @app.get("/clusters/{cls_id}/nodes")
 def list_cluster_nodes(cls_id: str, current: Caller("cluster:show"), db: Session = Depends(get_db)):
@@ -508,6 +607,9 @@ def internal_list_clusters(db: Session = Depends(get_db)):
         d["key_id"] = c.key_id
         d["agent"] = bool(c.agent_hash)
         d |= {k: getattr(c, k) for k in ("lb_id", "pool_id", "floating_network")}
+        d["service_lb"] = bool(c.service_lb)
+        d["services"] = [{"id": s.id, "lb_id": s.lb_id, "floating_network": s.floating_network, "spec": json.loads(s.spec), "gone": s.gone, "applied": s.applied,
+                          "rules": json.loads(s.rules or "[]")} for s in _services(db, c.id)] if c.service_lb else []
         d["master_serial"] = c.master_serial or 0
         heard = _heard(c)
 
@@ -518,7 +620,7 @@ def internal_list_clusters(db: Session = Depends(get_db)):
         d |= made_from(c.template_id)
         d["next"] = {"template_id": c.next_template_id, **made_from(c.next_template_id)} if c.next_template_id else None
         d["nodes"] = [{"id": n.id, "server_id": n.server_id, "role": n.role, "ip": n.ip, "ready": n.ready, "name": n.name, "drained": bool(n.drained),
-                       "template_id": n.template_id, "replace": bool(n.replace), "kube_ready": n.kube_ready if heard else None,
+                       "template_id": n.template_id, "replace": bool(n.replace), "surplus": bool(n.surplus), "kube_ready": n.kube_ready if heard else None,
                        "drain_since": n.drain_since.isoformat() if n.drain_since else None} for n in _nodes(db, c.id)]
         result.append(d)
     return result
@@ -605,16 +707,67 @@ class AgentNode(BaseModel):
     version: str = Field("", max_length=64)
     volumes: int = Field(0, ge=0)   # on its own disk
 
+class AgentService(BaseModel):
+    uid: str = Field(max_length=64)
+    namespace: str = Field(max_length=253)
+    name: str = Field(max_length=253)
+    ports: list[tuple[str, int, int]] = Field(max_length=1000)   # protocol, port, port on every node
+    sources: list[str] = Field([], max_length=1000)
+    sticky: bool = False
+    floating_network: Optional[str] = Field(None, max_length=255)
+    on: Optional[list[str]] = Field(None, max_length=1000)   # only these nodes; null: all
+
+class AgentScale(BaseModel):
+    grow: int = Field(ge=0)          # so many workers more would have room for the pods that wait
+    spare: Optional[str] = None      # a worker that is not needed
+    size: Optional[list[float]] = Field(None, min_length=3, max_length=3)
+
 class AgentReport(BaseModel):
     node: str = Field("", max_length=253)   # where the agent is
     nodes: Optional[list[AgentNode]] = Field(max_length=1000)   # null: the API server there does not answer
     emptied: list[str] = Field([], max_length=1000)
     drained: list[str] = Field([], max_length=1000)
+    services: Optional[list[AgentService]] = Field(None, max_length=10000)   # null: an agent of before does not say
+    scale: Optional[AgentScale] = None
+
+def _hear_services(db: Session, cls: K8sCluster, said: Optional[list[AgentService]]) -> dict[str, dict]:
+    """Writes down what the Services want, and says what they get."""
+    if not cls.service_lb or cls.status == "DELETING":
+        return {}
+    rows = {(s.uid, s.floating_network): s for s in _services(db, cls.id) if not s.gone}
+    for one in said or []:
+        key, spec = (one.uid, one.floating_network), json.dumps(one.model_dump(include={"ports", "sources", "sticky", "on"}), sort_keys=True)
+        if key not in rows:
+            rows[key] = K8sService(cluster_id=cls.id, uid=one.uid, namespace=one.namespace, name=one.name, floating_network=one.floating_network, spec=spec, gone=False)
+            db.add(rows[key])
+        elif rows[key].spec != spec:
+            rows[key].spec = spec
+    if said is not None:
+        for key in rows.keys() - {(one.uid, one.floating_network) for one in said}:
+            rows.pop(key).gone = True
+    return {uid: {"address": s.address, "reason": s.reason or None} for (uid, _), s in rows.items()}
+
+def _follow_the_pods(db: Session, cls: K8sCluster, says: Optional[AgentScale], nodes: list[K8sNode]) -> Optional[int]:
+    """One step of the autoscaler, and only when nothing else changes the cluster. The number that it wants, when that is another one."""
+    if says and says.size and (size := json.dumps(says.size)) != cls.worker_size:
+        cls.worker_size = size
+    have = cls.worker_count
+    if not says or cls.status != "ACTIVE" or cls.scale_hold and cls.scale_hold > datetime.datetime.utcnow():
+        return None
+    want = max(min(have + says.grow, cls.max_workers), have, cls.min_workers)
+    if want == have and have > cls.min_workers and (spare := next((n for n in nodes if n.role == "worker" and n.name == says.spare and not n.drain_since), None)):
+        spare.surplus, want = True, have - 1
+    if want == have:
+        return None
+    cls.worker_count, cls.status, cls.status_reason, cls.scaling_since = want, "SCALING", None, datetime.datetime.utcnow()
+    return want
 
 @app.post("/internal/k8s-engine/clusters/{cls_id}/agent/sync")
 def internal_agent_sync(body: AgentReport, cls: K8sCluster = Depends(_of_agent), db: Session = Depends(get_db)):
     """What the agent sees, and what it has to do: empty nodes that go, take masters out of etcd, and delete the nodes whose server is
     gone. Every master has an agent, and one of them has the work: not one on a master that goes, and another when it is silent."""
+    if not (cls := db.get(K8sCluster, cls.id, with_for_update=True, populate_existing=True)):
+        raise HTTPException(404, "Cluster not found")
     nodes, now = _nodes(db, cls.id), datetime.datetime.utcnow()
     stay = {n.name for n in nodes if n.role == "master" and not n.drain_since}
     if cls.agent_node in stay and cls.agent_node != body.node and cls.agent_seen_at and now - cls.agent_seen_at < SILENT / 2 \
@@ -636,11 +789,15 @@ def internal_agent_sync(body: AgentReport, cls: K8sCluster = Depends(_of_agent),
             (leave if emptied else drain).append(n.name)
             if n.role == "master" and not emptied:
                 masters.append(n.name)
-    db.execute(update(K8sCluster).where(K8sCluster.id == cls.id).values(agent_seen_at=now, agent_node=body.node), execution_options={"synchronize_session": False})
+    cls.agent_seen_at, cls.agent_node = now, body.node
+    services, scaled = _hear_services(db, cls, body.services), _follow_the_pods(db, cls, body.scale, nodes) if cls.max_workers else None
     mine = re.compile(rf"{re.escape(cls.name)}-{re.escape(cls.id[-6:])}-(worker|master)-\d+")   # a node that a user added stays
     forget = [name for name in seen if name not in ours and mine.fullmatch(name)]
+    scale = {"size": json.loads(cls.worker_size) if cls.worker_size else None} if cls.max_workers else None
     db.commit()
-    return {"version": AGENT_VERSION, "drain": drain, "masters": masters, "leave": leave, "forget": forget}
+    if scaled is not None:
+        publish_event("cluster.update", _event(cls, change="autoscale"))
+    return {"version": AGENT_VERSION, "drain": drain, "masters": masters, "leave": leave, "forget": forget, "services": services, "scale": scale}
 
 class NodeReadyInternal(BaseModel):
     role: str
@@ -720,10 +877,12 @@ def internal_update_status(cls_id: str, body: ClusterStatusInternal, db: Session
     if body.waiting and cls.status in ("CREATING", "SCALING", *ROLLING):
         cls.scaling_since = datetime.datetime.utcnow()
     if body.masters_done and cls.next_template_id:
-        cls.template_id, cls.next_template_id = cls.next_template_id, None
+        cls.template_id, cls.next_template_id, cls.worker_size = cls.next_template_id, None, None
         _step(cls)
     if body.status == "ACTIVE":
-        db.execute(update(K8sNode).where(K8sNode.cluster_id == cls_id, K8sNode.replace.is_(True)).values(replace=False))
+        db.execute(update(K8sNode).where(K8sNode.cluster_id == cls_id, or_(K8sNode.replace.is_(True), K8sNode.surplus.is_(True))).values(replace=False, surplus=False))
+        if body.status_reason:
+            cls.scale_hold = datetime.datetime.utcnow() + HOLD
     if body.status == "ACTIVE" and not cls.ready_at:
         cls.ready_at = datetime.datetime.utcnow()
     db.commit()
@@ -733,13 +892,38 @@ def internal_update_status(cls_id: str, body: ClusterStatusInternal, db: Session
         publish_event("cluster.update", _event(cls, change="active"))
     return {"status": "ok"}
 
+class ServiceStatusInternal(BaseModel):
+    lb_id: Optional[str] = None
+    address: Optional[str] = None
+    applied: Optional[str] = None
+    rules: Optional[list[tuple[str, int, str]]] = None
+    reason: Optional[str] = None   # "": nothing is wrong any more
+
+def _service(cls_id: str, service_id: str, db: Session = Depends(get_db)) -> K8sService:
+    row = db.get(K8sService, service_id)
+    if not row or row.cluster_id != cls_id:
+        raise HTTPException(404, "Service not found")
+    return row
+
+@app.post("/internal/k8s-engine/clusters/{cls_id}/services/{service_id}", dependencies=[InternalAuth])
+def internal_update_service(body: ServiceStatusInternal, row: K8sService = Depends(_service), db: Session = Depends(get_db)):
+    for field, value in body.model_dump(exclude_none=True).items():
+        setattr(row, field, json.dumps(value) if field == "rules" else value)
+    db.commit()
+    return {"status": "ok"}
+
+@app.delete("/internal/k8s-engine/clusters/{cls_id}/services/{service_id}", status_code=204, dependencies=[InternalAuth])
+def internal_delete_service(row: K8sService = Depends(_service), db: Session = Depends(get_db)):
+    db.delete(row)
+    db.commit()
+
 @app.delete("/internal/k8s-engine/clusters/{cls_id}", status_code=204, dependencies=[InternalAuth])
 def internal_delete_cluster(cls_id: str, db: Session = Depends(get_db)):
     cls = db.get(K8sCluster, cls_id)
     if not cls:
         raise HTTPException(status_code=404, detail="Cluster not found")
-    for n in db.scalars(select(K8sNode).where(K8sNode.cluster_id == cls_id)).all():
-        db.delete(n)
+    for part in [*db.scalars(select(K8sNode).where(K8sNode.cluster_id == cls_id)), *_services(db, cls_id)]:
+        db.delete(part)
     db.flush()  # no relationship(): without this the cluster row can be deleted before its nodes (FK violation on Postgres)
     key, gone = cls.key_id, _event(cls)
     db.delete(cls)

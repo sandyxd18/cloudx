@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { clusterBody, clusterProblem, upgradeChoices } from '../clusters.js'
+import { clusterBody, clusterProblem, scaleProblem, scaleSteps, servicePorts, upgradeChoices } from '../clusters.js'
 
 const form = { name: ' web ', template: { value: 'tpl-1' }, network: { value: 'n1' }, worker_count: '0' }
 
@@ -14,6 +14,31 @@ test('three masters, and an address for everybody', () => {
   assert.equal(body.master_count, 3)
   assert.equal(body.floating_network, 'ext')
   assert.ok(!('floating_network' in clusterBody({ ...form, floating_network: { value: '' } })))
+})
+
+test('a new cluster whose workers follow the pods', () => {
+  const auto = { ...form, worker_count: '1', auto: true, min_workers: '0', max_workers: '4' }
+  assert.equal(clusterProblem(auto), '')
+  assert.deepEqual([clusterBody(auto).min_workers, clusterBody(auto).max_workers], [0, 4])
+  assert.ok(!('max_workers' in clusterBody({ ...auto, auto: false })))
+  assert.match(clusterProblem({ ...auto, min_workers: '2' }), /between/)
+  assert.match(clusterProblem({ ...auto, max_workers: '' }), /1 to 100/)
+  assert.match(clusterProblem({ ...auto, min_workers: '5' }), /minimum/)
+})
+
+test('what the scale dialog asks of the service', () => {
+  const by = { worker_count: 2 }, auto = { ...by, min_workers: 1, max_workers: 4 }
+  assert.deepEqual(scaleSteps(by, { auto: false, worker_count: '3' }), [['scale', { worker_count: 3 }]])
+  assert.deepEqual(scaleSteps(by, { auto: true, min_workers: '1', max_workers: '5' }), [['set', { min_workers: 1, max_workers: 5 }]])
+  assert.deepEqual(scaleSteps(auto, { auto: false, worker_count: '2' }), [['unset']])
+  assert.deepEqual(scaleSteps(auto, { auto: false, worker_count: '5' }), [['unset'], ['scale', { worker_count: 5 }]])
+  assert.equal(scaleProblem(by, { auto: false, worker_count: '3' }), '')
+  assert.match(scaleProblem(by, { auto: false, worker_count: '101' }), /0 to 100/)
+  assert.match(scaleProblem(by, { auto: true, min_workers: '3', max_workers: '5' }), /2 workers/)
+})
+
+test('the ports of a service', () => {
+  assert.equal(servicePorts({ ports: [{ protocol: 'TCP', port: 80, node_port: 30080 }, { protocol: 'UDP', port: 53, node_port: 30053 }] }), 'TCP/80, UDP/53')
 })
 
 test('a cluster is upgraded to the same or the next minor version', () => {

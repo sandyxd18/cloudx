@@ -13,7 +13,7 @@ import Table from '@cloudscape-design/components/table'
 import Tabs from '@cloudscape-design/components/tabs'
 import TextFilter from '@cloudscape-design/components/text-filter'
 import Textarea from '@cloudscape-design/components/textarea'
-import { clusterBody, clusterProblem, upgradeChoices } from '../utils/clusters.js'
+import { clusterBody, clusterProblem, scaleProblem, scaleSteps, servicePorts, upgradeChoices } from '../utils/clusters.js'
 import { imageOptions } from '../utils/images.js'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
@@ -25,7 +25,28 @@ const MASTERS = [
   { value: '3', label: '3 masters', description: 'One of them can fail' },
 ]
 const NO_ADDRESS = { value: '', label: 'None' }
-const NEW_CLUSTER = { name: '', template: null, network: null, worker_count: '2', master_count: MASTERS[0], floating_network: null }
+const NEW_CLUSTER = { name: '', template: null, network: null, worker_count: '2', master_count: MASTERS[0], floating_network: null, auto: false, min_workers: '1', max_workers: '5' }
+
+function Autoscaler({ form, change }) {
+  return (
+    <SpaceBetween size="m">
+      <Checkbox checked={form.auto} onChange={({ detail }) => change({ auto: detail.checked })}
+        description="One more when pods have no room for 30 seconds, one fewer when a worker is hardly used for 10 minutes and its pods fit on the others">
+        Let the number of workers follow the pods
+      </Checkbox>
+      {form.auto && (
+        <SpaceBetween direction="horizontal" size="m">
+          <FormField label="Minimum">
+            <Input type="number" value={form.min_workers} onChange={({ detail }) => change({ min_workers: detail.value })} />
+          </FormField>
+          <FormField label="Maximum">
+            <Input type="number" value={form.max_workers} onChange={({ detail }) => change({ max_workers: detail.value })} />
+          </FormField>
+        </SpaceBetween>
+      )}
+    </SpaceBetween>
+  )
+}
 
 export default function K8sEnginePage() {
   const toast = useToast()
@@ -38,7 +59,8 @@ export default function K8sEnginePage() {
   const [selectedClusters, setSelectedClusters] = useState([])
   const [showCreateCluster, setShowCreateCluster] = useState(false)
   const [showScaleModal, setShowScaleModal] = useState(null)
-  const [scaleCount, setScaleCount] = useState('2')
+  const [scaleForm, setScaleForm] = useState(null)
+  const [scaleError, setScaleError] = useState('')
   const [scaling, setScaling] = useState(false)
   const [deleteClusterModal, setDeleteClusterModal] = useState(false)
   const [deletingCluster, setDeletingCluster] = useState(false)
@@ -48,18 +70,21 @@ export default function K8sEnginePage() {
   const [kubeconfigText, setKubeconfigText] = useState('')
   const [loadingKubeconfig, setLoadingKubeconfig] = useState(false)
 
-  // Nodes modal state
+  // Nodes and Services modal state
   const [nodesOf, setNodesOf] = useState(null)
-  const [nodes, setNodes] = useState(null)
+  const [servicesOf, setServicesOf] = useState(null)
+  const [parts, setParts] = useState(null)
 
   useEffect(() => {
-    if (!nodesOf) return undefined
+    const cluster = nodesOf || servicesOf
+    if (!cluster) return undefined
     let open = true
-    const load = () => api.getK8sNodes(nodesOf.id).then(r => open && setNodes(r)).catch(e => open && toast(e.message, 'error'))
+    const get = nodesOf ? api.getK8sNodes : api.getK8sServices
+    const load = () => get(cluster.id).then(r => open && setParts(r)).catch(e => open && toast(e.message, 'error'))
     load()
     const timer = setInterval(load, 10000)
-    return () => { open = false; clearInterval(timer); setNodes(null) }
-  }, [nodesOf, toast])
+    return () => { open = false; clearInterval(timer); setParts(null) }
+  }, [nodesOf, servicesOf, toast])
 
   // Templates state
   const [templates, setTemplates] = useState([])
@@ -215,19 +240,20 @@ export default function K8sEnginePage() {
 
   const handleScaleCluster = async () => {
     if (!showScaleModal) return
-    const count = parseInt(scaleCount, 10)
-    if (isNaN(count) || count < 0) {
-      toast('Worker count must be 0 or greater', 'error')
+    const problem = scaleProblem(showScaleModal, scaleForm)
+    if (problem) {
+      setScaleError(problem)
       return
     }
-    setScaling(true)
+    setScaling(true); setScaleError('')
+    const ask = { scale: api.scaleK8sCluster, set: api.setK8sAutoscaler, unset: api.unsetK8sAutoscaler }
     try {
-      await api.scaleK8sCluster(showScaleModal.id, { worker_count: count })
+      for (const [what, body] of scaleSteps(showScaleModal, scaleForm)) await ask[what](showScaleModal.id, body)
       toast(`Cluster ${showScaleModal.name} scaling updated`, 'success')
       setShowScaleModal(null)
       loadClusters()
     } catch (e) {
-      toast(e.message, 'error')
+      setScaleError(e.message)
     } finally {
       setScaling(false)
     }
@@ -344,7 +370,7 @@ export default function K8sEnginePage() {
                   { id: 'name', header: 'Cluster Name', cell: item => <Box fontWeight="bold">{item.name}</Box>, sortingField: 'name' },
                   { id: 'status', header: 'Status', cell: item => <ResourceStatus status={item.status} /> },
                   { id: 'masters', header: 'Master Nodes', cell: item => item.master_count ?? 1 },
-                  { id: 'workers', header: 'Worker Nodes', cell: item => item.worker_count ?? 0 },
+                  { id: 'workers', header: 'Worker Nodes', cell: item => item.max_workers ? `${item.worker_count} (${item.min_workers} to ${item.max_workers})` : item.worker_count ?? 0 },
                   { id: 'address', header: 'API Address', cell: item => item.public_address || item.api_address || item.master_ip || '-' },
                   {
                     id: 'actions',
@@ -355,7 +381,8 @@ export default function K8sEnginePage() {
                           variant="inline-link"
                           onClick={() => {
                             setShowScaleModal(item)
-                            setScaleCount(String(item.worker_count ?? 2))
+                            setScaleError('')
+                            setScaleForm({ worker_count: String(item.worker_count ?? 2), auto: !!item.max_workers, min_workers: String(item.min_workers ?? 1), max_workers: String(item.max_workers || 5) })
                           }}
                         >
                           Scale
@@ -365,6 +392,9 @@ export default function K8sEnginePage() {
                         </Button>
                         <Button variant="inline-link" onClick={() => setNodesOf(item)}>
                           Nodes
+                        </Button>
+                        <Button variant="inline-link" onClick={() => setServicesOf(item)}>
+                          Services
                         </Button>
                         <Button
                           variant="inline-link"
@@ -390,7 +420,7 @@ export default function K8sEnginePage() {
                   clusterFilter ? (
                     <TableNoMatch onClear={() => setClusterFilter('')} />
                   ) : (
-                    <TableEmpty title="No Kubernetes clusters" subtitle="Launch a managed Kubernetes cluster to get started." />
+                    <TableEmpty title="No Kubernetes clusters" description="Launch a managed Kubernetes cluster to get started." />
                   )
                 }
               />
@@ -448,7 +478,7 @@ export default function K8sEnginePage() {
                   templateFilter ? (
                     <TableNoMatch onClear={() => setTemplateFilter('')} />
                   ) : (
-                    <TableEmpty title="No cluster templates" subtitle="Create a template defining version and flavors for K8s clusters." />
+                    <TableEmpty title="No cluster templates" description="Create a template defining version and flavors for K8s clusters." />
                   )
                 }
               />
@@ -527,6 +557,7 @@ export default function K8sEnginePage() {
                 onChange={({ detail }) => setClusterForm(f => ({ ...f, worker_count: detail.value }))}
               />
             </FormField>
+            <Autoscaler form={clusterForm} change={c => setClusterForm(f => ({ ...f, ...c }))} />
           </SpaceBetween>
         </Modal>
       )}
@@ -612,14 +643,18 @@ export default function K8sEnginePage() {
           }
         >
           <SpaceBetween size="m">
-            <FormField label="Worker Node Count" description="Scale worker nodes up or down">
-              <Input
-                type="number"
-                value={scaleCount}
-                onChange={({ detail }) => setScaleCount(detail.value)}
-                autoFocus
-              />
-            </FormField>
+            {scaleError && <Box color="text-status-error">{scaleError}</Box>}
+            <Autoscaler form={scaleForm} change={c => setScaleForm(f => ({ ...f, ...c }))} />
+            {!scaleForm.auto && (
+              <FormField label="Worker Node Count" description="The newest workers go first">
+                <Input
+                  type="number"
+                  value={scaleForm.worker_count}
+                  onChange={({ detail }) => setScaleForm(f => ({ ...f, worker_count: detail.value }))}
+                  autoFocus
+                />
+              </FormField>
+            )}
           </SpaceBetween>
         </Modal>
       )}
@@ -630,8 +665,8 @@ export default function K8sEnginePage() {
           <Table
             variant="embedded"
             trackBy="id"
-            items={nodes || []}
-            loading={!nodes}
+            items={parts || []}
+            loading={!parts}
             loadingText="Loading nodes"
             empty={<TableEmpty title="No nodes yet" />}
             columnDefinitions={[
@@ -648,6 +683,27 @@ export default function K8sEnginePage() {
                   </Button>
                 ),
               },
+            ]}
+          />
+        </Modal>
+      )}
+
+      {/* Modal: Services */}
+      {servicesOf && (
+        <Modal visible size="large" onDismiss={() => setServicesOf(null)} header={`Services: ${servicesOf.name}`}>
+          <Table
+            variant="embedded"
+            trackBy="id"
+            items={parts || []}
+            loading={!parts}
+            loadingText="Loading services"
+            empty={<TableEmpty title="No load balancers" description="A Service of the type LoadBalancer in the cluster gets one." />}
+            columnDefinitions={[
+              { id: 'name', header: 'Service', cell: s => `${s.namespace}/${s.name}` },
+              { id: 'status', header: 'Status', cell: s => <ResourceStatus status={s.status} /> },
+              { id: 'address', header: 'Address', cell: s => s.address || '-' },
+              { id: 'ports', header: 'Ports', cell: servicePorts },
+              { id: 'reason', header: 'Reason', cell: s => s.reason || '-' },
             ]}
           />
         </Modal>

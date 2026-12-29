@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 import yaml
+from anyio import from_thread
 from services.k8s_engine_worker.app import main as w
 
 from tests.k8s_engine.test_agent import agent
@@ -24,6 +25,7 @@ class World:
     def __init__(self, k, mp, tmp_path):  # noqa: F811
         self.k, self.now, self.vms, self.kube, self.etcd, self.pool = k, real.datetime.utcnow(), {}, {}, set(), {}
         self.agents, self.seq, self.most, self.history = {}, 0, {"master": 0, "worker": 0}, []
+        self.leaving = set()   # cordoned
         self.never_joins, self.stuck, self.pvs, self.refuse = set(), set(), {}, None
         self.seen = set()   # what the status was
         self.building = {}   # seconds until compute has made the server with this number
@@ -46,7 +48,9 @@ class World:
         mp.setattr(agent, "time", SimpleNamespace(monotonic=lambda: world.now.timestamp()))
         mp.setattr(agent, "socket", SimpleNamespace(gethostname=lambda: world.me))
         mp.setattr(agent, "stay_down", lambda: world.vms[world.me].update(stays_down=True))
+        self.pods = []   # as Kubernetes says them; `place` is its scheduler
         mp.setattr(agent, "kubectl", self.kubectl)
+        mp.setattr(agent, "kube", self.kube_api)
         mp.setattr(agent.subprocess, "Popen", self.drain)
         mp.setattr(w, "_unanswered", set())
         for name in ("K8S_ENGINE", "LOAD_BALANCER"):
@@ -95,7 +99,7 @@ class World:
             return ok(201, self.lb)
         if path.endswith("/members"):
             if method == "get":
-                return ok(200, {"members": [{"instance_id": i} for i in self.pool]})
+                return ok(200, {"members": [{"id": i, "instance_id": i, "protocol_port": 6443} for i in self.pool]})
             self.pool[body["instance_id"]] = body["address"]
             return ok(201, {})
         if "/members/" in path:
@@ -142,16 +146,42 @@ class World:
             head = {"X-Cluster-Agent": t["agent"]} if vm["role"] == "master" else {"X-Cluster-Token": t["join"]}
             assert self.k.post(self.cid, "ready", head, role=vm["role"], ip=vm["ip"], node_name=name, **({"ca": CA} if vm["role"] == "master" else {})).status_code == 200
 
+    def kube_api(self, method, path, body=None):
+        if not self.quorum() or self.me not in self.etcd:
+            raise RuntimeError("the API server does not answer")
+        assert method == "GET"
+        if path.endswith("/persistentvolumes"):
+            return {"items": [{"spec": {"nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [
+                {"key": "kubernetes.io/hostname", "operator": "In", "values": [n]}]}]}}}} for n, c in self.pvs.items() for _ in range(c)]}
+        if path.endswith("/pods"):
+            return {"items": self.pods}
+        if not path.endswith("/nodes"):
+            return {"items": []}
+        return {"items": [{"metadata": {"name": n, "annotations": {agent.LEFT: n} if s["left"] else {}, "labels": {"node-role.kubernetes.io/control-plane": "true"} if "-master-" in n else {}},
+                           "spec": {}, "status": {"nodeInfo": {"kubeletVersion": s["version"]}, "conditions": [{"type": "Ready", "status": str(s["ready"])}],
+                                                  "allocatable": {"cpu": "2", "memory": "4Gi", "pods": "110"}}} for n, s in self.kube.items()
+                          if s.setdefault("version", self.vms[n]["version"] if n in self.vms else "")]}
+
+    def place(self):
+        """The scheduler: every pod takes a whole processor, and a node has two. What was on a node that is gone waits again."""
+        for p in self.pods:
+            if p["spec"].get("nodeName") not in self.kube:
+                p["spec"].pop("nodeName", None)
+        for p in self.pods:
+            if "nodeName" not in p["spec"]:
+                room = [n for n, s in self.kube.items() if s["ready"] and n not in self.leaving and sum(q["spec"].get("nodeName") == n for q in self.pods) < 2]
+                if room:
+                    p["spec"]["nodeName"] = room[0]
+            p["status"] = {"phase": "Running"} if "nodeName" in p["spec"] else {"phase": "Pending", "conditions": [
+                {"type": "PodScheduled", "status": "False", "reason": "Unschedulable", "message": "0/3 nodes are available: 3 Insufficient cpu."}]}
+
+    def run_pods(self, count):
+        self.pods = self.pods[:count] + [{"metadata": {"uid": f"p{i}", "namespace": "d", "name": f"p{i}", "ownerReferences": [{"kind": "ReplicaSet"}]},
+                                          "spec": {"containers": [{"resources": {"requests": {"cpu": "1"}}}]}, "status": {}} for i in range(len(self.pods), count)]
+
     def kubectl(self, *args):
         if not self.quorum() or self.me not in self.etcd:
             raise RuntimeError("the API server does not answer")
-        if args[:2] == ("get", "pv"):
-            return json.dumps({"items": [{"spec": {"nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [
-                {"key": "kubernetes.io/hostname", "operator": "In", "values": [n]}]}]}}}} for n, c in self.pvs.items() for _ in range(c)]})
-        if args[:2] == ("get", "nodes"):
-            return json.dumps({"items": [{"metadata": {"name": n, "annotations": {agent.LEFT: n} if s["left"] else {}}, "status": {
-                "nodeInfo": {"kubeletVersion": s["version"]}, "conditions": [{"type": "Ready", "status": str(s["ready"])}]}} for n, s in self.kube.items()
-                if s.setdefault("version", self.vms[n]["version"] if n in self.vms else "")]})
         if args[0] == "annotate":
             name = args[2]
             vm = self.vms.get(name)
@@ -166,6 +196,10 @@ class World:
 
     def drain(self, cmd):
         name = cmd[cmd.index("drain") + 1]
+        self.leaving.add(name)
+        for q in self.pods:
+            if q["spec"].get("nodeName") == name:
+                del q["spec"]["nodeName"]
         assert name != self.me or self.vms[name]["role"] == "worker"
         since = self.now
         p = SimpleNamespace(returncode=None)
@@ -184,6 +218,7 @@ class World:
         self.now += real.timedelta(seconds=10)
         w.tick()
         self.join()
+        self.place()
         for name in sorted(self.agents):
             self.me = name
             if name in self.agents and not self.vms[name].get("dead"):
@@ -249,7 +284,44 @@ class World:
 
 @pytest.fixture
 def x(k, monkeypatch, tmp_path):  # noqa: F811
-    return World(k, monkeypatch, tmp_path)
+    with from_thread.start_blocking_portal() as k.c.portal:   # one event loop for the thousands of requests, instead of one for each
+        yield World(k, monkeypatch, tmp_path)
+        k.c.portal = None
+
+
+def follow(x, minutes):
+    """The numbers of workers that the cluster goes through."""
+    seen = []
+    for _ in range(minutes * 6):
+        x.step()
+        if not seen or seen[-1] != x.show()["worker_count"]:
+            seen.append(x.show()["worker_count"])
+    return seen
+
+
+def test_the_workers_follow_the_pods(x):
+    x.make(masters=1, workers=1)
+    r = x.k.c.put(f"/clusters/{x.cid}/autoscaler", json={"min_workers": 1, "max_workers": 4}, headers=AUTH)
+    assert r.status_code == 200 and follow(x, 15) == [1]
+    x.run_pods(7)   # a master and a worker take four, and the others need two workers more
+    assert follow(x, 5) == [1, 3] and x.show()["status"] == "ACTIVE" and all("nodeName" in p["spec"] for p in x.pods)
+    assert follow(x, 20) == [3]
+    x.run_pods(20)
+    assert follow(x, 20) == [3, 4]   # and no more
+    x.run_pods(2)
+    assert follow(x, 40) == [4, 3, 2, 1] and all("nodeName" in p["spec"] for p in x.pods)
+    assert x.show()["status"] == "ACTIVE" and len(x.vms) == 2
+
+
+def test_a_quota_that_is_used_up_is_not_asked_every_moment(x):
+    x.make(masters=1, workers=1)
+    x.k.c.put(f"/clusters/{x.cid}/autoscaler", json={"min_workers": 1, "max_workers": 4}, headers=AUTH)
+    x.refuse = "Quota exceeded: max_instances"
+    x.run_pods(7), x.k.events.clear()
+    follow(x, 25)
+    assert [kind for kind, _ in x.k.events].count("cluster.error") == 3 and "Quota exceeded" in x.show()["status_reason"]
+    x.refuse = None
+    assert follow(x, 12)[-1] == 3
 
 
 def test_three_masters(x):

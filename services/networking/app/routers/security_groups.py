@@ -191,7 +191,7 @@ def list_security_group_rules(ref: str, current: CurrentUser, db: DB):
     return {"items": [obj_to_dict(rule) for rule in db.scalars(select(SecurityGroupRule).where(SecurityGroupRule.security_group_id == group.id).order_by(SecurityGroupRule.created_at)).all()]}
 
 @router.delete("/security-group-rules/{rule_id}")
-def delete_security_group_rule(rule_id: str, current: Annotated[dict, Depends(policy.require("networking:security-group-rule:delete"))], db: DB):
+def delete_security_group_rule(rule_id: str, current: Annotated[dict, Depends(policy.require("networking:security-group-rule:delete", require_user_or_internal))], db: DB):
     rule = require_by_ref(db, SecurityGroupRule, rule_id, "security-group-rule")
     group = db.get(SecurityGroup, rule.security_group_id)
     if group:

@@ -78,10 +78,23 @@ KUBECONFIG=$PWD/kubeconfig kubectl get nodes
 
 The kubeconfig has the token of the administrator and the CA of the cluster. It points at the public address of the API when there is one, and otherwise at `api_address`; then run `kubectl` from a server on the same network.
 
+A Service of the type `LoadBalancer` gets a load balancer of CloudX with an address of its own:
+
+```bash
+kubectl create deployment web --image nginx:alpine --port 80
+kubectl expose deployment web --type LoadBalancer --port 80
+kubectl annotate service web cloudx.io/floating-network=public    # optional: a public address instead
+kubectl get service web                                           # EXTERNAL-IP comes within half a minute
+cloudx cluster service list <cluster id>                          # the same from outside, with the reason when there is none
+```
+
+The nodes pull `nginx:alpine` from the internet, so their network needs a way out.
+
 ## 6. Scale, upgrade and delete
 
 ```bash
 cloudx cluster scale <cluster id> --workers 2     # only while the cluster is ACTIVE
+cloudx cluster autoscaler set <cluster id> --min 1 --max 5    # or let the number follow the pods
 cloudx cluster upgrade <cluster id> --template <template of the next version>
 cloudx cluster delete <cluster id>                # DELETING; the worker deletes all its VMs and then the row
 ```
@@ -97,4 +110,4 @@ cloudx cluster delete <cluster id>                # DELETING; the worker deletes
 
 ## Limits
 
-No cluster autoscaler, and the number of masters cannot be changed. How to upgrade a cluster and replace a broken node, and the complete list of limits, are in [../k8s-engine.md](../k8s-engine.md).
+The number of masters cannot be changed. How to upgrade a cluster and replace a broken node, and the complete list of limits, are in [../k8s-engine.md](../k8s-engine.md).

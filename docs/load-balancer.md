@@ -151,7 +151,7 @@ cloudx load-balancer certificate list web                                     # 
 
 The security group of the VIP belongs to the load balancer. It is open for exactly the ports of the listeners, for `allowed_cidrs` or for everybody, and changes with them. Nobody else can change it. An NLB passes packets on with the address of the client, so the security groups of the members decide there, and `allowed_cidrs` is refused.
 
-An NLB also answers clients in its own subnet, and members may be clients of it. For that it has a small router of its own in OVN with the address of the VIP. Its health checks come from an address of their own in every subnet with members (a port named `lb-check-...`), and that address must be allowed to reach the members: a rule for the port of the member from the subnet is enough.
+An NLB also answers clients in its own subnet, and members may be clients of it. For that it has a small router of its own in OVN with the address of the VIP. Its health checks come from an address of their own in every subnet with members (a port named `lb-check-...`; `check_addresses` of the load balancer has them), and that address must be allowed to reach the members: a rule for the port of the member from the subnet is enough.
 
 ## Statistics
 

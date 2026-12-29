@@ -422,7 +422,7 @@ cloudx billing summary [project_id]
 | `lease.end` | lease | A lease ended; `servers` are the ones that run on |
 | `lease.delete` | lease | A lease was deleted; its servers run on |
 | `cluster.create` | cluster | A Kubernetes cluster is being made |
-| `cluster.update` | cluster | `change` is `active` when a cluster is ready to use, also after a scale, and `workers` when a user gave it another `worker_count` |
+| `cluster.update` | cluster | `change` is `active` when a cluster is ready to use, also after a scale, `workers` when a user gave it another `worker_count`, and `autoscale` when the autoscaler did |
 | `cluster.error` | cluster | A Kubernetes cluster could not be made or scaled; `reason` says why. After a scale it has the workers that joined |
 | `cluster.delete` | cluster | A Kubernetes cluster and its servers were deleted |
 | `share.create` | share | A file share is being created |

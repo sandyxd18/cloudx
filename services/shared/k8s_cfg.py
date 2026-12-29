@@ -129,8 +129,10 @@ _PATIENT = ["leader-elect-lease-duration=60s", "leader-elect-renew-deadline=40s"
 
 
 def render_master(cluster_id: str, join_token: str, admin_token: str, agent_token: str, callback_url: str,
-                  addresses: list[str], first: bool) -> str:
-    """`addresses` of the API, the inner one first; they are in its certificate. The first master begins the cluster, the others join it."""
+                  addresses: list[str], first: bool, service_lb: bool = False) -> str:
+    """`addresses` of the API, the inner one first; they are in its certificate. The first master begins the cluster, the others join it.
+    `service_lb`: Services get load balancers of CloudX, and not of K3s, whose Traefik would take the first one. K3s refuses a master that
+    says something else about it than the others."""
     _ok(_ID, cluster_id, "cluster_id")
     _ok(_TOKEN, join_token, "join_token"); _ok(_TOKEN, admin_token, "admin_token"); _ok(_TOKEN, agent_token, "agent_token")
     url = _cluster_url(_ok(_URL, callback_url, "callback_url"), cluster_id)
@@ -138,6 +140,7 @@ def render_master(cluster_id: str, join_token: str, admin_token: str, agent_toke
         _ok(_IP, ip, "address")
     config = {"token": join_token, "kube-apiserver-arg": ["token-auth-file=/etc/rancher/k3s/token-auth"], "tls-san": addresses,
               **{f"kube-{part}-arg": _PATIENT for part in ("controller-manager", "cloud-controller-manager", "scheduler")},
+              **({"disable": ["traefik", "servicelb"]} if service_lb else {}),
               **({"cluster-init": True} if first else {"server": f"https://{addresses[0]}:6443"})}
     ready = "k3s kubectl get --raw /readyz >/dev/null"
     ca = ',\\"ca\\":\\"$(base64 -w0 < /var/lib/rancher/k3s/server/tls/server-ca.crt)\\"'
