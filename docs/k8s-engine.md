@@ -113,14 +113,14 @@ spec:
     name: fast
   provisioner: csi.cloudx.io
   parameters:
-    type: ceph-rbd                             # a volume type, see `cloudx volume type list`
+    type: ceph-rbd                             # a volume type, see `cloudx volume-type list`
     csi.storage.k8s.io/fstype: xfs             # ext4 without this line
   allowVolumeExpansion: true
   volumeBindingMode: WaitForFirstConsumer
   ```
 
 - One node at a time (`ReadWriteOnce`, `ReadWriteOncePod`). For files that pods on several nodes share, use a share of the [file store](file-store.md). `volumeMode: Block` gives the pod the disk itself.
-- Sizes are rounded up to whole GB. A claim can get larger, and only while no pod uses it: change the size, stop the pod, and start it again. Until then `kubectl describe pvc` says that the volume is in use.
+- Sizes are rounded up to whole GB. A claim can get larger, and only while no pod uses it: change the size, stop the pod (`kubectl scale --replicas 0`), wait until `kubectl describe pvc` shows `FileSystemResizePending`, and start it again. The wait is mostly under a minute, because Kubernetes tries again at growing intervals, up to 5 minutes. A pod that is started at once keeps the old size.
 - A node takes at most 20 volumes.
 - The volumes count in the quota of the project. A claim that is refused stays `Pending`, with the reason in `kubectl describe pvc`, and is tried again.
 - A deleted claim deletes its volume, unless the class has `reclaimPolicy: Retain`.
