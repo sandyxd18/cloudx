@@ -6,6 +6,7 @@ ponytail: one thread per request, no queue; rows whose thread is gone are marked
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import secrets
 import threading
@@ -24,9 +25,9 @@ from shared.events import about
 from shared.refs import path_ref
 
 log = logging.getLogger("database-api")
-SERVICES = {"net": "network", "compute": "compute", "block": "volume", "file": "file-store", "container": "container"}
+SERVICES = {"net": "network", "compute": "compute", "block": "volume", "file": "file-store", "container": "container", "object": "object-store"}
 POLL = 5  # seconds between status polls (tests set 0)
-TIMEOUT = {"vm": 900, "container": 300, "step": 300, "backup": 3600}
+TIMEOUT = {"vm": 900, "container": 300, "step": 300, "backup": 3600, "recover": 6 * 3600}
 IMAGES = {"postgresql": "postgres:16", "mariadb": "mariadb:11"}
 CONTAINER_ENV = {
     "postgresql": lambda pw: {"POSTGRES_PASSWORD": verifier("postgresql", pw), "PGDATA": "/var/lib/postgresql/data/pgdata"},
@@ -73,7 +74,7 @@ class Api:
             r = requests.request(method, catalog.url(SERVICES[svc]) + path, headers=self.headers, json=body, timeout=60)
         except requests.RequestException as exc:
             raise Failure(f"{method} {svc}{path}: {type(exc).__name__}, the service does not answer") from None
-        if r.status_code == 404 and 404 in ok:
+        if r.status_code in (404, 409) and r.status_code in ok:
             return None
         if r.status_code not in ok:
             raise Failure(f"{method} {svc}{path} -> {r.status_code} {r.text[:150]}")
@@ -174,7 +175,10 @@ def _follow(sf, Backup, bid, api):
         error = (d.get("error") or "backup failed") if d["status"] == "error" else None
     except Exception as exc:  # best-effort: record on the row; the user can delete the backup and retry
         error = str(exc)[:300]
-    _upd(sf, Backup, bid, status="error" if error else "available", error=error)
+    with sf() as db:   # what is in the copy was written before now; the logs have the time of the server, whose clock can differ
+        ahead = db.scalar(text("SELECT seen FROM db_instances WHERE id = :i"), {"i": about_it["database_id"]})
+    ahead = ((json.loads(ahead) if isinstance(ahead, str) else ahead) or {}).get("ahead", 0)
+    _upd(sf, Backup, bid, status="error" if error else "available", error=error, from_at=datetime.utcnow() + timedelta(seconds=ahead))
     if error:
         publish_event("database.backup.error", {**about_it, "reason": error})
 
@@ -264,7 +268,7 @@ def _build(sf, Inst, iid, api, s):
         nfs = f"{sn['ip']}:/{share_id}"
     token = secrets.token_urlsafe(24)
     up(token_hash=token_hash(token))
-    user_data = render(engine, storage, s["password"], f"{s['public_url']}/internal/db-agent/{iid}", token, cidr=cidr, nfs=nfs, restore=bool(s.get("restore")))
+    user_data = render(engine, storage, s["password"], f"{s['public_url']}/internal/db-agent/{iid}", token, cidr=cidr, nfs=nfs, restore=bool(s.get("restore")), recover=bool(s.get("recover")))
     srv = api.call("compute", "POST", "/servers", {"name": name, "image": s["image"], "flavor": s["flavor"],
                                                    "network": s["network_id"], "security_groups": [sg["id"]],
                                                    "user_data": user_data})
@@ -291,7 +295,7 @@ def _build(sf, Inst, iid, api, s):
         if api.call("compute", "GET", f"/servers/{srv['id']}")["status"] == "ERROR":
             raise Failure("server went to ERROR")
         return False
-    wait_for(ready, TIMEOUT["vm"], "the database to report ready")
+    wait_for(ready, TIMEOUT["recover" if s.get("recover") else "vm"], "the database to report ready")
 
 def change(sf, Inst, iid: str, api, was: str, flavor: str | None, size: int | None) -> None:
     """Another flavor, a larger volume, or both. Every step looks first, so the same can be asked again when it was interrupted."""

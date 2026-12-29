@@ -24,6 +24,9 @@ class Engine:
         return {"version": "16.4", "connections": 3, "max_connections": 100, "settings": self.saved, "databases": sorted(self.bases),
                 "users": [{"name": u, "databases": sorted(d)} for u, d in sorted(self.users.items())]}
 
+    def logs_are_on(self):
+        return False
+
     def __getattr__(self, kind):
         def work(**args):
             self.log.append((kind, args))

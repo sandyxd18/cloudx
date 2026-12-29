@@ -110,6 +110,7 @@ TYPES: dict[str, EventType] = {
     "database.update": _database("A database instance is ready or was changed; `change` says what, and `target` which user or database"),
     "database.error": _database("A database instance could not be made, changed or deleted, or its server is gone; the reason is in the payload"),
     "database.delete": _database("A database instance and what it ran on were deleted", ends_resource=True),
+    "database.pitr.error": _database("No log of a database has come for 10 minutes, so a point in time after that cannot be restored; the reason is in the payload"),
     "database.backup.create": _database("A backup of a database instance is being made"),
     "database.backup.error": _database("A backup of a database instance failed; the reason is in the payload"),
     "database.backup.delete": _database("A backup of a database instance was deleted"),
