@@ -59,7 +59,7 @@ def test_k3s_starts_again_after_a_reboot():
         unit = got["/etc/systemd/system/k3s.service"]["content"].splitlines()
         for line in (f"ExecStart=/usr/local/bin/k3s {role}", "Restart=always", "Delegate=yes", "KillMode=process", "WantedBy=multi-user.target"):
             assert line in unit, line
-        assert yaml.safe_load(cfg)["runcmd"] == [["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", "--no-block", "k3s", "cloudx-k3s-report", *more]]
+        assert yaml.safe_load(cfg)["runcmd"] == [["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", "--no-block", "k3s", "cloudx-k3s-report", "cloudx-csi", *more]]
         for path, f in got.items():
             if path.endswith(".service"):
                 assert "WantedBy=multi-user.target" in f["content"] and not re.search(r"[{}]", f["content"]), path
@@ -136,3 +136,17 @@ def test_what_did_not_work_is_tried_again(tmp_path, got):
     unit = got["/etc/systemd/system/cloudx-k3s-report.service"]["content"]
     assert "k3s.service" not in unit   # the word of systemd that K3s has started can come long after the node is Ready
     assert "Restart=on-failure" in unit and "StartLimitIntervalSec=0" in unit and f"ConditionPathExists=!{REPORTED}" in unit
+
+
+def test_every_node_has_the_volume_driver():
+    """Only an image that was built with its parts starts it; the program itself comes from CloudX at every start."""
+    for got, header in ((M, f"X-Cluster-Agent: {AGENT}"), (W, f"X-Cluster-Token: {JOIN}")):
+        unit = got["/etc/systemd/system/cloudx-csi.service"]["content"].splitlines()
+        assert "ConditionPathExists=/usr/local/share/cloudx/csi.yaml" in unit and "Restart=always" in unit and "WantedBy=multi-user.target" in unit
+        assert "ExecStart=/usr/bin/python3 -I /usr/local/lib/cloudx-csi.py" in unit
+        assert any(line.startswith("ExecStartPre=/usr/bin/curl -sf ") and "/etc/cloudx-csi.curl" in line for line in unit)
+        curl = got["/etc/cloudx-csi.curl"]
+        assert curl["permissions"] == "0600" and curl["content"] == f'header = "{header}"\nurl = "{URL}/csi"\n'
+    for text in (render_master(**MASTER), render_worker(**WORKER)):
+        (_, start) = yaml.safe_load(text)["runcmd"]
+        assert "cloudx-csi" in start

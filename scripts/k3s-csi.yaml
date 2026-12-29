@@ -1,0 +1,85 @@
+# Volumes of CloudX in a Kubernetes cluster. build-k3s-image.sh puts this file and the images that it names into the image of the nodes;
+# the driver itself (services/k8s_engine/app/csi.py) runs on every node, outside of Kubernetes, and gives this file to K3s on the masters.
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata: {name: csi.cloudx.io}
+spec: {attachRequired: true, podInfoOnMount: false, fsGroupPolicy: File, volumeLifecycleModes: [Persistent]}
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: cloudx}
+provisioner: csi.cloudx.io
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: cloudx-csi, namespace: kube-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: cloudx-csi}
+rules:
+  - {apiGroups: [""], resources: ["persistentvolumes"], verbs: ["get", "list", "watch", "create", "patch", "delete"]}
+  - {apiGroups: [""], resources: ["persistentvolumeclaims"], verbs: ["get", "list", "watch", "update"]}
+  - {apiGroups: [""], resources: ["persistentvolumeclaims/status"], verbs: ["patch"]}
+  - {apiGroups: [""], resources: ["pods", "nodes"], verbs: ["get", "list", "watch"]}
+  - {apiGroups: [""], resources: ["events"], verbs: ["list", "watch", "create", "update", "patch"]}
+  - {apiGroups: ["storage.k8s.io"], resources: ["storageclasses", "csinodes", "volumeattributesclasses"], verbs: ["get", "list", "watch"]}
+  - {apiGroups: ["storage.k8s.io"], resources: ["volumeattachments"], verbs: ["get", "list", "watch", "patch"]}
+  - {apiGroups: ["storage.k8s.io"], resources: ["volumeattachments/status"], verbs: ["patch"]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: cloudx-csi}
+subjects: [{kind: ServiceAccount, name: cloudx-csi, namespace: kube-system}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cloudx-csi}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: cloudx-csi, namespace: kube-system}
+rules:
+  - {apiGroups: ["coordination.k8s.io"], resources: ["leases"], verbs: ["get", "list", "watch", "create", "update", "delete"]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: cloudx-csi, namespace: kube-system}
+subjects: [{kind: ServiceAccount, name: cloudx-csi, namespace: kube-system}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cloudx-csi}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: cloudx-csi, namespace: kube-system}
+spec:
+  selector: {matchLabels: {app: cloudx-csi}}
+  template:
+    metadata: {labels: {app: cloudx-csi}}
+    spec:
+      serviceAccountName: cloudx-csi
+      priorityClassName: system-cluster-critical
+      nodeSelector: {node-role.kubernetes.io/control-plane: "true"}
+      tolerations: [{operator: Exists}]
+      containers:
+        - name: provisioner
+          image: registry.k8s.io/sig-storage/csi-provisioner:v6.4.1
+          imagePullPolicy: IfNotPresent
+          args: [--csi-address=/csi/csi.sock, --timeout=60s, --leader-election, --leader-election-namespace=kube-system, --retry-interval-max=30s, --extra-create-metadata, --default-fstype=ext4]
+          securityContext: {runAsUser: 0, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 5m, memory: 20Mi}}
+          volumeMounts: [{name: driver, mountPath: /csi}]
+        - name: attacher
+          image: registry.k8s.io/sig-storage/csi-attacher:v4.13.1
+          imagePullPolicy: IfNotPresent
+          args: [--csi-address=/csi/csi.sock, --timeout=100s, --leader-election, --leader-election-namespace=kube-system, --retry-interval-max=30s]
+          securityContext: {runAsUser: 0, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 5m, memory: 20Mi}}
+          volumeMounts: [{name: driver, mountPath: /csi}]
+        - name: resizer
+          image: registry.k8s.io/sig-storage/csi-resizer:v2.3.1
+          imagePullPolicy: IfNotPresent
+          args: [--csi-address=/csi/csi.sock, --timeout=60s, --leader-election, --leader-election-namespace=kube-system, --retry-interval-max=30s]
+          securityContext: {runAsUser: 0, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 5m, memory: 20Mi}}
+          volumeMounts: [{name: driver, mountPath: /csi}]
+      volumes: [{name: driver, hostPath: {path: /var/lib/kubelet/plugins/csi.cloudx.io, type: DirectoryOrCreate}}]

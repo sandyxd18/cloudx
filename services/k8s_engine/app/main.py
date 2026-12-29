@@ -27,6 +27,7 @@ from shared.schema import require_schema
 log = logging.getLogger("k8s-engine-api")
 AGENT = (Path(__file__).parent / "agent.py").read_bytes()   # the program that runs on the master of every cluster
 AGENT_VERSION = hashlib.sha256(AGENT).hexdigest()
+CSI = (Path(__file__).parent / "csi.py").read_bytes()       # the driver of the volumes, on every node
 ROLLING = ("UPGRADING", "REPLACING")   # nodes are replaced one at a time
 K3S_VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)\+k3s(\d+)")
 EMPTY = datetime.timedelta(seconds=300)   # for the pods of a master to move, no matter how many agents take turns at it; then it leaves etcd
@@ -727,6 +728,14 @@ def _of_agent(cls_id: str, request: Request, db: Session = Depends(get_db)) -> K
 @app.get("/internal/k8s-engine/clusters/{cls_id}/agent")
 def internal_agent_program(cls: K8sCluster = Depends(_of_agent)):
     return Response(AGENT, media_type="text/x-python")
+
+@app.get("/internal/k8s-engine/clusters/{cls_id}/csi")
+def internal_csi_program(cls_id: str, request: Request, db: Session = Depends(get_db)):
+    """For every node: it has no secret in it."""
+    cls = db.get(K8sCluster, cls_id)
+    if not cls or not any(token_matches(_hash(request.headers.get(name, "")), known or "") for name, known in (("X-Cluster-Agent", cls.agent_hash), ("X-Cluster-Token", cls.join_hash))):
+        raise HTTPException(status_code=401, detail="Invalid or missing token")
+    return Response(CSI, media_type="text/x-python")
 
 class AgentNode(BaseModel):
     name: str = Field(max_length=253)

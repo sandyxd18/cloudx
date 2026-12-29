@@ -191,3 +191,21 @@ def test_volumes_stay_when_a_cluster_goes_unless_they_are_to_go(c):
     assert c.k.c.delete(f"/clusters/{c.cid}?volumes=true", headers=AUTH).status_code == 202
     assert c.k.internal(c.cid)["drop_volumes"] == [vid]
     assert c.make(name="pvc-new").status_code == 409
+
+
+def test_every_node_of_the_cluster_gets_the_driver_and_nobody_else(c):
+    get = lambda **headers: c.k.c.get(f"/internal/k8s-engine/clusters/{c.cid}/csi", headers={name.replace("_", "-"): v for name, v in headers.items()})   # noqa: E731
+    tokens = c.k.peers.tokens()
+    for headers in ({"X_Cluster_Agent": tokens["agent"]}, {"X_Cluster_Token": tokens["join"]}):
+        r = get(**headers)
+        assert r.status_code == 200 and "csi.cloudx.io" in r.text
+        compile(r.text, "csi.py", "exec")
+    for headers in ({}, {"X_Cluster_Token": "wrong"}, {"X_Cluster_Agent": tokens["join"]}, {"X_Cluster_Token": tokens["agent"]}, {"X_Cluster_Token": ""}):
+        assert get(**headers).status_code == 401
+
+
+def test_the_token_of_a_worker_does_not_reach_the_volumes(c):
+    vid = c.ready()
+    for method, path in (("GET", f"/{vid}"), ("DELETE", f"/{vid}")):
+        r = c.k.c.request(method, f"/internal/k8s-engine/clusters/{c.cid}/volumes{path}", headers={"X-Cluster-Token": c.k.peers.tokens()["join"]})
+        assert r.status_code == 401
