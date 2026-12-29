@@ -41,6 +41,10 @@ def _cluster(description: str, **kw) -> EventType:
     return EventType("cluster", "cluster_id", description, **kw)
 
 
+def _database(description: str, **kw) -> EventType:
+    return EventType("database", "database_id", description, **kw)
+
+
 def _share(description: str, **kw) -> EventType:
     return EventType("share", "share_id", description, **kw)
 
@@ -102,6 +106,13 @@ TYPES: dict[str, EventType] = {
     "cluster.update": _cluster("A Kubernetes cluster is ready to use, or its number of workers was changed; `change` says which"),
     "cluster.error": _cluster("A Kubernetes cluster could not be made or scaled; the reason is in the payload"),
     "cluster.delete": _cluster("A Kubernetes cluster and its servers were deleted", ends_resource=True),
+    "database.create": _database("A database instance is being made; `backup_id` is there when it comes from a backup"),
+    "database.update": _database("A database instance is ready or was changed; `change` says what, and `target` which user or database"),
+    "database.error": _database("A database instance could not be made, changed or deleted, or its server is gone; the reason is in the payload"),
+    "database.delete": _database("A database instance and what it ran on were deleted", ends_resource=True),
+    "database.backup.create": _database("A backup of a database instance is being made"),
+    "database.backup.error": _database("A backup of a database instance failed; the reason is in the payload"),
+    "database.backup.delete": _database("A backup of a database instance was deleted"),
     "host.down": EventType("host", "host", "A compute node is down, and its protected servers are moved; `source` is who said so"),
     "host.degraded": EventType("host", "host", "A service of a compute node does not work, and the node gets no new servers; `reason` says which. Its servers run on"),
     "host.healthy": EventType("host", "host", "The services of a compute node work again, and it gets new servers"),

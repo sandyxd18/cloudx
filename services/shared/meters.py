@@ -32,5 +32,9 @@ METERS: dict[str, Meter] = {
     "lb_errors_5xx": Meter("load_balancer", "req/s", "Requests answered with 5xx (ALB)"),
     "lb_members_healthy": Meter("load_balancer", "count", "Members of its pools that pass their health check"),
     "lb_members_total": Meter("load_balancer", "count", "Members of its pools"),
+    "db_up": Meter("database", "count", "1 when the database answers on its server, 0 when it does not"),
+    "db_connections": Meter("database", "count", "Open connections"),
+    "db_connections_percent": Meter("database", "%", "Open connections, of the most that its settings allow"),
+    "db_disk_percent": Meter("database", "%", "Use of the disk that holds the data"),
 }
-RESOURCE_TYPES = ("server", "volume", "load_balancer")
+RESOURCE_TYPES = ("server", "volume", "load_balancer", "database")

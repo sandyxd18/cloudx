@@ -92,7 +92,7 @@ class Engine:
             try:
                 self.sql("SELECT 1")
                 return None
-            except Exception:
+            except Exception:  # best-effort: it is still starting
                 if time.monotonic() >= end:
                     return "it does not answer"
                 time.sleep(1)

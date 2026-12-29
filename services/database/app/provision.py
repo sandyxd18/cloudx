@@ -20,6 +20,7 @@ from sqlalchemy import or_, text, update
 from shared import catalog
 from shared.db_cloudinit import PORTS, READY, render, verifier
 from shared.db_validate import check_cidr
+from shared.events import about
 from shared.refs import path_ref
 
 log = logging.getLogger("database-api")
@@ -38,6 +39,24 @@ BEAT = 15                       # seconds between two signs of life of a thread
 LOST = timedelta(minutes=2)     # after which its work is taken for abandoned
 
 AGAIN = "the change did not end, ask for it again: "   # how the error of such an instance begins
+
+_rpc = None
+
+def publish_event(event_type: str, payload: dict) -> None:
+    """Never raises: a broker that is away does not fail a database."""
+    global _rpc
+    try:
+        if _rpc is None:
+            from shared.rpc import RPCClient
+            _rpc = RPCClient()
+        _rpc.publish_event(event_type, payload)
+    except Exception as exc:
+        log.warning("event %s not sent: %s", event_type, exc)
+
+def event(i, current: dict | None = None, **more) -> dict:
+    """The payload of an event about an instance, or about a backup of one; make it before the commit."""
+    backup = hasattr(i, "volume_backup_id")
+    return {"database_id": i.instance_id if backup else i.id, **({"backup_id": i.id} if backup else {}), "name": i.name, "engine": i.engine, **about(i.project_id, current), **more}
 
 class Failure(RuntimeError):
     pass
@@ -132,6 +151,10 @@ def _fail(sf, Inst, iid, exc, unless: tuple = ()):
     with sf() as db:
         db.execute(update(Inst).where(Inst.id == iid, Inst.status.not_in(unless)).values(status="error", error=str(exc)[:300]))
         db.commit()
+        row = db.get(Inst, iid)
+        failed = event(row, reason=row.error) if row and row.status == "error" else None
+    if failed:
+        publish_event("database.error", failed)
 
 def backup_watch(sf, Backup, bid: str, api) -> None:
     """Follow the block-store backup until it is available or failed."""
@@ -142,13 +165,18 @@ def backup_watch(sf, Backup, bid: str, api) -> None:
 
 def _follow(sf, Backup, bid, api):
     with sf() as db:
-        vb = db.get(Backup, bid).volume_backup_id
+        row = db.get(Backup, bid)
+        vb, about_it = row.volume_backup_id, event(row)
+    error = None
     try:
         d = wait(lambda: (lambda x: x if x["status"] in ("available", "error") else None)(api.call("block", "GET", f"/backups/{vb}")),
                  TIMEOUT["backup"], "the volume backup")
-        _upd(sf, Backup, bid, status=d["status"], error=(d.get("error") or "backup failed") if d["status"] == "error" else None)
+        error = (d.get("error") or "backup failed") if d["status"] == "error" else None
     except Exception as exc:  # best-effort: record on the row; the user can delete the backup and retry
-        _upd(sf, Backup, bid, status="error", error=str(exc)[:300])
+        error = str(exc)[:300]
+    _upd(sf, Backup, bid, status="error" if error else "available", error=error)
+    if error:
+        publish_event("database.backup.error", {**about_it, "reason": error})
 
 def build(sf, Inst, iid: str, api, s: dict) -> None:
     if not (me := _claim(sf, Inst, iid, ("building",), reads(s["backup_id"]) if s.get("backup_id") else "")):
@@ -206,6 +234,8 @@ def _build(sf, Inst, iid, api, s):
         with sf() as db:
             db.execute(update(Inst).where(Inst.id == iid, Inst.status == "building").values(ip=d["ip"], status="active", ready_at=datetime.utcnow()))
             db.commit()
+            made = event(db.get(Inst, iid), change="active")
+        publish_event("database.update", made)
         return
     storage, nfs, vol, share_id = s["storage"], None, None, None
 
@@ -269,7 +299,7 @@ def change(sf, Inst, iid: str, api, was: str, flavor: str | None, size: int | No
         return
     with sf() as db:
         row = db.get(Inst, iid)
-        srv, vol = row.server_id, row.volume_id
+        srv, vol, about_it = row.server_id, row.volume_id, event(row)
 
     def server(*want):
         d = api.call("compute", "GET", f"/servers/{srv}")
@@ -325,9 +355,14 @@ def change(sf, Inst, iid: str, api, was: str, flavor: str | None, size: int | No
             error = str(exc)[:250]
         try:
             as_it_was()
-            _upd(sf, Inst, iid, status=was, error=error)
+            _upd(sf, Inst, iid, status=was, error=error, agent_seen_at=None)
         except Exception as exc:  # best-effort: the row says so; the same can be asked again
-            _upd(sf, Inst, iid, status="error", error=f"{AGAIN}{error or exc}"[:300])
+            error = f"{AGAIN}{error or exc}"[:300]
+            _upd(sf, Inst, iid, status="error", error=error)
+        if error:
+            publish_event("database.error", {**about_it, "reason": error})
+        else:
+            publish_event("database.update", {**about_it, "change": "size", **({"flavor": flavor} if flavor else {}), **({"size_gb": size} if size else {})})
 
 def _gone(api, svc, path):
     def check():
@@ -383,5 +418,8 @@ def _teardown(sf, Inst, iid, api):
         _upd(sf, Inst, iid, sg_id=None)
     with sf() as db:
         db.execute(text("DELETE FROM db_tasks WHERE instance_id = :i"), {"i": iid})
-        db.delete(db.get(Inst, iid))
+        row = db.get(Inst, iid)
+        gone = event(row)
+        db.delete(row)
         db.commit()
+    publish_event("database.delete", gone)

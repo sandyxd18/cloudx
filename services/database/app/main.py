@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 
+import requests
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -22,26 +23,32 @@ from sqlalchemy import JSON, Boolean, DateTime, Integer, String, UniqueConstrain
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker, object_session
 
-from shared.auth_middleware import CurrentUser, InternalAuth
+from shared import policy
+from shared.auth_middleware import InternalAuth
 from shared.catalog_http import install_catalog_error_handler
 from shared.cors import cors_origins
 from shared.db_cloudinit import PORTS, verifier
 from shared.db_validate import check_backend_storage, check_cidr, check_engine, check_name, check_object, check_password, check_size, gen_password
-from shared.domain import can_see, owns, visible_projects
+from shared.domain import can_see, check_domain_caps, lock_domain, owns, visible_projects
 from shared.db_settings import SETTINGS, check_settings, for_engine, from_engine
 from shared.internal import internal_headers, token_matches
+from shared.samples import Samples
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 
 from . import provision
+from .provision import event, publish_event
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/cloudx")
+AUTH_API_URL = os.getenv("AUTH_API_URL", "http://127.0.0.1:8005").rstrip("/")
 PUBLIC_URL = os.getenv("DATABASE_PUBLIC_URL", "http://127.0.0.1:8019").rstrip("/")
 ADMIN_USER = {"postgresql": "postgres", "mariadb": "root"}
 log = logging.getLogger("database-api")
 AGENT = (Path(__file__).parent / "agent.py").read_bytes()   # the program that runs on the server of every instance
 AGENT_VERSION = hashlib.sha256(AGENT).hexdigest()
 SILENT = timedelta(seconds=60)   # an agent that says nothing for so long: how its database is, is not known
+MEASURE = 30                     # seconds between two samples for telemetry-api
+samples = Samples()
 WAITING = 100                    # tasks of one instance
 
 engine = make_engine(DATABASE_URL)
@@ -131,6 +138,24 @@ def get_db():
         db.close()
 
 DB = Annotated[Session, Depends(get_db)]
+Caller = lambda action: Annotated[dict, Depends(policy.require(f"database:{action}"))]   # noqa: E731
+
+def _check_quota(db: Session, project_id: str) -> None:
+    """413 when the project, or its domain, has all its instances. Nobody else gets one in the project until the commit."""
+    try:
+        r = requests.get(f"{AUTH_API_URL}/internal/projects/{project_id}/quota", headers=internal_headers(), timeout=5)
+        r.raise_for_status()
+        limits = r.json()
+    except (requests.RequestException, ValueError) as exc:
+        log.warning("quota check skipped (auth-api): %s", exc)   # fails open like the other services
+        return
+
+    def used(ids: list[str]) -> int:
+        return db.scalar(select(func.count()).select_from(Instance).where(Instance.project_id.in_(ids)))
+    lock_domain(db, f"database:{project_id}")
+    check_domain_caps(db, limits.get("domain"), {"max_databases": (used, 1)})
+    if (cap := limits.get("max_databases")) is not None and used([project_id]) >= cap:
+        raise HTTPException(413, f"Quota exceeded: max_databases is {cap}")
 
 def run_async(fn, *args):  # tests replace this to run inline
     threading.Thread(target=fn, args=args, daemon=True).start()
@@ -178,6 +203,7 @@ def watch() -> None:
         except Exception as exc:  # best-effort: nobody knows how they are; asked again in 30 seconds
             log.warning("could not see how the databases are: %s", exc)
             continue
+        failed = []
         with SessionLocal() as db:
             for iid, was, error, rid in mine:
                 state = states.get(rid)
@@ -186,13 +212,17 @@ def watch() -> None:
                 status = FOLLOW[state]
                 why = None if status != "error" else f"{what} was deleted" if state is None else f"{what} is in {state}"
                 if (status, why) != (was, error):   # and nobody changed it in the meantime
-                    db.execute(update(Instance).where(Instance.id == iid, Instance.status == was).values(status=status, error=why))
+                    new = {"status": status, "error": why, **({"agent_seen_at": None} if status != was else {})}   # what the agent said before does not count
+                    if db.execute(update(Instance).where(Instance.id == iid, Instance.status == was).values(**new)).rowcount and why and was != "error":
+                        failed.append(event(db.get(Instance, iid), reason=why))
             db.commit()
+        for payload in failed:
+            publish_event("database.error", payload)
 
 def _sweeps() -> None:
     while True:
         time.sleep(30)
-        for work in (sweep, watch):
+        for work in (sweep, watch, samples.flush):
             try:
                 work()
             except Exception as exc:  # the database is away for a moment
@@ -287,7 +317,7 @@ def _auth_headers(request: Request) -> dict:
     return h
 
 @app.post("/instances", status_code=201)
-def create_instance(body: InstanceIn, request: Request, current: CurrentUser, db: DB):
+def create_instance(body: InstanceIn, request: Request, current: Caller("instance:create"), db: DB):
     try:
         check_backend_storage(body.backend, body.storage)
         if body.engine == "postgresql" and body.storage == "file":
@@ -303,18 +333,20 @@ def create_instance(body: InstanceIn, request: Request, current: CurrentUser, db
     i = Instance(name=body.name, project_id=_pid(current), engine=body.engine, backend=body.backend, storage=body.storage,
                  network_id=body.network_id, size_gb=body.size_gb, image=body.image, flavor=body.flavor,
                  allowed_cidr=body.allowed_cidr)
+    _check_quota(db, i.project_id)
     db.add(i)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "Database instance name already exists") from None
+    publish_event("database.create", event(i, current))
     spec = {**body.model_dump(), "password": password, "public_url": PUBLIC_URL}
     run_async(provision.build, SessionLocal, Instance, i.id, make_api(headers), spec)
     return _out(i, password)
 
 @app.get("/instances")
-def list_instances(current: CurrentUser, db: DB):
+def list_instances(current: Caller("instance:list"), db: DB):
     ids = visible_projects(current)
     q = select(Instance).order_by(Instance.created_at)
     if ids is not None:
@@ -324,11 +356,11 @@ def list_instances(current: CurrentUser, db: DB):
     return {"items": [_out(i, restarts=restarts) for i in rows]}
 
 @app.get("/instances/{iid}")
-def get_instance(iid: str, current: CurrentUser, db: DB):
+def get_instance(iid: str, current: Caller("instance:show"), db: DB):
     return _out(_get(db, iid, current))
 
 @app.delete("/instances/{iid}", status_code=202)
-def delete_instance(iid: str, request: Request, current: CurrentUser, db: DB):
+def delete_instance(iid: str, request: Request, current: Caller("instance:delete"), db: DB):
     i = _get(db, iid, current, write=True)
     if i.status == "deleting":
         raise HTTPException(409, "Database instance is already being deleted")
@@ -349,7 +381,7 @@ class ChangeIn(BaseModel):
         return check_size(v) if v is not None else v
 
 @app.patch("/instances/{iid}", status_code=202)
-def change_instance(iid: str, body: ChangeIn, request: Request, current: CurrentUser, db: DB):
+def change_instance(iid: str, body: ChangeIn, request: Request, current: Caller("instance:update"), db: DB):
     """Another flavor, or a larger volume. The database is away while its server stops for it."""
     i = _get(db, iid, current, write=True)
     if i.backend != "vm":
@@ -382,17 +414,19 @@ def _power(iid: str, action: str, request: Request, current: dict, db: Session) 
     except provision.Failure as exc:
         raise HTTPException(502, str(exc)) from None
     # not over a delete that came in the meantime
-    db.execute(update(Instance).where(Instance.id == iid, Instance.status == want).values(status="stopped" if action == "stop" else "active"))
+    db.execute(update(Instance).where(Instance.id == iid, Instance.status == want).values(
+        status="stopped" if action == "stop" else "active", agent_seen_at=None))   # what the agent said before does not count any more
     db.commit()
     db.refresh(i)
+    publish_event("database.update", event(i, current, change=action))
     return _out(i)
 
 @app.post("/instances/{iid}/start")
-def start_instance(iid: str, request: Request, current: CurrentUser, db: DB):
+def start_instance(iid: str, request: Request, current: Caller("instance:start"), db: DB):
     return _power(iid, "start", request, current, db)
 
 @app.post("/instances/{iid}/stop")
-def stop_instance(iid: str, request: Request, current: CurrentUser, db: DB):
+def stop_instance(iid: str, request: Request, current: Caller("instance:stop"), db: DB):
     return _power(iid, "stop", request, current, db)
 
 # ── the agent on the server, and through it the users and databases ──
@@ -447,22 +481,38 @@ class Report(BaseModel):
     disk: Disk
     done: dict[int, Annotated[str, Field(max_length=300)] | None] = Field({}, max_length=WAITING)   # id of a task -> what went wrong
 
+def _measure(i: Instance, body: Report) -> None:
+    found = {"db_up": 1 if body.seen else 0}
+    if body.disk.size:
+        found["db_disk_percent"] = round(100 * body.disk.used / body.disk.size, 2)
+    if body.seen:
+        found["db_connections"] = body.seen.connections
+        if body.seen.max_connections:
+            found["db_connections_percent"] = round(100 * body.seen.connections / body.seen.max_connections, 2)
+    samples.add("database", i.id, i.project_id, found)
+
 @app.post("/internal/db-agent/{iid}/sync")
 def agent_sync(body: Report, i: Agent, db: DB):
     """How the database is, and what there is to do."""
+    first = 0
     now, new = datetime.utcnow(), {"agent_seen_at": datetime.utcnow(), "agent_error": None if body.seen else body.error or "it does not answer"}
     if body.seen:
         new["seen"] = {**body.seen.model_dump(), "disk": body.disk.model_dump()}
+    if not i.agent_seen_at or int(i.agent_seen_at.timestamp()) // MEASURE != int(now.timestamp()) // MEASURE:
+        _measure(i, body)
     db.execute(update(Instance).where(Instance.id == i.id).values(**new), execution_options={"synchronize_session": False})
     if body.seen:   # the first time: it is ready
-        db.execute(update(Instance).where(Instance.id == i.id, Instance.status == "building").values(status="active", ready_at=now), execution_options={"synchronize_session": False})
+        first = db.execute(update(Instance).where(Instance.id == i.id, Instance.status == "building").values(status="active", ready_at=now), execution_options={"synchronize_session": False}).rowcount
     for tid, error in body.done.items():
         mine = (Task.id == tid, Task.instance_id == i.id)
         db.execute(update(Task).where(*mine).values(error=error) if error else delete(Task).where(*mine))
     if body.seen and body.seen.settings is not None and not any(t.kind == "configure" and not t.error for t in _tasks(db, i.id)):
         real = from_engine(i.engine, body.seen.settings)   # not what was asked for when the engine did not start with it
         db.execute(update(Instance).where(Instance.id == i.id).values(settings=real), execution_options={"synchronize_session": False})
+    ready = event(i, change="active") if first else None
     db.commit()
+    if ready:
+        publish_event("database.update", ready)
     return {"version": AGENT_VERSION, "tasks": [{"id": t.id, "kind": t.kind, "args": t.args} for t in _tasks(db, i.id) if not t.error]}
 
 def _tasks(db: Session, iid: str) -> list[Task]:
@@ -476,14 +526,16 @@ def _guest(db: Session, iid: str, current: dict, write: bool = False) -> Instanc
         raise HTTPException(409, f"The database cannot be changed now: the instance is {i.status}, and the database is {_health(i) or 'not running'}")
     return i
 
-def _ask(db: Session, i: Instance, kind: str, target: str, **args) -> None:
+def _ask(db: Session, i: Instance, current: dict, kind: str, target: str, **args) -> None:
     """Something for the agent. What failed for the same user or database before is not of interest any more."""
     db.scalar(select(Instance.id).where(Instance.id == i.id).with_for_update())
     db.execute(delete(Task).where(Task.instance_id == i.id, Task.target == target, Task.error.is_not(None)))
     if db.scalar(select(func.count()).select_from(Task).where(Task.instance_id == i.id, Task.error.is_(None))) >= WAITING:
         raise HTTPException(429, "The agent has enough to do; try again later")
     db.add(Task(instance_id=i.id, kind=kind, target=target, args=args))
+    asked = event(i, current, change=kind, **({"target": t} if (t := target.partition("/")[2]) else {}))
     db.commit()
+    publish_event("database.update", asked)
 
 DOING = {"create_user": "creating", "create_database": "creating", "delete_user": "deleting", "delete_database": "deleting"}
 
@@ -527,30 +579,30 @@ class UserIn(PasswordIn, DatabaseIn):
     databases: list[str] = Field([], max_length=50)
 
 @app.get("/instances/{iid}/databases")
-def list_databases(iid: str, current: CurrentUser, db: DB):
+def list_databases(iid: str, current: Caller("database:list"), db: DB):
     return {"items": sorted(_objects(db, _guest(db, iid, current), "database").values(), key=lambda d: d["name"])}
 
 @app.post("/instances/{iid}/databases", status_code=202)
-def create_database(iid: str, body: DatabaseIn, current: CurrentUser, db: DB):
+def create_database(iid: str, body: DatabaseIn, current: Caller("database:create"), db: DB):
     i = _guest(db, iid, current, write=True)
     if _objects(db, i, "database").get(body.name, {"status": "error"})["status"] != "error":
         raise HTTPException(409, f"There is a database {body.name} already")
-    _ask(db, i, "create_database", f"database/{body.name}", database=body.name)
+    _ask(db, i, current, "create_database", f"database/{body.name}", database=body.name)
     return _object(db, i, "database", body.name)
 
 @app.delete("/instances/{iid}/databases/{name}", status_code=202)
-def delete_database(iid: str, name: str, current: CurrentUser, db: DB):
+def delete_database(iid: str, name: str, current: Caller("database:delete"), db: DB):
     i = _guest(db, iid, current, write=True)
     _object(db, i, "database", name)
-    _ask(db, i, "delete_database", f"database/{_named(name)}", database=name)
+    _ask(db, i, current, "delete_database", f"database/{_named(name)}", database=name)
     return _object(db, i, "database", name)
 
 @app.get("/instances/{iid}/users")
-def list_users(iid: str, current: CurrentUser, db: DB):
+def list_users(iid: str, current: Caller("user:list"), db: DB):
     return {"items": sorted(_objects(db, _guest(db, iid, current), "user").values(), key=lambda u: u["name"])}
 
 @app.post("/instances/{iid}/users", status_code=202)
-def create_user(iid: str, body: UserIn, current: CurrentUser, db: DB):
+def create_user(iid: str, body: UserIn, current: Caller("user:create"), db: DB):
     """The password is in this answer only."""
     i = _guest(db, iid, current, write=True)
     if _objects(db, i, "user").get(body.name, {"status": "error"})["status"] != "error":
@@ -558,45 +610,45 @@ def create_user(iid: str, body: UserIn, current: CurrentUser, db: DB):
     for d in body.databases:
         _object(db, i, "database", _named(d))
     pw = _password(body.password)
-    _ask(db, i, "create_user", f"user/{body.name}", user=body.name, password_hash=verifier(i.engine, pw), databases=body.databases)
+    _ask(db, i, current, "create_user", f"user/{body.name}", user=body.name, password_hash=verifier(i.engine, pw), databases=body.databases)
     return {**_object(db, i, "user", body.name), "password": pw}
 
 @app.delete("/instances/{iid}/users/{name}", status_code=202)
-def delete_user(iid: str, name: str, current: CurrentUser, db: DB):
+def delete_user(iid: str, name: str, current: Caller("user:delete"), db: DB):
     i = _guest(db, iid, current, write=True)
     _object(db, i, "user", name)
-    _ask(db, i, "delete_user", f"user/{_named(name)}", user=name)
+    _ask(db, i, current, "delete_user", f"user/{_named(name)}", user=name)
     return _object(db, i, "user", name)
 
 @app.post("/instances/{iid}/users/{name}/password", status_code=202)
-def change_password(iid: str, name: str, body: PasswordIn, current: CurrentUser, db: DB):
+def change_password(iid: str, name: str, body: PasswordIn, current: Caller("user:update"), db: DB):
     i = _guest(db, iid, current, write=True)
     _object(db, i, "user", name)
     pw = _password(body.password)
-    _ask(db, i, "set_password", f"user/{_named(name)}", user=name, password_hash=verifier(i.engine, pw))
+    _ask(db, i, current, "set_password", f"user/{_named(name)}", user=name, password_hash=verifier(i.engine, pw))
     return {**_object(db, i, "user", name), "password": pw}
 
 def _access(iid: str, name: str, database: str, kind: str, current: dict, db: Session) -> dict:
     i = _guest(db, iid, current, write=True)
     _object(db, i, "user", name)
     _object(db, i, "database", database)
-    _ask(db, i, kind, f"user/{_named(name)}", user=name, database=_named(database))
+    _ask(db, i, current, kind, f"user/{_named(name)}", user=name, database=_named(database))
     return _object(db, i, "user", name)
 
 @app.put("/instances/{iid}/users/{name}/databases/{database}", status_code=202)
-def grant_access(iid: str, name: str, database: str, current: CurrentUser, db: DB):
+def grant_access(iid: str, name: str, database: str, current: Caller("user:update"), db: DB):
     return _access(iid, name, database, "grant", current, db)
 
 @app.delete("/instances/{iid}/users/{name}/databases/{database}", status_code=202)
-def revoke_access(iid: str, name: str, database: str, current: CurrentUser, db: DB):
+def revoke_access(iid: str, name: str, database: str, current: Caller("user:update"), db: DB):
     return _access(iid, name, database, "revoke", current, db)
 
 @app.post("/instances/{iid}/reset-password", status_code=202)
-def reset_password(iid: str, body: PasswordIn, current: CurrentUser, db: DB):
+def reset_password(iid: str, body: PasswordIn, current: Caller("instance:reset_password"), db: DB):
     """A new password of the admin, in this answer only."""
     i = _guest(db, iid, current, write=True)
     pw = _password(body.password)
-    _ask(db, i, "reset_admin", "admin/", password_hash=verifier(i.engine, pw))
+    _ask(db, i, current, "reset_admin", "admin/", password_hash=verifier(i.engine, pw))
     return {"admin_user": ADMIN_USER[i.engine], "password": pw}
 
 def _about_engine(db: Session, i: Instance, kind: str) -> dict:
@@ -609,14 +661,14 @@ def _settings(db: Session, i: Instance) -> dict:
             "available": [{"name": n, "min": a, "max": z, "unit": u, "description": d} for n, (a, z, u, d) in SETTINGS[i.engine].items()]}
 
 @app.get("/instances/{iid}/settings")
-def show_settings(iid: str, current: CurrentUser, db: DB):
+def show_settings(iid: str, current: Caller("setting:show"), db: DB):
     return _settings(db, _guest(db, iid, current))
 
 class SettingsIn(BaseModel):
     settings: dict[str, int | None] = Field(max_length=50)   # null: back to the default
 
 @app.patch("/instances/{iid}/settings", status_code=202)
-def change_settings(iid: str, body: SettingsIn, current: CurrentUser, db: DB):
+def change_settings(iid: str, body: SettingsIn, current: Caller("setting:update"), db: DB):
     i = _guest(db, iid, current, write=True)
     db.refresh(i, with_for_update=True)
     new = {k: v for k, v in {**(i.settings or {}), **body.settings}.items() if v is not None}
@@ -625,16 +677,16 @@ def change_settings(iid: str, body: SettingsIn, current: CurrentUser, db: DB):
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     i.settings = new
-    _ask(db, i, "configure", "settings/", settings=for_engine(i.engine, new))
+    _ask(db, i, current, "configure", "settings/", settings=for_engine(i.engine, new))
     return _settings(db, i)
 
 @app.post("/instances/{iid}/restart", status_code=202)
-def restart_instance(iid: str, current: CurrentUser, db: DB):
+def restart_instance(iid: str, current: Caller("instance:restart"), db: DB):
     """The database, not its server."""
     i = _guest(db, iid, current, write=True)
     if iid in (r := _restarts(db, iid)) and not r[iid]:
         raise HTTPException(409, "It is being restarted")
-    _ask(db, i, "restart", "restart/")
+    _ask(db, i, current, "restart", "restart/")
     return _out(i)
 
 def _named(name: str) -> str:
@@ -697,7 +749,7 @@ class RestoreIn(BaseModel):
         return check_cidr(v) if v is not None else v
 
 @app.post("/instances/{iid}/backups", status_code=202)
-def create_backup(iid: str, body: BackupIn, request: Request, current: CurrentUser, db: DB, scheduled: bool = False):
+def create_backup(iid: str, body: BackupIn, request: Request, current: Caller("backup:create"), db: DB, scheduled: bool = False):
     i = _get(db, iid, current, write=True)
     if i.backend != "vm" or i.storage != "block":
         raise HTTPException(422, "backups are only supported for a vm with block storage")
@@ -716,6 +768,7 @@ def create_backup(iid: str, body: BackupIn, request: Request, current: CurrentUs
         db.commit()
         raise HTTPException(502, str(exc)) from None
     db.commit()
+    publish_event("database.backup.create", event(b, current))
     run_async(provision.backup_watch, SessionLocal, Backup, b.id, api)
     return _bout(b)
 
@@ -730,7 +783,7 @@ class ScheduleIn(BaseModel):
         return self
 
 @app.put("/instances/{iid}/backup-schedule")
-def set_backup_schedule(iid: str, body: ScheduleIn, current: CurrentUser, db: DB):
+def set_backup_schedule(iid: str, body: ScheduleIn, current: Caller("backup:schedule"), db: DB):
     i = _get(db, iid, current, write=True)
     if body.every_hours and (i.backend != "vm" or i.storage != "block"):
         raise HTTPException(422, "backups are only supported for a vm with block storage")
@@ -763,7 +816,7 @@ def backup_expired(db: DB):
     return {"items": out}
 
 @app.get("/backups")
-def list_backups(current: CurrentUser, db: DB):
+def list_backups(current: Caller("backup:list"), db: DB):
     ids = visible_projects(current)
     q = select(Backup).order_by(Backup.created_at)
     if ids is not None:
@@ -771,11 +824,11 @@ def list_backups(current: CurrentUser, db: DB):
     return {"items": [_bout(b) for b in db.scalars(q)]}
 
 @app.get("/backups/{bid}")
-def get_backup(bid: str, current: CurrentUser, db: DB):
+def get_backup(bid: str, current: Caller("backup:show"), db: DB):
     return _bout(_get_backup(db, bid, current))
 
 @app.delete("/backups/{bid}", status_code=202)
-def delete_backup(bid: str, request: Request, current: CurrentUser, db: DB):
+def delete_backup(bid: str, request: Request, current: Caller("backup:delete"), db: DB):
     b = _get_backup(db, bid, current, write=True)
     _hold(db, bid)
     if db.scalar(select(Instance.id).where(Instance.worker.endswith(provision.reads(bid)), Instance.beat_at > datetime.utcnow() - provision.LOST)):
@@ -785,12 +838,14 @@ def delete_backup(bid: str, request: Request, current: CurrentUser, db: DB):
             make_api(_auth_headers(request)).call("block", "DELETE", f"/backups/{b.volume_backup_id}", ok=(200, 202, 204, 404))
         except provision.Failure as exc:
             raise HTTPException(502, str(exc)) from None
+    gone = event(b, current)
     db.delete(b)
     db.commit()
+    publish_event("database.backup.delete", gone)
     return {"id": bid, "status": "deleting"}
 
 @app.post("/backups/{bid}/restore", status_code=201)
-def restore_backup(bid: str, body: RestoreIn, request: Request, current: CurrentUser, db: DB):
+def restore_backup(bid: str, body: RestoreIn, request: Request, current: Caller("backup:restore"), db: DB):
     b = _get_backup(db, bid, current, write=True)
     _hold(db, bid)
     if b.status != "available" or not b.volume_backup_id:
@@ -800,12 +855,14 @@ def restore_backup(bid: str, body: RestoreIn, request: Request, current: Current
     i = Instance(name=body.name, project_id=b.project_id, engine=b.engine, backend="vm", storage="block",
                  network_id=body.network_id, size_gb=b.size_gb, image=body.image, flavor=body.flavor,
                  allowed_cidr=body.allowed_cidr, worker=provision.reads(bid))
+    _check_quota(db, i.project_id)
     db.add(i)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "Database instance name already exists") from None
+    publish_event("database.create", event(i, current, backup_id=bid))
     spec = {"engine": b.engine, "backend": "vm", "storage": "block", "network_id": body.network_id, "size_gb": b.size_gb,
             "image": body.image, "flavor": body.flavor, "allowed_cidr": body.allowed_cidr, "password": password,
             "public_url": PUBLIC_URL, "backup_volume_id": b.volume_backup_id, "backup_id": bid, "restore": True}

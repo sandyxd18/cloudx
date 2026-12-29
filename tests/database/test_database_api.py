@@ -95,7 +95,9 @@ def db(monkeypatch, tmp_path):
     m.app.dependency_overrides[require_auth] = lambda: who
     m.app.dependency_overrides[require_internal] = lambda: None
     c = TestClient(m.app, headers={"X-Auth-Token": "t"})
-    c.who, c.fake, c.m = who, fake, m
+    c.who, c.fake, c.m, c.events = who, fake, m, []
+    for module in (m, m.provision):
+        monkeypatch.setattr(module, "publish_event", lambda t, p: c.events.append((t, p)))
     fake.on_server = lambda sid: None
     return c
 

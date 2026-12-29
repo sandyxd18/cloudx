@@ -29,7 +29,7 @@ def upgrade() -> None:
             sa.Column("target", sa.String(), nullable=False),
             sa.Column("args", sa.JSON(), nullable=False),
             sa.Column("error", sa.String(), nullable=True),
-            sa.Column("created_at", sa.DateTime(), server_default=sa.func.now()),
+            sa.Column("created_at", sa.DateTime(), nullable=False, server_default=sa.func.now()),
         )
 
 

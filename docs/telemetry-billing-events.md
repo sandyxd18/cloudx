@@ -6,7 +6,7 @@ This document describes the three CloudX observability services: **Telemetry** (
 
 | Service | Port | Database | Purpose |
 |---------|------|----------|---------|
-| `telemetry-api` | 8010 | `cloudx` | Stores and serves the metrics of servers, volumes and load balancers, the Prometheus endpoint `/metrics`, and alarms. |
+| `telemetry-api` | 8010 | `cloudx` | Stores and serves the metrics of servers, volumes, load balancers and databases, the Prometheus endpoint `/metrics`, and alarms. |
 | `telemetry-worker` | - | - | Measures the servers and volumes of its compute node every 30 seconds. |
 | `billing-api` | 8011 | `cloudx_billing` | Rating sheets, usage records, invoices, PDF/HTML. |
 | `billing-worker` | - | - | Tells billing-api every 5 minutes which resources there are, and asks for the monthly invoices. |
@@ -74,7 +74,7 @@ All services read `project_id` and `role` from the token.
 
 A **sample** is everything that was measured of one resource at one time: `{"resource_type": "server", "resource_id": "...", "project_id": "...", "timestamp": "...", "metrics": {"cpu_percent": 12.5, ...}}`.
 
-- `telemetry-worker` measures the servers of its node and the volumes that they use, `lb-worker` the ALBs on its node, and `load-balancer-api` the health of the members of NLBs. OVN counts no traffic, so there are no other metrics of an NLB.
+- `telemetry-worker` measures the servers of its node and the volumes that they use, `lb-worker` the ALBs on its node, `load-balancer-api` the health of the members of NLBs, and `database-api` passes on what the agents of the database instances on servers say. OVN counts no traffic, so there are no other metrics of an NLB.
 - A sample has the time of the measurement. The collectors keep samples for 10 minutes when telemetry-api does not answer, and send them later.
 - Samples are kept for 7 days. Every hour that is over is folded into one row per resource with the average, minimum, maximum and number of samples of each metric; those are kept for a year. Ranges of more than 24 hours are read from the hours. telemetry-api does this by itself every 10 minutes, on one controller at a time.
 - Size: about 1.1 GB for 100 servers and 7 days, and 90 MB per 100 servers and month of hours.
@@ -104,6 +104,10 @@ A **sample** is everything that was measured of one resource at one time: `{"res
 | `lb_errors_5xx` | load_balancer | req/s | Requests answered with 5xx (ALB) |
 | `lb_members_healthy` | load_balancer | count | Members of its pools that pass their health check |
 | `lb_members_total` | load_balancer | count | Members of its pools |
+| `db_up` | database | count | 1 when the database answers on its server, 0 when it does not |
+| `db_connections` | database | count | Open connections |
+| `db_connections_percent` | database | % | Open connections, of the most that its settings allow |
+| `db_disk_percent` | database | % | Use of the disk that holds the data |
 
 `memory_used_mb` comes from the guest: it needs the balloon driver, which Linux has. Without it the metric is missing. A volume that is attached to several servers is measured at the first one.
 
@@ -425,6 +429,13 @@ cloudx billing summary [project_id]
 | `cluster.update` | cluster | `change` is `active` when a cluster is ready to use, also after a scale, `workers` when a user gave it another `worker_count`, and `autoscale` when the autoscaler did |
 | `cluster.error` | cluster | A Kubernetes cluster could not be made or scaled; `reason` says why. After a scale it has the workers that joined |
 | `cluster.delete` | cluster | A Kubernetes cluster and its servers were deleted |
+| `database.create` | database | A database instance is being made; `backup_id` is there when it comes from a backup |
+| `database.update` | database | `change` is `active` when an instance is ready to use, `size` after another flavor or a larger volume, `start`, `stop`, `restart`, `configure` (its settings), `reset_admin` (the password of the administrator), or what was asked for a user or a database (`create_user`, `delete_user`, `set_password`, `grant`, `revoke`, `create_database`, `delete_database`), with its name in `target` |
+| `database.error` | database | An instance could not be made, changed or deleted, or its server failed or is gone; `reason` says why |
+| `database.delete` | database | An instance and what it ran on were deleted |
+| `database.backup.create` | database | A backup of an instance is being made; `backup_id` |
+| `database.backup.error` | database | A backup of an instance failed; `reason` says why |
+| `database.backup.delete` | database | A backup of an instance was deleted |
 | `share.create` | share | A file share is being created |
 | `share.update` | share | A file share is being resized or put back to a snapshot; `change` is `extend`, `shrink` or `revert` |
 | `share.error` | share | A file share does not work; `reason` says why. Sent once, it is tried again |
@@ -492,4 +503,4 @@ journalctl -u cloudx-event-api -f                                         # even
 ## Known limitations
 
 - **A resource that is made and deleted within 5 minutes** may not be billed. A server that is stopped while billing-worker is down is billed until the worker is back.
-- Not every action has an event: start, stop and reboot of a server only show as `server.update`, and snapshots, security groups, stacks, clusters and databases send none.
+- Not every action has an event: start, stop and reboot of a server only show as `server.update`, and snapshots, security groups and stacks send none.
