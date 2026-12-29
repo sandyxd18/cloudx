@@ -10,6 +10,7 @@ PostgreSQL and MariaDB as a VM or a container, created with one call. It covers 
 - The admin password is randomised when not given (`A-Za-z0-9_-`, 12-64 characters), returned once at create, and not stored. The server and the container are given only the hash that the engine keeps (SCRAM-SHA-256 for PostgreSQL, `mysql_native_password` for MariaDB), because every member of the project, a `reader` too, can read the user data of a server and the environment of a container. A hash can be guessed offline when the password is weak: leave the password out, or choose a random one.
 - Instances made by 1.0.43 or older show their password there. Change it in the database (`ALTER USER`); what is shown is then of no use.
 - Every 30 seconds the state of the server or container is followed: `stopped` when it was shut off, `error` when it failed or was deleted (`error` says which), and `active` again when it is back. This says nothing about the database process itself.
+- MariaDB on a VM does not look up the names of its clients (`skip-name-resolve`, as in the container image), so a user is limited to addresses, `'app'@'10.0.0.%'`, not to host names.
 
 ## Matrix
 

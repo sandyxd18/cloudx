@@ -53,6 +53,7 @@ _MY = """systemctl stop mariadb
 cat > /etc/mysql/mariadb.conf.d/99-cloudx.cnf <<CNF
 [mysqld]
 bind-address = 0.0.0.0
+skip-name-resolve
 CNF
 systemctl start mariadb
 mariadb -e "ALTER USER 'root'@'localhost' IDENTIFIED VIA mysql_native_password USING '{secret}'; CREATE USER IF NOT EXISTS 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; ALTER USER 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES"

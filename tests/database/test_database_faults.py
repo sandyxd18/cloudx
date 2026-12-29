@@ -188,3 +188,11 @@ def test_a_name_can_be_read(db, name):  # noqa: F811
 @pytest.mark.parametrize("name", ["a", "Data toko (2026)", "pelanggan-é", "x" * 128])
 def test_names_that_are_fine(db, name):  # noqa: F811
     assert db.post("/instances", json={**VM, "name": name}).status_code == 201
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_mariadb_does_not_look_up_the_names_of_its_clients(restore):
+    """A private address has no name: without an answer from the DNS the first login of every client waited 10 seconds."""
+    ud = render("mariadb", "block", "Abcdefghijk1_-x", "http://1.2.3.4:8019/internal/db-ready/x", "t", cidr="10.0.0.0/24", restore=restore)
+    conf = ud[ud.index("99-cloudx.cnf"):ud.index("\n      CNF")]
+    assert "[mysqld]" in conf and "skip-name-resolve" in conf
