@@ -189,7 +189,8 @@ def test_the_clock_of_the_server_counts(g, monkeypatch):
     g.agent.step()
     bid = backup(g)
     with g.m.SessionLocal() as s:
-        assert timedelta(minutes=59) < s.get(g.m.Backup, bid).from_at - datetime.utcnow() < timedelta(minutes=61)
+        at = s.get(g.m.Backup, bid).from_at
+    assert timedelta(minutes=59) < at - datetime.utcnow() < timedelta(minutes=61) and at.microsecond == 0   # what is shown can be asked for
 
 
 def test_restore(g):

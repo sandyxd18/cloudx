@@ -104,7 +104,6 @@ The image has both engines, neither of them running, and no database. Any Ubuntu
 ```
 cloudx database create pg --engine postgresql --backend vm --network <net> --image <img> --flavor small --storage block --size 5
 cloudx database list | show | start | stop | restart | resize | settings | reset-password | delete
-cloudx database db | user | backup | pitr | restore-to-time
 ```
 
 ## Backup and restore

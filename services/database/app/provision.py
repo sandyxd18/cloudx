@@ -178,7 +178,7 @@ def _follow(sf, Backup, bid, api):
     with sf() as db:   # what is in the copy was written before now; the logs have the time of the server, whose clock can differ
         ahead = db.scalar(text("SELECT seen FROM db_instances WHERE id = :i"), {"i": about_it["database_id"]})
     ahead = ((json.loads(ahead) if isinstance(ahead, str) else ahead) or {}).get("ahead", 0)
-    _upd(sf, Backup, bid, status="error" if error else "available", error=error, from_at=datetime.utcnow() + timedelta(seconds=ahead))
+    _upd(sf, Backup, bid, status="error" if error else "available", error=error, from_at=(datetime.utcnow() + timedelta(seconds=ahead + 1)).replace(microsecond=0))
     if error:
         publish_event("database.backup.error", {**about_it, "reason": error})
 
