@@ -140,13 +140,13 @@ def _payload(**extra):
 def test_attach_defines_the_secret_before_attaching_with_it(attach, tmp_path, monkeypatch):
     monkeypatch.setattr(type(volume_manager.Path("/")), "exists", lambda self: True)
     volume_manager.attach_volume(_payload(encryption_key_id=KEY), rpc=None)
-    assert attach == [("ensure", KEY, PASS), ("attach", {"encryption_secret": "u-1"})]
+    assert attach == [("ensure", KEY, PASS), ("attach", {"serial": "v1", "encryption_secret": "u-1"})]
 
 
 def test_attach_of_a_plain_volume_does_not_touch_keys_or_pass_the_argument(attach, monkeypatch):
     monkeypatch.setattr(type(volume_manager.Path("/")), "exists", lambda self: True)
     volume_manager.attach_volume(_payload(), rpc=None)
-    assert attach == [("attach", {})]
+    assert attach == [("attach", {"serial": "v1"})]
 
 
 def test_a_failed_attach_drops_the_secret_it_defined(attach, monkeypatch):

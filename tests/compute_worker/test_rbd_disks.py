@@ -119,10 +119,10 @@ def test_an_rbd_volume_is_never_treated_as_remote(monkeypatch):
 def test_an_rbd_volume_can_be_attached(monkeypatch, ceph_conf, cephx):
     attached = []
     monkeypatch.setattr(volume_manager, "COMPUTE_HOST", "compute01")
-    monkeypatch.setattr(volume_manager.libvirt_driver, "attach_disk", lambda dom, path, target, fmt: attached.append((dom, str(path), target, fmt)))
+    monkeypatch.setattr(volume_manager.libvirt_driver, "attach_disk", lambda dom, path, target, fmt, serial: attached.append((dom, str(path), target, fmt, serial)))
     payload = {"libvirt_domain_name": "dom", "volume": {"volume_id": "v1", "path": "rbd:volumes/vol-1", "host": "infra01", "target_dev": "sdb"}}
 
     result = volume_manager.attach_volume(payload, FailingRpc())
 
-    assert attached == [("dom", "rbd:volumes/vol-1", "sdb", "raw")]
+    assert attached == [("dom", "rbd:volumes/vol-1", "sdb", "raw", "v1")]
     assert result["path"] == "rbd:volumes/vol-1"

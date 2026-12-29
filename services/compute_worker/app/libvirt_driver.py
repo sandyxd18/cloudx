@@ -842,8 +842,9 @@ def delete(name: str) -> None:
 
 def disk_device_xml(path: str | Path, target_dev: str = "sdb", disk_format: str = "auto", bus: str = "scsi",
                     max_iops: int | None = None, max_throughput: int | None = None,
-                    encryption_secret: str | None = None) -> str:
+                    encryption_secret: str | None = None, serial: str | None = None) -> str:
     """Build libvirt disk XML for a data volume. `max_iops` and `max_throughput` (MB/s) become an <iotune> on a block or file disk.
+    `serial` is what the guest reads as the serial number of the disk.
 
     Detects path type automatically:
       /dev/... → block device (LVM)       — type=raw, io=native
@@ -877,15 +878,17 @@ def disk_device_xml(path: str | Path, target_dev: str = "sdb", disk_format: str 
             ET.SubElement(disk, "address", type="drive", controller="0", bus="0", target="0", unit=unit)
         _add_iotune(disk, max_iops, max_throughput)
 
+    if serial:
+        ET.SubElement(disk, "serial").text = serial
     return ET.tostring(disk, encoding="unicode")
 
 
 def attach_disk(name: str, path: str | Path, target_dev: str = "sdb", disk_format: str = "auto", bus: str = "scsi",
                 max_iops: int | None = None, max_throughput: int | None = None,
-                encryption_secret: str | None = None) -> None:
+                encryption_secret: str | None = None, serial: str | None = None) -> None:
     conn, domain = lookup(name)
     try:
-        xml = disk_device_xml(path, target_dev, disk_format, bus, max_iops, max_throughput, encryption_secret)
+        xml = disk_device_xml(path, target_dev, disk_format, bus, max_iops, max_throughput, encryption_secret, serial)
         flags = getattr(libvirt, "VIR_DOMAIN_AFFECT_CONFIG", 2)
         if domain.isActive():
             flags |= getattr(libvirt, "VIR_DOMAIN_AFFECT_LIVE", 1)
