@@ -633,6 +633,38 @@ def _http_delete(url: str, timeout: int = 20) -> None:
         log.warning("DELETE %s failed: %s", url, exc)
 
 
+def _port_is_gone(url: str) -> bool:
+    """Ask networking once. True as well when it refuses: asking again would not help."""
+    try:
+        resp = requests.delete(url, headers=internal_headers(), timeout=20)
+        if resp.status_code < 400 or resp.status_code == 404:
+            return True
+        problem, final = f"HTTP {resp.status_code}: {resp.text[:200]}", resp.status_code < 500
+    except requests.RequestException as exc:
+        problem, final = str(exc), False
+    log.warning("DELETE %s failed: %s", url, problem)
+    return final
+
+
+def _delete_port(url: str) -> threading.Thread | None:
+    """Delete a port of a server that goes away. Networking can be slow or out for a moment, when OVN has no leader; nobody
+    asks for this port later, and one that stays keeps its address and its security groups. Asked again beside the queue: the
+    next message of this node does not wait for it."""
+    if _port_is_gone(url):
+        return None
+
+    def again() -> None:
+        for pause in (3, 10, 30, 60):
+            time.sleep(pause)
+            if _port_is_gone(url):
+                return
+        log.error("%s is left behind: networking could not delete it", url)
+
+    thread = threading.Thread(target=again, daemon=True, name="delete-port")
+    thread.start()
+    return thread
+
+
 def _probe_block_store_url(base_url: str) -> str:
     """Find a reachable block-store-api URL from a set of candidates.
 
@@ -898,7 +930,7 @@ def handle_delete_instance(args: dict) -> None:
             port_ids.extend([p for p in extra_port_ids.split(",") if p.strip()])
         for pid in port_ids:
             if pid:
-                _http_delete(f"{networking_url}/internal/ports/{pid}")
+                _delete_port(f"{networking_url}/internal/ports/{pid}")
 
         # 4. Update status via conductor
         conductor_update_server(server_id, {

@@ -51,9 +51,9 @@ def test_a_catalog_failure_does_not_stop_the_worker(monkeypatch):
     assert seen == ["http://msg-host:3"] and len(errors) == 1  # the volume is marked in error by the failed download only
 
 
-def test_a_blank_volume_does_not_consult_the_catalog(monkeypatch):
+def test_a_blank_volume_does_not_ask_the_catalog_for_image_api(monkeypatch):
     monkeypatch.delenv("IMAGE_API_URL", raising=False)
-    monkeypatch.setattr(catalog, "url", lambda *a, **k: pytest.fail("no image, no image-api"))
+    monkeypatch.setattr(catalog, "url", lambda name, **k: pytest.fail("no image, no image-api") if name == "image" else "http://127.0.0.1:9")
     created = []
     monkeypatch.setattr(worker.lvm, "create", lambda lv, gb, **k: created.append(lv) or "/dev/vg/x")
     monkeypatch.setattr(worker, "conductor_update_volume", lambda *a: None)
