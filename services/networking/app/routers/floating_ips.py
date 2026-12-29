@@ -17,6 +17,7 @@ from ..events import _publish_net_event
 from ..ipam import allocate_floating_ip, check_external_address, find_router_for_fip, resolve_association_port
 from ..models import FloatingIP, Network, Port, QosPolicy, Router
 from ..ovn_cli import nat_rule_args
+from ..router_nat import announce
 from ..schemas import FloatingIPAssociateIn, FloatingIPIn, FloatingIPUpdate
 from ..serializers import (
     fip_to_os_dict,
@@ -41,6 +42,8 @@ def _detach(db: Session, fip: FloatingIP) -> None:
         ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "dnat_and_snat", fip.floating_ip, check=False)
     fip.fixed_port_id = fip.port_id = fip.fixed_ip_address = fip.server_id = fip.router_id = None
     fip.status = "DOWN"
+    if router:
+        announce(db, router)
 
 
 def _attach(db: Session, current: dict, fip: FloatingIP, port: Port, router_ref: str | None = None) -> None:
@@ -56,6 +59,7 @@ def _attach(db: Session, current: dict, fip: FloatingIP, port: Port, router_ref:
     fip.server_id = port.device_id
     fip.router_id = router.id
     fip.status = "ACTIVE"
+    announce(db, router)
     if fip.qos_policy_id:
         qos_ovn.apply_fip_qos(db, fip)
 
@@ -150,11 +154,7 @@ def disassociate_floating_ip(ref: str, current: UserOrInternal, db: DB):
 @router.delete("/floating-ips/{ref}")
 def delete_floating_ip(ref: str, current: Annotated[dict, Depends(policy.require("networking:floating-ip:delete", require_user_or_internal))], db: DB):
     fip = own(current, require_floating_ip(db, ref, current), "floating-ip")
-    qos_ovn.clear_fip_qos(db, fip)
-    if fip.router_id and fip.floating_ip:
-        router = db.get(Router, fip.router_id)
-        if router:
-            ovn_cli.ovn("--if-exists", "lr-nat-del", router.ovn_name, "dnat_and_snat", fip.floating_ip, check=False)
+    _detach(db, fip)
     db.delete(fip)
     db.commit()
     for kind in ("floating_ip", "floating_ip_ptr"):

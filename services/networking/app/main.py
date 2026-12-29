@@ -10,7 +10,7 @@ from shared.schema import require_schema
 from sqlalchemy import text
 
 from . import qos_ovn, reconciler
-from .bootstrap import (bootstrap_default_security_group, bootstrap_metadata_nat_exemption, bootstrap_metadata_ports,
+from .bootstrap import (bootstrap_announcements, bootstrap_default_security_group, bootstrap_metadata_nat_exemption, bootstrap_metadata_ports,
                         bootstrap_orphan_snat, bootstrap_router_advertisements,
                         report_misplaced_floating_ips)
 from .config import log
@@ -74,6 +74,10 @@ def startup():
         bootstrap_orphan_snat()
     except Exception as exc:
         print(f"orphan SNAT cleanup skipped: {exc}", flush=True)
+    try:
+        bootstrap_announcements()
+    except Exception as exc:
+        print(f"floating IP announcement skipped: {exc}", flush=True)
     try:
         report_misplaced_floating_ips()
     except Exception as exc:

@@ -30,7 +30,7 @@ class FakeOvn:
         empty = {"load_balancer": {"protocol": None, "vips": {}, "options": {}, "selection_fields": [], "ip_port_mappings": {}, "external_ids": {}, "health_check": []},
                  "load_balancer_health_check": {"options": {}}, "logical_switch": {"ports": [], "load_balancer": []},
                  "logical_switch_port": {"type": "", "options": {}}, "logical_router": {"ports": [], "load_balancer": [], "external_ids": {}},
-                 "logical_router_port": {"gateway_chassis": [], "ha_chassis_group": []}}[table]
+                 "logical_router_port": {"networks": [], "gateway_chassis": [], "ha_chassis_group": []}}[table]
         self.tables[table][uuid] = {"_uuid": uuid, **json.loads(json.dumps(empty)), **columns}
         return uuid
 
