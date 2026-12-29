@@ -19,6 +19,9 @@ CLIENT = {"postgresql": ["runuser", "-u", "postgres", "--", "psql", "-XAtq", "-v
           "mariadb": ["mariadb", "--batch", "--skip-column-names", "--database"]}
 FIRST = {"postgresql": "postgres", "mariadb": "mysql"}   # a database that is always there
 UNIT = {"postgresql": "postgresql", "mariadb": "mariadb"}
+SETTINGS = {"postgresql": "/etc/postgresql/{major}/main/conf.d/90-cloudx.conf", "mariadb": "/etc/mysql/mariadb.conf.d/98-cloudx-settings.cnf"}
+STALE = "/run/cloudx-db-restart"   # MariaDB: a setting that was taken away stays until the restart
+VALUE = re.compile(r"-?\d{1,15}(MB|M)?")
 NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 HASH = {"postgresql": re.compile(r"SCRAM-SHA-256\$\d+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+"), "mariadb": re.compile(r"\*[0-9A-F]{40}")}
 GROUP = "cloudx_db_"   # PostgreSQL: the role that owns a database made here. Its users act as this role, so they share what they make.
@@ -30,6 +33,70 @@ def sql(engine, text, database=None):
     if p.returncode:
         raise RuntimeError((p.stderr.strip().splitlines() or ["the client failed"])[0][:300])
     return [line.split("|" if engine == "postgresql" else "\t") for line in p.stdout.splitlines() if line]
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".new", "w") as f:
+        f.write(text)
+    os.replace(path + ".new", path)
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def service(engine, what="restart"):
+    subprocess.run(["systemctl", what, UNIT[engine]], check=True, capture_output=True, timeout=300)
+
+
+def lines(settings):
+    if not all(re.fullmatch(r"[a-z_]{1,64}", k) and VALUE.fullmatch(v) for k, v in settings.items()):
+        raise ValueError("invalid setting")
+    return "".join(f"{k} = {v}\n" for k, v in sorted(settings.items()))
+
+
+class Engine:
+    engine = ""
+
+    def sql(self, text, database=None):
+        return sql(self.engine, text, database)
+
+    def conf(self):
+        return SETTINGS[self.engine]
+
+    def answers(self, seconds):
+        end = time.monotonic() + seconds
+        while True:
+            try:
+                return bool(self.sql("SELECT 1"))
+            except Exception:
+                if time.monotonic() >= end:
+                    return False
+                time.sleep(1)
+
+    def restart(self):
+        """With the settings of before when it does not start with the new ones: a database that is down helps nobody."""
+        path = self.conf()
+        try:
+            service(self.engine)
+            error = None if self.answers(60) else "it does not answer"
+        except subprocess.SubprocessError:
+            error = "it does not start"
+        if error:
+            if (good := read(path + ".good")) == read(path):
+                raise RuntimeError(f"{error}: see its log")
+            write(path, good)
+            service(self.engine)
+            self.answers(60)
+            raise RuntimeError(f"{error} with the new settings, so those of before are back")
+        write(path + ".good", read(path))
+        if os.path.exists(STALE):
+            os.remove(STALE)
 
 
 def name(text):
@@ -45,11 +112,22 @@ def secret(engine, text):
     return text
 
 
-class PostgreSQL:
+class PostgreSQL(Engine):
     engine = "postgresql"
 
-    def sql(self, text, database=None):
-        return sql(self.engine, text, database)
+    def conf(self):
+        return SETTINGS[self.engine].format(major=self.sql("SHOW server_version")[0][0].split(".")[0]) if not getattr(self, "path", None) else self.path
+
+    def configure(self, settings):
+        self.path = path = self.conf()   # also for when it does not answer
+        write(path, lines(settings))
+        (ok, wrong), = self.sql("SELECT pg_reload_conf(), (SELECT string_agg(name || ': ' || error, ', ') FROM pg_file_settings WHERE error IS NOT NULL AND sourcefile LIKE '%90-cloudx.conf')")
+        if wrong and "restarting" not in wrong:
+            write(path, read(path + ".good"))
+            self.sql("SELECT pg_reload_conf()")
+            raise RuntimeError(wrong[:300])
+        if ok != "t":
+            raise RuntimeError("the settings were not read")
 
     def look(self):
         """What CloudX shows. Superusers and the roles of CloudX are not users of the API."""
@@ -59,7 +137,8 @@ class PostgreSQL:
                        f"JOIN pg_roles g ON g.oid = m.roleid WHERE starts_with(g.rolname, '{GROUP}')")
         (version, used, room), = self.sql("SELECT current_setting('server_version'), (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend'), "
                                           "current_setting('max_connections')")
-        return {"version": version.split()[0], "connections": int(used), "max_connections": int(room), "databases": bases,
+        (stale,), = self.sql("SELECT count(*) FROM pg_settings WHERE pending_restart")
+        return {"version": version.split()[0], "connections": int(used), "max_connections": int(room), "databases": bases, "restart_needed": stale != "0",
                 "users": [{"name": u, "databases": sorted(d for n, d in may if n == u)} for u in sorted(users)]}
 
     def create_database(self, database):
@@ -116,11 +195,18 @@ class PostgreSQL:
         self.sql(f"ALTER ROLE postgres PASSWORD '{secret(self.engine, password_hash)}'")
 
 
-class MariaDB:
+class MariaDB(Engine):
     engine = "mariadb"
 
-    def sql(self, text, database=None):
-        return sql(self.engine, text, database)
+    def configure(self, settings):
+        path, text = self.conf(), "[mysqld]\n" + lines(settings)
+        before = set(re.findall(r"^(\w+) =", read(path), re.M))
+        for k, v in settings.items():   # all that can be set here can be set while it runs
+            self.sql(f"SET GLOBAL {k} = {int(v[:-1]) * 1024 * 1024 if v.endswith('M') else int(v)}")
+        write(path, text)
+        write(path + ".good", text)
+        if before - settings.keys():
+            write(STALE, "")
 
     def look(self):
         bases = sorted(d for d, in self.sql("SELECT schema_name FROM information_schema.schemata") if d not in OWN)
@@ -128,7 +214,7 @@ class MariaDB:
         may = self.sql("SELECT User, REPLACE(Db, CHAR(92), '') FROM mysql.db WHERE Host = '%'")
         (version, room), = self.sql("SELECT @@version, @@max_connections")
         (_, used), = self.sql("SHOW GLOBAL STATUS LIKE 'Threads_connected'")
-        return {"version": version.split("-")[0], "connections": int(used), "max_connections": int(room), "databases": bases,
+        return {"version": version.split("-")[0], "connections": int(used), "max_connections": int(room), "databases": bases, "restart_needed": os.path.exists(STALE),
                 "users": [{"name": u, "databases": sorted(d for n, d in may if n == u)} for u in sorted(users)]}
 
     @staticmethod
@@ -185,7 +271,7 @@ class MariaDB:
 
 
 ENGINES = {"postgresql": PostgreSQL, "mariadb": MariaDB}
-TASKS = {"create_database", "delete_database", "create_user", "delete_user", "set_password", "grant", "revoke", "reset_admin"}
+TASKS = {"create_database", "delete_database", "create_user", "delete_user", "set_password", "grant", "revoke", "reset_admin", "configure", "restart"}
 
 
 class Agent:

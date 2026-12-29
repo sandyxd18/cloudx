@@ -17,7 +17,7 @@ depends_on = None
 def upgrade() -> None:
     insp = inspect(op.get_bind())
     have = {c["name"] for c in insp.get_columns("db_instances")}
-    for name, kind in (("agent_hash", sa.String()), ("agent_seen_at", sa.DateTime()), ("seen", sa.JSON()), ("agent_error", sa.String())):
+    for name, kind in (("agent_hash", sa.String()), ("agent_seen_at", sa.DateTime()), ("seen", sa.JSON()), ("agent_error", sa.String()), ("settings", sa.JSON())):
         if name not in have:
             op.add_column("db_instances", sa.Column(name, kind, nullable=True))
     if "db_tasks" not in insp.get_table_names():

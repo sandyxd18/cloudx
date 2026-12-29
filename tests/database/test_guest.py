@@ -33,7 +33,7 @@ class Engine:
             {"create_database": lambda: self.bases.add(d), "delete_database": lambda: self.bases.discard(d),
              "create_user": lambda: self.users.update({u: set(args["databases"])}) if u else None, "delete_user": lambda: self.users.pop(u, None),
              "grant": lambda: self.users[u].add(d) if u else None, "revoke": lambda: self.users[u].discard(d) if u else None,
-             "set_password": lambda: None, "reset_admin": lambda: None}[kind]()
+             "set_password": lambda: None, "configure": lambda: None, "restart": lambda: None, "reset_admin": lambda: None}[kind]()
         return work
 
 
@@ -232,3 +232,26 @@ def test_the_file_system_follows_the_disk_once_for_every_size(tmp_path, monkeypa
     size["now"] = "200"
     a.grow()
     assert len(ran) == 2
+
+
+def test_settings(g):
+    s = g.get(f"{g.url}/settings").json()
+    assert s["settings"] == {} and {"max_connections", "shared_buffers"} <= {a["name"] for a in s["available"]}
+    assert g.patch(f"{g.url}/settings", json={"settings": {"shared_buffers": 256, "statement_timeout": 5000}}).json()["status"] == "updating"
+    g.patch(f"{g.url}/settings", json={"settings": {"statement_timeout": None, "work_mem": 8}})
+    run(g)
+    assert g.engine.log[-1] == ("configure", {"settings": {"shared_buffers": "256MB", "work_mem": "8MB"}})
+    s = g.get(f"{g.url}/settings").json()
+    assert (s["status"], s["settings"]) == ("active", {"shared_buffers": 256, "work_mem": 8})
+
+
+@pytest.mark.parametrize("bad", [{"fsync": 0}, {"fsync": None}, {"max_connections": 1}, {"work_mem": "8MB'"}, {"max_connections": 99999}, {"innodb_buffer_pool_size": 64}])
+def test_settings_that_are_refused(g, bad):
+    assert g.patch(f"{g.url}/settings", json={"settings": bad}).status_code == 422 and g.get(f"{g.url}/settings").json()["settings"] == {}
+
+
+def test_a_restart(g):
+    assert g.post(f"{g.url}/restart").status_code == 202
+    g.engine.fail = "it does not start with the new settings, so those of before are back"
+    run(g)
+    assert g.engine.log[-1] == ("restart", {})

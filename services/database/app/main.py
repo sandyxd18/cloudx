@@ -28,6 +28,7 @@ from shared.cors import cors_origins
 from shared.db_cloudinit import PORTS, verifier
 from shared.db_validate import check_backend_storage, check_cidr, check_engine, check_name, check_object, check_password, check_size, gen_password
 from shared.domain import can_see, owns, visible_projects
+from shared.db_settings import SETTINGS, check_settings, for_engine
 from shared.internal import internal_headers, token_matches
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
@@ -86,6 +87,7 @@ class Instance(Base):
     agent_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     agent_error: Mapped[str | None] = mapped_column(String, nullable=True)   # why the database does not answer its agent
     seen: Mapped[dict | None] = mapped_column(JSON, nullable=True)           # version, users, databases, disk, as the agent saw them last
+    settings: Mapped[dict | None] = mapped_column(JSON, nullable=True)       # of the engine, as they were asked for
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 class Task(Base):
@@ -217,7 +219,7 @@ def _out(i: Instance, password: str | None = None) -> dict:
          "storage": i.storage, "status": i.status, "error": i.error, "network_id": i.network_id, "size_gb": i.size_gb, "flavor": i.flavor,
          "host": i.ip, "port": PORTS[i.engine], "admin_user": ADMIN_USER[i.engine], "allowed_cidr": i.allowed_cidr,
          "health": _health(i), "health_error": i.agent_error if _health(i) == "down" else None, "agent": bool(i.agent_hash),
-         **{k: seen.get(k) for k in ("version", "connections", "max_connections", "disk")},
+         **{k: seen.get(k) for k in ("version", "connections", "max_connections", "disk", "restart_needed")},
          "backup_every_hours": i.backup_every_hours, "backup_keep": i.backup_keep,
          "created_at": i.created_at.isoformat() if i.created_at else None}
     if password:
@@ -421,6 +423,7 @@ class Seen(BaseModel):
     version: str = Field(max_length=64)
     connections: int = Field(ge=0)
     max_connections: int = Field(ge=0)
+    restart_needed: bool = False
     databases: list[Annotated[str, Field(max_length=128)]] = Field(max_length=2000)
     users: list[SeenUser] = Field(max_length=2000)
 
@@ -582,6 +585,42 @@ def reset_password(iid: str, body: PasswordIn, current: CurrentUser, db: DB):
     pw = _password(body.password)
     _ask(db, i, "reset_admin", "admin/", password_hash=verifier(i.engine, pw))
     return {"admin_user": ADMIN_USER[i.engine], "password": pw}
+
+def _about_engine(db: Session, i: Instance, kind: str) -> dict:
+    """What became of the last `kind` that was asked for."""
+    t = next((t for t in _tasks(db, i.id) if t.target == f"{kind}/"), None)
+    return {"status": "active" if not t else "error" if t.error else "updating", "error": t.error if t else None}
+
+def _settings(db: Session, i: Instance) -> dict:
+    return {"settings": i.settings or {}, "restart_needed": bool((i.seen or {}).get("restart_needed")), **_about_engine(db, i, "settings"),
+            "available": [{"name": n, "min": a, "max": z, "unit": u, "description": d} for n, (a, z, u, d) in SETTINGS[i.engine].items()]}
+
+@app.get("/instances/{iid}/settings")
+def show_settings(iid: str, current: CurrentUser, db: DB):
+    return _settings(db, _guest(db, iid, current))
+
+class SettingsIn(BaseModel):
+    settings: dict[str, int | None] = Field(max_length=50)   # null: back to the default
+
+@app.patch("/instances/{iid}/settings", status_code=202)
+def change_settings(iid: str, body: SettingsIn, current: CurrentUser, db: DB):
+    i = _guest(db, iid, current, write=True)
+    db.refresh(i, with_for_update=True)
+    new = {k: v for k, v in {**(i.settings or {}), **body.settings}.items() if v is not None}
+    try:
+        check_settings(i.engine, {**{k: v for k, v in body.settings.items() if k not in SETTINGS[i.engine]}, **new})   # an unknown name is refused with null too
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    i.settings = new
+    _ask(db, i, "configure", "settings/", settings=for_engine(i.engine, new))
+    return _settings(db, i)
+
+@app.post("/instances/{iid}/restart", status_code=202)
+def restart_instance(iid: str, current: CurrentUser, db: DB):
+    """The database, not its server."""
+    i = _guest(db, iid, current, write=True)
+    _ask(db, i, "restart", "restart/")
+    return _out(i)
 
 def _named(name: str) -> str:
     """Of what SQL made there can be any name; only those that the API could have given are changed here."""
