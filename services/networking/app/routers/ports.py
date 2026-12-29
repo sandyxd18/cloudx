@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import json
 
 from fastapi import APIRouter, HTTPException, Request
@@ -54,6 +55,26 @@ def _default_security_group(db: Session, current: dict) -> SecurityGroup:
     if not group:
         raise HTTPException(status_code=404, detail="security-group 'default' not found")
     return group
+
+
+@contextmanager
+def _or_nothing(db: Session, port: Port):
+    """A port that cannot be finished is taken back: the caller gets an error and no id, so nobody could delete it."""
+    port_id, ovn_name = port.id, port.ovn_name
+    try:
+        yield
+    except Exception:
+        db.rollback()
+        stored = db.get(Port, port_id)
+        limited = qos_ovn.has_qos(db, stored or port)
+        if stored:
+            db.delete(stored)
+            db.commit()
+        # best effort from here, OVN is likely what failed; the port leaves its port groups with it
+        ovn_cli.ovn("--if-exists", "lsp-del", ovn_name, check=False)
+        if limited:
+            qos_ovn.clear_port_qos(port)
+        raise
 
 
 @router.post("/ports", status_code=201)
@@ -146,36 +167,36 @@ def create_port(payload: PortIn, current: UserOrInternal, request: Request, db: 
         allowed_address_pairs=_pairs_json(payload.allowed_address_pairs),
         project_id=current.get("project_id"),
     )
-    ovn_cli.ovn("--may-exist", "lsp-add", network.ovn_name, port.ovn_name)
-    ovn_cli.ovn("set", "logical_switch_port", port.ovn_name, "external_ids:cloudx=true")
-    if payload.device_id:
-        ovn_cli.ovn("set", "logical_switch_port", port.ovn_name, f"external_ids:device_id={payload.device_id}")
-    if payload.device_owner:
-        ovn_cli.ovn("set", "logical_switch_port", port.ovn_name, f"external_ids:device_owner={payload.device_owner}")
+    with _or_nothing(db, port):
+        ovn_cli.ovn("--may-exist", "lsp-add", network.ovn_name, port.ovn_name)
+        ovn_cli.ovn("set", "logical_switch_port", port.ovn_name, "external_ids:cloudx=true")
+        if payload.device_id:
+            ovn_cli.ovn("set", "logical_switch_port", port.ovn_name, f"external_ids:device_id={payload.device_id}")
+        if payload.device_owner:
+            ovn_cli.ovn("set", "logical_switch_port", port.ovn_name, f"external_ids:device_owner={payload.device_owner}")
 
-    # Build OVN address string — include both IPv4 and IPv6 if dual-stack
-    ovn_cli.ovn("lsp-set-addresses", port.ovn_name, *_lsp_addresses(port))
-    port_security.sync_port_security(port)
+        # Build OVN address string — include both IPv4 and IPv6 if dual-stack
+        ovn_cli.ovn("lsp-set-addresses", port.ovn_name, *_lsp_addresses(port))
+        port_security.sync_port_security(port)
 
-    if subnet and subnet.dhcp_options_id:
-        ovn_cli.ovn("lsp-set-dhcpv4-options", port.ovn_name, subnet.ovn_dhcp_options_uuid or subnet.dhcp_options_id)
-    if ipv6_address and ipv6_subnet and (ipv6_subnet.ovn_dhcp_options_uuid or ipv6_subnet.dhcp_options_id):
-        # best effort: the address is already in the port's addresses, DHCPv6 only lets a client ask for it
-        ovn_cli.ovn("lsp-set-dhcpv6-options", port.ovn_name, ipv6_subnet.ovn_dhcp_options_uuid or ipv6_subnet.dhcp_options_id, check=False)
+        if subnet and subnet.dhcp_options_id:
+            ovn_cli.ovn("lsp-set-dhcpv4-options", port.ovn_name, subnet.ovn_dhcp_options_uuid or subnet.dhcp_options_id)
+        if ipv6_address and ipv6_subnet and (ipv6_subnet.ovn_dhcp_options_uuid or ipv6_subnet.dhcp_options_id):
+            # best effort: the address is already in the port's addresses, DHCPv6 only lets a client ask for it
+            ovn_cli.ovn("lsp-set-dhcpv6-options", port.ovn_name, ipv6_subnet.ovn_dhcp_options_uuid or ipv6_subnet.dhcp_options_id, check=False)
 
+        db.add(port)
+        if qos_ovn.has_qos(db, port):
+            db.flush()  # the rows carry the port id; an OVN failure here leaves nothing stored
+            qos_ovn.apply_port_qos(db, port)
+        db.commit()
+        db.refresh(port)
+        apply_security_groups(db, port)
     # Register DNS entry in OVN NB DB if dns_name provided
     # This enables VM-to-VM hostname resolution within the network.
     # Future: a Designate-like service can read these records via the API.
     if payload.dns_name and fixed_ip:
         _ovn_register_dns(network.ovn_name, payload.dns_name, fixed_ip)
-
-    db.add(port)
-    if qos_ovn.has_qos(db, port):
-        db.flush()  # the rows carry the port id; an OVN failure here leaves nothing stored
-        qos_ovn.apply_port_qos(db, port)
-    db.commit()
-    db.refresh(port)
-    apply_security_groups(db, port)
     _publish_net_event("port.create.end", {
         "port_id":    port.id,
         "name":       port.name,
