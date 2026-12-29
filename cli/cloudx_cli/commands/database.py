@@ -14,7 +14,7 @@ def database():
 @click.pass_context
 def database_list(ctx):
     _output(_api("get", _u("/instances"), ctx.obj["profile"])["items"], ctx.obj["fmt"],
-            ["id", "name", "engine", "backend", "storage", "host", "port", "status"])
+            ["id", "name", "engine", "backend", "storage", "host", "port", "status", "health"])
 
 @database.command("show")
 @click.argument("ref")
@@ -40,16 +40,131 @@ def database_create(ctx, name, **kw):
     body = {"name": name, **{k: v for k, v in kw.items() if v is not None}}
     _output(_api("post", _u("/instances"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
 
-def _action(name):
-    @database.command(name)
+def _action(name, text):
+    @database.command(name, help=text)
     @click.argument("ref")
     @click.pass_context
     def cmd(ctx, ref):
         _output(_api("post", _u(f"/instances/{ref}/{name}"), ctx.obj["profile"]), ctx.obj["fmt"])
     return cmd
 
-for _n in ("start", "stop"):
-    _action(_n)
+for _n, _help in (("start", "Start the server or container"), ("stop", "Stop the server or container"),
+                  ("restart", "Restart the database, not its server (VM only)")):
+    _action(_n, _help)
+
+@database.command("resize")
+@click.argument("ref")
+@click.option("--flavor", default=None)
+@click.option("--size", "size_gb", type=int, default=None, help="GB, more than now; block storage only")
+@click.pass_context
+def database_resize(ctx, ref, flavor, size_gb):
+    """Another flavor or a larger volume (VM only). The database is away while its server stops for it."""
+    if not (flavor or size_gb):
+        raise click.UsageError("use --flavor, --size or both")
+    body = {k: v for k, v in (("flavor", flavor), ("size_gb", size_gb)) if v}
+    _output(_api("patch", _u(f"/instances/{ref}"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+@database.command("reset-password")
+@click.argument("ref")
+@click.option("--password", default=None, help="Generated if omitted; shown once")
+@click.pass_context
+def database_reset_password(ctx, ref, password):
+    """A new password for the administrator (VM only)"""
+    _output(_api("post", _u(f"/instances/{ref}/reset-password"), ctx.obj["profile"], json={"password": password} if password else {}), ctx.obj["fmt"])
+
+@database.command("settings")
+@click.argument("ref")
+@click.option("--set", "given", multiple=True, metavar="NAME=NUMBER", help="Repeatable")
+@click.option("--unset", multiple=True, metavar="NAME", help="Back to the default, repeatable")
+@click.option("--available", is_flag=True, help="List what can be set")
+@click.pass_context
+def database_settings(ctx, ref, given, unset, available):
+    """Show or change the settings of the engine (VM only). `restart_needed` says when a restart has to apply them."""
+    new = dict.fromkeys(unset)
+    for g in given:
+        name, sep, value = g.partition("=")
+        if not sep or not value.lstrip("-").isdigit():
+            raise click.UsageError(f"--set {g}: NAME=NUMBER is needed")
+        new[name] = int(value)
+    url = _u(f"/instances/{ref}/settings")
+    r = _api("patch", url, ctx.obj["profile"], json={"settings": new}) if new else _api("get", url, ctx.obj["profile"])
+    choice = r.pop("available")
+    if available:
+        _output(choice, ctx.obj["fmt"], ["name", "min", "max", "unit", "description"])
+    else:
+        _output(r, ctx.obj["fmt"])
+
+@database.group("db")
+def db():
+    """Databases inside an instance (VM only)"""
+
+@db.command("list")
+@click.argument("instance")
+@click.pass_context
+def db_list(ctx, instance):
+    _output(_api("get", _u(f"/instances/{instance}/databases"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["name", "status", "error"])
+
+@db.command("create")
+@click.argument("instance")
+@click.argument("name")
+@click.pass_context
+def db_create(ctx, instance, name):
+    _output(_api("post", _u(f"/instances/{instance}/databases"), ctx.obj["profile"], json={"name": name}), ctx.obj["fmt"])
+
+@db.command("delete")
+@click.argument("instance")
+@click.argument("name")
+@click.pass_context
+def db_delete(ctx, instance, name):
+    _api("delete", _u(f"/instances/{instance}/databases/{name}"), ctx.obj["profile"])
+
+@database.group("user")
+def user():
+    """Users of an instance (VM only)"""
+
+@user.command("list")
+@click.argument("instance")
+@click.pass_context
+def user_list(ctx, instance):
+    _output(_api("get", _u(f"/instances/{instance}/users"), ctx.obj["profile"])["items"], ctx.obj["fmt"], ["name", "databases", "status", "error"])
+
+@user.command("create")
+@click.argument("instance")
+@click.argument("name")
+@click.option("--database", "databases", multiple=True, help="A database that it may use, repeatable")
+@click.option("--password", default=None, help="Generated if omitted; shown once")
+@click.pass_context
+def user_create(ctx, instance, name, databases, password):
+    body = {"name": name, "databases": list(databases), **({"password": password} if password else {})}
+    _output(_api("post", _u(f"/instances/{instance}/users"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+@user.command("set-password")
+@click.argument("instance")
+@click.argument("name")
+@click.option("--password", default=None, help="Generated if omitted; shown once")
+@click.pass_context
+def user_set_password(ctx, instance, name, password):
+    _output(_api("post", _u(f"/instances/{instance}/users/{name}/password"), ctx.obj["profile"], json={"password": password} if password else {}), ctx.obj["fmt"])
+
+def _access(name, verb, text):
+    @user.command(name, help=text)
+    @click.argument("instance")
+    @click.argument("user_name", metavar="USER")
+    @click.argument("database_name", metavar="DATABASE")
+    @click.pass_context
+    def cmd(ctx, instance, user_name, database_name):
+        _output(_api(verb, _u(f"/instances/{instance}/users/{user_name}/databases/{database_name}"), ctx.obj["profile"]), ctx.obj["fmt"])
+    return cmd
+
+_access("grant", "put", "Let a user use a database")
+_access("revoke", "delete", "Take a database from a user")
+
+@user.command("delete")
+@click.argument("instance")
+@click.argument("name")
+@click.pass_context
+def user_delete(ctx, instance, name):
+    _api("delete", _u(f"/instances/{instance}/users/{name}"), ctx.obj["profile"])
 
 @database.command("delete")
 @click.argument("ref")

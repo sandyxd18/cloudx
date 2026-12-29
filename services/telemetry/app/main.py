@@ -84,7 +84,7 @@ def _now() -> datetime:
 
 
 class SampleIn(BaseModel):
-    resource_type: Literal["server", "volume", "load_balancer"]
+    resource_type: Literal["server", "volume", "load_balancer", "database"]
     resource_id: str = Field(min_length=1, max_length=64)
     project_id: str | None = Field(None, max_length=64)
     timestamp: datetime | None = None
@@ -156,7 +156,7 @@ class Which:
     """The resources that a request asks for, of those that the caller may see."""
 
     def __init__(self, resource_id: str | None = None, instance_id: Annotated[str | None, Query(description="Same as resource_id")] = None,
-                 resource_type: Literal["server", "volume", "load_balancer"] | None = None, project_id: str | None = None):
+                 resource_type: Literal["server", "volume", "load_balancer", "database"] | None = None, project_id: str | None = None):
         self.resource_id, self.resource_type, self.project_id = resource_id or instance_id, resource_type, project_id
 
     def where(self, user: dict) -> list:

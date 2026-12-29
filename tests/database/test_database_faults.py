@@ -84,7 +84,7 @@ def test_what_the_engine_is_given():
 
 
 def test_the_shell_leaves_the_dollars_of_the_hash_alone():
-    ud = render("postgresql", "local", "Abcdefghijk1_-x", "http://1.2.3.4:8019/internal/db-ready/x", "t", cidr="10.0.0.0/24")
+    ud = render("postgresql", "local", "Abcdefghijk1_-x", "http://1.2.3.4:8019/internal/db-agent/x", "t", cidr="10.0.0.0/24")
     line = next(ln for ln in ud.splitlines() if "ALTER USER postgres" in ln)
     assert line.count(r"\$") == line.count("$") == 2
 
@@ -193,6 +193,6 @@ def test_names_that_are_fine(db, name):  # noqa: F811
 @pytest.mark.parametrize("restore", [False, True])
 def test_mariadb_does_not_look_up_the_names_of_its_clients(restore):
     """A private address has no name: without an answer from the DNS the first login of every client waited 10 seconds."""
-    ud = render("mariadb", "block", "Abcdefghijk1_-x", "http://1.2.3.4:8019/internal/db-ready/x", "t", cidr="10.0.0.0/24", restore=restore)
+    ud = render("mariadb", "block", "Abcdefghijk1_-x", "http://1.2.3.4:8019/internal/db-agent/x", "t", cidr="10.0.0.0/24", restore=restore)
     conf = ud[ud.index("99-cloudx.cnf"):ud.index("\n      CNF")]
     assert "[mysqld]" in conf and "skip-name-resolve" in conf

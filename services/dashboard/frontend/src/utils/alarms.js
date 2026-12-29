@@ -2,7 +2,7 @@
 import { duration } from './messages.js'
 
 export const STATES = { ok: ['success', 'OK'], alarm: ['error', 'In alarm'], insufficient_data: ['pending', 'Not enough data'] }
-export const RESOURCES = { server: ['server', 'servers'], volume: ['volume', 'volumes'], load_balancer: ['load balancer', 'load balancers'] }
+export const RESOURCES = { server: ['server', 'servers'], volume: ['volume', 'volumes'], load_balancer: ['load balancer', 'load balancers'], database: ['database', 'databases'] }
 export const STATISTICS = { avg: 'Average', min: 'Minimum', max: 'Maximum', sum: 'Sum', count: 'Number of samples' }
 export const MAX_ACTIONS = 5
 

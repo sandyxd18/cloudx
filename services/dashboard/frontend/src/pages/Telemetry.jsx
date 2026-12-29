@@ -15,7 +15,8 @@ import ResourceMetrics, { MetricChart, pointsOf } from '../components/telemetry/
 import useResources, { optionsOf } from '../components/telemetry/useResources.js'
 import { RANGES, fmtValue } from '../utils/metrics.js'
 
-const KINDS = [{ value: 'server', label: 'Servers' }, { value: 'volume', label: 'Volumes' }, { value: 'load_balancer', label: 'Load balancers' }]
+const KINDS = [{ value: 'server', label: 'Servers' }, { value: 'volume', label: 'Volumes' }, { value: 'load_balancer', label: 'Load balancers' },
+  { value: 'database', label: 'Databases' }]
 const ALL = { value: '', label: 'All of them' }
 const PAGE_SIZE = 25
 

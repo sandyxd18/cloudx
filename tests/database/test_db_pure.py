@@ -3,7 +3,7 @@ from shared.db_cloudinit import PORTS, READY, render
 from shared.db_validate import check_backend_storage, check_cidr, check_engine, check_password, gen_password
 
 PW = "Abcdefghijk1_-x"
-URL = "http://172.20.0.118:8019/internal/db-ready/abc"
+URL = "http://172.20.0.118:8019/internal/db-agent/abc"
 
 
 @pytest.mark.parametrize("b,s", [("vm", "local"), ("vm", "block"), ("vm", "file"), ("container", "local")])
@@ -39,7 +39,7 @@ def r(engine="postgresql", storage="local", **kw):
 def test_render():
     pg = r()
     assert pg.startswith("#cloud-config") and PW not in pg and URL in pg and "tok_-1" in pg
-    assert "postgresql" in pg and "mariadb" not in pg and "lsblk" not in pg and "nfs4" not in pg
+    assert "postgresql" in pg and "mariadb-server" not in pg and "mariadb -e" not in pg and "lsblk" not in pg and "nfs4" not in pg
     assert "10.0.0.0/24" in pg
     blk = r("mariadb", "block")
     assert "mariadb-server" in blk and "lsblk" in blk and "mkfs.ext4" in blk and "nfs4" not in blk
@@ -62,12 +62,13 @@ def test_render_rejects_unsafe():
 
 @pytest.mark.parametrize("engine", ["postgresql", "mariadb"])
 def test_render_restore_keeps_the_data(engine):
-    ud = render(engine, "block", "pw1234567890", "http://1.2.3.4:8019/internal/db-ready/x", "tok", cidr="10.0.0.0/24", restore=True)
+    ud = render(engine, "block", "pw1234567890", "http://1.2.3.4:8019/internal/db-agent/x", "tok", cidr="10.0.0.0/24", restore=True)
     assert ("ALTER USER 'root'@'%'" in ud) or engine == "postgresql"  # a restored root@% keeps its old password otherwise
     assert ('skip-grant-tables' in ud) == (engine == "mariadb")  # reset the restored root login before the normal start
     assert "ALTER USER" in ud and "mysql_install_db" not in ud and "pg_createcluster" not in ud and "pg_dropcluster" not in ud
     assert ("data_directory" in ud) if engine == "postgresql" else ("datadir" in ud)
     # an empty data disk still gets a filesystem only when blkid finds none (unchanged guard)
     assert 'blkid "$DEV" >/dev/null 2>&1 || mkfs.ext4' in ud
-    fresh = render(engine, "block", "pw1234567890", "http://1.2.3.4:8019/internal/db-ready/x", "tok", cidr="10.0.0.0/24")
-    assert ("mysql_install_db" in fresh) if engine == "mariadb" else ("pg_createcluster" in fresh)
+    fresh = render(engine, "block", "pw1234567890", "http://1.2.3.4:8019/internal/db-agent/x", "tok", cidr="10.0.0.0/24")
+    assert ("mysql_install_db --datadir=$DATA/mysql --skip-test-db" in fresh) if engine == "mariadb" else ("pg_createcluster" in fresh)   # else a database for everybody
+    assert "RequiresMountsFor=$DATA" in fresh and "RequiresMountsFor=$DATA" in ud

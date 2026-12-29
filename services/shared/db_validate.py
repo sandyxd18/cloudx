@@ -24,6 +24,17 @@ def check_name(s: str) -> str:
         raise ValueError(f"name: 1 to {_NAME} printable characters, without spaces around them")
     return s
 
+_OBJECT = re.compile(r"[a-z][a-z0-9_]{0,31}")   # the agent has the same rule: these names go into SQL
+_RESERVED = {"postgres", "root", "mysql", "mariadb", "sys", "information_schema", "performance_schema", "template0", "template1", "public", "none"}
+
+def check_object(s: str) -> str:
+    """The name of a user of the database, or of a database in it."""
+    if not _OBJECT.fullmatch(s):
+        raise ValueError("name: 1 to 32 characters of a-z, 0-9 and _, a letter first")
+    if s in _RESERVED or s.startswith(("pg_", "cloudx")):
+        raise ValueError(f"{s} is a name of the database itself")
+    return s
+
 def check_password(s: str) -> str:
     if not isinstance(s, str) or not _PW.match(s):
         raise ValueError("password must be 12-64 characters of A-Z a-z 0-9 _ -")
