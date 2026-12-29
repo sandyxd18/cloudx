@@ -25,7 +25,7 @@ from shared.auth_middleware import CurrentUser, InternalAuth
 from shared.catalog_http import install_catalog_error_handler
 from shared.cors import cors_origins
 from shared.db_cloudinit import PORTS
-from shared.db_validate import check_backend_storage, check_cidr, check_engine, check_password, check_size, gen_password
+from shared.db_validate import check_backend_storage, check_cidr, check_engine, check_name, check_password, check_size, gen_password
 from shared.domain import can_see, owns, visible_projects
 from shared.internal import internal_headers
 from shared.request_id_middleware import RequestIDMiddleware
@@ -95,8 +95,6 @@ class Backup(Base):
     beat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=datetime.utcnow)  # when that was last heard
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
-RESTORING: set[str] = set()  # ponytail: in memory; lost on restart (an interrupted restore is already marked error)
-
 app = FastAPI(title="cloudx database-api", version="1.0.0")
 install_catalog_error_handler(app)
 app.add_middleware(CORSMiddleware, allow_origins=cors_origins(), allow_methods=["*"], allow_headers=["*"])
@@ -138,13 +136,43 @@ def sweep() -> None:
     for bid in follow:   # block-store makes the copy; only the one that waited for it is gone
         run_async(provision.backup_watch, SessionLocal, Backup, bid, make_api(internal_headers()))
 
+# What the state of the server or container says about the database in it; any other state (it starts, moves, is paused) says nothing.
+FOLLOW = {"ACTIVE": "active", "SHUTOFF": "stopped", "ERROR": "error", None: "error", "running": "active", "stopped": "stopped", "error": "error"}
+
+def watch() -> None:
+    """Databases whose server or container stopped, failed or went without database-api being asked, and those that are back."""
+    api = make_api(internal_headers())
+    for svc, path, key, ref, what in (("compute", "/internal/servers", "servers", Instance.server_id, "its server"),
+                                      ("container", "/internal/containers", "items", Instance.container_id, "its container")):
+        with SessionLocal() as db:
+            mine = db.execute(select(Instance.id, Instance.status, Instance.error, ref).where(ref.is_not(None), Instance.ready_at.is_not(None), or_(
+                Instance.status.in_(("active", "stopped")), (Instance.status == "error") & Instance.error.startswith(what)))).all()
+        if not mine:
+            continue
+        try:
+            states = {x["id"]: x["status"] for x in api.call(svc, "GET", path)[key]}
+        except Exception as exc:  # best-effort: nobody knows how they are; asked again in 30 seconds
+            log.warning("could not see how the databases are: %s", exc)
+            continue
+        with SessionLocal() as db:
+            for iid, was, error, rid in mine:
+                state = states.get(rid)
+                if state not in FOLLOW:
+                    continue
+                status = FOLLOW[state]
+                why = None if status != "error" else f"{what} was deleted" if state is None else f"{what} is in {state}"
+                if (status, why) != (was, error):   # and nobody changed it in the meantime
+                    db.execute(update(Instance).where(Instance.id == iid, Instance.status == was).values(status=status, error=why))
+            db.commit()
+
 def _sweeps() -> None:
     while True:
         time.sleep(30)
-        try:
-            sweep()
-        except Exception as exc:  # the database is away for a moment
-            log.warning("sweep failed: %s", exc)
+        for work in (sweep, watch):
+            try:
+                work()
+            except Exception as exc:  # the database is away for a moment
+                log.warning("%s failed: %s", work.__name__, exc)
 
 @app.get("/health")
 def health():
@@ -184,6 +212,11 @@ class InstanceIn(BaseModel):
     memory_mb: int = 512
     allowed_cidr: str | None = None
     password: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v):
+        return check_name(v)
 
     @field_validator("engine")
     @classmethod
@@ -315,8 +348,18 @@ def _get_backup(db: Session, bid: str, current: dict, write: bool = False) -> Ba
         raise HTTPException(403, "Not allowed")
     return b
 
+def _hold(db: Session, bid: str) -> None:
+    """Until this request commits: of a delete and a restore at the same moment, the second sees what the first did."""
+    if not db.scalar(select(Backup.id).where(Backup.id == bid).with_for_update()):
+        raise HTTPException(404, "Database backup not found")
+
 class BackupIn(BaseModel):
     name: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v):
+        return check_name(v) if v else None
 
 class RestoreIn(BaseModel):
     name: str
@@ -325,6 +368,11 @@ class RestoreIn(BaseModel):
     flavor: str
     allowed_cidr: str | None = None
     password: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v):
+        return check_name(v)
 
     @field_validator("password")
     @classmethod
@@ -417,7 +465,8 @@ def get_backup(bid: str, current: CurrentUser, db: DB):
 @app.delete("/backups/{bid}", status_code=202)
 def delete_backup(bid: str, request: Request, current: CurrentUser, db: DB):
     b = _get_backup(db, bid, current, write=True)
-    if bid in RESTORING:
+    _hold(db, bid)
+    if db.scalar(select(Instance.id).where(Instance.worker.endswith(provision.reads(bid)), Instance.beat_at > datetime.utcnow() - provision.LOST)):
         raise HTTPException(409, "Backup is being restored")
     if b.volume_backup_id:
         try:
@@ -428,22 +477,17 @@ def delete_backup(bid: str, request: Request, current: CurrentUser, db: DB):
     db.commit()
     return {"id": bid, "status": "deleting"}
 
-def _restore_job(bid, *args):
-    try:
-        provision.build(*args)
-    finally:
-        RESTORING.discard(bid)
-
 @app.post("/backups/{bid}/restore", status_code=201)
 def restore_backup(bid: str, body: RestoreIn, request: Request, current: CurrentUser, db: DB):
     b = _get_backup(db, bid, current, write=True)
+    _hold(db, bid)
     if b.status != "available" or not b.volume_backup_id:
         raise HTTPException(409, f"Backup is {b.status}; restore needs an available backup")
     headers = _auth_headers(request)
     password = body.password or gen_password()
     i = Instance(name=body.name, project_id=b.project_id, engine=b.engine, backend="vm", storage="block",
                  network_id=body.network_id, size_gb=b.size_gb, image=body.image, flavor=body.flavor,
-                 allowed_cidr=body.allowed_cidr)
+                 allowed_cidr=body.allowed_cidr, worker=provision.reads(bid))
     db.add(i)
     try:
         db.commit()
@@ -452,9 +496,8 @@ def restore_backup(bid: str, body: RestoreIn, request: Request, current: Current
         raise HTTPException(409, "Database instance name already exists") from None
     spec = {"engine": b.engine, "backend": "vm", "storage": "block", "network_id": body.network_id, "size_gb": b.size_gb,
             "image": body.image, "flavor": body.flavor, "allowed_cidr": body.allowed_cidr, "password": password,
-            "public_url": PUBLIC_URL, "backup_volume_id": b.volume_backup_id, "restore": True}
-    RESTORING.add(bid)
-    run_async(_restore_job, bid, SessionLocal, Instance, i.id, make_api(headers), spec)
+            "public_url": PUBLIC_URL, "backup_volume_id": b.volume_backup_id, "backup_id": bid, "restore": True}
+    run_async(provision.build, SessionLocal, Instance, i.id, make_api(headers), spec)
     return _out(i, password)
 
 @app.get("/internal/stale-errors", dependencies=[InternalAuth])

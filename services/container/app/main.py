@@ -274,6 +274,11 @@ def list_containers(current: CurrentUser, db: DB):
         q = q.where(Container.project_id.in_(ids or [_pid(current)]))
     return {"items": [_out(c) for c in db.scalars(q)]}
 
+@app.get("/internal/containers", dependencies=[InternalAuth])
+def internal_containers(db: DB):
+    """How every container is, for database-api."""
+    return {"items": [{"id": cid, "status": status} for cid, status in db.execute(select(Container.id, Container.status))]}
+
 @app.get("/containers/{cid}")
 def get_container(cid: str, current: CurrentUser, db: DB):
     return _out(_get(db, cid, current))

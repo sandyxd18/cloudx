@@ -166,3 +166,12 @@ def test_no_port_is_left_behind(ct, monkeypatch):
     broken.clear()
     gone()
     assert ct.get(f"/containers/{cid}").status_code == 404
+
+
+def test_a_service_sees_how_the_containers_are(ct, monkeypatch):
+    beat(ct)
+    cid = ct.post("/containers", json=BODY).json()["id"]
+    monkeypatch.setenv("INTERNAL_TOKEN", "between-us")
+    ct.app.dependency_overrides.pop(require_internal, None)
+    assert ct.get("/internal/containers").status_code == 401
+    assert ct.get("/internal/containers", headers={"X-Internal-Token": "between-us"}).json() == {"items": [{"id": cid, "status": "creating"}]}
