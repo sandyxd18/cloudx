@@ -208,15 +208,57 @@ def backup_schedule(ctx, instance, every_hours, keep, off):
 def backup_delete(ctx, ref):
     _api("delete", _u(f"/backups/{ref}"), ctx.obj["profile"])
 
+def _new_instance(command):
+    for option in (click.option("--network", "network_id", required=True, help="Tenant network id"),
+                   click.option("--image", required=True, help="Same Ubuntu image (same engine major version) as the original"),
+                   click.option("--flavor", required=True),
+                   click.option("--allowed-cidr", default=None),
+                   click.option("--password", default=None, help="Generated if omitted; shown once")):
+        command = option(command)
+    return command
+
 @backup.command("restore")
 @click.argument("ref")
 @click.argument("name")
-@click.option("--network", "network_id", required=True, help="Tenant network id")
-@click.option("--image", required=True, help="Same Ubuntu image (same engine major version) as the original")
-@click.option("--flavor", required=True)
-@click.option("--allowed-cidr", default=None)
-@click.option("--password", default=None, help="Generated if omitted; shown once")
+@_new_instance
 @click.pass_context
 def backup_restore(ctx, ref, name, **kw):
     body = {"name": name, **{k: v for k, v in kw.items() if v is not None}}
     _output(_api("post", _u(f"/backups/{ref}/restore"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+@database.group("pitr")
+def pitr():
+    """Point-in-time recovery of a VM + block database: its logs go to a bucket of the project"""
+
+@pitr.command("enable")
+@click.argument("instance")
+@click.option("--keep-days", type=click.IntRange(1, 35), default=7, show_default=True, help="How far back a point in time has to be possible")
+@click.pass_context
+def pitr_enable(ctx, instance, keep_days):
+    """The database restarts once. Without a backup schedule, one is set: every 24 hours."""
+    _output(_api("put", _u(f"/instances/{instance}/pitr"), ctx.obj["profile"], json={"keep_days": keep_days}), ctx.obj["fmt"])
+
+@pitr.command("disable")
+@click.argument("instance")
+@click.pass_context
+def pitr_disable(ctx, instance):
+    """What there is can still be restored for as long as its backups are kept"""
+    _output(_api("delete", _u(f"/instances/{instance}/pitr"), ctx.obj["profile"]), ctx.obj["fmt"])
+
+@pitr.command("show")
+@click.argument("instance")
+@click.pass_context
+def pitr_show(ctx, instance):
+    """The times that can be restored (UTC), also of an instance that was deleted"""
+    _output(_api("get", _u(f"/instances/{instance}/restorable"), ctx.obj["profile"])["ranges"], ctx.obj["fmt"], ["from", "until"])
+
+@database.command("restore-to-time")
+@click.argument("instance")
+@click.argument("name")
+@click.option("--time", "time", required=True, help="Such as '2026-12-29 14:05:00' (UTC), or with an offset: '2026-12-29T21:05:00+07:00'")
+@_new_instance
+@click.pass_context
+def restore_to_time(ctx, instance, name, **kw):
+    """A new database instance as INSTANCE was at that second"""
+    body = {"name": name, **{k: v for k, v in kw.items() if v is not None}}
+    _output(_api("post", _u(f"/instances/{instance}/restore-to-time"), ctx.obj["profile"], json=body), ctx.obj["fmt"])

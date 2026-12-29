@@ -230,6 +230,17 @@ def delete_for_service(bucket_id: str, payload: KeysIn, db: DB):
     db.commit()
 
 
+@router.delete("/internal/buckets/{bucket_id}", status_code=204, dependencies=[InternalAuth])
+def delete_bucket_for_service(bucket_id: str, db: DB):
+    """Only an empty one: what else is in it belongs to the project."""
+    b = locked(db, _by_id(db, bucket_id))
+    if in_use(db, b):
+        raise HTTPException(status_code=409, detail="bucket is not empty")
+    remove_bucket(db, b)
+    db.commit()
+    dns_names.unregister(f"bucket:{bucket_id}")
+
+
 @router.delete("/buckets/{name}/signed-urls", status_code=204)
 def revoke_signed_urls(name: str, current: Caller("object-store:signed-url:revoke"), db: DB):
     """Cancel every signed URL of the bucket: the next one is signed with a new key."""

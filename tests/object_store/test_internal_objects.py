@@ -39,3 +39,11 @@ def test_only_with_the_internal_token_and_only_for_a_bucket_that_is_there(i):
     assert i.client.post(f"/internal/buckets/{i.bid}/delete-objects", json={"keys": ["k"]}).status_code in (401, 403)
     assert sign(i, bid="nope", keys=["k"]).status_code == 404
     assert sign(i, keys=[]).status_code == 422 and sign(i, keys=["k"] * 1001).status_code == 422 and sign(i, keys=[""]).status_code == 400
+
+
+def test_an_empty_bucket_is_deleted_and_no_other(i):
+    url = f"/internal/buckets/{i.bid}"
+    assert i.client.delete(url).status_code in (401, 403)
+    assert i.client.delete(url, headers=TOKEN).status_code == 409
+    i.client.post(f"{url}/delete-objects", json={"keys": ["k"]}, headers=TOKEN)
+    assert i.client.delete(url, headers=TOKEN).status_code == 204 and i.client.delete(url, headers=TOKEN).status_code == 404

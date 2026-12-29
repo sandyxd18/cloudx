@@ -429,10 +429,11 @@ cloudx billing summary [project_id]
 | `cluster.update` | cluster | `change` is `active` when a cluster is ready to use, also after a scale, `workers` when a user gave it another `worker_count`, and `autoscale` when the autoscaler did |
 | `cluster.error` | cluster | A Kubernetes cluster could not be made or scaled; `reason` says why. After a scale it has the workers that joined |
 | `cluster.delete` | cluster | A Kubernetes cluster and its servers were deleted |
-| `database.create` | database | A database instance is being made; `backup_id` is there when it comes from a backup |
-| `database.update` | database | `change` is `active` when an instance is ready to use, `size` after another flavor or a larger volume, `start`, `stop`, `restart`, `configure` (its settings), `reset_admin` (the password of the administrator), or what was asked for a user or a database (`create_user`, `delete_user`, `set_password`, `grant`, `revoke`, `create_database`, `delete_database`), with its name in `target` |
+| `database.create` | database | A database instance is being made; `backup_id` is there when it comes from a backup, and `time` when it is a point in time |
+| `database.update` | database | `change` is `active` when an instance is ready to use, `size` after another flavor or a larger volume, `start`, `stop`, `restart`, `configure` (its settings), `reset_admin` (the password of the administrator), `pitr` (the logs for a point in time were turned on or off; `keep_days`), or what was asked for a user or a database (`create_user`, `delete_user`, `set_password`, `grant`, `revoke`, `create_database`, `delete_database`), with its name in `target` |
 | `database.error` | database | An instance could not be made, changed or deleted, or its server failed or is gone; `reason` says why |
 | `database.delete` | database | An instance and what it ran on were deleted |
+| `database.pitr.error` | database | No log of an instance has come for 10 minutes, so a point in time after that cannot be restored; `reason` says why |
 | `database.backup.create` | database | A backup of an instance is being made; `backup_id` |
 | `database.backup.error` | database | A backup of an instance failed; `reason` says why |
 | `database.backup.delete` | database | A backup of an instance was deleted |

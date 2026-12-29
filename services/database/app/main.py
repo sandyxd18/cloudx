@@ -914,7 +914,7 @@ def _named(name: str) -> str:
 
 def _bout(b: Backup) -> dict:
     return {"id": b.id, "name": b.name, "instance_id": b.instance_id, "engine": b.engine, "size_gb": b.size_gb,
-            "status": b.status, "error": b.error, "scheduled": bool(b.scheduled),
+            "status": b.status, "error": b.error, "scheduled": bool(b.scheduled), "pitr": bool(b.log_series),
             "created_at": b.created_at.isoformat() if b.created_at else None}
 
 def _get_backup(db: Session, bid: str, current: dict, write: bool = False) -> Backup:

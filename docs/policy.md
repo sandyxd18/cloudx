@@ -1,6 +1,6 @@
 # Policy file
 
-The file now covers every service's admin-only actions: `auth-api` and the other API services decide who may call 415 actions with one rule per action. 30 of them are `auth-api` routes (the `identity:*` actions); 82 are the admin-only routes of compute, block-store, placement, billing, telemetry, networking, object-store, ha, load-balancer, file-store, dns and key-manager; 303 are what every member of a project may do today in compute, block-store, image, networking, key-manager, object-store, load-balancer, messaging, dns, file-store, container, reservation, database, event, billing and telemetry (create and delete servers, volumes, images, networks, ports, routers and so on). The built-in rules are the checks those routes had before the file existed (admin, or admin and domain admin for some `auth-api` routes, and `@`, anybody with a token of the project, for the 303). The optional file `/etc/cloudx/policy.yaml` replaces the rule of any action you list in it, so an operator can open or close an action without a code change. Besides the file, an admin or a domain admin can narrow any of these actions for one project, in the database of `auth-api` ([per-project rules](#per-project-rules)). This page covers the file, the rule language, the 415 actions, per-project rules, reloading, what happens when the file is wrong, and what the file cannot do.
+The file now covers every service's admin-only actions: `auth-api` and the other API services decide who may call 419 actions with one rule per action. 30 of them are `auth-api` routes (the `identity:*` actions); 82 are the admin-only routes of compute, block-store, placement, billing, telemetry, networking, object-store, ha, load-balancer, file-store, dns and key-manager; 307 are what every member of a project may do today in compute, block-store, image, networking, key-manager, object-store, load-balancer, messaging, dns, file-store, container, reservation, database, event, billing and telemetry (create and delete servers, volumes, images, networks, ports, routers and so on). The built-in rules are the checks those routes had before the file existed (admin, or admin and domain admin for some `auth-api` routes, and `@`, anybody with a token of the project, for the 303). The optional file `/etc/cloudx/policy.yaml` replaces the rule of any action you list in it, so an operator can open or close an action without a code change. Besides the file, an admin or a domain admin can narrow any of these actions for one project, in the database of `auth-api` ([per-project rules](#per-project-rules)). This page covers the file, the rule language, the 415 actions, per-project rules, reloading, what happens when the file is wrong, and what the file cannot do.
 
 ## Where the file lives
 
@@ -319,6 +319,10 @@ The last two are sub-actions of one route; its other sub-actions (`os-migrate_vo
 | `database:backup:schedule` | `PUT /instances/{id}/backup-schedule` |
 | `database:backup:restore` | `POST /backups/{id}/restore` |
 | `database:backup:delete` | `DELETE /backups/{id}` |
+| `database:pitr:enable` | `PUT /instances/{id}/pitr` |
+| `database:pitr:disable` | `DELETE /instances/{id}/pitr` |
+| `database:pitr:show` | `GET /instances/{id}/restorable` |
+| `database:pitr:restore` | `POST /instances/{id}/restore-to-time` |
 
 #### file-store
 
