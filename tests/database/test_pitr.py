@@ -218,6 +218,19 @@ def test_restore(g):
     assert "cloudx-db-agent.py recover" in data[-1] and "cloudx-db-agent.py recover" not in data[0]
 
 
+def test_a_busy_database_closes_many_logs_in_one_round(g, monkeypatch):
+    """They all have the time of the round: only the last of them says that every change before it is there."""
+    monkeypatch.setattr(program, "BATCH", 2)
+    enable(g)
+    rounds(g, AGO(hours=9))
+    backup(g, AGO(hours=8))
+    cut = g.engine.cut
+    g.engine.cut = lambda: [cut() for _ in range(5)][-1]
+    rounds(g, AGO(hours=6), AGO(hours=5))
+    r = restore(g, AGO(hours=7))
+    assert [int(n[-1], 16) for n in plan(g, r.json()["id"]).json()["logs"]] == [2, 3, 4, 5, 6]
+
+
 def test_a_time_with_its_zone(g):
     enable(g)
     rounds(g, AGO(hours=9))

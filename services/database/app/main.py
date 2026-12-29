@@ -138,9 +138,6 @@ class LogSeries(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
     instance_id: Mapped[str] = mapped_column(String, index=True)
     project_id: Mapped[str] = mapped_column(String)
-    name: Mapped[str] = mapped_column(String)                                # of the instance
-    engine: Mapped[str] = mapped_column(String)
-    size_gb: Mapped[int] = mapped_column(Integer)
     bucket_id: Mapped[str] = mapped_column(String)
     until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # by the clock of the server: every change before it is in the logs
     error: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -155,7 +152,7 @@ class Log(Base):
     series_id: Mapped[str] = mapped_column(String, index=True)
     name: Mapped[str] = mapped_column(String)
     mark: Mapped[str] = mapped_column(String)                                # of what is in it
-    cut_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # every change before it is in this log or an earlier one; empty: it did not arrive yet
+    cut_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # every change before it is in the logs that have this time, or an earlier one; empty: it did not arrive yet
 
 app = FastAPI(title="cloudx database-api", version="1.0.0")
 install_catalog_error_handler(app)
@@ -592,7 +589,7 @@ def _follows(before: str, name: str) -> bool:
     return number(name) == number(before) + 1
 
 def _new_series(db: Session, i: Instance, bucket_id: str) -> LogSeries:
-    s = LogSeries(instance_id=i.id, project_id=i.project_id, name=i.name, engine=i.engine, size_gb=i.size_gb or 1, bucket_id=bucket_id)
+    s = LogSeries(instance_id=i.id, project_id=i.project_id, bucket_id=bucket_id)
     db.add(s)
     db.flush()
     i.log_series = s.id
@@ -647,11 +644,13 @@ def agent_recover(i: Agent, db: DB):
     """For the server that is made from a backup and the logs after it."""
     if i.status != "building" or not (r := i.recover):
         raise HTTPException(409, "There is nothing to recover")
-    until, names = datetime.fromisoformat(r["time"]), []
+    until, names, end = datetime.fromisoformat(r["time"]), [], None
     for name, cut_at in db.execute(select(Log.name, Log.cut_at).where(Log.series_id == r["series"], Log.id > r["after"]).order_by(Log.id)):
-        names.append(name)
-        if cut_at and cut_at >= until:
+        if end and cut_at != end:
             break
+        names.append(name)
+        if cut_at and cut_at >= until:   # and the others of that round
+            end = cut_at
     try:
         urls = _sign(db.get(LogSeries, r["series"]).bucket_id, "GET", {n: _key(r["series"], n) for n in names}, 7 * 86400) if names else {}
     except provision.Failure as exc:
