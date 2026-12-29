@@ -62,8 +62,9 @@ def test_a_restored_backup_holds_the_data_of_the_moment_it_was_taken(env):
 
 @needs_qemu
 @pytest.mark.parametrize("link", [["-b", "secret.raw", "-F", "raw"], ["-o", "data_file=secret.raw"]])
-def test_a_backup_that_points_at_another_file_is_not_restored(env, link, tmp_path):
+def test_a_backup_that_points_at_another_file_is_not_restored(env, link, monkeypatch):
     share, bucket, seen = env
+    monkeypatch.chdir(bucket)   # qemu-img makes the data file where it runs
     (bucket / "secret.raw").write_bytes(b"s" * 1048576)
     qemu("qemu-img", "create", "-q", "-f", "qcow2", *link, str(bucket / "bk-1.qcow2"), "1M")
     restore()
