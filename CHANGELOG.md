@@ -4,6 +4,13 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.44 (2026-12-29)
+
+Fixes for database instances, one of them a security fix. No schema change. Change the admin password of existing instances: see `docs/releases/v1.0.44.md`.
+
+- The admin password could be read by every member of the project in the container or the user data of the server.
+- Slow servers and large restores, a backup that is being restored, a restart during a backup, servers that stopped or died, the first login to MariaDB, and names.
+
 ## 1.0.43 (2026-12-29)
 
 A security fix for network load balancers. No schema change. See `docs/releases/v1.0.43.md`.

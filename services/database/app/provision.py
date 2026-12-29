@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_, update
 
 from shared import catalog
-from shared.db_cloudinit import PORTS, READY, render
+from shared.db_cloudinit import PORTS, READY, render, verifier
 from shared.db_validate import check_cidr
 from shared.refs import path_ref
 
@@ -28,8 +28,8 @@ POLL = 5  # seconds between status polls (tests set 0)
 TIMEOUT = {"vm": 900, "container": 300, "step": 300, "backup": 3600}
 IMAGES = {"postgresql": "postgres:16", "mariadb": "mariadb:11"}
 CONTAINER_ENV = {
-    "postgresql": lambda pw: {"POSTGRES_PASSWORD": pw, "PGDATA": "/var/lib/postgresql/data/pgdata"},
-    "mariadb": lambda pw: {"MARIADB_ROOT_PASSWORD": pw, "MARIADB_ROOT_HOST": "%"},
+    "postgresql": lambda pw: {"POSTGRES_PASSWORD": verifier("postgresql", pw), "PGDATA": "/var/lib/postgresql/data/pgdata"},
+    "mariadb": lambda pw: {"MARIADB_ROOT_PASSWORD_HASH": verifier("mariadb", pw), "MARIADB_ROOT_HOST": "%"},
 }
 DATA_PATH = {"postgresql": "/var/lib/postgresql/data", "mariadb": "/var/lib/mysql"}
 INIT_DONE = {"postgresql": "init process complete", "mariadb": "init process done"}  # the ready line only counts after this (the init server prints it too); logs are tail-capped, so no counting
@@ -86,12 +86,17 @@ def _upd(sf, Inst, iid, **kw):
                 setattr(row, k, v)
             db.commit()
 
-def _claim(sf, Model, rid: str, statuses: tuple) -> str | None:
-    """Become the one thread that works on a row; None while another one does, or when its status is not one of these."""
-    me, now = secrets.token_hex(8), datetime.utcnow()
+def reads(bid: str) -> str:
+    """How the `worker` of an instance ends while it is made from this backup."""
+    return f"@{bid}"
+
+def _claim(sf, Model, rid: str, statuses: tuple, reading: str = "") -> str | None:
+    """Become the one thread that works on a row; None while another one does, or when its status is not one of these.
+    `reading` is what the request already put there: it holds the backup until this thread does."""
+    me, now = secrets.token_hex(8) + reading, datetime.utcnow()
     with sf() as db:
         got = db.execute(update(Model).where(Model.id == rid, Model.status.in_(statuses),
-                                             or_(Model.worker.is_(None), Model.beat_at.is_(None), Model.beat_at < now - LOST)).values(worker=me, beat_at=now))
+                                             or_(Model.worker.is_(None), Model.worker == reading, Model.beat_at.is_(None), Model.beat_at < now - LOST)).values(worker=me, beat_at=now))
         db.commit()
     return me if got.rowcount else None
 
@@ -144,7 +149,7 @@ def _follow(sf, Backup, bid, api):
         _upd(sf, Backup, bid, status="error", error=str(exc)[:300])
 
 def build(sf, Inst, iid: str, api, s: dict) -> None:
-    if not (me := _claim(sf, Inst, iid, ("building",))):
+    if not (me := _claim(sf, Inst, iid, ("building",), reads(s["backup_id"]) if s.get("backup_id") else "")):
         return   # deleted before it began
     with _working(sf, Inst, iid, me):
         try:
@@ -201,11 +206,17 @@ def _build(sf, Inst, iid, api, s):
             db.commit()
         return
     storage, nfs, vol, share_id = s["storage"], None, None, None
+
+    def volume_there():
+        d = api.call("block", "GET", f"/volumes/{vol['id']}")
+        if d["status"] == "error":
+            raise Failure(f"the volume failed: {d.get('error') or 'see the volume'}")
+        return d["status"] == "available"
     if storage == "block":
         if s.get("backup_volume_id"):  # restore: the data volume comes from the backup, not an empty one
             vol = api.call("block", "POST", f"/backups/{_seg(s['backup_volume_id'])}/restore", {"name": name})
             up(volume_id=vol["id"])
-            wait_for(lambda: api.call("block", "GET", f"/volumes/{vol['id']}")["status"] == "available", TIMEOUT["step"], "the restored volume")
+            wait_for(volume_there, TIMEOUT["backup"], "the restored volume")
         else:
             vol = api.call("block", "POST", "/volumes", {"name": name, "size_gb": s["size_gb"]})
             up(volume_id=vol["id"])
@@ -232,9 +243,10 @@ def _build(sf, Inst, iid, api, s):
         if d["status"] == "ERROR":
             raise Failure("server went to ERROR")
         return d if d["status"] == "ACTIVE" and d.get("ip_address") else None
-    d = wait_for(server_active, TIMEOUT["step"], "the server")
+    d = wait_for(server_active, TIMEOUT["vm"], "the server")   # its image may have to be copied first
     up(ip=d["ip_address"])
     if vol:
+        wait_for(volume_there, TIMEOUT["step"], "the volume")
         api.call("block", "POST", f"/volumes/{vol['id']}/attach", {"server": srv["id"]})
     if share_id:
         r = api.call("file", "POST", f"/shares/{share_id}/access", {"to": d["ip_address"], "level": "rw"})

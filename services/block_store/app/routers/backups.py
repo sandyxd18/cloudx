@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException
-from shared.auth_middleware import CurrentUser
+from shared.auth_middleware import CurrentUser, UserOrInternal
 from sqlalchemy import select
 
 from .. import clients, keys
@@ -70,7 +70,7 @@ def list_backups(current: CurrentUser, db: DB):
 
 
 @router.get("/backups/{backup_id}")
-def show_backup(backup_id: str, current: CurrentUser, db: DB):
+def show_backup(backup_id: str, current: UserOrInternal, db: DB):
     b = db.get(VolumeBackup, backup_id)
     if not b or not can_access(b.project_id, current):
         raise HTTPException(status_code=404, detail=f"backup '{backup_id}' not found")
