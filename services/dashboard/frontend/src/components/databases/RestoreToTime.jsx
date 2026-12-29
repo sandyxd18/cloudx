@@ -41,7 +41,7 @@ export default function RestoreToTime({ id, onDismiss, onDone }) {
       {error && <Alert type="error">{error}</Alert>}
       {found && !ranges.length && <Alert type="info">Nothing can be restored yet. It begins with the first backup after point-in-time recovery was enabled.</Alert>}
       <Box>A new database is made, as this one was at that second. This one is not changed.</Box>
-      <FormField label="Time" errorText={wrong} description={ranges.map(r => `${local(r.from)} to ${local(r.until)}`).join('; ')}>
+      <FormField label="Time (the time zone of this browser)" errorText={wrong} description={ranges.map(r => `${local(r.from)} to ${local(r.until)}`).join('; ')}>
         <input type="datetime-local" step="1" value={form.time} onChange={e => set('time', e.target.value)} aria-label="Time" />
       </FormField>
       <FormField label="New name"><Input value={form.name} onChange={({ detail }) => set('name', detail.value)} /></FormField>
