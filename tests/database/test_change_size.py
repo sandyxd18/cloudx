@@ -20,7 +20,7 @@ def d(db, monkeypatch):  # noqa: F811
             if w["fail"] == what:
                 raise db.m.provision.Failure(f"boom {what}")
             need = {"stop": w["server"] == "ACTIVE", "start": w["server"] == "SHUTOFF", "detach": w["server"] == "SHUTOFF" and w["volume"] == "in-use",
-                    "extend": w["volume"] == "available", "attach": w["volume"] == "available", "resize": w["server"] in ("ACTIVE", "SHUTOFF"),
+                    "extend": w["volume"] == "available", "attach": w["volume"] == "available" and w["server"] == "ACTIVE", "resize": w["server"] in ("ACTIVE", "SHUTOFF"),
                     "confirmResize": w["server"] == "VERIFY_RESIZE"}[what]
             if not need:
                 raise db.m.provision.Failure(f"{what} while the server is {w['server']} and the volume {w['volume']}")
@@ -47,7 +47,7 @@ def seen(d):
 
 def test_a_larger_volume(d):
     assert d.patch(d.url, json={"size_gb": 8}).status_code == 202
-    assert d.world["log"] == ["stop", "detach", "extend", "attach", "start"] and seen(d) == ("active", None, "small", 8)
+    assert d.world["log"] == ["stop", "detach", "extend", "start", "attach"] and seen(d) == ("active", None, "small", 8)
 
 
 def test_another_flavor(d):
@@ -57,14 +57,14 @@ def test_another_flavor(d):
 
 def test_both_with_one_stop(d):
     d.patch(d.url, json={"flavor": "medium", "size_gb": 8})
-    assert d.world["log"] == ["stop", "detach", "extend", "attach", "resize", "confirmResize", "start"] and seen(d) == ("active", None, "medium", 8)
+    assert d.world["log"] == ["stop", "detach", "extend", "resize", "confirmResize", "start", "attach"] and seen(d) == ("active", None, "medium", 8)
 
 
 def test_one_that_is_stopped_stays_so(d):
     d.post(f"{d.url}/stop")
     d.world["log"].clear()
     d.patch(d.url, json={"flavor": "medium", "size_gb": 8})
-    assert "start" not in d.world["log"] and d.world["server"] == "SHUTOFF" and seen(d) == ("stopped", None, "medium", 8)
+    assert d.world["log"][-1] == "stop" and (d.world["server"], d.world["volume"]) == ("SHUTOFF", "in-use") and seen(d) == ("stopped", None, "medium", 8)
 
 
 @pytest.mark.parametrize("step", ["detach", "extend", "resize"])
@@ -83,7 +83,12 @@ def test_what_fails_leaves_the_database_running(d, step):
 def test_one_that_cannot_be_put_back_can_be_changed_again(d, step):
     d.world["fail"] = step
     d.patch(d.url, json={"size_gb": 8})
-    assert seen(d)[0] == "error" and "its server" in seen(d)[1]
+    with d.m.SessionLocal() as s:
+        srv = s.get(d.m.Instance, d.url.rsplit("/", 1)[1]).server_id
+    real, d.fake.call = d.fake.call, lambda *a, **k: {"servers": [{"id": srv, "status": "SHUTOFF"}]}
+    d.m.watch()      # it is not just stopped
+    d.fake.call = real
+    assert seen(d)[0] == "error" and "ask for it again" in seen(d)[1]
     d.world["fail"] = None
     assert d.patch(d.url, json={"size_gb": 8}).status_code == 202      # the same again: the volume has the size already
     assert seen(d) == ("active", None, "small", 8) and (d.world["server"], d.world["volume"]) == ("ACTIVE", "in-use")

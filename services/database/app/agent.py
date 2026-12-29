@@ -18,6 +18,7 @@ MOST = 2000   # users, and databases, that are told to CloudX
 CLIENT = {"postgresql": ["runuser", "-u", "postgres", "--", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-d"],
           "mariadb": ["mariadb", "--batch", "--skip-column-names", "--database"]}
 FIRST = {"postgresql": "postgres", "mariadb": "mysql"}   # a database that is always there
+UNIT = {"postgresql": "postgresql", "mariadb": "mariadb"}
 NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 HASH = {"postgresql": re.compile(r"SCRAM-SHA-256\$\d+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+"), "mariadb": re.compile(r"\*[0-9A-F]{40}")}
 GROUP = "cloudx_db_"   # PostgreSQL: the role that owns a database made here. Its users act as this role, so they share what they make.
@@ -210,6 +211,14 @@ class Agent:
                 p = subprocess.run(["resize2fs", source], capture_output=True, text=True, timeout=600)
                 print("resize2fs:", (p.stdout + p.stderr).strip().splitlines()[-1:], flush=True)
 
+    def repair(self):
+        """A volume that was attached after the boot: nothing else mounts it then."""
+        if self.conf["data"] != "/" and not os.path.ismount(self.conf["data"]):
+            for cmd in (["mount", self.conf["data"]], ["systemctl", "restart", UNIT[self.conf["engine"]]]):
+                subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+            print("mounted", self.conf["data"], flush=True)
+            self.grow()
+
     def step(self):
         """False when there is a newer version of this program, None when there may be more to do."""
         try:
@@ -217,6 +226,10 @@ class Agent:
             seen = {k: v[:MOST] if isinstance(v, list) else v for k, v in seen.items()}
         except Exception as exc:   # the database is down: that is what CloudX has to hear
             seen, error = None, str(exc)[:300]
+            try:
+                self.repair()
+            except Exception as why:
+                print("the disk is not there:", why, flush=True)
         said = dict(self.done)
         todo = self.ask({"seen": seen, "error": error, "disk": self.disk(), "done": said})
         for i in said:

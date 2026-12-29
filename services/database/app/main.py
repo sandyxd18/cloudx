@@ -150,7 +150,7 @@ def sweep() -> None:
         db.execute(update(Instance).where(Instance.status.in_(("building", "deleting")), silent(Instance)).values(
             status="error", error="interrupted by a database-api restart; delete it, and create it again if you need it"))
         db.execute(update(Instance).where(Instance.status == "updating", silent(Instance)).values(
-            status="error", error="its server was being changed when database-api restarted: ask for the change again"))
+            status="error", error=provision.AGAIN + "database-api restarted"))
         db.execute(update(Backup).where(Backup.status == "creating", Backup.volume_backup_id.is_(None), silent(Backup)).values(
             status="error", error="interrupted by a database-api restart"))
         db.commit()
@@ -345,7 +345,7 @@ def change_instance(iid: str, body: ChangeIn, request: Request, current: Current
         raise HTTPException(422, "only a vm can be changed: change the limits of the container")
     if not (body.flavor or body.size_gb):
         raise HTTPException(422, "name a flavor, a size_gb, or both")
-    again = i.status == "error" and (i.error or "").startswith("its server")   # a change that was interrupted, or not put back
+    again = i.status == "error" and (i.error or "").startswith(provision.AGAIN)
     if body.size_gb and (i.storage != "block" or body.size_gb < i.size_gb or body.size_gb == i.size_gb and not again):
         raise HTTPException(422, f"size_gb must be more than {i.size_gb}, and the storage block")
     headers, was = _auth_headers(request), "active" if again else i.status

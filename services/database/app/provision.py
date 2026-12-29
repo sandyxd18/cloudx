@@ -37,6 +37,8 @@ INIT_DONE = {"postgresql": "init process complete", "mariadb": "init process don
 BEAT = 15                       # seconds between two signs of life of a thread
 LOST = timedelta(minutes=2)     # after which its work is taken for abandoned
 
+AGAIN = "the change did not end, ask for it again: "   # how the error of such an instance begins
+
 class Failure(RuntimeError):
     pass
 
@@ -283,18 +285,21 @@ def change(sf, Inst, iid: str, api, was: str, flavor: str | None, size: int | No
             api.call("compute", "POST", f"/servers/{srv}/stop")
         wait(lambda: server("SHUTOFF"), TIMEOUT["step"], "the server to stop")
 
+    def start():
+        wait(lambda: server("SHUTOFF", "ACTIVE"), TIMEOUT["step"], "the server")
+        if server("SHUTOFF"):
+            api.call("compute", "POST", f"/servers/{srv}/start")
+        wait(lambda: server("ACTIVE"), TIMEOUT["step"], "the server to start")
+
     def as_it_was():
-        """The volume attached, and the server running when it ran."""
-        if vol and volume()["status"] == "available":
-            api.call("block", "POST", f"/volumes/{vol}/attach", {"server": srv})
-            wait(lambda: volume()["status"] == "in-use", TIMEOUT["step"], "the volume to be attached")
+        """The volume attached, which only a server that runs takes, and the server running when it ran."""
         if server("VERIFY_RESIZE"):
             api.call("compute", "POST", f"/servers/{srv}/confirmResize")
-        if was == "active" and not server("ACTIVE"):
-            wait(lambda: server("SHUTOFF", "ACTIVE"), TIMEOUT["step"], "the server")
-            if server("SHUTOFF"):
-                api.call("compute", "POST", f"/servers/{srv}/start")
-            wait(lambda: server("ACTIVE"), TIMEOUT["step"], "the server to start")
+        if vol and volume()["status"] == "available":
+            start()
+            api.call("block", "POST", f"/volumes/{vol}/attach", {"server": srv})
+            wait(lambda: volume()["status"] == "in-use", TIMEOUT["step"], "the volume to be attached")
+        (start if was == "active" else stop)()
 
     with _working(sf, Inst, iid, me):
         error = None
@@ -308,8 +313,6 @@ def change(sf, Inst, iid: str, api, was: str, flavor: str | None, size: int | No
                 wait(lambda: volume()["status"] in ("available", "error"), TIMEOUT["step"], "the volume to grow")
                 if volume()["size_gb"] < size:
                     raise Failure("the volume did not grow: extend")
-                api.call("block", "POST", f"/volumes/{vol}/attach", {"server": srv})
-                wait(lambda: volume()["status"] == "in-use", TIMEOUT["step"], "the volume to be attached")
             if size:
                 _upd(sf, Inst, iid, size_gb=size)
             if flavor:
@@ -324,7 +327,7 @@ def change(sf, Inst, iid: str, api, was: str, flavor: str | None, size: int | No
             as_it_was()
             _upd(sf, Inst, iid, status=was, error=error)
         except Exception as exc:  # best-effort: the row says so; the same can be asked again
-            _upd(sf, Inst, iid, status="error", error=f"its server could not be put back, change it again: {error or exc}"[:300])
+            _upd(sf, Inst, iid, status="error", error=f"{AGAIN}{error or exc}"[:300])
 
 def _gone(api, svc, path):
     def check():

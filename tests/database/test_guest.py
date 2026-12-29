@@ -197,3 +197,19 @@ def test_the_tasks_go_with_the_instance(g):
     g.delete(g.url)
     with g.m.SessionLocal() as s:
         assert s.query(g.m.Task).count() == 0
+
+
+def test_a_disk_that_came_after_the_boot(tmp_path, monkeypatch):
+    ran, there = [], []
+    a = program.Agent({"engine": "postgresql", "url": "", "token": "", "data": str(tmp_path)}, "v")
+    a.db = Engine()
+    monkeypatch.setattr(a, "ask", lambda body: {"version": "v", "tasks": []})
+    monkeypatch.setattr(program.os.path, "ismount", lambda p: bool(there))
+    monkeypatch.setattr(program.subprocess, "run", lambda cmd, **k: ran.append(cmd[0]) or there.append(cmd[0] == "mount") or program.subprocess.CompletedProcess(cmd, 0, "/dev/vdb", ""))
+    a.step()
+    assert ran == []          # it works: nothing is touched
+    a.db.down = True
+    a.step()
+    assert ran == ["mount", "systemctl", "findmnt", "resize2fs"]
+    a.step()
+    assert len(ran) == 4      # mounted: a database that is down for another reason is not restarted
