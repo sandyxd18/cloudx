@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from shared.db import make_engine
 from sqlalchemy import JSON, Boolean, DateTime, Integer, String, UniqueConstraint, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker, object_session
 
 from shared.auth_middleware import CurrentUser, InternalAuth
 from shared.catalog_http import install_catalog_error_handler
@@ -28,7 +28,7 @@ from shared.cors import cors_origins
 from shared.db_cloudinit import PORTS, verifier
 from shared.db_validate import check_backend_storage, check_cidr, check_engine, check_name, check_object, check_password, check_size, gen_password
 from shared.domain import can_see, owns, visible_projects
-from shared.db_settings import SETTINGS, check_settings, for_engine
+from shared.db_settings import SETTINGS, check_settings, for_engine, from_engine
 from shared.internal import internal_headers, token_matches
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
@@ -213,12 +213,19 @@ def _health(i: Instance) -> str | None:
         return "unknown"
     return "down" if i.agent_error else "up"
 
-def _out(i: Instance, password: str | None = None) -> dict:
-    seen = i.seen or {}
+def _restarts(db: Session, *ids: str) -> dict[str, str | None]:
+    """The restarts of the database that were asked for: what went wrong, or None while it has to be done."""
+    return dict(db.execute(select(Task.instance_id, Task.error).where(Task.instance_id.in_(ids), Task.kind == "restart").order_by(Task.id)).all())
+
+def _out(i: Instance, password: str | None = None, restarts: dict | None = None) -> dict:
+    seen, health = i.seen or {}, _health(i)
+    restarts = _restarts(object_session(i), i.id) if restarts is None else restarts
+    if health and i.id in restarts and not restarts[i.id]:
+        health = "restarting"
     d = {"id": i.id, "name": i.name, "project_id": i.project_id, "engine": i.engine, "backend": i.backend,
          "storage": i.storage, "status": i.status, "error": i.error, "network_id": i.network_id, "size_gb": i.size_gb, "flavor": i.flavor,
          "host": i.ip, "port": PORTS[i.engine], "admin_user": ADMIN_USER[i.engine], "allowed_cidr": i.allowed_cidr,
-         "health": _health(i), "health_error": i.agent_error if _health(i) == "down" else None, "agent": bool(i.agent_hash),
+         "health": health, "health_error": i.agent_error if health == "down" else None, "restart_error": restarts.get(i.id), "agent": bool(i.agent_hash),
          **{k: seen.get(k) for k in ("version", "connections", "max_connections", "disk", "restart_needed")},
          "backup_every_hours": i.backup_every_hours, "backup_keep": i.backup_keep,
          "created_at": i.created_at.isoformat() if i.created_at else None}
@@ -312,7 +319,9 @@ def list_instances(current: CurrentUser, db: DB):
     q = select(Instance).order_by(Instance.created_at)
     if ids is not None:
         q = q.where(Instance.project_id.in_(ids or [_pid(current)]))
-    return {"items": [_out(i) for i in db.scalars(q)]}
+    rows = db.scalars(q).all()
+    restarts = _restarts(db, *(i.id for i in rows if i.agent_hash))
+    return {"items": [_out(i, restarts=restarts) for i in rows]}
 
 @app.get("/instances/{iid}")
 def get_instance(iid: str, current: CurrentUser, db: DB):
@@ -424,6 +433,7 @@ class Seen(BaseModel):
     connections: int = Field(ge=0)
     max_connections: int = Field(ge=0)
     restart_needed: bool = False
+    settings: dict[Annotated[str, Field(max_length=64)], Annotated[str, Field(pattern=r"^-?\d{1,15}(MB|M)?$")]] | None = Field(None, max_length=50)
     databases: list[Annotated[str, Field(max_length=128)]] = Field(max_length=2000)
     users: list[SeenUser] = Field(max_length=2000)
 
@@ -449,6 +459,9 @@ def agent_sync(body: Report, i: Agent, db: DB):
     for tid, error in body.done.items():
         mine = (Task.id == tid, Task.instance_id == i.id)
         db.execute(update(Task).where(*mine).values(error=error) if error else delete(Task).where(*mine))
+    if body.seen and body.seen.settings is not None and not any(t.kind == "configure" and not t.error for t in _tasks(db, i.id)):
+        real = from_engine(i.engine, body.seen.settings)   # not what was asked for when the engine did not start with it
+        db.execute(update(Instance).where(Instance.id == i.id).values(settings=real), execution_options={"synchronize_session": False})
     db.commit()
     return {"version": AGENT_VERSION, "tasks": [{"id": t.id, "kind": t.kind, "args": t.args} for t in _tasks(db, i.id) if not t.error]}
 
@@ -619,6 +632,8 @@ def change_settings(iid: str, body: SettingsIn, current: CurrentUser, db: DB):
 def restart_instance(iid: str, current: CurrentUser, db: DB):
     """The database, not its server."""
     i = _guest(db, iid, current, write=True)
+    if iid in (r := _restarts(db, iid)) and not r[iid]:
+        raise HTTPException(409, "It is being restarted")
     _ask(db, i, "restart", "restart/")
     return _out(i)
 

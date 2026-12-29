@@ -43,3 +43,7 @@ def for_engine(engine: str, settings: dict[str, int]) -> dict[str, str]:
     for name, value in settings.items():
         out[name] = str(value) + {"postgresql": "MB", "mariadb": "M"}[engine] if SETTINGS[engine][name][2] == MB else str(value)
     return out
+
+
+def from_engine(engine: str, settings: dict[str, str]) -> dict[str, int]:
+    return {k: int(v.rstrip("MB")) for k, v in settings.items() if k in SETTINGS[engine]}

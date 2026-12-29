@@ -16,12 +16,12 @@ OTHER = {"project_id": "p2", "role": "member"}
 
 class Engine:
     def __init__(self):
-        self.bases, self.users, self.log, self.down, self.fail = set(), {}, [], False, None
+        self.bases, self.users, self.log, self.down, self.fail, self.saved = set(), {}, [], False, None, {}
 
     def look(self):
         if self.down:
             raise RuntimeError("connection refused")
-        return {"version": "16.4", "connections": 3, "max_connections": 100, "databases": sorted(self.bases),
+        return {"version": "16.4", "connections": 3, "max_connections": 100, "settings": self.saved, "databases": sorted(self.bases),
                 "users": [{"name": u, "databases": sorted(d)} for u, d in sorted(self.users.items())]}
 
     def __getattr__(self, kind):
@@ -33,7 +33,7 @@ class Engine:
             {"create_database": lambda: self.bases.add(d), "delete_database": lambda: self.bases.discard(d),
              "create_user": lambda: self.users.update({u: set(args["databases"])}) if u else None, "delete_user": lambda: self.users.pop(u, None),
              "grant": lambda: self.users[u].add(d) if u else None, "revoke": lambda: self.users[u].discard(d) if u else None,
-             "set_password": lambda: None, "configure": lambda: None, "restart": lambda: None, "reset_admin": lambda: None}[kind]()
+             "set_password": lambda: None, "configure": lambda: setattr(self, "saved", args["settings"]), "restart": lambda: None, "reset_admin": lambda: None}[kind]()
         return work
 
 
@@ -211,8 +211,9 @@ def test_a_disk_that_came_after_the_boot(tmp_path, monkeypatch):
     a.step()
     assert ran == []          # it works: nothing is touched
     a.db.down = True
+    a.db.restart, a.db.failed = lambda: ran.append("restart"), lambda: False
     a.step()
-    assert ran == ["mount", "systemctl"] and grown == [False, True]
+    assert ran == ["mount", "restart"] and grown == [False, True]
     a.step()
     assert len(ran) == 2      # mounted: a database that is down for another reason is not restarted
 
@@ -255,3 +256,28 @@ def test_a_restart(g):
     g.engine.fail = "it does not start with the new settings, so those of before are back"
     run(g)
     assert g.engine.log[-1] == ("restart", {})
+
+
+def test_the_settings_shown_are_those_of_the_engine(g):
+    g.patch(f"{g.url}/settings", json={"settings": {"shared_buffers": 1048576}})
+    g.engine.saved = {"work_mem": "4MB"}
+    assert g.get(f"{g.url}/settings").json()["settings"] == {"shared_buffers": 1048576}     # asked for, not done yet
+    g.engine.fail = "it does not start with the new settings, so those of before are back"
+    run(g)
+    s = g.get(f"{g.url}/settings").json()
+    assert s["settings"] == {"work_mem": 4} and s["status"] == "error" and "are back" in s["error"]
+
+
+def test_a_restart_is_seen(g):
+    assert g.post(f"{g.url}/restart").json()["health"] == "restarting"
+    assert [i["health"] for i in g.get("/instances").json()["items"]] == ["restarting"]
+    assert g.post(f"{g.url}/restart").status_code == 409
+    g.engine.fail = "it does not start: see its log"
+    run(g)
+    i = g.get(g.url).json()
+    assert (i["health"], i["restart_error"]) == ("up", "it does not start: see its log")
+    g.engine.fail = None
+    g.post(f"{g.url}/restart")
+    run(g)
+    i = g.get(g.url).json()
+    assert (i["health"], i["restart_error"]) == ("up", None)
