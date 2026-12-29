@@ -102,8 +102,9 @@ def delete_router(ref: str, current: Annotated[dict, Depends(policy.require("net
         db.delete(iface)
     db.flush()  # apply interface deletes before router delete
 
-    # ── 2. Remove the logical router from OVN (also removes its gateway port) ─
+    # ── 2. Remove the logical router from OVN (also removes its gateway port), and what that port was joined to ─
     ovn_cli.ovn("--if-exists", "lr-del", router.ovn_name)
+    ovn_cli.ovn("--if-exists", "lsp-del", ovn_cli.router_external_port_names(router.ovn_name)[1])
 
     # ── 3. Delete router record ───────────────────────────────────────────────
     db.delete(router)
