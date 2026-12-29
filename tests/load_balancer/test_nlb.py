@@ -238,6 +238,23 @@ def test_the_comparison_puts_ovn_right_and_leaves_what_is_right_alone(lbs):
     assert list(lbs.ovn.lb(one["id"])["vips"]) == [f"{lb['vip_address']}:80"] and list(lbs.ovn.lb(two["id"])["vips"]) == [f"{lb['vip_address']}:81"]
 
 
+def test_a_router_does_not_take_an_address_of_its_external_network(lbs):
+    """It answers there for the load balancers that it has: a private network with the same range would take the address from its owner."""
+    o = lbs.ovn
+    lb = lbs.nlb()
+    ls, _ = pool(lbs, lb)
+    legs = [o.new("logical_router_port", name="leg-home", networks="10.9.0.1/24"), o.new("logical_router_port", name="leg-ext", networks=["203.0.113.9/24", "2001:db8::9/64"], gateway_chassis=["gw"])]
+    joins = [o.new("logical_switch_port", name=f"to-{n}", type="router", options={"router-port": n}) for n in ("leg-home", "leg-ext")]
+    o.named("logical_switch", "p2-net")["ports"].append(joins[0])
+    o.switch("ext", joins[1])
+    o.new("logical_router", name="r", ports=legs)
+    lbs.m.controller.compare()
+    assert o.on(ls["id"]) == ({"p2-net"}, 1)
+    o.named("logical_router_port", "leg-ext")["networks"] = [f"{lb['vip_address']}/24"]
+    lbs.m.controller.compare()   # also those that were made before
+    assert o.on(ls["id"]) == ({"p2-net"}, 0)
+
+
 def test_it_is_on_every_switch_that_a_router_joins(lbs):
     o = lbs.ovn
     lb = lbs.nlb()

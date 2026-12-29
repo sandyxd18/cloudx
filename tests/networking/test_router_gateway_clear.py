@@ -148,3 +148,8 @@ def test_the_owner_and_an_admin_still_change_the_policy(api):
     api.who.update(project_id="proj-9", role="admin")
 
     assert api.client.post(f"/qos/policies/{p['id']}/bandwidth_limit_rules", json={"max_kbps": 500}).status_code == 201
+
+
+def test_a_deleted_router_leaves_no_port_on_the_external_network(api):
+    assert api.client.delete("/routers/r1").status_code == 200
+    assert api.ovn.has("lsp-del", "lsp-r1-external")

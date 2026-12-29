@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from . import ovn_cli
 from .ipam import router_external_ip
-from .models import AddressScope, Network, Router, RouterInterface, Subnet, SubnetPool
+from .models import AddressScope, FloatingIP, Network, Router, RouterInterface, Subnet, SubnetPool
 from .serializers import _network_address_scopes
 
 
@@ -44,6 +44,20 @@ def sync_snat(db: Session, router: Router) -> None:
         ovn_cli.ovn("--may-exist", "lr-nat-add", router.ovn_name, "snat", address, cidr, check=False)
     if needed:
         ovn_cli.exempt_metadata_from_nat(router.ovn_name)
+
+
+def announce(db: Session, router: Router) -> None:
+    """Let OVN tell the external network that the router has these floating IPs now (gratuitous ARP). Without that, whoever knew an
+    address from another router keeps sending there until their ARP entry ends, which can take hours. Not OVN's own list ("router"):
+    it has the private addresses of load balancers too."""
+    db.flush()
+    lrp, lsp = ovn_cli.router_external_port_names(router.ovn_name)
+    addresses = sorted(a for a in db.scalars(select(FloatingIP.floating_ip).where(FloatingIP.router_id == router.id)) if a)
+    mac = ovn_cli.ovn("--if-exists", "get", "logical_router_port", lrp, "mac", check=False).strip('"') if addresses else ""
+    if mac:
+        ovn_cli.ovn("--if-exists", "set", "logical_switch_port", lsp, f'options:nat-addresses="{mac} {" ".join(addresses)}"', check=False)
+    else:
+        ovn_cli.ovn("--if-exists", "remove", "logical_switch_port", lsp, "options", "nat-addresses", check=False)
 
 
 def sync_snat_of_gateways_on(db: Session, network: Network) -> None:

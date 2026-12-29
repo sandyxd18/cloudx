@@ -17,7 +17,7 @@ from ..events import _publish_net_event
 from ..ipam import allocate_external_ip, has_pool, router_external_ip, shared_router_ip, subnet_ip_with_prefix
 from ..models import FloatingIP, Network, QosPolicy, Router, RouterInterface, Subnet, mac, new_id
 from ..ovn_cli import ensure_router_gateway_ovn
-from ..router_nat import sync_snat
+from ..router_nat import announce, sync_snat
 from ..schemas import RouterGatewayIn, RouterIn, RouterInterfaceIn, RouterUpdate
 from ..serializers import get_by_ref, network_mtu, obj_to_dict, router_to_os_dict
 
@@ -102,8 +102,9 @@ def delete_router(ref: str, current: Annotated[dict, Depends(policy.require("net
         db.delete(iface)
     db.flush()  # apply interface deletes before router delete
 
-    # ── 2. Remove the logical router from OVN (also removes its gateway port) ─
+    # ── 2. Remove the logical router from OVN (also removes its gateway port), and what that port was joined to ─
     ovn_cli.ovn("--if-exists", "lr-del", router.ovn_name)
+    ovn_cli.ovn("--if-exists", "lsp-del", ovn_cli.router_external_port_names(router.ovn_name)[1])
 
     # ── 3. Delete router record ───────────────────────────────────────────────
     db.delete(router)
@@ -130,6 +131,7 @@ def set_router_gateway(ref: str, payload: RouterGatewayIn, current: Annotated[di
     db.commit()
     db.refresh(router)
     sync_snat(db, router)
+    announce(db, router)
     ovn_cli.ovn("set", "logical_router", router.ovn_name, f"external_ids:external_network={network.ovn_name}")
     return {"router": router.name, "external_network": network.name, "status": "ACTIVE"}
 
