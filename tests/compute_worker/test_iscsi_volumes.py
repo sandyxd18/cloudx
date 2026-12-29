@@ -93,11 +93,11 @@ def test_attaching_a_remote_volume_hands_libvirt_the_iscsi_device(monkeypatch, t
     device.write_bytes(b"")
     attached = []
     monkeypatch.setattr(iscsi, "login", lambda *a, **k: device)
-    monkeypatch.setattr(volume_manager.libvirt_driver, "attach_disk", lambda dom, path, target, fmt: attached.append((dom, path, target)))
+    monkeypatch.setattr(volume_manager.libvirt_driver, "attach_disk", lambda dom, path, target, fmt, serial: attached.append((dom, path, target, serial)))
 
     result = volume_manager.attach_volume(attach_payload("node-b"), FakeRpc())
 
-    assert attached == [("dom", device, "sdb")] and result["path"] == str(device)
+    assert attached == [("dom", device, "sdb", VOLUME_ID)] and result["path"] == str(device)
 
 
 def test_a_failed_attach_does_not_leave_the_session_behind(monkeypatch, tmp_path):
@@ -109,7 +109,7 @@ def test_a_failed_attach_does_not_leave_the_session_behind(monkeypatch, tmp_path
     monkeypatch.setattr(iscsi, "find_session", lambda vid: (PORTAL, IQN))
     monkeypatch.setattr(iscsi, "logout", lambda portal, iqn: logouts.append((portal, iqn)))
 
-    def boom(*a):
+    def boom(*a, serial):
         raise RuntimeError("libvirt said no")
 
     monkeypatch.setattr(volume_manager.libvirt_driver, "attach_disk", boom)
@@ -127,7 +127,7 @@ def test_attaching_a_local_volume_needs_no_iscsi(monkeypatch, tmp_path):
     payload = attach_payload("node-a")
     payload["volume"]["path"] = str(local)
     attached = []
-    monkeypatch.setattr(volume_manager.libvirt_driver, "attach_disk", lambda dom, path, target, fmt: attached.append(path))
+    monkeypatch.setattr(volume_manager.libvirt_driver, "attach_disk", lambda dom, path, target, fmt, serial: attached.append(path))
     monkeypatch.setattr(iscsi, "login", lambda *a, **k: pytest.fail("local volumes are not logged in"))
     volume_manager.attach_volume(payload, FakeRpc())
     assert attached == [local]

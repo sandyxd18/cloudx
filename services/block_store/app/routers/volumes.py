@@ -213,7 +213,7 @@ def delete_volume(ref: str, current: Annotated[dict, Depends(policy.require("blo
 
 
 @router.post("/volumes/{ref}/extend")
-def extend_volume(ref: str, payload: dict, current: Annotated[dict, Depends(policy.require("block-store:volume:extend"))], db: DB):
+def extend_volume(ref: str, payload: dict, current: Annotated[dict, Depends(policy.require("block-store:volume:extend", require_user_or_internal))], db: DB):
     volume = require_volume(db, ref, current)
     return start_extend(db, volume, payload.get("new_size") or payload.get("new_size_gb"))
 
@@ -280,7 +280,7 @@ def force_detach_volume(
 
 
 @router.post("/volumes/{ref}/attach")
-def attach_volume(ref: str, payload: AttachIn, current: Annotated[dict, Depends(policy.require("block-store:volume:attach"))], db: DB):
+def attach_volume(ref: str, payload: AttachIn, current: Annotated[dict, Depends(policy.require("block-store:volume:attach", require_user_or_internal))], db: DB):
     """Hotplug attach via compute-api → compute-worker (hotplug path)."""
     volume = require_volume(db, ref, current)
     refuse_while_moving(volume, "attach")
@@ -345,7 +345,7 @@ def _detach_from_container(db: DB, volume: Volume) -> dict:
 
 
 @router.post("/volumes/{ref}/detach")
-def detach_volume(ref: str, current: Annotated[dict, Depends(policy.require("block-store:volume:detach"))], db: DB):
+def detach_volume(ref: str, current: Annotated[dict, Depends(policy.require("block-store:volume:detach", require_user_or_internal))], db: DB):
     """Hotplug detach via compute-api → compute-worker (hotplug path).
     If compute-api returns 404 (the instance was already deleted), still
     release the attachment locally so the volume does not get stuck 'in-use'.

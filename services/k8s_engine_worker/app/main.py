@@ -402,6 +402,24 @@ def _delete_vm(server_id: str) -> bool:
     return True
 
 
+def _drop_volumes(cluster: dict) -> bool:
+    """Delete the volumes that its claims made, when that was asked for. False while a server of the cluster still has one. One that
+    block-store keeps for another reason (it has snapshots, or the user gave it to another server) stays, and does not hold the cluster."""
+    servers, done = {n["server_id"] for n in cluster.get("nodes", [])}, True
+    for vid in cluster.get("drop_volumes") or []:
+        url, headers = f"{catalog.url('volume').rstrip('/')}/volumes/{vid}", _cluster_headers(cluster)
+        r = requests.delete(url, headers=headers, timeout=30)
+        if r.status_code == 409:
+            v = requests.get(url, headers=headers, timeout=10).json() or {}
+            if servers & {a["server_id"] for a in v.get("attachments") or []}:
+                done = False
+            else:
+                log.warning("volume %s of cluster %s stays: %s", vid, cluster["id"], (r.json() or {}).get("detail"))
+        elif r.status_code != 404:
+            r.raise_for_status()
+    return done
+
+
 def _record_node(cluster_id: str, server_id: str, role: str, name: str, number: int, template_id: str) -> None:
     payload = {"server_id": server_id, "role": role, "name": name, "number": number, "template_id": template_id}
     r = requests.post(f"{_api()}/internal/k8s-engine/clusters/{cluster_id}/nodes",
@@ -557,7 +575,7 @@ def reconcile_cluster(cluster: dict) -> None:
         # a failure keeps the row so the next tick retries; a busy VM (409) does too, after the others have gone
         busy = [n["server_id"] for n in nodes if not _delete_vm(n["server_id"])]
         if busy or not all([_delete_balancer(cluster, s["lb_id"] or _service_name(cluster, s)) for s in cluster.get("services") or []]) \
-                or not _delete_balancer(cluster) or not _delete_cluster_sg(cluster):
+                or not _delete_balancer(cluster) or not _delete_cluster_sg(cluster) or not _drop_volumes(cluster):
             return
         _delete_group(cluster)
         r = requests.delete(f"{_api()}/internal/k8s-engine/clusters/{cid}", headers=internal_headers(), timeout=10)

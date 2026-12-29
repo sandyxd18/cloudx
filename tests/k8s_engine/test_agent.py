@@ -21,6 +21,7 @@ class World:
         mp.setattr(agent, "kubectl", lambda *args: self.kube.append(args))
         mp.setattr(agent, "kube", self.api)
         self.services, self.slices, self.pods, self.budgets, self.machines, self.said = [], {}, [], [], [], []
+        self.attached = []   # names of nodes
         mp.setattr(agent.subprocess, "Popen", lambda cmd: self.popen.append(cmd) or SimpleNamespace(poll=lambda: self.rc, returncode=self.rc) if self.rc is None else self.done(cmd))
 
     def done(self, cmd):
@@ -32,7 +33,8 @@ class World:
             self.said.append((method, path, body))
             return {}
         path, _, query = path.partition("?")
-        found = {"/api/v1/persistentvolumes": self.pvs, "/api/v1/services": self.services, "/api/v1/pods": self.pods, "/apis/policy/v1/poddisruptionbudgets": self.budgets}
+        found = {"/api/v1/persistentvolumes": self.pvs, "/api/v1/services": self.services, "/api/v1/pods": self.pods, "/apis/policy/v1/poddisruptionbudgets": self.budgets,
+                 "/apis/storage.k8s.io/v1/volumeattachments": [{"spec": {"nodeName": n}} for n in self.attached]}
         if path.endswith("/endpointslices"):
             return {"items": self.slices[query]}
         return {"items": found[path] if path in found else self.machines or [
@@ -114,12 +116,38 @@ def test_a_drain_runs_once_and_is_told_until_it_is_known(w):
     w.rc = 0
     w.a.step()
     (cmd,) = w.popen
+    assert "--skip-wait-for-delete-timeout=30" in cmd, "a dead node never says that a pod has stopped"
     assert cmd[2:4] == ["drain", "n2"] and "--ignore-daemonsets" in cmd and "--force" in cmd
     w.a.step()
     assert len(w.popen) == 1 and w.sent[-1]["drained"] == ["n2"]
     w.todo["drain"] = []
     w.a.step(), w.a.step()
     assert w.sent[-1]["drained"] == []
+
+
+GONE = ("taint", "node", "n2", "node.kubernetes.io/out-of-service=nodeshutdown:NoExecute", "--overwrite")
+DELETE = ("delete", "node", "n2", "--ignore-not-found", "--wait=false")
+
+
+def test_volumes_leave_a_node_whose_server_is_gone_before_its_object_does(w):
+    """Without the taint Kubernetes keeps them six more minutes: the node might still write."""
+    w.todo["forget"], w.attached = ["n2"], ["n1", "n2"]
+    w.a.step(), w.a.step()
+    assert w.kube == [GONE]
+    w.attached = ["n1"]
+    w.a.step()
+    assert w.kube == [GONE, DELETE]
+
+
+def test_a_node_whose_volumes_do_not_leave_goes_after_two_minutes(w):
+    w.todo["forget"], w.attached = ["n2"], ["n2"]
+    w.a.step()
+    w.clock += 121
+    w.a.step()
+    assert w.kube == [GONE, DELETE]
+    w.todo["forget"] = []
+    w.a.step()
+    assert not w.a.going
 
 
 def test_a_drain_that_fails_is_tried_again(w):

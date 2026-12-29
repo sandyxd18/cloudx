@@ -80,13 +80,13 @@ def payload(**volume):
 def test_attach_passes_the_volumes_limits_to_libvirt(attached):
     volume_manager.attach_volume(payload(max_iops=500, max_throughput=20), rpc=None)
     (_, kwargs), = attached
-    assert kwargs == {"max_iops": 500, "max_throughput": 20}
+    assert kwargs == {"serial": "vol-1", "max_iops": 500, "max_throughput": 20}
 
 
-def test_attach_without_limits_calls_libvirt_as_before(attached):
+def test_attach_without_limits_passes_none(attached):
     volume_manager.attach_volume(payload(), rpc=None)
     (args, kwargs), = attached
-    assert kwargs == {} and len(args) == 4
+    assert kwargs == {"serial": "vol-1"} and len(args) == 4
 
 
 # ── a new server ──────────────────────────────────────────────────────────────
@@ -168,4 +168,4 @@ def test_a_data_volume_reattached_by_a_build_is_limited_too(monkeypatch):
     worker_main.handle_build_instance({"id": "srv-1", "_root_volume_id": "vol-1", "root_volume": {}, "_data_volumes": [{"id": "vol-2"}]})
 
     (_, kwargs), = attached
-    assert kwargs["target_dev"] == "sdb" and kwargs["max_iops"] == 100 and kwargs["max_throughput"] == 5
+    assert kwargs["target_dev"] == "sdb" and kwargs["serial"] == "vol-2" and kwargs["max_iops"] == 100 and kwargs["max_throughput"] == 5

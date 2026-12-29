@@ -14,19 +14,20 @@ import requests
 from fastapi import FastAPI, HTTPException, Depends, Request, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 from shared.db import make_engine
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Boolean, Text, func, or_, select, update
+from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Boolean, Text, UniqueConstraint, func, or_, select, update
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from shared import catalog, key_client, policy
 from shared.auth_middleware import AUTH_API_URL, InternalAuth, _internal_token_matches
 from shared.domain import check_domain_caps, lock_domain, owns, visible_projects
 from shared.events import about
-from shared.internal import internal_headers, token_matches
+from shared.internal import internal_headers, on_behalf_headers, token_matches
 from shared.refs import path_ref
 from shared.schema import require_schema
 
 log = logging.getLogger("k8s-engine-api")
 AGENT = (Path(__file__).parent / "agent.py").read_bytes()   # the program that runs on the master of every cluster
 AGENT_VERSION = hashlib.sha256(AGENT).hexdigest()
+CSI = (Path(__file__).parent / "csi.py").read_bytes()       # the driver of the volumes, on every node
 ROLLING = ("UPGRADING", "REPLACING")   # nodes are replaced one at a time
 K3S_VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)\+k3s(\d+)")
 EMPTY = datetime.timedelta(seconds=300)   # for the pods of a master to move, no matter how many agents take turns at it; then it leaves etcd
@@ -93,6 +94,7 @@ class K8sCluster(Base):
     max_workers = Column(Integer)
     worker_size = Column(String)      # JSON: the room of a new worker, as the agent saw it on one
     scale_hold = Column(DateTime)     # the autoscaler waits until then
+    drop_volumes = Column(Boolean)    # its volumes are deleted with it
 
 class K8sNode(Base):
     __tablename__ = "k8s_nodes"
@@ -130,6 +132,17 @@ class K8sService(Base):
     applied = Column(String)               # the worker's word for what it has made of `spec` and the nodes
     rules = Column(Text)                   # JSON: what the worker has opened for it in the security group
     reason = Column(String)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+class K8sVolume(Base):
+    """A volume that a claim (PVC) in a cluster asked for. The agent of a cluster reaches no other volume of the project."""
+    __tablename__ = "k8s_volumes"
+    __table_args__ = (UniqueConstraint("cluster_id", "name", name="uq_k8s_volumes_cluster_name"),)
+    id = Column(String, primary_key=True)   # of the volume in block-store
+    cluster_id = Column(String, ForeignKey("k8s_clusters.id"), nullable=False, index=True)
+    name = Column(String, nullable=False)   # of the PersistentVolume
+    claim = Column(String)                  # namespace/name
+    size_gb = Column(Integer, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 app = FastAPI(title="CloudX Kubernetes Engine Service API", version="1.0.0")
@@ -473,6 +486,17 @@ def list_cluster_services(cls_id: str, current: Caller("cluster:show"), db: Sess
                     "ports": [{"protocol": kind, "port": port, "node_port": node} for kind, port, node in spec["ports"]], "source_ranges": spec["sources"]})
     return out
 
+def _volumes(db: Session, cls_id: str) -> list[K8sVolume]:
+    return db.scalars(select(K8sVolume).where(K8sVolume.cluster_id == cls_id).order_by(K8sVolume.created_at, K8sVolume.id)).all()
+
+@app.get("/clusters/{cls_id}/volumes")
+def list_cluster_volumes(cls_id: str, current: Caller("cluster:show"), db: Session = Depends(get_db)):
+    """The volumes that claims in the cluster asked for."""
+    cls = db.get(K8sCluster, cls_id)
+    if not cls or not owns(current, cls.project_id):
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    return [{"id": v.id, "name": v.name, "claim": v.claim, "size_gb": v.size_gb, "created_at": v.created_at.isoformat() if v.created_at else None} for v in _volumes(db, cls_id)]
+
 @app.get("/clusters/{cls_id}/nodes")
 def list_cluster_nodes(cls_id: str, current: Caller("cluster:show"), db: Session = Depends(get_db)):
     cls = db.get(K8sCluster, cls_id)
@@ -586,11 +610,14 @@ users:
     return {"kubeconfig": yaml_kubeconfig}
 
 @app.delete("/clusters/{cls_id}", status_code=202)
-def delete_cluster(cls_id: str, current: Caller("cluster:delete"), db: Session = Depends(get_db)):
+def delete_cluster(cls_id: str, current: Caller("cluster:delete"), volumes: bool = False, db: Session = Depends(get_db)):
+    """`volumes`: those of its claims go too, with what is in them. They stay otherwise."""
     cls = db.get(K8sCluster, cls_id)
     if not cls or not owns(current, cls.project_id):
         raise HTTPException(status_code=404, detail="Cluster not found")
     cls.status = "DELETING"
+    if volumes:
+        cls.drop_volumes = True
     db.commit()
     return None
 
@@ -610,6 +637,7 @@ def internal_list_clusters(db: Session = Depends(get_db)):
         d["service_lb"] = bool(c.service_lb)
         d["services"] = [{"id": s.id, "lb_id": s.lb_id, "floating_network": s.floating_network, "spec": json.loads(s.spec), "gone": s.gone, "applied": s.applied,
                           "rules": json.loads(s.rules or "[]")} for s in _services(db, c.id)] if c.service_lb else []
+        d["drop_volumes"] = [v.id for v in _volumes(db, c.id)] if c.drop_volumes else []
         d["master_serial"] = c.master_serial or 0
         heard = _heard(c)
 
@@ -700,6 +728,14 @@ def _of_agent(cls_id: str, request: Request, db: Session = Depends(get_db)) -> K
 @app.get("/internal/k8s-engine/clusters/{cls_id}/agent")
 def internal_agent_program(cls: K8sCluster = Depends(_of_agent)):
     return Response(AGENT, media_type="text/x-python")
+
+@app.get("/internal/k8s-engine/clusters/{cls_id}/csi")
+def internal_csi_program(cls_id: str, request: Request, db: Session = Depends(get_db)):
+    """For every node: it has no secret in it."""
+    cls = db.get(K8sCluster, cls_id)
+    if not cls or not any(token_matches(_hash(request.headers.get(name, "")), known or "") for name, known in (("X-Cluster-Agent", cls.agent_hash), ("X-Cluster-Token", cls.join_hash))):
+        raise HTTPException(status_code=401, detail="Invalid or missing token")
+    return Response(CSI, media_type="text/x-python")
 
 class AgentNode(BaseModel):
     name: str = Field(max_length=253)
@@ -798,6 +834,134 @@ def internal_agent_sync(body: AgentReport, cls: K8sCluster = Depends(_of_agent),
     if scaled is not None:
         publish_event("cluster.update", _event(cls, change="autoscale"))
     return {"version": AGENT_VERSION, "drain": drain, "masters": masters, "leave": leave, "forget": forget, "services": services, "scale": scale}
+
+# --- volumes: the driver on a master asks for what Kubernetes asks of it ---
+
+def _store(cls: K8sCluster, method: str, path: str, body: dict | None = None) -> dict | None:
+    """The answer of block-store, asked as a member of the project of the cluster. None: not there."""
+    who = {"sub": f"k8s-cluster:{cls.id}", "username": "k8s-engine", "role": "member", "roles": ["member"], "project_id": cls.project_id, "scope_type": "project"}
+    try:
+        r = requests.request(method, f"{catalog.url('volume').rstrip('/')}/volumes{path}", json=body, headers=on_behalf_headers(who), timeout=70)
+        said = r.json()
+    except (requests.RequestException, catalog.CatalogError, ValueError) as exc:
+        raise HTTPException(503, f"block-store is not reachable: {type(exc).__name__}") from None
+    if r.status_code == 404 and method != "POST":
+        return None
+    if r.status_code >= 400:
+        known = r.status_code < 500 and r.status_code not in (401, 403)   # those two are not about the token of the agent
+        raise HTTPException(r.status_code if known else 502, str(said.get("detail") or "block-store refused it")[:500])
+    return said
+
+def _volume_out(db: Session, row: K8sVolume, v: dict) -> dict:
+    on = next((a["server_id"] for a in v.get("attachments") or []), None)
+    node = on and db.scalar(select(K8sNode.name).where(K8sNode.cluster_id == row.cluster_id, K8sNode.server_id == on))
+    return {"id": row.id, "size_gb": v.get("size") or row.size_gb, "status": v["status"], "node": node}
+
+class VolumeAsked(BaseModel):
+    name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+    size_gb: int = Field(ge=1, le=1_000_000)
+    volume_type: Optional[str] = Field(None, max_length=255)
+    claim: Optional[str] = Field(None, max_length=510)
+
+class VolumeNode(BaseModel):
+    node: str = Field(max_length=253)
+
+class VolumeSize(BaseModel):
+    size_gb: int = Field(ge=1, le=1_000_000)
+
+def _volume_row(vol_id: str, cls: K8sCluster = Depends(_of_agent), db: Session = Depends(get_db)) -> K8sVolume:
+    row = db.get(K8sVolume, vol_id)
+    if not row or row.cluster_id != cls.id:
+        raise HTTPException(404, "Volume not found")
+    return row
+
+def _volume_now(cls: K8sCluster, row: K8sVolume) -> dict:
+    if not (v := _store(cls, "GET", f"/{row.id}")):
+        raise HTTPException(404, "Volume not found")
+    return v
+
+def _server_on(db: Session, cls: K8sCluster, name: str) -> str | None:
+    return db.scalar(select(K8sNode.server_id).where(K8sNode.cluster_id == cls.id, K8sNode.name == name))
+
+@app.post("/internal/k8s-engine/clusters/{cls_id}/volumes")
+def internal_make_volume(body: VolumeAsked, cls: K8sCluster = Depends(_of_agent), db: Session = Depends(get_db)):
+    """Asked again until the volume is `available`."""
+    if cls.status == "DELETING":
+        raise HTTPException(409, "the cluster is being deleted")
+    row = db.scalar(select(K8sVolume).where(K8sVolume.cluster_id == cls.id, K8sVolume.name == body.name))
+    if row and row.size_gb != body.size_gb:
+        raise HTTPException(409, f"{body.name} is there with {row.size_gb} GB")
+    v = _store(cls, "GET", f"/{row.id}") if row else None
+    if row and not v:
+        db.delete(row)
+        db.flush()
+    if not v:
+        name = f"{cls.name}-{body.name}"
+        try:
+            v = _store(cls, "POST", "", {"name": name, "size_gb": body.size_gb, **({"volume_type": body.volume_type} if body.volume_type else {})})
+        except HTTPException as exc:
+            if exc.status_code != 409 or not (v := _store(cls, "GET", f"/{name}")) or v["size"] != body.size_gb:
+                raise   # else it was made before, and the answer was lost
+        row = K8sVolume(id=v["id"], cluster_id=cls.id, name=body.name, claim=body.claim, size_gb=body.size_gb)
+        db.add(row)
+        db.commit()
+    if v["status"] == "error":   # the next time there is a new one
+        _store(cls, "DELETE", f"/{row.id}")
+    if v["status"] in ("error", "deleting"):
+        raise HTTPException(502, f"volume {row.id} could not be made: {v.get('error_message') or v['status']}")
+    return _volume_out(db, row, v)
+
+@app.get("/internal/k8s-engine/clusters/{cls_id}/volumes/{vol_id}")
+def internal_show_volume(row: K8sVolume = Depends(_volume_row), cls: K8sCluster = Depends(_of_agent), db: Session = Depends(get_db)):
+    return _volume_out(db, row, _volume_now(cls, row))
+
+@app.delete("/internal/k8s-engine/clusters/{cls_id}/volumes/{vol_id}")
+def internal_drop_volume(vol_id: str, cls: K8sCluster = Depends(_of_agent), db: Session = Depends(get_db)):
+    """202 until it is gone: a volume that could not be deleted stays known."""
+    row = db.get(K8sVolume, vol_id)
+    if not row or row.cluster_id != cls.id:
+        return Response(status_code=204)
+    if v := _store(cls, "GET", f"/{row.id}"):
+        if v["status"] != "deleting":
+            _store(cls, "DELETE", f"/{row.id}")
+        return Response(status_code=202)
+    db.delete(row)
+    db.commit()
+    return Response(status_code=204)
+
+@app.post("/internal/k8s-engine/clusters/{cls_id}/volumes/{vol_id}/attach")
+def internal_attach_volume(body: VolumeNode, row: K8sVolume = Depends(_volume_row), cls: K8sCluster = Depends(_of_agent), db: Session = Depends(get_db)):
+    if not (server := _server_on(db, cls, body.node)):
+        raise HTTPException(404, "Node not found")
+    v = _volume_now(cls, row)
+    if server not in [a["server_id"] for a in v.get("attachments") or []]:
+        if v["status"] != "available":
+            raise HTTPException(409, f"volume {row.id} is {v['status']}")
+        _store(cls, "POST", f"/{row.id}/attach", {"server": server})
+        v = _volume_now(cls, row)
+    return _volume_out(db, row, v)
+
+@app.post("/internal/k8s-engine/clusters/{cls_id}/volumes/{vol_id}/detach")
+def internal_detach_volume(body: VolumeNode, row: K8sVolume = Depends(_volume_row), cls: K8sCluster = Depends(_of_agent), db: Session = Depends(get_db)):
+    """Only from that node: by now another one can have it."""
+    server, v = _server_on(db, cls, body.node), _volume_now(cls, row)
+    if server and server in [a["server_id"] for a in v.get("attachments") or []]:
+        _store(cls, "POST", f"/{row.id}/detach")
+        v = _volume_now(cls, row)
+    return _volume_out(db, row, v)
+
+@app.post("/internal/k8s-engine/clusters/{cls_id}/volumes/{vol_id}/extend")
+def internal_extend_volume(body: VolumeSize, row: K8sVolume = Depends(_volume_row), cls: K8sCluster = Depends(_of_agent), db: Session = Depends(get_db)):
+    v = _volume_now(cls, row)
+    if v["size"] < body.size_gb:
+        if v["status"] != "available":
+            raise HTTPException(409, f"volume {row.id} is {v['status']}: it can grow when no pod uses it")
+        _store(cls, "POST", f"/{row.id}/extend", {"new_size": body.size_gb})
+        v = _volume_now(cls, row)
+    if row.size_gb != v["size"]:
+        row.size_gb = v["size"]
+        db.commit()
+    return _volume_out(db, row, v)
 
 class NodeReadyInternal(BaseModel):
     role: str
@@ -922,7 +1086,7 @@ def internal_delete_cluster(cls_id: str, db: Session = Depends(get_db)):
     cls = db.get(K8sCluster, cls_id)
     if not cls:
         raise HTTPException(status_code=404, detail="Cluster not found")
-    for part in [*db.scalars(select(K8sNode).where(K8sNode.cluster_id == cls_id)), *_services(db, cls_id)]:
+    for part in [*db.scalars(select(K8sNode).where(K8sNode.cluster_id == cls_id)), *_services(db, cls_id), *_volumes(db, cls_id)]:
         db.delete(part)
     db.flush()  # no relationship(): without this the cluster row can be deleted before its nodes (FK violation on Postgres)
     key, gone = cls.key_id, _event(cls)

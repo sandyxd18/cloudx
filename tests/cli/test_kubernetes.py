@@ -47,3 +47,18 @@ def test_three_masters_an_upgrade_and_a_new_node(monkeypatch):
         ("post", "/clusters", {"name": "c1", "template_id": "t", "network_id": "n", "master_count": 3, "worker_count": 2, "floating_network": "ext"}),
         ("post", "/clusters/cls-1/upgrade", {"template_id": "t2", "delete_local_volumes": False}),
         ("post", "/clusters/cls-1/nodes/c1-ab-master-2/replace", {"delete_local_volumes": True})]
+
+
+def test_the_volumes_of_a_cluster(monkeypatch):
+    calls = []
+    row = {"id": "vol-1", "name": "pvc-1", "claim": "shop/data", "size_gb": 5, "created_at": None}
+    monkeypatch.setattr(kc, "_api", lambda method, url, profile="default", **kw: calls.append((method, url.replace(kc.DEFAULT_URLS["k8s-engine"], ""), kw.get("params"))) or [row])
+
+    def run(*args):
+        res = CliRunner().invoke(cli, ["cluster", *args])
+        assert res.exit_code == 0, res.output
+        return res.output
+    out = run("volume", "list", "cls-1")
+    assert "shop/data" in out and "vol-1" in out
+    assert "stay" in run("delete", "cls-1") and "stay" not in run("delete", "cls-1", "--volumes")
+    assert calls == [("get", "/clusters/cls-1/volumes", None), ("delete", "/clusters/cls-1", None), ("delete", "/clusters/cls-1", {"volumes": True})]

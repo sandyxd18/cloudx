@@ -12,6 +12,7 @@ _URL = re.compile(r"https?://[A-Za-z0-9.:-]+")
 BIN = "/usr/local/sbin"
 AGENT = "/usr/local/lib/cloudx-k8s-agent.py"
 REPORTED = "/var/lib/cloudx-k3s-reported"
+CSI = "/usr/local/lib/cloudx-csi.py"
 
 # As the installer of K3s writes it. `KillMode=process`: a restart of K3s does not stop the containers.
 _K3S_UNIT = """[Unit]
@@ -77,6 +78,25 @@ WantedBy=multi-user.target
 """
 
 
+# The driver of the volumes, on every node. An image of before does not have what it needs, and then it does not start.
+_CSI_UNIT = """[Unit]
+Description=CloudX volumes for Kubernetes
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/usr/local/share/cloudx/csi.yaml
+StartLimitIntervalSec=0
+
+[Service]
+ExecStartPre=/usr/bin/curl -sf --max-time 30 -K /etc/cloudx-csi.curl -o {csi}
+ExecStart=/usr/bin/python3 -I {csi}
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
 def _ok(rx: re.Pattern, value: str, what: str) -> str:
     if not rx.fullmatch(value or ""):
         raise ValueError(f"invalid {what}")
@@ -106,19 +126,21 @@ def _report(url: str, role: str, header: str, token: str, first: str, ready: str
     )
 
 
-def _cloud_config(role: str, config: dict, report: str, files: dict[str, tuple[str, str]], units: list[str]) -> str:
-    """JSON is YAML, and needs no thought about indentation and quotes."""
+def _cloud_config(role: str, config: dict, report: str, files: dict[str, tuple[str, str]], units: list[str], url: str, header: str) -> str:
+    """JSON is YAML, and needs no thought about indentation and quotes. `header` has the token of this node."""
     written = {
         "/etc/rancher/k3s/config.yaml": ("0600", json.dumps(config)),
         "/etc/systemd/system/k3s.service": ("0644", _K3S_UNIT.format(role=role, bin=BIN)),
         "/etc/systemd/system/cloudx-k3s-report.service": ("0644", _REPORT_UNIT.format(done=REPORTED, bin=BIN)),
         f"{BIN}/cloudx-node-guard": ("0755", _GUARD),
         f"{BIN}/cloudx-k3s-report": ("0700", report),
+        "/etc/systemd/system/cloudx-csi.service": ("0644", _CSI_UNIT.format(csi=CSI)),
+        "/etc/cloudx-csi.curl": ("0600", f'header = "{header}"\nurl = "{url}/csi"\n'),
         **files,
     }
     doc = {
         "write_files": [{"path": p, "permissions": mode, "content": text} for p, (mode, text) in written.items()],
-        "runcmd": [["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", "--no-block", "k3s", "cloudx-k3s-report", *units]],
+        "runcmd": [["systemctl", "daemon-reload"], ["systemctl", "enable", "--now", "--no-block", "k3s", "cloudx-k3s-report", "cloudx-csi", *units]],
     }
     return "#cloud-config\n" + json.dumps(doc, indent=1) + "\n"
 
@@ -151,7 +173,7 @@ def render_master(cluster_id: str, join_token: str, admin_token: str, agent_toke
         "/etc/systemd/system/cloudx-k8s-agent.service": ("0644", _AGENT_UNIT.format(agent=AGENT)),
     }
     return _cloud_config("server", config, _report(url, "master", "X-Cluster-Agent", agent_token,
-                         "/var/lib/rancher/k3s/server/tls/server-ca.crt", ready, ca), files, ["cloudx-k8s-agent"])
+                         "/var/lib/rancher/k3s/server/tls/server-ca.crt", ready, ca), files, ["cloudx-k8s-agent"], url, f"X-Cluster-Agent: {agent_token}")
 
 
 def render_worker(cluster_id: str, master_ip: str, join_token: str, callback_url: str) -> str:
@@ -164,4 +186,4 @@ def render_worker(cluster_id: str, master_ip: str, join_token: str, callback_url
              "-o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}')\" = True ]")
     config = {"server": f"https://{master_ip}:6443", "token": join_token}
     return _cloud_config("agent", config, _report(url, "worker", "X-Cluster-Token", join_token,
-                         "/var/lib/rancher/k3s/agent/kubelet.kubeconfig", ready), {}, [])
+                         "/var/lib/rancher/k3s/agent/kubelet.kubeconfig", ready), {}, [], url, f"X-Cluster-Token: {join_token}")

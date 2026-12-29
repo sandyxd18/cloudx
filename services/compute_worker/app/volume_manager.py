@@ -95,7 +95,7 @@ def attach_volume(payload: dict, rpc) -> dict:
     try:
         secret = luks_secret_for(volume)
         extra = {"encryption_secret": secret} if secret else {}
-        libvirt_driver.attach_disk(domain, path, target, disk_format, **qos_limits(volume), **extra)
+        libvirt_driver.attach_disk(domain, path, target, disk_format, serial=volume["volume_id"], **qos_limits(volume), **extra)
     except Exception:
         if _is_remote(volume):
             disconnect(volume["volume_id"], volume["host"], rpc)

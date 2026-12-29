@@ -152,6 +152,19 @@ def k8s_cluster_service_list(ctx, cluster_id):
     _output(data, ctx.obj["fmt"], ["namespace", "name", "status", "address", "ports", "load_balancer_id", "reason"])
 
 
+@k8s_cluster.group("volume")
+def k8s_cluster_volume():
+    """Volumes that claims (PVC) in a cluster asked for"""
+
+
+@k8s_cluster_volume.command("list")
+@click.argument("cluster_id")
+@click.pass_context
+def k8s_cluster_volume_list(ctx, cluster_id):
+    """The volumes, and the claim of each one"""
+    _output(_api("get", f"{DEFAULT_URLS['k8s-engine']}/clusters/{cluster_id}/volumes", ctx.obj["profile"]), ctx.obj["fmt"], ["id", "claim", "size_gb", "name", "created_at"])
+
+
 LOCAL = click.option("--delete-local-volumes", is_flag=True, help="Volumes on the disk of a node (storage class local-path) may go with it")
 
 
@@ -201,7 +214,9 @@ def k8s_cluster_node_replace(ctx, cluster_id, node, delete_local_volumes):
 
 @k8s_cluster.command("delete")
 @click.argument("cluster_id")
+@click.option("--volumes", is_flag=True, help="Delete the volumes of its claims too, with what is in them")
 @click.pass_context
-def k8s_cluster_delete(ctx, cluster_id):
-    _api("delete", f"{DEFAULT_URLS['k8s-engine']}/clusters/{cluster_id}", ctx.obj["profile"])
-    click.echo(f"✓ Kubernetes Cluster {cluster_id} deleted")
+def k8s_cluster_delete(ctx, cluster_id, volumes):
+    """Delete a cluster. The volumes of its claims stay, unless --volumes says otherwise"""
+    _api("delete", f"{DEFAULT_URLS['k8s-engine']}/clusters/{cluster_id}", ctx.obj["profile"], **({"params": {"volumes": True}} if volumes else {}))
+    click.echo(f"✓ Kubernetes Cluster {cluster_id} deleted" + ("" if volumes else "; the volumes of its claims stay"))

@@ -8,7 +8,7 @@ You will bake K3s into an Ubuntu image, describe a cluster template, create a cl
 
 - A working cloud with at least one compute node that has room for a 2 GB and a 1 GB VM: [multi-node.md](multi-node.md) or the [quickstart](../quickstart.md).
 - An Ubuntu 24.04 cloud image (`ubuntu-24.04-server-cloudimg-amd64.img`) on the compute node, to bake K3s into. It is copied, not changed.
-- On the compute node, as root: `qemu-nbd`, `qemu-img`, `curl` and the `cloudx` CLI logged in as admin. The image build downloads the K3s binary and its air-gap image bundle once; the VMs themselves do not need internet afterwards.
+- On the compute node, as root: `qemu-nbd`, `qemu-img`, `curl`, `skopeo` and the `cloudx` CLI logged in as admin. The image build downloads the K3s binary and its air-gap image bundle once; the VMs themselves do not need internet afterwards.
 - `kubectl` on your workstation.
 - A network route from the tenant network to the controller, because the VMs report back to it (section 3).
 
@@ -90,6 +90,34 @@ cloudx cluster service list <cluster id>                          # the same fro
 
 The nodes pull `nginx:alpine` from the internet, so their network needs a way out.
 
+A claim with the storage class `cloudx` gets a volume of CloudX, which follows its pod from node to node:
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data}
+spec:
+  storageClassName: cloudx
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: notes}
+spec:
+  containers:
+  - name: notes
+    image: nginx:alpine
+    volumeMounts: [{name: data, mountPath: /usr/share/nginx/html}]
+  volumes:
+  - name: data
+    persistentVolumeClaim: {claimName: data}
+EOF
+kubectl get pvc data                                              # Bound, once the pod starts
+cloudx cluster volume list <cluster id>                           # the volume, and its claim
+```
+
 ## 6. Scale, upgrade and delete
 
 ```bash
@@ -98,6 +126,8 @@ cloudx cluster autoscaler set <cluster id> --min 1 --max 5    # or let the numbe
 cloudx cluster upgrade <cluster id> --template <template of the next version>
 cloudx cluster delete <cluster id>                # DELETING; the worker deletes all its VMs and then the row
 ```
+
+The volumes of its claims stay in the project. `cloudx cluster delete <cluster id> --volumes` deletes them too, with what is in them.
 
 ## If it does not become ACTIVE
 
