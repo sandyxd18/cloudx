@@ -7,7 +7,7 @@ from .ipam import routers_for_port
 from .models import FloatingIP, Network, Port, Router, RouterInterface, SecurityGroup, SecurityGroupRule, Subnet, now
 from . import ovn_cli
 from .ovn_cli import apply_security_group_acls, ensure_router_port_ra, ensure_security_group_port_group, exempt_metadata_from_nat
-from .router_nat import snat_cidrs
+from .router_nat import announce, snat_cidrs
 from .serializers import get_by_ref, network_mtu
 
 
@@ -100,6 +100,13 @@ def bootstrap_orphan_snat() -> None:
                     print(f"removed snat row {logical_ip} of router {router.name}", flush=True)
     finally:
         db.close()
+
+
+def bootstrap_announcements() -> None:
+    """Routers with floating IPs of before (2026-12) do not tell their external network about them yet."""
+    with SessionLocal() as db:
+        for router in db.scalars(select(Router).where(Router.id.in_(select(FloatingIP.router_id)))).all():
+            announce(db, router)
 
 
 def report_misplaced_floating_ips() -> None:

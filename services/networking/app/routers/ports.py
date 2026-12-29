@@ -21,6 +21,7 @@ from ..ipam import allocate_eui64_address, allocate_fixed_ip, format_id_list, pa
 from ..models import FloatingIP, Network, Port, QosPolicy, Router, SecurityGroup, Subnet, mac, new_id
 from .. import lb_ports, port_dns, port_security, qos_ovn, routed
 from ..ovn_cli import apply_security_groups, port_group_name
+from ..router_nat import announce
 from ..schemas import PortIn, PortSecurityGroupsIn, PortUpdate
 from ..serializers import get_by_ref, port_to_dict, require_by_ref
 
@@ -337,6 +338,8 @@ def _disassociate_floating_ips_for_port(db: Session, port: Port) -> list[str]:
         fip.server_id = None
         fip.router_id = None
         fip.status = "DOWN"
+        if router:
+            announce(db, router)
         released.append(fip.floating_ip or fip.floating_ip_address or fip.id)
     if fips:
         db.commit()
@@ -453,6 +456,8 @@ def purge_orphaned_ports(db: DB):
         fip.server_id = None
         fip.router_id = None
         fip.status = "DOWN"
+        if router:
+            announce(db, router)
         released_fips.append(fip.floating_ip or fip.floating_ip_address or fip.id)
     if released_fips:
         db.commit()
