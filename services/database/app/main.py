@@ -602,7 +602,10 @@ def _sign(bucket_id: str, method: str, keys: dict[str, str], seconds: int) -> di
     """name -> key, to name -> URL."""
     api, urls, all_keys = make_api(internal_headers()), {}, list(keys.values())
     for n in range(0, len(all_keys), 1000):
-        urls.update(api.call("object", "POST", f"/internal/buckets/{bucket_id}/signed-urls", {"keys": all_keys[n:n + 1000], "method": method, "expires_in": seconds})["urls"])
+        signed = api.call("object", "POST", f"/internal/buckets/{bucket_id}/signed-urls", {"keys": all_keys[n:n + 1000], "method": method, "expires_in": seconds}, ok=(200, 404))
+        if signed is None:
+            raise HTTPException(409, "the bucket of the logs is gone")
+        urls.update(signed["urls"])
     return {name: urls[key] for name, key in keys.items()}
 
 @app.post("/internal/db-agent/{iid}/logs")
@@ -637,7 +640,8 @@ def agent_logs(body: LogReport, i: Agent, db: DB):
     try:
         return {"urls": _sign(bucket_id, "PUT", keys, 3600)}
     except provision.Failure as exc:
-        raise HTTPException(502, str(exc)) from None
+        log.warning("database %s: %s", i.id, exc)
+        raise HTTPException(502, "the object store does not answer: the logs wait on the server of the database") from None
 
 @app.get("/internal/db-agent/{iid}/recover")
 def agent_recover(i: Agent, db: DB):

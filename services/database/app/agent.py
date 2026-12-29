@@ -565,8 +565,15 @@ class Agent:
     def ask(self, body, path="/sync"):
         req = urllib.request.Request(self.conf["url"] + path, None if body is None else json.dumps(body).encode(), {
             "Content-Type": "application/json", "X-Database-Agent": self.conf["token"]})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as exc:
+            try:
+                said = json.load(exc)["detail"]
+            except (ValueError, KeyError, TypeError):   # not from CloudX, but from a proxy before it
+                raise exc from None
+            raise RuntimeError(str(said)) from None
 
     def disk(self):
         s = os.statvfs(self.conf["data"])

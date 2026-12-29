@@ -1,5 +1,9 @@
 """Back to a point in time, through the API: the real agent program and the real API, with an engine and an object store that are made up."""
+import io
+import json
+import urllib.error
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -67,7 +71,9 @@ def g(db, monkeypatch, tmp_path):  # noqa: F811
         if parts[0] == "buckets":
             return {"id": db.bucket[parts[1] if len(parts) > 1 else body["name"]]}
         if parts[-1] == "signed-urls":
-            assert parts[2] in db.bucket.values()
+            if parts[2] not in db.bucket.values():
+                assert 404 in ok
+                return None
             return {"urls": {k: f"{body['method']} {k}" for k in body["keys"]}}
         if parts[-1] == "delete-objects":
             for k in body["keys"]:
@@ -292,12 +298,17 @@ def test_a_log_that_is_sent_twice_is_one(g, monkeypatch):
     assert len(g.objects) == 3
 
 
-def test_an_object_store_that_is_away(g):
+@pytest.mark.parametrize("where", ["at the signature", "at the upload"])
+def test_an_object_store_that_is_away(g, monkeypatch, where):
     enable(g)
     rounds(g, AGO(hours=1))
+    said = "does not answer"
+    if where == "at the upload":
+        said, sign = "could not be reached", g.m._sign
+        monkeypatch.setattr(g.m, "_sign", lambda bucket, method, keys, seconds: {n: f"{method} {k}" for n, k in keys.items()} if g.store_down else sign(bucket, method, keys, seconds))
     g.store_down = "the object store could not be reached"
     rounds(g, AGO(minutes=30))
-    assert "could not be reached" in pitr(g)["error"] and len(g.engine.there) == 1
+    assert said in pitr(g)["error"] and len(g.engine.there) == 1
     g.events.clear()
     g.m.late_logs()
     assert g.events == []                                 # it may be back in a moment
@@ -307,11 +318,31 @@ def test_an_object_store_that_is_away(g):
     g.m.late_logs()
     g.m.late_logs()
     (kind, p), = g.events
-    assert kind == "database.pitr.error" and "could not be reached" in p["reason"] and p["database_id"] == g.iid
+    assert kind == "database.pitr.error" and said in p["reason"] and p["database_id"] == g.iid
     g.store_down = None
     rounds(g, datetime.utcnow())
     g.m.late_logs()
     assert pitr(g)["error"] is None and g.engine.there == [] and len(g.events) == 1
+
+
+def test_the_owner_reads_what_is_wrong_and_not_how_cloudx_is_made(g, monkeypatch):
+    """Through the real `ask`: the answer of the API, and not only its number."""
+    enable(g)
+
+    def urlopen(req, timeout):
+        r = g.post(f"/internal/db-agent/{g.iid}{req.full_url}", headers={"X-Database-Agent": AGENT}, json=json.loads(req.data))
+        if r.status_code != 200:
+            raise urllib.error.HTTPError(req.full_url, r.status_code, "Bad Gateway", {}, io.BytesIO(r.content))
+        return io.BytesIO(r.content)
+    monkeypatch.setattr(g.agent, "ask", type(g.agent).ask.__get__(g.agent))
+    monkeypatch.setattr(program.urllib.request, "Request", lambda url, data, headers: SimpleNamespace(full_url=url, data=data))
+    monkeypatch.setattr(program.urllib.request, "urlopen", urlopen)
+    g.store_down = "POST object/internal/buckets/b1/signed-urls -> 502 <html>"
+    rounds(g, AGO(minutes=2))
+    assert pitr(g)["error"] == "the object store does not answer: the logs wait on the server of the database"
+    g.store_down, g.bucket = None, {}
+    rounds(g, AGO(minutes=1))
+    assert pitr(g)["error"] == "the bucket of the logs is gone"
 
 
 def test_a_disk_that_is_full_loses_the_logs_and_not_the_database(g, monkeypatch):
