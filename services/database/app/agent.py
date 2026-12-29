@@ -528,9 +528,10 @@ class MariaDB(Engine):
             p.wait()
             said.seek(0)
             wrong = said.read().decode(errors="replace").strip()
-        if c.returncode or p.returncode:
-            raise RuntimeError(f"a log could not be played back: {(c.stderr.decode(errors='replace').strip() or wrong)[:200]}")
-        return start if start and "never reached" in wrong else ""
+        early = bool(start) and "never reached expected GTID" in wrong   # an error for some versions, a warning for others
+        if c.returncode or (p.returncode and not early):
+            raise RuntimeError(f"a log could not be played back: {(c.stderr.decode(errors='replace').strip() or wrong)[-200:]}")
+        return start if early else ""
 
     @staticmethod
     def reaches(path, until):

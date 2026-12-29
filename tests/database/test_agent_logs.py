@@ -14,7 +14,7 @@ spec = importlib.util.spec_from_file_location("db_agent_logs", Path(__file__).pa
 agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 
-IMAGES = {"postgresql": "postgres:16", "mariadb": "mariadb:10.11"}
+IMAGES = {"postgresql": ["postgres:16"], "mariadb": ["mariadb:10.11", "mariadb:10.11.14"]}   # the second is that of Ubuntu 24.04: mariadb-binlog speaks differently
 DATA = {"postgresql": "/srv/dbdata/pgdata", "mariadb": "/srv/dbdata/mysql"}
 
 
@@ -27,9 +27,9 @@ def docker(*args, data=None):
 class Box:
     """A server: the engine, its volume, and the archive that stands in for the object store."""
 
-    def __init__(self, engine, monkeypatch):
+    def __init__(self, engine, image, monkeypatch):
         self.engine, self.name, self.archive = engine, f"cloudx-test-{secrets.token_hex(4)}", {}
-        docker("run", "-d", "--rm", "--name", self.name, "-u", "root", "--entrypoint", "sleep", IMAGES[engine], "600")
+        docker("run", "-d", "--rm", "--name", self.name, "-u", "root", "--entrypoint", "sleep", image, "600")
         self.user = "postgres" if engine == "postgresql" else "mysql"
         self.sh(f"mkdir -p {DATA[engine]} /srv/dbdata/cloudx-logs /run/mysqld /arch; chown -R {self.user} /srv/dbdata /run/mysqld /arch; chmod 700 {DATA[engine]}")
         self.as_user("initdb -A trust /srv/dbdata/pgdata" if engine == "postgresql" else "mariadb-install-db --datadir=/srv/dbdata/mysql --auth-root-authentication-method=normal")
@@ -104,11 +104,12 @@ class Box:
         return int(self.db.sql("SELECT count(*) FROM t", self.base)[0][0])
 
 
-@pytest.fixture(params=IMAGES)
+@pytest.fixture(params=[(e, i) for e, images in IMAGES.items() for i in images], ids=lambda p: p[1])
 def box(request, monkeypatch):
-    if not shutil.which("docker") or subprocess.run(["docker", "image", "inspect", IMAGES[request.param]], capture_output=True).returncode:
-        pytest.skip(f"no {IMAGES[request.param]} here")
-    b = Box(request.param, monkeypatch)
+    engine, image = request.param
+    if not shutil.which("docker") or subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
+        pytest.skip(f"no {image} here")
+    b = Box(engine, image, monkeypatch)
     try:
         b.start_with_logs()
         b.base = "postgres" if b.engine == "postgresql" else "mysql"
