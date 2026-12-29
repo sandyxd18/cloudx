@@ -7,6 +7,7 @@ the client's address alone (SOURCE_IP). It knows no weights and counts no connec
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -70,15 +71,16 @@ class Ovn:
         self.ports = {r["_uuid"]: r for r in _table("logical_switch_port", "_uuid", "name", "type", "options")}
         self.port_ids = {r["name"]: u for u, r in self.ports.items()}
         self.switches = _table("logical_switch", "_uuid", "name", "ports", "load_balancer")
-        self.legs = {r["_uuid"]: r for r in _table("logical_router_port", "_uuid", "name", "gateway_chassis", "ha_chassis_group")}
+        self.legs = {r["_uuid"]: r for r in _table("logical_router_port", "_uuid", "name", "networks", "gateway_chassis", "ha_chassis_group")}
         self.routers = _table("logical_router", "_uuid", "ports", "load_balancer", "external_ids")
 
     def is_leg(self, port_name: str) -> bool:
         return self.ports.get(self.port_ids.get(port_name), {}).get("type") == "router"
 
-    def places(self, port_name: str, switch_name: str | None) -> dict[str, set[str]]:
+    def places(self, port_name: str, switch_name: str | None, address: str) -> dict[str, set[str]]:
         """Where a load balancer has to be: on the switch of the VIP, on every router joined to it, and on each other switch of such a
-        router, unless the router reaches it by a gateway (the reply is translated back on the client's own switch)."""
+        router, unless the router reaches it by a gateway (the reply is translated back on the client's own switch). Not on a router with
+        a gateway in a network that has the `address` too: it would answer there for an address that is somebody else's."""
         vip = self.port_ids.get(port_name)
         home = next((s for s in self.switches if vip in _many(s["ports"])), None) or next((s for s in self.switches if s["name"] == switch_name), None)
         if not home:
@@ -88,14 +90,17 @@ class Ovn:
             for p in _many(s["ports"]):
                 if leg := (self.ports.get(p, {}).get("options") or {}).get("router-port"):
                     joined.setdefault(leg, set()).add(s["_uuid"])
-        switches, routers = {home["_uuid"]}, set()
+        switches, routers, at = {home["_uuid"]}, set(), ipaddress.ip_address(address)
         for r in self.routers:
             legs = [self.legs[p] for p in _many(r["ports"]) if p in self.legs]
             if "cloudx_port" in (r["external_ids"] or {}) or not any(home["_uuid"] in joined.get(leg["name"], ()) for leg in legs):
                 continue   # the first: the small router of an address, see networking's lb_ports
+            gateways = [leg for leg in legs if _many(leg["gateway_chassis"]) or _many(leg["ha_chassis_group"])]
+            if any(at in ipaddress.ip_interface(n).network and home["_uuid"] not in joined.get(leg["name"], ()) for leg in gateways for n in _many(leg["networks"])):
+                continue
             routers.add(r["_uuid"])
             for leg in legs:
-                if not _many(leg["gateway_chassis"]) and not _many(leg["ha_chassis_group"]):
+                if leg not in gateways:
                     switches |= joined.get(leg["name"], set())
         return {"logical_switch": switches, "logical_router": routers}
 
@@ -133,7 +138,7 @@ def _changes(lb: dict, listeners: list[dict], ovn: Ovn) -> list[list[str]]:
     rows: dict[str, list[dict]] = {}
     for r in ovn.balancers:
         rows.setdefault(r["name"], []).append(r)
-    places = ovn.places(lb["vip_port_name"], lb.get("vip_switch")) if listeners else {}
+    places = ovn.places(lb["vip_port_name"], lb.get("vip_switch"), lb["vip_address"]) if listeners else {}
     for ls in listeners:
         name = PREFIX + ls["id"]
         columns, checks = _wanted(lb, ls)
