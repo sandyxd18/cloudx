@@ -191,6 +191,7 @@ TASKS = {"create_database", "delete_database", "create_user", "delete_user", "se
 class Agent:
     def __init__(self, conf, version):
         self.conf, self.version, self.db = conf, version, ENGINES[conf["engine"]]()
+        self.size = None   # of the disk, when the file system was made to fill it
         self.done = {}   # id of a task -> what went wrong, or None. Said until CloudX has heard it.
 
     def ask(self, body):
@@ -204,12 +205,17 @@ class Agent:
         return {"size": s.f_blocks * s.f_frsize, "used": (s.f_blocks - s.f_bfree) * s.f_frsize}
 
     def grow(self):
-        """The volume can be larger than it was: the file system follows. Nothing happens when it has the size already."""
-        if self.conf["data"] != "/":
-            source = subprocess.run(["findmnt", "-no", "SOURCE", self.conf["data"]], capture_output=True, text=True, timeout=60).stdout.strip()
-            if source.startswith("/dev/"):
-                p = subprocess.run(["resize2fs", source], capture_output=True, text=True, timeout=600)
-                print("resize2fs:", (p.stdout + p.stderr).strip().splitlines()[-1:], flush=True)
+        """The volume can be larger than it was, also after the start of this program: the file system follows, once for every size."""
+        if self.conf["data"] == "/" or not os.path.ismount(self.conf["data"]):
+            return
+        dev = os.stat(self.conf["data"]).st_dev
+        where = f"/sys/dev/block/{os.major(dev)}:{os.minor(dev)}"
+        with open(where + "/size") as f:
+            size = int(f.read())
+        if size != self.size:
+            p = subprocess.run(["resize2fs", "/dev/" + os.path.basename(os.path.realpath(where))], capture_output=True, text=True, timeout=600)
+            print("resize2fs:", *(p.stdout + p.stderr).strip().splitlines()[-1:], flush=True)
+            self.size = size
 
     def repair(self):
         """A volume that was attached after the boot: nothing else mounts it then."""
@@ -217,7 +223,6 @@ class Agent:
             for cmd in (["mount", self.conf["data"]], ["systemctl", "restart", UNIT[self.conf["engine"]]]):
                 subprocess.run(cmd, check=True, capture_output=True, timeout=120)
             print("mounted", self.conf["data"], flush=True)
-            self.grow()
 
     def step(self):
         """False when there is a newer version of this program, None when there may be more to do."""
@@ -230,6 +235,10 @@ class Agent:
                 self.repair()
             except Exception as why:
                 print("the disk is not there:", why, flush=True)
+        try:
+            self.grow()
+        except Exception as exc:   # the database works without it
+            print("the file system did not grow:", exc, flush=True)
         said = dict(self.done)
         todo = self.ask({"seen": seen, "error": error, "disk": self.disk(), "done": said})
         for i in said:
@@ -257,10 +266,6 @@ def main():
         version = hashlib.sha256(f.read()).hexdigest()
     with open(CONF) as f:
         agent = Agent(json.load(f), version)
-    try:
-        agent.grow()
-    except Exception as exc:   # the database works without it
-        print("the file system did not grow:", exc, flush=True)
     while True:
         more = True
         try:

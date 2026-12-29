@@ -205,11 +205,30 @@ def test_a_disk_that_came_after_the_boot(tmp_path, monkeypatch):
     a.db = Engine()
     monkeypatch.setattr(a, "ask", lambda body: {"version": "v", "tasks": []})
     monkeypatch.setattr(program.os.path, "ismount", lambda p: bool(there))
+    grown = []
+    monkeypatch.setattr(a, "grow", lambda: grown.append(bool(there)))
     monkeypatch.setattr(program.subprocess, "run", lambda cmd, **k: ran.append(cmd[0]) or there.append(cmd[0] == "mount") or program.subprocess.CompletedProcess(cmd, 0, "/dev/vdb", ""))
     a.step()
     assert ran == []          # it works: nothing is touched
     a.db.down = True
     a.step()
-    assert ran == ["mount", "systemctl", "findmnt", "resize2fs"]
+    assert ran == ["mount", "systemctl"] and grown == [False, True]
     a.step()
-    assert len(ran) == 4      # mounted: a database that is down for another reason is not restarted
+    assert len(ran) == 2      # mounted: a database that is down for another reason is not restarted
+
+
+def test_the_file_system_follows_the_disk_once_for_every_size(tmp_path, monkeypatch):
+    ran, size = [], {"now": "100"}
+    a = program.Agent({"engine": "postgresql", "url": "", "token": "", "data": str(tmp_path)}, "v")
+    real = open
+    monkeypatch.setattr(program, "open", lambda p, *k: real(p, *k) if not str(p).startswith("/sys") else __import__("io").StringIO(size["now"] + "\n"), raising=False)
+    monkeypatch.setattr(program.subprocess, "run", lambda cmd, **k: ran.append(cmd) or program.subprocess.CompletedProcess(cmd, 0, "ok", ""))
+    a.grow()
+    assert ran == []              # not mounted: this would be the disk of the system
+    monkeypatch.setattr(program.os.path, "ismount", lambda p: True)
+    a.grow()
+    a.grow()
+    assert len(ran) == 1 and ran[0][0] == "resize2fs" and ran[0][1].startswith("/dev/")
+    size["now"] = "200"
+    a.grow()
+    assert len(ran) == 2
