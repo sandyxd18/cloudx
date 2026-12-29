@@ -371,6 +371,7 @@ _PROJECT_USER_ACTIONS = (
     "k8s:cluster:list",
     "k8s:cluster:show",
     "k8s:cluster:update",
+    "k8s:cluster:upgrade",
     "k8s:cluster:delete",
     "k8s:cluster:kubeconfig",
     # messaging

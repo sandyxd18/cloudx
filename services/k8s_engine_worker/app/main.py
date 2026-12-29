@@ -23,6 +23,7 @@ CALLBACK_URL = os.getenv("CALLBACK_URL", "http://127.0.0.1:8015")
 VM_IMAGE = os.getenv("VM_IMAGE", "img-k3s-default")
 MASTER_FLAVOR = os.getenv("MASTER_FLAVOR", "m1.medium")
 WORKER_FLAVOR = os.getenv("WORKER_FLAVOR", "m1.small")
+API_PORT = 6443
 INTERVAL = int(os.getenv("K8S_ENGINE_WORKER_INTERVAL", "5"))
 READY_TIMEOUT = int(os.getenv("READY_TIMEOUT", "900"))
 DRAIN_TIMEOUT = 300   # then a worker goes with what still runs on it
@@ -42,18 +43,23 @@ def _networking() -> str:
     return catalog.url("network").rstrip("/")
 
 
-class _NoKey(Exception):
-    """key-manager does not give the tokens of the cluster now."""
+def _balancers() -> str:
+    return catalog.url("load-balancer").rstrip("/")
+
+
+class _NotYet(Exception):
+    """Something that the cluster needs is not there now, such as its tokens or the address of its API."""
 
 
 def _tokens(cluster: dict) -> dict:
     try:
         return json.loads(fetch_passphrase(cluster["key_id"]))
     except RuntimeError as exc:
-        raise _NoKey(str(exc)) from None
+        raise _NotYet(str(exc)) from None
 
 
 def _sg_name(cluster_id: str) -> str:
+    """Also the name of its load balancer and its server group."""
     return f"k8s-{cluster_id}"
 
 
@@ -73,19 +79,34 @@ def _cluster_headers(cluster: dict) -> dict:
     return on_behalf_headers(identity)
 
 
+def _cidrs(cluster: dict) -> list[str]:
+    """The IPv4 subnets of the network of the cluster."""
+    headers, found = _cluster_headers(cluster), []
+    r = requests.get(f"{_networking()}/networks/{cluster['network_id']}", headers=headers, timeout=10)
+    r.raise_for_status()
+    for ref in r.json().get("subnets") or []:
+        sub = requests.get(f"{_networking()}/subnets/{ref}", headers=headers, timeout=10)
+        sub.raise_for_status()
+        if ":" not in sub.json()["cidr"]:
+            found.append(sub.json()["cidr"])
+    return found
+
+
 def _cluster_sg(cluster: dict) -> str:
     """Id of the cluster's security group `k8s-<cluster id>`, made on first use.
 
     The default group lets only ssh and icmp in, which stops the nodes from reaching each other (the agents join at the
     master's port 6443; kubelet and flannel need more), so a worker never joined. This group lets its own members in on
     every port (a rule that names the group itself) and keeps ssh and icmp as before, so another server on the cluster's
-    network stays out. Reaching the API from outside the group (kubectl) is not opened: add a rule to this group for it."""
+    network stays out, except of the API: the load balancer passes the addresses of its clients on, and checks the masters
+    from an address of the subnet. With a floating IP the API is open to everybody."""
     name, headers = _sg_name(cluster["id"]), _cluster_headers(cluster)
     r = requests.get(f"{_networking()}/security-groups/{name}", headers=headers, timeout=10)
     if r.status_code == 200:
         return r.json()["id"]
     if r.status_code != 404:
         r.raise_for_status()
+    cidrs = [] if not cluster.get("lb_id") else ["0.0.0.0/0"] if cluster.get("floating_network") else _cidrs(cluster)
     r = requests.post(f"{_networking()}/security-groups", headers=headers, timeout=10,
                       json={"name": name, "description": f"nodes of Kubernetes cluster {cluster['name']}"})
     r.raise_for_status()
@@ -95,6 +116,7 @@ def _cluster_sg(cluster: dict) -> str:
         {"direction": "ingress", "protocol": "tcp", "port_min": 22, "port_max": 22, "remote_ip_prefix": "0.0.0.0/0"},
         {"direction": "ingress", "protocol": "icmp", "remote_ip_prefix": "0.0.0.0/0"},
     ]
+    rules += [{"direction": "ingress", "protocol": "tcp", "port_min": 6443, "port_max": 6443, "remote_ip_prefix": cidr} for cidr in cidrs]
     try:
         for rule in rules:
             requests.post(f"{_networking()}/security-groups/{sg_id}/rules", json=rule, headers=headers, timeout=10).raise_for_status()
@@ -122,11 +144,93 @@ def _delete_cluster_sg(cluster: dict) -> bool:
     return True
 
 
+def _lb(cluster: dict, method: str, path: str, **kw):
+    """The answer of the load balancer service, asked as the cluster. None: not there."""
+    r = getattr(requests, method)(f"{_balancers()}{path}", headers=_cluster_headers(cluster), timeout=60, **kw)
+    if r.status_code == 404:
+        return None
+    if 400 <= r.status_code < 500:
+        raise requests.HTTPError(f"load balancer: {r.status_code} {(r.json() or {}).get('detail', '')}"[:200], response=r)
+    r.raise_for_status()
+    return r.json() if r.status_code != 204 else {}
+
+
+def _balancer(cluster: dict) -> None:
+    """The address of the API of a new cluster: a network load balancer in front of its masters. Every part is made once, so an
+    answer that did not arrive does no harm."""
+    if cluster.get("lb_id"):
+        return
+    name = _sg_name(cluster["id"])
+    lb = next(iter(_lb(cluster, "get", f"/load-balancers?name={name}")["load_balancers"]), None)
+    if not lb:
+        lb = _lb(cluster, "post", "/load-balancers", json={"name": name, "lb_type": "NLB", "vip_network_id": cluster["network_id"],
+                                                           "floating_network": cluster.get("floating_network")})
+    if not lb.get("vip_address") or lb["provisioning_status"].startswith("PENDING"):
+        raise _NotYet("the load balancer is still being made")
+    ls = next(iter(_lb(cluster, "get", f"/load-balancers/{lb['id']}/listeners")["listeners"]), None) \
+        or _lb(cluster, "post", f"/load-balancers/{lb['id']}/listeners", json={"name": "api", "protocol": "TCP", "protocol_port": API_PORT})
+    pool = next(iter(_lb(cluster, "get", f"/pools?load_balancer={lb['id']}")["pools"]), None) \
+        or _lb(cluster, "post", f"/listeners/{ls['id']}/pools", json={"name": "masters", "protocol_port": API_PORT})
+    try:
+        _lb(cluster, "post", f"/pools/{pool['id']}/health-monitors", json={"type": "TCP", "delay": 5, "timeout": 5, "max_retries": 3})
+    except requests.HTTPError as exc:
+        if exc.response is None or exc.response.status_code != 409:   # it has one
+            raise
+    found = {"lb_id": lb["id"], "pool_id": pool["id"], "api_address": lb["vip_address"], "public_address": lb.get("vip_floating_ip")}
+    _tell(cluster["id"], {k: v for k, v in found.items() if v})
+    cluster.update(found)
+
+
+def _in_front(cluster: dict, masters: list[dict]) -> None:
+    """The load balancer passes connections on to these masters, and to no others."""
+    want = {m["server_id"]: m["ip"] for m in masters if m["ready"] and m["ip"] and not m.get("drain_since")}
+    if not cluster.get("lb_id") or not want:   # not even the last one is taken away
+        return
+    pool = f"/pools/{cluster['pool_id']}/members"
+    have = {m["instance_id"] for m in _lb(cluster, "get", pool)["members"]}
+    for sid in want.keys() - have:
+        _lb(cluster, "post", pool, json={"address": want[sid], "protocol_port": API_PORT, "instance_id": sid})
+    for sid in have - want.keys():
+        _lb(cluster, "delete", f"{pool}/{sid}")
+
+
+def _delete_balancer(cluster: dict) -> bool:
+    """False while it is still being made. A cluster of before has none."""
+    if not cluster.get("agent") or not cluster.get("project_id"):
+        return True
+    try:
+        _lb(cluster, "delete", f"/load-balancers/{cluster.get('lb_id') or _sg_name(cluster['id'])}")
+    except requests.HTTPError as exc:
+        if exc.response is None or exc.response.status_code != 409:
+            raise
+        return False
+    return True
+
+
+def _apart(cluster: dict) -> str | None:
+    """The server group of three masters: on different nodes, as far as there are any."""
+    if cluster.get("master_count") != 3:
+        return None
+    name, headers = _sg_name(cluster["id"]), _cluster_headers(cluster)
+    r = requests.get(f"{_compute()}/server-groups/{name}", headers=headers, timeout=10)
+    if r.status_code == 404:
+        r = requests.post(f"{_compute()}/server-groups", json={"name": name, "policy": "soft-anti-affinity"}, headers=headers, timeout=10)
+    r.raise_for_status()
+    return name
+
+
+def _delete_group(cluster: dict) -> None:
+    if cluster.get("master_count") == 3 and cluster.get("agent") and cluster.get("project_id"):
+        r = requests.delete(f"{_compute()}/server-groups/{_sg_name(cluster['id'])}", headers=_cluster_headers(cluster), timeout=10)
+        if r.status_code != 404:
+            r.raise_for_status()
+
+
 def _passes(exc: Exception) -> bool:
     """A service that is away for a moment, for example while a controller goes: tried again until READY_TIMEOUT."""
     if isinstance(exc, requests.HTTPError) and exc.response is not None:
         return exc.response.status_code in (502, 503, 504)
-    return isinstance(exc, (requests.ConnectionError, requests.Timeout, catalog.CatalogError, _NoKey))
+    return isinstance(exc, (requests.ConnectionError, requests.Timeout, catalog.CatalogError, _NotYet))
 
 
 def _made_before(cluster: dict, name: str) -> str | None:
@@ -140,11 +244,9 @@ def _made_before(cluster: dict, name: str) -> str | None:
     return s["id"] if s["id"] not in known and s["status"] not in ("ERROR", "DELETING", "DELETED") else None
 
 
-def _create_vm(cluster: dict, name: str, flavor: str, user_data: str, security_groups: list[str] | None = None) -> str:
+def _create_vm(cluster: dict, name: str, image: str, flavor: str, user_data: str, **more) -> str:
     """Create a VM on the cluster's network, as a member of the cluster's project."""
-    payload = {"name": name, "image": cluster.get("image") or VM_IMAGE, "flavor": flavor, "network": cluster["network_id"], "user_data": user_data}
-    if security_groups:
-        payload["security_groups"] = security_groups
+    payload = {"name": name, "image": image, "flavor": flavor, "network": cluster["network_id"], "user_data": user_data, **more}
     if name in _unanswered and (there := _made_before(cluster, name)):
         _unanswered.discard(name)
         return there
@@ -172,8 +274,8 @@ def _delete_vm(server_id: str) -> bool:
     return True
 
 
-def _record_node(cluster_id: str, server_id: str, role: str, name: str, number: int | None = None) -> None:
-    payload = {"server_id": server_id, "role": role, "name": name} | ({"number": number} if number else {})
+def _record_node(cluster_id: str, server_id: str, role: str, name: str, number: int, template_id: str) -> None:
+    payload = {"server_id": server_id, "role": role, "name": name, "number": number, "template_id": template_id}
     r = requests.post(f"{_api()}/internal/k8s-engine/clusters/{cluster_id}/nodes",
                       json=payload, headers=internal_headers(), timeout=10)
     r.raise_for_status()
@@ -186,30 +288,44 @@ def _delete_node_record(cluster_id: str, node_id: str) -> None:
 
 
 def _set_status(cluster_id: str, status: str, reason: str | None = None, **more) -> None:
-    payload = {"status": status, **more}
-    if reason is not None:
-        payload["status_reason"] = reason
+    _tell(cluster_id, {"status": status, **({"status_reason": reason} if reason is not None else {}), **more})
+
+
+def _tell(cluster_id: str, payload: dict) -> None:
     r = requests.post(f"{_api()}/internal/k8s-engine/clusters/{cluster_id}/status", json=payload, headers=internal_headers(), timeout=10)
     r.raise_for_status()
 
 
-def _spawn(cluster: dict, role: str, name: str, flavor: str, user_data: str, number: int | None = None) -> None:
+def _spawn(cluster: dict, role: str, number: int, user_data: str, tpl: dict) -> None:
     """Create the VM, then record it; a VM that cannot be recorded would be invisible to cleanup, so drop it."""
-    server_id = _create_vm(cluster, name, flavor, user_data, [_cluster_sg(cluster)])
+    name = f"{cluster['name']}-{cluster['id'][-6:]}-{role}-{number}"
+    more = {"security_groups": [_cluster_sg(cluster)]}
+    if role == "master" and (group := _apart(cluster)):
+        more["server_group"] = group
+    flavor = tpl.get(f"{role}_flavor") or (MASTER_FLAVOR if role == "master" else WORKER_FLAVOR)
+    server_id = _create_vm(cluster, name, tpl.get("image") or VM_IMAGE, flavor, user_data, **more)
     try:
-        _record_node(cluster["id"], server_id, role, name, number)
+        _record_node(cluster["id"], server_id, role, name, number, tpl["template_id"])
     except Exception:  # best-effort: the original error is re-raised after the orphan VM is removed
         _delete_vm(server_id)
         raise
 
 
-def _spawn_workers(cluster: dict, master_ip: str, have: int, want: int) -> None:
-    """Every worker gets a number that none had before: K3s keeps the password of a node under the node's name, so
+def _spawn_masters(cluster: dict, count: int, tpl: dict, first: bool = False) -> None:
+    t, last = _tokens(cluster), cluster.get("master_serial") or 0
+    addresses = [a for a in (cluster["api_address"], cluster.get("public_address")) if a]
+    ud = render_master(cluster["id"], t["join"], t["admin"], t["agent"], CALLBACK_URL, addresses, first)
+    for n in range(last + 1, last + 1 + count):
+        _spawn(cluster, "master", n, ud, tpl)
+
+
+def _spawn_workers(cluster: dict, master_ip: str, have: int, count: int, tpl: dict) -> None:
+    """Every node gets a number that none had before: K3s keeps the password of a node under the node's name, so
     another server with the name of a deleted one is refused and never joins."""
     last = max(cluster.get("worker_serial") or 0, have)
-    ud = render_worker(cluster["id"], master_ip, _tokens(cluster)["join"], CALLBACK_URL)
-    for n in range(last + 1, last + 1 + want - have):
-        _spawn(cluster, "worker", f"{cluster['name']}-{cluster['id'][-6:]}-worker-{n}", cluster.get("worker_flavor") or WORKER_FLAVOR, ud, n)
+    ud = render_worker(cluster["id"], cluster.get("api_address") or master_ip, _tokens(cluster)["join"], CALLBACK_URL)
+    for n in range(last + 1, last + 1 + count):
+        _spawn(cluster, "worker", n, ud, tpl)
 
 
 def _expired(since: str | None, limit: int | None = None) -> bool:
@@ -221,14 +337,31 @@ def _expired(since: str | None, limit: int | None = None) -> bool:
     return (datetime.datetime.now(datetime.timezone.utc) - at).total_seconds() > (limit or READY_TIMEOUT)
 
 
+def _being_made(cluster: dict, nodes: list[dict]) -> bool:
+    """Whether compute still makes a server. The first volume of a new image is a copy of the image, which can take longer than
+    a node to start: READY_TIMEOUT begins after that. Compute gives up by itself."""
+    since = cluster.get("scaling_since") or cluster["created_at"]
+    if not _expired(since, 20) or all(n["ready"] for n in nodes):   # no need to ask at every pass
+        return False
+    for n in nodes:
+        if not n["ready"]:
+            r = requests.get(f"{_compute()}/servers/{n['server_id']}", headers=_cluster_headers(cluster), timeout=10)
+            if r.status_code == 200 and r.json().get("status") == "BUILD":
+                _tell(cluster["id"], {"waiting": True})
+                return True
+    return False
+
+
 def _emptied(cluster: dict, node: dict) -> bool:
-    """Whether a worker can go. The first time, the agent of the cluster is asked to move its pods to other nodes."""
-    if not cluster.get("agent") or not node["ready"] or node.get("drained"):
+    """Whether a node can go. The first time, the agent of the cluster is asked to move its pods to other nodes, and to take a master out
+    of etcd: with a member that is gone, the others can be too few to go on. So a master never goes before that."""
+    master = node["role"] == "master"
+    if not cluster.get("agent") or node.get("drained") or not node["ready"] and not master:
         return True
     if not node.get("drain_since"):
         requests.post(f"{_api()}/internal/k8s-engine/clusters/{cluster['id']}/nodes/{node['id']}/drain", headers=internal_headers(), timeout=10).raise_for_status()
         return False
-    return _expired(node["drain_since"], DRAIN_TIMEOUT)
+    return not master and _expired(node["drain_since"], DRAIN_TIMEOUT)
 
 
 def _remove_nodes(cluster_id: str, nodes: list[dict]) -> bool:
@@ -237,6 +370,47 @@ def _remove_nodes(cluster_id: str, nodes: list[dict]) -> bool:
     for n in gone:
         _delete_node_record(cluster_id, n["id"])
     return len(gone) == len(nodes)
+
+
+def _roll(cluster: dict, masters: list[dict], workers: list[dict]) -> None:
+    """One step of an upgrade, or of the replacement of a node: a new node comes, then an old one goes. Masters first, since a
+    worker must not be newer than they are."""
+    cid, upgrade = cluster["id"], cluster["status"] == "UPGRADING"
+    tpl = upgrade and cluster["next"] or cluster
+    if _expired(cluster["scaling_since"]):
+        failed = [n for n in masters + workers if not n["ready"]]
+        gone = [n for n in failed if _emptied(cluster, n)]
+        if _remove_nodes(cid, gone) and (gone == failed or _expired(cluster["scaling_since"], 2 * READY_TIMEOUT)):
+            _set_status(cid, "ACTIVE", f"{'upgrade' if upgrade else 'replacement'} failed: {TIMEOUT}")
+        return
+    if any(not n["ready"] or n["kube_ready"] is None for n in masters + workers if not n["drain_since"]):
+        return   # one is coming, or the agent does not say how they are
+    for role, nodes, want in (("master", masters, cluster["master_count"]), ("worker", workers, cluster["worker_count"])):
+        old = [n for n in nodes if n["replace"] or upgrade and n["template_id"] != tpl["template_id"]]
+        # Every other master has to be well before one goes. Of the workers only the one that came: another can be broken too.
+        others = [n for n in (nodes if role == "master" else nodes[want:]) if n not in old and not n["drain_since"]]
+        if not all(n["kube_ready"] for n in others):
+            return
+        # A broken one of three masters goes first: four with one that is dead would be worse. Of two that are left, both are there.
+        broken = [n for n in old if not n["kube_ready"]] if role == "master" and want > 1 else []
+        if len(nodes) > want or broken and len(nodes) == want or any(n["drain_since"] for n in nodes):
+            goes = next((n for n in nodes if n["drain_since"]), None) or (broken or old or nodes[::-1])[0]
+            _in_front(cluster, [m for m in masters if m is not goes])
+            if _emptied(cluster, goes):
+                _remove_nodes(cid, [goes])
+            return
+        if old or len(nodes) < want:
+            if role == "master":
+                _spawn_masters(cluster, 1, tpl)
+            else:
+                _spawn_workers(cluster, cluster["master_ip"], len(nodes), 1, tpl)
+            return
+        if role == "master":
+            _in_front(cluster, masters)
+            if upgrade and cluster["next"]:
+                _tell(cid, {"masters_done": True})
+                return
+    _set_status(cid, "ACTIVE", "")
 
 
 def reconcile_cluster(cluster: dict) -> None:
@@ -252,26 +426,33 @@ def reconcile_cluster(cluster: dict) -> None:
     if status == "DELETING":
         # a failure keeps the row so the next tick retries; a busy VM (409) does too, after the others have gone
         busy = [n["server_id"] for n in nodes if not _delete_vm(n["server_id"])]
-        if busy or not _delete_cluster_sg(cluster):
+        if busy or not _delete_balancer(cluster) or not _delete_cluster_sg(cluster):
             return
+        _delete_group(cluster)
         r = requests.delete(f"{_api()}/internal/k8s-engine/clusters/{cid}", headers=internal_headers(), timeout=10)
         if r.status_code != 404:
             r.raise_for_status()
         return
 
+    if status in ("CREATING", "SCALING", "UPGRADING", "REPLACING") and cluster.get("agent") and _being_made(cluster, nodes):
+        return
+
     if status == "CREATING":
-        if _expired(cluster["created_at"]):
+        if _expired(cluster.get("scaling_since") or cluster["created_at"]):   # the first master, and then the others
             _set_status(cid, "ERROR", TIMEOUT)
             return
         if not masters:
-            t = _tokens(cluster)
-            _spawn(cluster, "master", f"{cluster['name']}-{cid[-6:]}-master", cluster["master_flavor"] or MASTER_FLAVOR,
-                   render_master(cid, t["join"], t["admin"], t["agent"], CALLBACK_URL))
+            _balancer(cluster)
+            _spawn_masters(cluster, 1, cluster, first=True)
             return
         if not (any(n["ready"] for n in masters) and master_ip):
             return
-        if len(workers) < want:
-            _spawn_workers(cluster, master_ip, len(workers), want)
+        _in_front(cluster, masters)
+        more = cluster["master_count"] - len(masters) if cluster.get("lb_id") else 0   # one of before has the master that it has
+        if more > 0 or len(workers) < want:
+            if more > 0:
+                _spawn_masters(cluster, more, cluster)
+            _spawn_workers(cluster, master_ip, len(workers), want - len(workers), cluster)
             return
         if len(workers) == want and all(n["ready"] for n in nodes):
             _set_status(cid, "ACTIVE", "")
@@ -288,11 +469,15 @@ def reconcile_cluster(cluster: dict) -> None:
             if _remove_nodes(cid, late):
                 _set_status(cid, "ACTIVE", f"scaling failed: {TIMEOUT}", count_workers=True)
         elif len(workers) < want:
-            _spawn_workers(cluster, master_ip, len(workers), want)
+            _spawn_workers(cluster, master_ip, len(workers), want - len(workers), cluster)
+
+    elif status in ("UPGRADING", "REPLACING"):
+        _roll(cluster, masters, workers)
 
     elif status == "ERROR" and cluster.get("status_reason") == TIMEOUT:   # its nodes are still there, and can be ready by now
         if masters and all(n["ready"] for n in nodes):
-            _set_status(cid, "ACTIVE" if len(workers) == want else "SCALING", "")
+            few = cluster.get("lb_id") and len(masters) < cluster["master_count"]
+            _set_status(cid, "CREATING" if few else "ACTIVE" if len(workers) == want else "SCALING", "")
 
 def tick() -> None:
     try:
@@ -309,9 +494,9 @@ def tick() -> None:
                 log.error("reconcile failed for cluster %s: %s", cls.get("id"), exc)
                 if _passes(exc):
                     continue
-                if cls.get("status") == "SCALING":   # the cluster works as it was: it can be used and scaled again
-                    try:
-                        _set_status(cls["id"], "ACTIVE", f"scaling failed: {exc}"[:200], count_workers=True)
+                if what := {"SCALING": "scaling", "UPGRADING": "upgrade", "REPLACING": "replacement"}.get(cls.get("status")):
+                    try:   # the cluster works as it was: it can be used, and the same asked for again
+                        _set_status(cls["id"], "ACTIVE", f"{what} failed: {exc}"[:200], **({"count_workers": True} if what == "scaling" else {}))
                     except Exception:  # best-effort: tried again at the next pass
                         pass
                 if cls.get("status") == "CREATING":

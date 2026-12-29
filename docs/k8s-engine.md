@@ -5,18 +5,43 @@
 ## Flow
 
 1. `cloudx cluster create` checks that the image and the flavors of the template still exist, makes the tokens of the cluster, keeps them in key-manager, and creates a cluster row with status `CREATING`. The API only records the intent.
-2. `cloudx-k8s-engine-worker` (controller, polls every 5 seconds) creates the master VM through the compute API with cloud-config `user_data`.
+2. `cloudx-k8s-engine-worker` (controller, polls every 5 seconds) makes the address of the API (a load balancer, see below) and creates the first master VM through the compute API with cloud-config `user_data`.
 3. On the master, systemd starts K3s, the agent, and a unit that reports. That one waits for `/readyz`, then calls `POST /internal/k8s-engine/clusters/{id}/ready` on the controller with the address of the master and the CA certificate of the cluster.
-4. Once the master is ready, the worker creates `worker_count` worker VMs. Each one waits until its own node is `Ready` in the cluster (it asks the master with the kubelet's credentials), and only then calls the same callback. A worker that cannot join never reports.
-5. All nodes ready: status `ACTIVE`. Past `READY_TIMEOUT` (900 seconds): status `ERROR` with the `status_reason` `timeout waiting for nodes`. The nodes stay, and when all of them report ready after all, the cluster goes on by itself: to `ACTIVE`, or to `SCALING` when workers were not made yet.
+4. Once the first master is ready, the worker creates the other two when the cluster has three, and after them `worker_count` worker VMs. Each one waits until its own node is `Ready` in the cluster (it asks the master with the kubelet's credentials), and only then calls the same callback. A worker that cannot join never reports.
+5. All nodes ready: status `ACTIVE`. The first master has `READY_TIMEOUT` (900 seconds) to report, and the nodes after it have the same time again. The time that compute needs to make a server does not count: the first volume of a new image is a copy of the image, which can take minutes. Past that: status `ERROR` with the `status_reason` `timeout waiting for nodes`. The nodes stay, and when all of them report ready after all, the cluster goes on by itself: to `ACTIVE`, or it makes the nodes that are still missing. The first cluster of a new image takes longer, because the image is copied to the storage once.
 
 A service that does not answer for a moment (no connection, 502, 503, 504) does not end a cluster: the worker tries again every 5 seconds, until that timeout. What is refused, such as a quota, ends the creation at once, with the reason.
 
 A callback is used because the controller and compute have no route to the tenant network. The VM must be able to reach `callback_url`.
 
+## Masters and the address of the API
+
+`--masters` is 1 or 3. Three masters keep the state of the cluster together (etcd), and the cluster goes on when one of them fails. With two of them away it stops until one is back. A cluster stays with the number it was made with. The masters are in a server group `k8s-<cluster id>` with the policy `soft-anti-affinity`: on different hosts where there is room for that, and otherwise not.
+
+Every cluster has a network load balancer of its own, `k8s-<cluster id>`, in its project and its network. Its address does not change when masters are replaced; the nodes and the kubeconfig use it. Only masters that are ready are behind it. It counts against the quota of load balancers, and it is deleted with the cluster. Do not change it by hand.
+
+`--floating-network <external network>` gives that address a floating IP, and the kubeconfig then has the public address. **The API is then open to everybody**, protected by the token in the kubeconfig. Without it, port 6443 is open only to the subnets of the network of the cluster.
+
+## Upgrades
+
+```bash
+cloudx k8s-template create k3s-137 --image k3s-137 --master-flavor medium --worker-flavor small
+cloudx cluster upgrade <cluster id> --template <id of the new template>
+cloudx cluster node replace <cluster id> <node>      # one node, the same template
+```
+
+An upgrade replaces every node by a new server from another template: of a newer K3s, a newer build of the image, or other flavors. The masters go first. One new node is made, and when it is ready one old node is drained and deleted, so there is never less than before, and a master keeps its vote in etcd until its pods have moved. The project needs quota for one more server of each flavor. The cluster is `UPGRADING` in the meantime, and works.
+
+- The version may go up by one minor version at a time (1.36 to 1.37), and never down.
+- Every step (a node that is made, a node that goes) has `READY_TIMEOUT`, which starts when compute has made the server. When it is over the cluster is `ACTIVE` again, with the reason in `status_reason`, and has old and new nodes. The same command goes on where it stopped.
+- **Volumes of the storage class `local-path` are on the disk of a node and are lost with it.** An upgrade or replacement that would lose some is refused, until you say `--delete-local-volumes`.
+- It is also refused when a node is not `READY`. Replace that one first.
+
+`node replace` does the same for one node, and is the way to repair a cluster whose master or worker is broken: that node may be away. The only master of a cluster can be replaced while it works, but not when it is broken, because the state of the cluster was on it.
+
 ## Agent
 
-The master runs a small program, `cloudx-k8s-agent`. Every 10 seconds it tells the API how the nodes are and asks what there is to do: drain a node, or delete the node object of a server that is gone. It only makes connections to `callback_url`, with a token of its own, and nothing connects to it.
+Every master runs a small program, `cloudx-k8s-agent`; one of them at a time has the work, and another takes over when it is silent for 30 seconds. Every 10 seconds it tells the API how the nodes are and asks what there is to do: drain a node, take a master out of etcd, or delete the node object of a server that is gone. It only makes connections to `callback_url`, with a token of its own, and nothing connects to it.
 
 The master gets the program from the API at every start of the agent, and the agent starts again by itself when the API has another version. So an upgrade of CloudX also upgrades the agents.
 
@@ -45,7 +70,7 @@ Lab result (2026-11-29, 8-node lab, a cluster of one master and one worker on a 
 
 Run again on 2026-11-30 with the 1.0.16 packages (one master `medium`, one worker `small`, the `k3s-ubuntu` image, `demo-net`, two ordinary servers on the same network): the group `k8s-<cluster id>` had three ingress rules (all ports from the group itself, tcp 22 and icmp from anywhere), and the cluster was `ACTIVE` 10 minutes after the create. `ovn-trace` of a new tcp connection gave: from an ordinary server to a node, port 22 allowed and the master's 6443 and the worker's 10250 dropped (both ordinary servers); between the two nodes 6443, 10250 and 22 allowed. Deleting the cluster removed its servers and the group. A first cluster ended in `ERROR` (`timeout waiting for nodes`) because the master's callback never reached the controllers: the lab's controllers had lost the route to `172.22.0.0/24` (see above), and with `ip route add 172.22.0.0/24 via <gateway>` on them the second cluster went `ACTIVE`. `cloudx cluster delete` takes the cluster id (`cls-...`), not the name, and the cluster commands read `CLOUDX_K8S_ENGINE_URL` (default `127.0.0.1:8015`), which on a controller of the HA lab has to point to the VIP.
 
-Reaching the Kubernetes API from outside the group (for `kubectl`) is not opened: add a rule yourself, for example `cloudx security-group rule add k8s-<cluster id> --direction ingress --protocol tcp --port 6443 --remote-ip <your network>`. A cluster created before this change keeps its VMs in the default group; its workers only join if you open the group yourself.
+A fourth rule opens the Kubernetes API (tcp 6443) to the subnets of the network of the cluster, or to everybody with `--floating-network`. For another network that reaches this one, add a rule yourself, for example `cloudx security-group rule add k8s-<cluster id> --direction ingress --protocol tcp --port 6443 --remote-ip <your network>`. A cluster created before this change keeps its VMs in the default group; its workers only join if you open the group yourself.
 
 ## K3s image
 
@@ -57,7 +82,7 @@ sudo scripts/build-k3s-image.sh --base-image /var/lib/cloudx/images/ubuntu-24.04
 sudo scripts/build-k3s-image.sh --base-image ubuntu.img --dry-run   # only prints the steps
 ```
 
-The script copies the `k3s` binary and the airgap tarball into a copy of the image, then uploads it as `k3s-ubuntu`. The base image is not changed. The default K3s version is `v1.30.2+k3s1`. The `k8s_version` of a template is a label: the image decides which version runs, and `cloudx cluster node list` shows it.
+The script copies the `k3s` binary and the airgap tarball into a copy of the image, then uploads it as `k3s-ubuntu`. The base image is not changed. The default K3s version is `v1.36.8+k3s1`; `--k3s-version` and `--name` make others. The upload writes the version in the image property `k3s_version`. A template takes its `k8s_version` from there, and refuses another one. For an image without the property, `k8s_version` is what you say; without it a template cannot be the target of an upgrade.
 
 ## Worker configuration
 
@@ -80,8 +105,8 @@ ready_timeout = 900
 
 ```bash
 cloudx k8s-template create tpl-k3s --image k3s-ubuntu --master-flavor medium --worker-flavor small
-cloudx cluster create demo --template <tpl-id> --network <net-id> --workers 1
-cloudx cluster list            # columns status, master_ip, status_reason
+cloudx cluster create demo --template <tpl-id> --network <net-id> --masters 3 --workers 1
+cloudx cluster list            # columns status, api_address, public_address, status_reason
 cloudx cluster scale <id> --workers 2
 cloudx cluster node list <id>
 cloudx cluster kubeconfig <id> > kubeconfig
@@ -94,7 +119,7 @@ The name of a cluster is part of the host names of its nodes: lower case letters
 
 A cluster that gets smaller loses its newest workers. Each one is drained first, as `kubectl drain` does, for at most 5 minutes; then it is deleted with what still runs on it, and its node object goes too. Pods without a controller and data in `emptyDir` are lost.
 
-Workers are numbered, and a number is never used again: K3s keeps the password of a node under its name, and refuses another server with the name of a deleted one. The workers that a cluster gets after the upgrade from a release before 1.0.42 start at 101. A template that a cluster uses cannot be deleted (409). `kubeconfig` only when `ACTIVE` or `SCALING` and once `master_ip` is set.
+Workers are numbered, and a number is never used again: K3s keeps the password of a node under its name, and refuses another server with the name of a deleted one. The workers that a cluster gets after the upgrade from a release before 1.0.42 start at 101. A template that a cluster uses cannot be deleted (409). `kubeconfig` only when `ACTIVE`, `SCALING`, `UPGRADING` or `REPLACING`.
 
 ## Quota, policy and events
 
@@ -104,7 +129,9 @@ Workers are numbered, and a number is never used again: K3s keeps the password o
 
 They go on, can be scaled, and their tokens go from the database to key-manager by themselves. They get no agent: their nodes show `UNKNOWN`, a worker is deleted without a drain and its node object stays (`kubectl delete node`), and their kubeconfig has `insecure-skip-tls-verify`. New workers follow the configuration of the worker service and not the template. Make a new cluster to get the rest.
 
-Upgrade `cloudx-k8s-engine-api` on every controller before `cloudx-k8s-engine-worker`, and make or scale no clusters in between: a worker service of the release before cannot read the tokens.
+Clusters made between that and the release with three masters have no load balancer: they go on and can be scaled, but not be upgraded, and none of their nodes can be replaced (409).
+
+Upgrade `cloudx-load-balancer-api`, `cloudx-compute-api` and `cloudx-k8s-engine-api` on every controller before `cloudx-k8s-engine-worker`, and make or scale no clusters in between: a worker service of the release before cannot read the tokens.
 
 ## Troubleshooting
 
@@ -117,8 +144,11 @@ Upgrade `cloudx-k8s-engine-api` on every controller before `cloudx-k8s-engine-wo
 
 ## Limitations
 
-- No control plane HA (`master_count` other than 1 is refused), no version upgrades, no autoscaler.
+- No autoscaler. The number of masters of a cluster cannot be changed.
 - The K3s image is built by hand; the K3s version is fixed by the image.
+- An upgrade cannot be cancelled or taken back.
+- The load balancer only checks that port 6443 of a master takes connections. While K3s on a master starts again, that master can answer some requests with 503, for up to a minute; `kubectl` and controllers try again.
+- Three masters write every change to the disks of at least two of them. On slow storage etcd loses its leader, and K3s starts again on a master whose controllers cannot renew their leases for 40 seconds (`leader-elect-renew-deadline`; Kubernetes itself has 10). In return, about 60 seconds pass before the controllers of a master that died run on another one. Use fast storage for their volumes, and a flavor with 4 GB of memory or more for real work.
 - Cluster VMs are created as a member of the cluster's project and count against its quota. VMs of clusters created by earlier versions stay in the `admin` project; the worker deletes them with the internal identity.
 - The existing CSI/CCM are not yet connected to a real cluster.
 - Lab size: 1 master + 1-2 small workers (compute with 8 GB).

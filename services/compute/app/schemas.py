@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field, model_validator
 
 
@@ -62,7 +64,7 @@ class ServerRebootIn(BaseModel):
 
 class ServerGroupIn(BaseModel):
     name: str
-    policy: str = "anti-affinity"
+    policy: Literal["anti-affinity", "affinity", "soft-anti-affinity", "soft-affinity"] = "anti-affinity"
 
 
 class ServerUserDataIn(BaseModel):

@@ -213,11 +213,11 @@ def test_names_that_nodes_can_have(ctx, name):
     assert make(ctx[0], name=name).status_code == 201
 
 
-@pytest.mark.parametrize("masters, code", [(1, 201), (None, 201), (0, 422), (3, 422)])
-def test_one_master_is_made_so_no_other_number_is_accepted(ctx, masters, code):
+@pytest.mark.parametrize("masters, code", [(1, 201), (None, 201), (3, 201), (0, 422), (2, 422), (5, 422)])
+def test_one_or_three_masters(ctx, masters, code):
     r = make(ctx[0], master_count=masters)
     assert r.status_code == code
-    assert code != 201 or r.json()["master_count"] == 1
+    assert code != 201 or r.json()["master_count"] == (masters or 1)
 
 
 def test_the_template_of_another_project_does_not_exist(ctx):

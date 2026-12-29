@@ -63,7 +63,7 @@ def _pair(db, lb: LoadBalancer, must: bool) -> None:
 
 
 @router.post("/load-balancers", status_code=201)
-def create_load_balancer(payload: LoadBalancerIn, current: Caller("load-balancer:create"), db: DB):
+def create_load_balancer(payload: LoadBalancerIn, current: Service("load-balancer:create"), db: DB):
     project_id = project_of(current)
     if not project_id:
         raise HTTPException(403, "use a token of a project")
@@ -152,7 +152,7 @@ def failover_load_balancer(ref: str, current: Caller("load-balancer:failover"), 
 
 
 @router.delete("/load-balancers/{ref}")
-def delete_load_balancer(ref: str, current: Caller("load-balancer:delete"), db: DB, response: Response):
+def delete_load_balancer(ref: str, current: Service("load-balancer:delete"), db: DB, response: Response):
     """`deleted` when nothing is left of it, `deleting` while its node still stops it or something did not answer."""
     lb = lb_of(db, current, ref)
     lb = db.get(LoadBalancer, lb.id, with_for_update=True, populate_existing=True)

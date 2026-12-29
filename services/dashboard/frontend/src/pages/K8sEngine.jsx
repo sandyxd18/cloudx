@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import Box from '@cloudscape-design/components/box'
 import Button from '@cloudscape-design/components/button'
+import Checkbox from '@cloudscape-design/components/checkbox'
 import ContentLayout from '@cloudscape-design/components/content-layout'
 import FormField from '@cloudscape-design/components/form-field'
 import Header from '@cloudscape-design/components/header'
@@ -12,12 +13,19 @@ import Table from '@cloudscape-design/components/table'
 import Tabs from '@cloudscape-design/components/tabs'
 import TextFilter from '@cloudscape-design/components/text-filter'
 import Textarea from '@cloudscape-design/components/textarea'
-import { clusterBody, clusterProblem } from '../utils/clusters.js'
+import { clusterBody, clusterProblem, upgradeChoices } from '../utils/clusters.js'
 import { imageOptions } from '../utils/images.js'
 import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { ResourceStatus, TableEmpty, TableNoMatch, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
+
+const MASTERS = [
+  { value: '1', label: '1 master', description: 'The cluster cannot be changed while its master is away' },
+  { value: '3', label: '3 masters', description: 'One of them can fail' },
+]
+const NO_ADDRESS = { value: '', label: 'None' }
+const NEW_CLUSTER = { name: '', template: null, network: null, worker_count: '2', master_count: MASTERS[0], floating_network: null }
 
 export default function K8sEnginePage() {
   const toast = useToast()
@@ -66,14 +74,36 @@ export default function K8sEnginePage() {
   const [images, setImages] = useState([])
   const [flavors, setFlavors] = useState([])
   const [networks, setNetworks] = useState([])
+  const [externals, setExternals] = useState([])
+
+  // Upgrade of a cluster, or replacement of one of its nodes: { cluster, node }
+  const [roll, setRoll] = useState(null)
+  const [rollTemplate, setRollTemplate] = useState(null)
+  const [rollLocal, setRollLocal] = useState(false)
+  const [rolling, setRolling] = useState(false)
+  const [rollError, setRollError] = useState('')
+
+  const openRoll = (cluster, node) => {
+    setRoll({ cluster, node }); setRollTemplate(null); setRollLocal(false); setRollError(''); setNodesOf(null)
+  }
+
+  const handleRoll = async () => {
+    setRolling(true); setRollError('')
+    try {
+      if (roll.node) await api.replaceK8sNode(roll.cluster.id, roll.node.id, { delete_local_volumes: rollLocal })
+      else await api.upgradeK8sCluster(roll.cluster.id, { template_id: rollTemplate.value, delete_local_volumes: rollLocal })
+      toast(roll.node ? `Node ${roll.node.name} is being replaced` : `Upgrade of ${roll.cluster.name} started`, 'success')
+      setRoll(null)
+      loadClusters()
+    } catch (e) {
+      setRollError(e.message)
+    } finally {
+      setRolling(false)
+    }
+  }
 
   // Create Cluster form
-  const [clusterForm, setClusterForm] = useState({
-    name: '',
-    template: null,
-    network: null,
-    worker_count: '2',
-  })
+  const [clusterForm, setClusterForm] = useState(NEW_CLUSTER)
   const [creatingCluster, setCreatingCluster] = useState(false)
   const [clusterError, setClusterError] = useState('')
 
@@ -81,7 +111,7 @@ export default function K8sEnginePage() {
   const [tplForm, setTplForm] = useState({
     name: '',
     image: null,
-    k8s_version: 'v1.30.2+k3s1',
+    k8s_version: '',
     master_flavor: null,
     worker_flavor: null,
     network_driver: 'ovn',
@@ -114,7 +144,11 @@ export default function K8sEnginePage() {
     ]).then(([im, fl, nw]) => {
       if (im.status === 'fulfilled') setImages(im.value?.items || [])
       if (fl.status === 'fulfilled') setFlavors(fl.value?.items || [])
-      if (nw.status === 'fulfilled') setNetworks((nw.value?.items || []).filter(n => n['router:external'] !== 'External'))
+      if (nw.status === 'fulfilled') {
+        const all = nw.value?.items || []
+        setNetworks(all.filter(n => n['router:external'] !== 'External'))
+        setExternals(all.filter(n => n['router:external'] === 'External'))
+      }
     })
   }, [])
 
@@ -135,7 +169,7 @@ export default function K8sEnginePage() {
       await api.createK8sCluster(clusterBody(clusterForm))
       toast('Kubernetes cluster creation started', 'success')
       setShowCreateCluster(false)
-      setClusterForm({ name: '', template: null, network: null, worker_count: '2' })
+      setClusterForm(NEW_CLUSTER)
       loadClusters()
     } catch (e) {
       setClusterError(e.message)
@@ -154,7 +188,7 @@ export default function K8sEnginePage() {
       await api.createK8sTemplate({
         name: tplForm.name.trim(),
         image_id: tplForm.image.value,
-        k8s_version: tplForm.k8s_version.trim() || 'v1.30.2+k3s1',
+        k8s_version: tplForm.k8s_version.trim() || null,
         master_flavor: tplForm.master_flavor.value,
         worker_flavor: tplForm.worker_flavor.value,
         network_driver: tplForm.network_driver.trim() || 'ovn',
@@ -165,7 +199,7 @@ export default function K8sEnginePage() {
       setTplForm({
         name: '',
         image: null,
-        k8s_version: 'v1.30.2+k3s1',
+        k8s_version: '',
         master_flavor: null,
         worker_flavor: null,
         network_driver: 'ovn',
@@ -311,6 +345,7 @@ export default function K8sEnginePage() {
                   { id: 'status', header: 'Status', cell: item => <ResourceStatus status={item.status} /> },
                   { id: 'masters', header: 'Master Nodes', cell: item => item.master_count ?? 1 },
                   { id: 'workers', header: 'Worker Nodes', cell: item => item.worker_count ?? 0 },
+                  { id: 'address', header: 'API Address', cell: item => item.public_address || item.api_address || item.master_ip || '-' },
                   {
                     id: 'actions',
                     header: 'Actions',
@@ -324,6 +359,9 @@ export default function K8sEnginePage() {
                           }}
                         >
                           Scale
+                        </Button>
+                        <Button variant="inline-link" disabled={item.status !== 'ACTIVE'} onClick={() => openRoll(item)}>
+                          Upgrade
                         </Button>
                         <Button variant="inline-link" onClick={() => setNodesOf(item)}>
                           Nodes
@@ -390,7 +428,7 @@ export default function K8sEnginePage() {
                 }
                 columnDefinitions={[
                   { id: 'name', header: 'Template Name', cell: item => <Box fontWeight="bold">{item.name}</Box>, sortingField: 'name' },
-                  { id: 'version', header: 'K8s Version', cell: item => item.k8s_version },
+                  { id: 'version', header: 'K8s Version', cell: item => item.k8s_version || '-' },
                   { id: 'master_flavor', header: 'Master Flavor', cell: item => item.master_flavor },
                   { id: 'worker_flavor', header: 'Worker Flavor', cell: item => item.worker_flavor },
                   { id: 'net_driver', header: 'Network Driver', cell: item => item.network_driver || 'ovn' },
@@ -453,7 +491,7 @@ export default function K8sEnginePage() {
                 options={templates.map(t => ({
                   value: t.id,
                   label: t.name,
-                  description: `${t.k8s_version} · Master: ${t.master_flavor} · Worker: ${t.worker_flavor}`,
+                  description: `${t.k8s_version || 'version not known'} · Master: ${t.master_flavor} · Worker: ${t.worker_flavor}`,
                 }))}
                 placeholder="Select a cluster template"
                 empty="No cluster templates available"
@@ -466,6 +504,20 @@ export default function K8sEnginePage() {
                 options={networks.map(n => ({ value: n.id, label: n.name }))}
                 placeholder="Select a network"
                 empty="No networks"
+              />
+            </FormField>
+            <FormField label="Masters">
+              <Select
+                selectedOption={clusterForm.master_count}
+                onChange={({ detail }) => setClusterForm(f => ({ ...f, master_count: detail.selectedOption }))}
+                options={MASTERS}
+              />
+            </FormField>
+            <FormField label="Public address of the API - optional" description="A floating IP from an external network. The API is then open to everybody who has its token.">
+              <Select
+                selectedOption={clusterForm.floating_network || NO_ADDRESS}
+                onChange={({ detail }) => setClusterForm(f => ({ ...f, floating_network: detail.selectedOption }))}
+                options={[NO_ADDRESS, ...externals.map(n => ({ value: n.id, label: n.name }))]}
               />
             </FormField>
             <FormField label="Worker Node Count">
@@ -515,11 +567,11 @@ export default function K8sEnginePage() {
                 empty="No images"
               />
             </FormField>
-            <FormField label="Kubernetes Version">
+            <FormField label="Kubernetes Version - optional" description="Left out: what the image says in its property k3s_version">
               <Input
                 value={tplForm.k8s_version}
                 onChange={({ detail }) => setTplForm(f => ({ ...f, k8s_version: detail.value }))}
-                placeholder="v1.30.2+k3s1"
+                placeholder="v1.36.8+k3s1"
               />
             </FormField>
             <FormField label="Master Node Flavor">
@@ -588,8 +640,56 @@ export default function K8sEnginePage() {
               { id: 'status', header: 'Status', cell: n => <ResourceStatus status={n.status} /> },
               { id: 'ip', header: 'Address', cell: n => n.ip || '-' },
               { id: 'version', header: 'Version', cell: n => n.version || '-' },
+              {
+                id: 'actions', header: 'Actions', cell: n => (
+                  <Button variant="inline-link" ariaLabel={`Replace ${n.name}`} disabled={nodesOf.status !== 'ACTIVE' || !nodesOf.api_address}
+                    onClick={() => openRoll(nodesOf, n)}>
+                    Replace
+                  </Button>
+                ),
+              },
             ]}
           />
+        </Modal>
+      )}
+
+      {/* Modal: Upgrade, or replace a node */}
+      {roll && (
+        <Modal
+          visible
+          onDismiss={() => setRoll(null)}
+          header={roll.node ? `Replace node: ${roll.node.name}` : `Upgrade cluster: ${roll.cluster.name}`}
+          footer={
+            <Box float="right">
+              <SpaceBetween direction="horizontal" size="xs">
+                <Button onClick={() => setRoll(null)}>Cancel</Button>
+                <Button variant="primary" loading={rolling} disabled={!roll.node && !rollTemplate} onClick={handleRoll}>
+                  {roll.node ? 'Replace node' : 'Upgrade cluster'}
+                </Button>
+              </SpaceBetween>
+            </Box>
+          }
+        >
+          <SpaceBetween size="m">
+            {rollError && <Box color="text-status-error">{rollError}</Box>}
+            {roll.node ? (
+              <Box>A new server takes its place. Its pods move to other nodes first.</Box>
+            ) : (
+              <FormField label="Cluster Template" description="Every node is replaced by a new server of this template, one at a time, the masters first. The cluster works in the meantime.">
+                <Select
+                  selectedOption={rollTemplate}
+                  onChange={({ detail }) => setRollTemplate(detail.selectedOption)}
+                  options={upgradeChoices(roll.cluster, templates).map(t => ({ value: t.id, label: t.name, description: t.k8s_version }))}
+                  placeholder="Select a template"
+                  empty="No template of the next version"
+                />
+              </FormField>
+            )}
+            <Checkbox checked={rollLocal} onChange={({ detail }) => setRollLocal(detail.checked)}
+              description="Volumes of the storage class local-path are on the disk of a node and go with it">
+              Delete volumes on the disks of the nodes
+            </Checkbox>
+          </SpaceBetween>
         </Modal>
       )}
 

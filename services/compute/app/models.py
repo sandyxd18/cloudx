@@ -120,7 +120,7 @@ class ServerGroup(Base):
     __tablename__ = "compute_server_groups"
     id:         Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
     name:       Mapped[str] = mapped_column(String, index=True)
-    policy:     Mapped[str] = mapped_column(String, default="anti-affinity")  # anti-affinity | affinity | soft-anti-affinity
+    policy:     Mapped[str] = mapped_column(String, default="anti-affinity")  # anti-affinity | affinity | soft-anti-affinity | soft-affinity
     project_id: Mapped[str | None] = mapped_column(String, nullable=True)
     members:    Mapped[str | None] = mapped_column(String, nullable=True)  # comma-separated server IDs
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

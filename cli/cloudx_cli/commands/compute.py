@@ -549,7 +549,7 @@ def server_group(ctx):
 
 @server_group.command("create")
 @click.argument("name")
-@click.option("--policy", type=click.Choice(["anti-affinity", "affinity", "soft-anti-affinity"]), default="anti-affinity")
+@click.option("--policy", type=click.Choice(["anti-affinity", "affinity", "soft-anti-affinity", "soft-affinity"]), default="anti-affinity")
 @click.pass_context
 def sg_create(ctx, name, policy):
     data = _api("post", f"{DEFAULT_URLS['compute']}/server-groups", ctx.obj["profile"],

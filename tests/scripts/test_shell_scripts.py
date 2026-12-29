@@ -38,8 +38,8 @@ def test_setup_compute_node_writes_only_node_keys_and_auth_api_url():
 def test_build_k3s_image_dry_run_bakes_k3s_and_uploads():
     result = subprocess.run(["bash", str(ROOT / "scripts" / "build-k3s-image.sh"), "--base-image", "u.img", "--dry-run"], text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr
-    assert "k3s-airgap-images-amd64.tar.zst" in result.stdout and "v1.30.2%2Bk3s1" in result.stdout
-    assert "cloudx image upload k3s-ubuntu" in result.stdout
+    assert "k3s-airgap-images-amd64.tar.zst" in result.stdout and "v1.36.8%2Bk3s1" in result.stdout
+    assert "cloudx image upload k3s-ubuntu" in result.stdout and "--property k3s_version=v1.36.8+k3s1" in result.stdout   # an upgrade needs it
 
 
 def test_build_k3s_image_rejects_bad_input():
