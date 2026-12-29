@@ -72,13 +72,15 @@ inside apt-get update -q
 inside env DEBIAN_FRONTEND=noninteractive apt-get install -q -y postgresql mariadb-server nfs-common curl openssl
 inside systemctl disable postgresql mariadb
 inside apt-get clean
+run find "$MNT/var/lib/apt/lists" -type f -delete
 run rm "$MNT/usr/sbin/policy-rc.d"
 run touch "$MNT/etc/cloudx-db-image"
 run umount "$MNT/dev"
 run rm -rf "$MNT/run/systemd"
+run fstrim "$MNT"   # what was downloaded and removed does not go into the image
 run umount "$MNT"
 run losetup -d "$LOOP"
 LOOP=""
-run qemu-img convert -c -O qcow2 "$RAW" "$OUT"
+run qemu-img convert -c -W -m 8 -O qcow2 "$RAW" "$OUT"
 run cloudx image upload "$IMAGE_NAME" --file "$OUT" --disk-format qcow2
 echo "done: image $IMAGE_NAME"
