@@ -18,7 +18,8 @@ from datetime import datetime, timezone
 CONF = "/etc/cloudx-k8s-agent.json"
 KUBECTL = ["/usr/local/bin/k3s", "kubectl"]
 API, API_CA, USERS = "https://127.0.0.1:6443", "/var/lib/rancher/k3s/server/tls/server-ca.crt", "/etc/rancher/k3s/token-auth"
-DRAIN = ["--ignore-daemonsets", "--delete-emptydir-data", "--force", "--timeout=290s"]
+# A pod has its own time to stop, and 30 seconds more. A node that is dead never says that one has stopped, and its volumes wait for that.
+DRAIN = ["--ignore-daemonsets", "--delete-emptydir-data", "--force", "--timeout=290s", "--skip-wait-for-delete-timeout=30"]
 EVERY = 10
 LEAVE, LEFT = "etcd.k3s.cattle.io/remove", "etcd.k3s.cattle.io/removed-node-name"   # K3s takes a master out of etcd when asked by the first
 
@@ -254,6 +255,7 @@ class Agent:
         self.drained = set()
         self.masters = set()   # of those to drain
         self.leave = {}     # masters that are drained -> when that was heard first
+        self.going = {}     # nodes without a server that still have volumes -> since when
         self.scale, self.size = None, None   # when the number of workers follows the pods; `size` is what CloudX remembers
         self.told = {}      # uid of a service -> what its event said
 
@@ -304,7 +306,15 @@ class Agent:
             if name not in self.drains and name not in self.drained:
                 print("drain", name, flush=True)
                 self.drains[name] = subprocess.Popen([*KUBECTL, "drain", name, *DRAIN])
+        attached = {a["spec"]["nodeName"] for a in items("/apis/storage.k8s.io/v1/volumeattachments")} if todo["forget"] else set()
+        self.going = {name: since for name, since in self.going.items() if name in todo["forget"]}
         for name in todo["forget"]:
+            if name in attached and time.monotonic() - self.going.get(name, time.monotonic()) < 120:
+                if name not in self.going:   # else Kubernetes waits six minutes: the node might still write to them
+                    print("no server any more:", name, flush=True)
+                    kubectl("taint", "node", name, "node.kubernetes.io/out-of-service=nodeshutdown:NoExecute", "--overwrite")
+                    self.going[name] = time.monotonic()
+                continue
             print("forget", name, flush=True)
             kubectl("delete", "node", name, "--ignore-not-found", "--wait=false")
         self.scale = todo.get("scale") and (self.scale or Scale())

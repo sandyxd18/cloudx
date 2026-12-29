@@ -124,7 +124,7 @@ spec:
 - A node takes at most 20 volumes.
 - The volumes count in the quota of the project. A claim that is refused stays `Pending`, with the reason in `kubectl describe pvc`, and is tried again.
 - A deleted claim deletes its volume, unless the class has `reclaimPolicy: Retain`.
-- **When a node dies**, Kubernetes waits before it takes the volume away from it: about 5 minutes until it gives up the pods of the node, and 6 more until it detaches. `cloudx cluster node replace` is faster. So is the taint `node.kubernetes.io/out-of-service=nodeshutdown:NoExecute` on the node, once you know that its server is off.
+- **When a node dies** and does not come back, its pods stay `Terminating`, and its volumes stay with it: Kubernetes cannot know that nothing writes to them any more. Replace the node (`cloudx cluster node replace`): once its server is deleted, the volumes go to the new pods at once.
 
 `cloudx cluster volume list <cluster id>` shows the volumes and their claims. `cloudx volume list` shows them too, with the name of the cluster in front. Leave attaching, detaching and deleting them to Kubernetes.
 
