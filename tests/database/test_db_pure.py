@@ -70,4 +70,5 @@ def test_render_restore_keeps_the_data(engine):
     # an empty data disk still gets a filesystem only when blkid finds none (unchanged guard)
     assert 'blkid "$DEV" >/dev/null 2>&1 || mkfs.ext4' in ud
     fresh = render(engine, "block", "pw1234567890", "http://1.2.3.4:8019/internal/db-agent/x", "tok", cidr="10.0.0.0/24")
-    assert ("mysql_install_db" in fresh) if engine == "mariadb" else ("pg_createcluster" in fresh)
+    assert ("mysql_install_db --datadir=$DATA/mysql --skip-test-db" in fresh) if engine == "mariadb" else ("pg_createcluster" in fresh)   # else a database for everybody
+    assert "RequiresMountsFor=$DATA" in fresh and "RequiresMountsFor=$DATA" in ud

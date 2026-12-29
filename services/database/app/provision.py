@@ -261,6 +261,71 @@ def _build(sf, Inst, iid, api, s):
         return False
     wait_for(ready, TIMEOUT["vm"], "the database to report ready")
 
+def change(sf, Inst, iid: str, api, was: str, flavor: str | None, size: int | None) -> None:
+    """Another flavor, a larger volume, or both. Every step looks first, so the same can be asked again when it was interrupted."""
+    if not (me := _claim(sf, Inst, iid, ("updating",))):
+        return
+    with sf() as db:
+        row = db.get(Inst, iid)
+        srv, vol = row.server_id, row.volume_id
+
+    def server(*want):
+        d = api.call("compute", "GET", f"/servers/{srv}")
+        if d["status"] == "ERROR":
+            raise Failure("server went to ERROR")
+        return d if d["status"] in want else None
+
+    def volume():
+        return api.call("block", "GET", f"/volumes/{vol}")
+
+    def stop():
+        if server("ACTIVE"):
+            api.call("compute", "POST", f"/servers/{srv}/stop")
+        wait(lambda: server("SHUTOFF"), TIMEOUT["step"], "the server to stop")
+
+    def as_it_was():
+        """The volume attached, and the server running when it ran."""
+        if vol and volume()["status"] == "available":
+            api.call("block", "POST", f"/volumes/{vol}/attach", {"server": srv})
+            wait(lambda: volume()["status"] == "in-use", TIMEOUT["step"], "the volume to be attached")
+        if server("VERIFY_RESIZE"):
+            api.call("compute", "POST", f"/servers/{srv}/confirmResize")
+        if was == "active" and not server("ACTIVE"):
+            wait(lambda: server("SHUTOFF", "ACTIVE"), TIMEOUT["step"], "the server")
+            if server("SHUTOFF"):
+                api.call("compute", "POST", f"/servers/{srv}/start")
+            wait(lambda: server("ACTIVE"), TIMEOUT["step"], "the server to start")
+
+    with _working(sf, Inst, iid, me):
+        error = None
+        try:
+            if size and volume()["size_gb"] < size:
+                stop()
+                if volume()["status"] == "in-use":
+                    api.call("block", "POST", f"/volumes/{vol}/detach")
+                wait(lambda: volume()["status"] in ("available", "error"), TIMEOUT["step"], "the volume to be detached")
+                api.call("block", "POST", f"/volumes/{vol}/extend", {"new_size": size})
+                wait(lambda: volume()["status"] in ("available", "error"), TIMEOUT["step"], "the volume to grow")
+                if volume()["size_gb"] < size:
+                    raise Failure("the volume did not grow: extend")
+                api.call("block", "POST", f"/volumes/{vol}/attach", {"server": srv})
+                wait(lambda: volume()["status"] == "in-use", TIMEOUT["step"], "the volume to be attached")
+            if size:
+                _upd(sf, Inst, iid, size_gb=size)
+            if flavor:
+                api.call("compute", "POST", f"/servers/{srv}/resize", {"flavor": flavor})
+                wait(lambda: server("VERIFY_RESIZE"), TIMEOUT["vm"], "the server to change")
+                api.call("compute", "POST", f"/servers/{srv}/confirmResize")
+                _upd(sf, Inst, iid, flavor=flavor)
+        except Exception as exc:  # best-effort: it is put back below, and the reason is shown
+            log.error("database %s: %s", iid, exc)
+            error = str(exc)[:250]
+        try:
+            as_it_was()
+            _upd(sf, Inst, iid, status=was, error=error)
+        except Exception as exc:  # best-effort: the row says so; the same can be asked again
+            _upd(sf, Inst, iid, status="error", error=f"its server could not be put back, change it again: {error or exc}"[:300])
+
 def _gone(api, svc, path):
     def check():
         d = api.call(svc, "GET", path, ok=(200, 404))

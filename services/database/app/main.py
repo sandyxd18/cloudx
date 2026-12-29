@@ -16,7 +16,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from shared.db import make_engine
 from sqlalchemy import JSON, Boolean, DateTime, Integer, String, UniqueConstraint, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -61,7 +61,7 @@ class Instance(Base):
     engine: Mapped[str] = mapped_column(String)
     backend: Mapped[str] = mapped_column(String)
     storage: Mapped[str] = mapped_column(String)
-    status: Mapped[str] = mapped_column(String, default="building")  # building | active | stopped | error | deleting
+    status: Mapped[str] = mapped_column(String, default="building")  # building | active | stopped | updating | error | deleting
     error: Mapped[str | None] = mapped_column(String, nullable=True)
     network_id: Mapped[str] = mapped_column(String)
     size_gb: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -149,6 +149,8 @@ def sweep() -> None:
     with SessionLocal() as db:
         db.execute(update(Instance).where(Instance.status.in_(("building", "deleting")), silent(Instance)).values(
             status="error", error="interrupted by a database-api restart; delete it, and create it again if you need it"))
+        db.execute(update(Instance).where(Instance.status == "updating", silent(Instance)).values(
+            status="error", error="its server was being changed when database-api restarted: ask for the change again"))
         db.execute(update(Backup).where(Backup.status == "creating", Backup.volume_backup_id.is_(None), silent(Backup)).values(
             status="error", error="interrupted by a database-api restart"))
         db.commit()
@@ -212,7 +214,7 @@ def _health(i: Instance) -> str | None:
 def _out(i: Instance, password: str | None = None) -> dict:
     seen = i.seen or {}
     d = {"id": i.id, "name": i.name, "project_id": i.project_id, "engine": i.engine, "backend": i.backend,
-         "storage": i.storage, "status": i.status, "error": i.error, "network_id": i.network_id, "size_gb": i.size_gb,
+         "storage": i.storage, "status": i.status, "error": i.error, "network_id": i.network_id, "size_gb": i.size_gb, "flavor": i.flavor,
          "host": i.ip, "port": PORTS[i.engine], "admin_user": ADMIN_USER[i.engine], "allowed_cidr": i.allowed_cidr,
          "health": _health(i), "health_error": i.agent_error if _health(i) == "down" else None, "agent": bool(i.agent_hash),
          **{k: seen.get(k) for k in ("version", "connections", "max_connections", "disk")},
@@ -323,6 +325,36 @@ def delete_instance(iid: str, request: Request, current: CurrentUser, db: DB):
     i.status, i.error, i.beat_at = "deleting", None, i.beat_at if i.worker else datetime.utcnow()
     db.commit()
     run_async(provision.teardown, SessionLocal, Instance, i.id, make_api(headers))
+    return _out(i)
+
+class ChangeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    flavor: str | None = Field(None, min_length=1, max_length=255)
+    size_gb: int | None = None
+
+    @field_validator("size_gb")
+    @classmethod
+    def _size(cls, v):
+        return check_size(v) if v is not None else v
+
+@app.patch("/instances/{iid}", status_code=202)
+def change_instance(iid: str, body: ChangeIn, request: Request, current: CurrentUser, db: DB):
+    """Another flavor, or a larger volume. The database is away while its server stops for it."""
+    i = _get(db, iid, current, write=True)
+    if i.backend != "vm":
+        raise HTTPException(422, "only a vm can be changed: change the limits of the container")
+    if not (body.flavor or body.size_gb):
+        raise HTTPException(422, "name a flavor, a size_gb, or both")
+    again = i.status == "error" and (i.error or "").startswith("its server")   # a change that was interrupted, or not put back
+    if body.size_gb and (i.storage != "block" or body.size_gb < i.size_gb or body.size_gb == i.size_gb and not again):
+        raise HTTPException(422, f"size_gb must be more than {i.size_gb}, and the storage block")
+    headers, was = _auth_headers(request), "active" if again else i.status
+    if was not in ("active", "stopped") or not db.execute(update(Instance).where(Instance.id == iid, Instance.status == i.status, Instance.worker.is_(None)).values(
+            status="updating", error=None, beat_at=datetime.utcnow())).rowcount:
+        raise HTTPException(409, f"Instance is {i.status}; a change needs one that is active or stopped")
+    db.commit()
+    run_async(provision.change, SessionLocal, Instance, iid, make_api(headers), was, body.flavor, body.size_gb)
+    db.refresh(i)
     return _out(i)
 
 def _power(iid: str, action: str, request: Request, current: dict, db: Session) -> dict:

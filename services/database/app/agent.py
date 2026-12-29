@@ -202,6 +202,14 @@ class Agent:
         s = os.statvfs(self.conf["data"])
         return {"size": s.f_blocks * s.f_frsize, "used": (s.f_blocks - s.f_bfree) * s.f_frsize}
 
+    def grow(self):
+        """The volume can be larger than it was: the file system follows. Nothing happens when it has the size already."""
+        if self.conf["data"] != "/":
+            source = subprocess.run(["findmnt", "-no", "SOURCE", self.conf["data"]], capture_output=True, text=True, timeout=60).stdout.strip()
+            if source.startswith("/dev/"):
+                p = subprocess.run(["resize2fs", source], capture_output=True, text=True, timeout=600)
+                print("resize2fs:", (p.stdout + p.stderr).strip().splitlines()[-1:], flush=True)
+
     def step(self):
         """False when there is a newer version of this program, None when there may be more to do."""
         try:
@@ -236,6 +244,10 @@ def main():
         version = hashlib.sha256(f.read()).hexdigest()
     with open(CONF) as f:
         agent = Agent(json.load(f), version)
+    try:
+        agent.grow()
+    except Exception as exc:   # the database works without it
+        print("the file system did not grow:", exc, flush=True)
     while True:
         more = True
         try:

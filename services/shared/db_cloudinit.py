@@ -28,7 +28,11 @@ done
 [ -n "$DEV" ] || {{ echo "no data disk"; exit 1; }}
 blkid "$DEV" >/dev/null 2>&1 || mkfs.ext4 -q "$DEV"
 echo "UUID=$(blkid -s UUID -o value "$DEV") $DATA ext4 defaults,nofail 0 2" >> /etc/fstab
-mount $DATA""",
+mount $DATA
+for s in postgresql@ mariadb; do   # with nofail nothing else waits for the disk
+  mkdir -p /etc/systemd/system/$s.service.d; printf "[Unit]\\nRequiresMountsFor=$DATA\\n" > /etc/systemd/system/$s.service.d/cloudx.conf
+done
+systemctl daemon-reload""",
     "file": """for i in $(seq 1 60); do mount -t nfs4 {nfs} $DATA && break; sleep 10; done
 mountpoint -q $DATA || {{ echo "nfs mount failed"; exit 1; }}
 echo "{nfs} $DATA nfs4 defaults,_netdev 0 0" >> /etc/fstab""",
@@ -63,7 +67,7 @@ _MY_MOVE = """echo "alias /var/lib/mysql/ -> $DATA/mysql/," >> /etc/apparmor.d/t
 systemctl reload apparmor || true
 chown mysql:mysql $DATA || true
 runuser -u mysql -- mkdir -p $DATA/mysql
-runuser -u mysql -- mysql_install_db --datadir=$DATA/mysql --auth-root-authentication-method=normal >/dev/null
+runuser -u mysql -- mysql_install_db --datadir=$DATA/mysql --skip-test-db --auth-root-authentication-method=normal >/dev/null
 sed -i "s|^datadir.*|datadir = $DATA/mysql|" /etc/mysql/mariadb.conf.d/50-server.cnf
 grep -q "^datadir" /etc/mysql/mariadb.conf.d/50-server.cnf || echo -e "[mysqld]\\ndatadir = $DATA/mysql" > /etc/mysql/mariadb.conf.d/60-cloudx-data.cnf"""
 
