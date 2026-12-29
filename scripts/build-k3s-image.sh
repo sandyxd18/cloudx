@@ -3,14 +3,14 @@
 # Run as root on the compute node (needs qemu-nbd, qemu-img, curl, cloudx CLI).
 set -euo pipefail
 
-K3S_VERSION="v1.30.2+k3s1"
+K3S_VERSION="v1.36.8+k3s1"
 BASE_IMAGE=""
 IMAGE_NAME="k3s-ubuntu"
 DRY_RUN=false
 
 usage() {
     cat <<EOF
-Usage: scripts/build-k3s-image.sh --base-image ubuntu.img [--k3s-version v1.30.2+k3s1] [--name k3s-ubuntu] [--dry-run]
+Usage: scripts/build-k3s-image.sh --base-image ubuntu.img [--k3s-version v1.36.8+k3s1] [--name k3s-ubuntu] [--dry-run]
 Bakes K3s into a copy of the base image, then uploads it to Glance. The base image is not modified.
 EOF
 }
@@ -70,5 +70,5 @@ run mkdir -p "$MNT/var/lib/rancher/k3s/agent/images"
 run cp "$WORK/airgap.tar.zst" "$MNT/var/lib/rancher/k3s/agent/images/"
 run umount "$MNT"
 run qemu-nbd --disconnect /dev/nbd0
-run cloudx image upload "$IMAGE_NAME" --file "$OUT" --disk-format qcow2
+run cloudx image upload "$IMAGE_NAME" --file "$OUT" --disk-format qcow2 --property "k3s_version=$K3S_VERSION"
 echo "done: image $IMAGE_NAME with K3s $K3S_VERSION"

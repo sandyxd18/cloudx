@@ -11,7 +11,7 @@ from shared.k8s_cfg import REPORTED, render_master, render_worker
 CB = "http://172.17.0.1:8015"
 URL = f"{CB}/internal/k8s-engine/clusters/cls-abc123"
 JOIN, ADMIN, AGENT = "jt_0123456789abcdef", "at_0123456789abcdef", "gt_0123456789abcdef"
-MASTER = dict(cluster_id="cls-abc123", join_token=JOIN, admin_token=ADMIN, agent_token=AGENT, callback_url=CB)
+MASTER = dict(cluster_id="cls-abc123", join_token=JOIN, admin_token=ADMIN, agent_token=AGENT, callback_url=CB, addresses=["10.0.0.99", "172.16.0.9"], first=True)
 WORKER = dict(cluster_id="cls-abc123", master_ip="10.0.0.7", join_token=JOIN, callback_url=CB)
 
 
@@ -25,7 +25,13 @@ M, W = files(render_master(**MASTER)), files(render_worker(**WORKER))
 
 def test_the_configuration_of_k3s():
     path = "/etc/rancher/k3s/config.yaml"
-    assert yaml.safe_load(M[path]["content"]) == {"token": JOIN, "kube-apiserver-arg": ["token-auth-file=/etc/rancher/k3s/token-auth"]}
+    # K3s ends when one of its controllers cannot renew its lease in time, and a member of etcd ends with it.
+    patient = ["leader-elect-lease-duration=60s", "leader-elect-renew-deadline=40s", "leader-elect-retry-period=5s"]
+    assert yaml.safe_load(M[path]["content"]) == {"token": JOIN, "kube-apiserver-arg": ["token-auth-file=/etc/rancher/k3s/token-auth"],
+                                                      "tls-san": ["10.0.0.99", "172.16.0.9"], "cluster-init": True, "kube-controller-manager-arg": patient,
+                                                      "kube-cloud-controller-manager-arg": patient, "kube-scheduler-arg": patient}
+    joins = yaml.safe_load(files(render_master(**{**MASTER, "first": False}))[path]["content"])
+    assert joins["server"] == "https://10.0.0.99:6443" and "cluster-init" not in joins   # two that begin are two clusters
     assert yaml.safe_load(W[path]["content"]) == {"server": "https://10.0.0.7:6443", "token": JOIN}
     assert M["/etc/rancher/k3s/token-auth"]["content"] == f"{ADMIN},admin,admin,system:masters\n"
 
@@ -70,14 +76,14 @@ def test_pods_do_not_get_the_user_data_of_their_node():
 
 @pytest.mark.parametrize("render, base, field, bad", [
     (render_master, MASTER, "cluster_id", "cls-1; id"), (render_master, MASTER, "join_token", "a'b"), (render_master, MASTER, "admin_token", "a b"),
-    (render_master, MASTER, "agent_token", "x$(id)"), (render_master, MASTER, "callback_url", "http://x;id"), (render_master, MASTER, "join_token", "a\nb"),
+    (render_master, MASTER, "agent_token", "x$(id)"), (render_master, MASTER, "callback_url", "http://x;id"), (render_master, MASTER, "join_token", "a\nb"), (render_master, MASTER, "addresses", ["10.0.0.99", "x;id"]),
     (render_worker, WORKER, "master_ip", "10.0.0.7; id"), (render_worker, WORKER, "join_token", "a'b"), (render_worker, WORKER, "cluster_id", "")])
 def test_unsafe_values_are_refused(render, base, field, bad):
     with pytest.raises(ValueError):
         render(**{**base, field: bad})
 
 
-def report(tmp_path, got, ready=True, heard=True):
+def report(tmp_path, got, ready=True, heard=True, begun=True):
     """Runs the script with stand-ins for k3s, curl and the rest. Returns (exit code, call of curl, calls of k3s, whether it is marked as done)."""
     b = tmp_path / "bin"
     b.mkdir(exist_ok=True)
@@ -91,12 +97,13 @@ def report(tmp_path, got, ready=True, heard=True):
     }.items():
         (b / name).write_text(f"#!/bin/bash\n{body}\n")
         (b / name).chmod(0o755)
-    ca, done = tmp_path / "ca.crt", tmp_path / "reported"
-    ca.write_text("CA")
+    ca, kubelet, done = tmp_path / "ca.crt", tmp_path / "kubelet", tmp_path / "reported"
+    for file in (ca, kubelet):
+        file.write_text("CA" if begun else "")
     done.unlink(missing_ok=True)
-    script = got["/usr/local/sbin/cloudx-k3s-report"]["content"].replace("/var/lib/rancher/k3s/server/tls/server-ca.crt", str(ca)).replace(REPORTED, str(done))
+    script = got["/usr/local/sbin/cloudx-k3s-report"]["content"].replace("/var/lib/rancher/k3s/server/tls/server-ca.crt", str(ca)).replace(REPORTED, str(done)).replace("[ -s /var/lib/rancher/k3s/agent/kubelet.kubeconfig ]", f"[ -s {kubelet} ]")
     rc = subprocess.run(["bash", "-c", script], env={**os.environ, "PATH": f"{b}:{os.environ['PATH']}"}, timeout=20).returncode
-    return rc, log["curl.log"].read_text().splitlines() if log["curl.log"].exists() else [], log["k3s.log"].read_text(), done.exists()
+    return rc, log["curl.log"].read_text().splitlines() if log["curl.log"].exists() else [], log["k3s.log"].read_text() if log["k3s.log"].exists() else "", done.exists()
 
 
 def test_the_master_reports_with_its_ca(tmp_path):
@@ -118,5 +125,8 @@ def test_what_did_not_work_is_tried_again(tmp_path, got):
     assert rc != 0 and curl == [] and not done
     rc, curl, _, done = report(tmp_path, got, heard=False)
     assert rc != 0 and curl and not done
+    rc, curl, k3s, done = report(tmp_path, got, begun=False)   # K3s has not come far: kubectl is not even asked
+    assert rc != 0 and curl == [] and k3s == "" and not done
     unit = got["/etc/systemd/system/cloudx-k3s-report.service"]["content"]
+    assert "k3s.service" not in unit   # the word of systemd that K3s has started can come long after the node is Ready
     assert "Restart=on-failure" in unit and "StartLimitIntervalSec=0" in unit and f"ConditionPathExists=!{REPORTED}" in unit

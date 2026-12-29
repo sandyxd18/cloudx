@@ -5,12 +5,17 @@ import pytest
 from services.k8s_engine_worker.app import main as w
 from shared import catalog
 
-from tests.k8s_engine_worker.test_reconcile import cluster
+from tests.k8s_engine_worker.test_reconcile import cluster as _cluster
+
+
+def cluster():
+    """Its load balancer is there, its first server is not."""
+    return {**_cluster(), "lb_id": "lb-1", "pool_id": "pool-1", "api_address": "10.0.0.99"}
 
 
 @pytest.fixture(autouse=True)
 def no_overrides(monkeypatch):
-    for key in ("K8S_ENGINE_API_URL", "COMPUTE_API_URL", "NETWORKING_API_URL"):
+    for key in ("K8S_ENGINE_API_URL", "COMPUTE_API_URL", "NETWORKING_API_URL", "LOAD_BALANCER_API_URL"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("INTERNAL_TOKEN", "internal_0123456789")
     monkeypatch.setattr(w, "fetch_passphrase", lambda key: json.dumps({"join": "j" * 16, "admin": "a" * 16, "agent": "g" * 16}))
@@ -48,7 +53,10 @@ def test_calls_go_to_the_catalog_hosts(monkeypatch):
     w.tick()
     assert seen == [("GET", "http://k:8015/internal/k8s-engine/clusters"),
                     ("GET", "http://n:8001/security-groups/k8s-cls-1234567890ab"),
+                    ("GET", "http://n:8001/networks/net-1"),
+                    ("GET", "http://n:8001/subnets/sub-1"),
                     ("POST", "http://n:8001/security-groups"),
+                    ("POST", "http://n:8001/security-groups/srv-1/rules"),
                     ("POST", "http://n:8001/security-groups/srv-1/rules"),
                     ("POST", "http://n:8001/security-groups/srv-1/rules"),
                     ("POST", "http://n:8001/security-groups/srv-1/rules"),

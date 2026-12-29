@@ -35,7 +35,7 @@ def _usual_port(pool: Pool, have: list[Member]) -> int:
 
 
 @router.post("/listeners/{ref}/pools", status_code=201)
-def create_pool(ref: str, payload: PoolIn, current: Caller("pool:create"), db: DB):
+def create_pool(ref: str, payload: PoolIn, current: Service("pool:create"), db: DB):
     """The first pool of a listener gets its traffic, later ones are targets for L7 policies."""
     ls, lb = listener_of(db, current, ref)
     servers = peers.server_group_members(payload.server_group_id, lb.project_id) if payload.server_group_id and not payload.members else []
@@ -55,7 +55,7 @@ def create_pool(ref: str, payload: PoolIn, current: Caller("pool:create"), db: D
 
 
 @router.get("/pools")
-def find_pools(current: Caller("pool:list"), db: DB, name: str | None = None, load_balancer: str | None = None, listener: str | None = None):
+def find_pools(current: Service("pool:list"), db: DB, name: str | None = None, load_balancer: str | None = None, listener: str | None = None):
     rows = select(Pool).join(LoadBalancer, LoadBalancer.id == Pool.load_balancer_id).where(visible(current)).order_by(Pool.created_at, Pool.id)
     if load_balancer:
         rows = rows.where(Pool.load_balancer_id == lb_of(db, current, load_balancer).id)
@@ -111,7 +111,7 @@ def add_pool_member(ref: str, payload: MemberIn, current: Service("member:create
 
 
 @router.get("/pools/{ref}/members")
-def list_pool_members(ref: str, current: Caller("member:list"), db: DB):
+def list_pool_members(ref: str, current: Service("member:list"), db: DB):
     return {"members": [state.member_view(m) for m in state.members_of(db, pool_of(db, current, ref)[0].id)]}
 
 
@@ -178,7 +178,7 @@ def sync_pool_members(ref: str, current: Caller("pool:sync"), db: DB):
 # ── Health monitor ────────────────────────────────────────────────────────────
 
 @router.post("/pools/{ref}/health-monitors", status_code=201)
-def create_health_monitor(ref: str, payload: HealthMonitorIn, current: Caller("health-monitor:create"), db: DB):
+def create_health_monitor(ref: str, payload: HealthMonitorIn, current: Service("health-monitor:create"), db: DB):
     pool, lb = pool_of(db, current, ref, change=True)
     if state.monitor_of(db, pool.id):
         raise HTTPException(409, "the pool has a health monitor already; change that one")

@@ -8,7 +8,8 @@ import requests
 
 class Peers:
     def __init__(self):
-        self.secrets, self.flavors, self.images = {}, {"m1.medium", "m1.small"}, {"img-1": "img-1", "k3s-ubuntu": "img-1"}
+        self.secrets, self.flavors, self.images = {}, {"m1.medium", "m1.small"}, {"img-1": "img-1", "k3s-ubuntu": "img-1", "img-2": "img-2"}
+        self.versions, self.networks = {}, {"ext": "net-ext"}   # what an image says, by its id
         self.limits, self.away, self.seen = {}, set(), []
 
     def request(self, method, url, **kw):
@@ -28,7 +29,10 @@ class Peers:
         if kind == "flavors":
             return self.answer(200, {"name": ref}) if ref in self.flavors else self.answer(404)
         if kind == "images":
-            return self.answer(200, {"id": self.images[ref]}) if ref in self.images else self.answer(404)
+            sid = self.images.get(ref)
+            return self.answer(200, {"id": sid, "properties": {"k3s_version": self.versions[sid]} if sid in self.versions else {}}) if sid else self.answer(404)
+        if kind == "networks":
+            return self.answer(200, {"id": self.networks[ref]}) if ref in self.networks else self.answer(404)
         if path.endswith("/quota"):
             return self.answer(200, self.limits)
         raise AssertionError(f"not expected: {method} {url}")
@@ -47,7 +51,7 @@ class Peers:
 @pytest.fixture(autouse=True)
 def peers(monkeypatch):
     p = Peers()
-    for name, port in (("KEY_MANAGER", 8014), ("COMPUTE", 8003), ("IMAGE", 8002)):
+    for name, port in (("KEY_MANAGER", 8014), ("COMPUTE", 8003), ("IMAGE", 8002), ("NETWORKING", 8001)):
         monkeypatch.setenv(f"{name}_API_URL", f"http://peer.test:{port}")
     for method in ("get", "post", "delete"):
         monkeypatch.setattr(requests, method, lambda url, _m=method.upper(), **kw: p.request(_m, url, **kw))

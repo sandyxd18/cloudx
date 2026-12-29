@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException
 from sqlalchemy import delete, func, select
 
 from .. import checks, quota, state
-from ..access import Caller, changes, lb_of, listener_of, policy_of, rule_of, save, valid, visible
+from ..access import Caller, Service, changes, lb_of, listener_of, policy_of, rule_of, save, valid, visible
 from ..db import DB
 from ..models import L7Policy, L7Rule, Listener, LoadBalancer, Pool
 from ..schemas import L7PolicyIn, L7PolicyUpdate, L7RuleIn, L7RuleUpdate, ListenerIn, ListenerUpdate, check_ca, check_crl
@@ -19,7 +19,7 @@ def _own_certificates(db, lb: LoadBalancer, given: dict) -> None:
 
 
 @router.post("/load-balancers/{ref}/listeners", status_code=201)
-def create_listener(ref: str, payload: ListenerIn, current: Caller("listener:create"), db: DB):
+def create_listener(ref: str, payload: ListenerIn, current: Service("listener:create"), db: DB):
     lb = lb_of(db, current, ref, change=True)
     values = payload.model_dump()
     _own_certificates(db, lb, values)
@@ -43,7 +43,7 @@ def find_listeners(current: Caller("listener:list"), db: DB, name: str | None = 
 
 
 @router.get("/load-balancers/{ref}/listeners")
-def list_listeners(ref: str, current: Caller("listener:list"), db: DB):
+def list_listeners(ref: str, current: Service("listener:list"), db: DB):
     lb = lb_of(db, current, ref)
     return {"listeners": [state.listener_view(r) for r in db.scalars(select(Listener).where(Listener.load_balancer_id == lb.id).order_by(Listener.created_at, Listener.id))]}
 

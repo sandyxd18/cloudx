@@ -204,10 +204,12 @@ cloudx secret-container create cert-bundle --type certificate --secret <secret-i
 ### Kubernetes (`k8s-template`, `cluster`)
 
 ```bash
-cloudx k8s-template create k3s-default --image k3s-ubuntu --k8s-version v1.30.2+k3s1 \
+cloudx k8s-template create k3s-default --image k3s-ubuntu \
     --master-flavor medium --worker-flavor small
-cloudx cluster create prod --template <template-id> --network app-net --masters 1 --workers 3
+cloudx cluster create prod --template <template-id> --network app-net --masters 3 --workers 3
 cloudx cluster scale <cluster-id> --workers 5
+cloudx cluster upgrade <cluster-id> --template <id of a newer template>
+cloudx cluster node replace <cluster-id> <node>
 cloudx cluster kubeconfig <cluster-id> > ~/.kube/config
 ```
 

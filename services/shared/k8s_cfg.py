@@ -46,7 +46,8 @@ iptables -w -t raw -C $R 2>/dev/null || iptables -w -t raw -I $R
 
 _REPORT_UNIT = """[Unit]
 Description=Tell CloudX that this node is in the cluster
-After=k3s.service
+After=network-online.target
+Wants=network-online.target
 ConditionPathExists=!{done}
 StartLimitIntervalSec=0
 
@@ -86,11 +87,16 @@ def _cluster_url(callback_url: str, cluster_id: str) -> str:
     return f"{callback_url.rstrip('/')}/internal/k8s-engine/clusters/{cluster_id}"
 
 
-def _report(url: str, role: str, header: str, token: str, ready: str, more: str = "") -> str:
-    """Fails until the node is ready and CloudX has heard it; systemd tries again, also after a reboot."""
+def _report(url: str, role: str, header: str, token: str, first: str, ready: str, more: str = "") -> str:
+    """Fails until the node is ready and CloudX has heard it; systemd tries again, also after a reboot.
+
+    It does not wait for systemd's word that K3s has started: on a slow host that comes minutes after the node is Ready.
+    `first` is a file that is there late in the start, so that kubectl is not run in vain every few seconds.
+    """
     return (
         "#!/bin/bash\n"
         "set -e\n"
+        f"[ -s {first} ]\n"
         "IP=$(hostname -I | awk '{print $1}')\n"
         "NODE=$(hostname | tr '[:upper:]' '[:lower:]')\n"
         f"{ready}\n"
@@ -117,11 +123,22 @@ def _cloud_config(role: str, config: dict, report: str, files: dict[str, tuple[s
     return "#cloud-config\n" + json.dumps(doc, indent=1) + "\n"
 
 
-def render_master(cluster_id: str, join_token: str, admin_token: str, agent_token: str, callback_url: str) -> str:
+# K3s is one process with etcd in it, and ends when one of these cannot renew its lease in time (10 seconds by default). On a slow
+# disk that takes a member of etcd away, for which the others work harder, until they end too.
+_PATIENT = ["leader-elect-lease-duration=60s", "leader-elect-renew-deadline=40s", "leader-elect-retry-period=5s"]
+
+
+def render_master(cluster_id: str, join_token: str, admin_token: str, agent_token: str, callback_url: str,
+                  addresses: list[str], first: bool) -> str:
+    """`addresses` of the API, the inner one first; they are in its certificate. The first master begins the cluster, the others join it."""
     _ok(_ID, cluster_id, "cluster_id")
     _ok(_TOKEN, join_token, "join_token"); _ok(_TOKEN, admin_token, "admin_token"); _ok(_TOKEN, agent_token, "agent_token")
     url = _cluster_url(_ok(_URL, callback_url, "callback_url"), cluster_id)
-    config = {"token": join_token, "kube-apiserver-arg": ["token-auth-file=/etc/rancher/k3s/token-auth"]}
+    for ip in addresses:
+        _ok(_IP, ip, "address")
+    config = {"token": join_token, "kube-apiserver-arg": ["token-auth-file=/etc/rancher/k3s/token-auth"], "tls-san": addresses,
+              **{f"kube-{part}-arg": _PATIENT for part in ("controller-manager", "cloud-controller-manager", "scheduler")},
+              **({"cluster-init": True} if first else {"server": f"https://{addresses[0]}:6443"})}
     ready = "k3s kubectl get --raw /readyz >/dev/null"
     ca = ',\\"ca\\":\\"$(base64 -w0 < /var/lib/rancher/k3s/server/tls/server-ca.crt)\\"'
     files = {
@@ -130,7 +147,8 @@ def render_master(cluster_id: str, join_token: str, admin_token: str, agent_toke
         "/etc/cloudx-k8s-agent.curl": ("0600", f'header = "X-Cluster-Agent: {agent_token}"\nurl = "{url}/agent"\n'),
         "/etc/systemd/system/cloudx-k8s-agent.service": ("0644", _AGENT_UNIT.format(agent=AGENT)),
     }
-    return _cloud_config("server", config, _report(url, "master", "X-Cluster-Agent", agent_token, ready, ca), files, ["cloudx-k8s-agent"])
+    return _cloud_config("server", config, _report(url, "master", "X-Cluster-Agent", agent_token,
+                         "/var/lib/rancher/k3s/server/tls/server-ca.crt", ready, ca), files, ["cloudx-k8s-agent"])
 
 
 def render_worker(cluster_id: str, master_ip: str, join_token: str, callback_url: str) -> str:
@@ -142,4 +160,5 @@ def render_worker(cluster_id: str, master_ip: str, join_token: str, callback_url
     ready = ("[ \"$(k3s kubectl --kubeconfig /var/lib/rancher/k3s/agent/kubelet.kubeconfig get node \"$NODE\" "
              "-o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}')\" = True ]")
     config = {"server": f"https://{master_ip}:6443", "token": join_token}
-    return _cloud_config("agent", config, _report(url, "worker", "X-Cluster-Token", join_token, ready), {}, [])
+    return _cloud_config("agent", config, _report(url, "worker", "X-Cluster-Token", join_token,
+                         "/var/lib/rancher/k3s/agent/kubelet.kubeconfig", ready), {}, [])

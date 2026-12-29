@@ -14,12 +14,14 @@ JT, AT, GT, IT = "jointoken_0123456", "admintoken_0123456", "agenttoken_0123456"
 
 def cluster(status="CREATING", nodes=None, workers=1, master_ip=None, age=10):
     created = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=age)).replace(tzinfo=None).isoformat()
-    return {"id": "cls-1234567890ab", "name": "c1", "worker_count": workers, "network_id": "net-1", "project_id": "p1", "status": status,
+    lb = {"lb_id": "lb-1", "pool_id": "pool-1", "api_address": "10.0.0.99", "public_address": None} if nodes else dict.fromkeys(("lb_id", "pool_id", "api_address", "public_address"))
+    return {**lb, "master_count": 1, "master_serial": 1 if nodes else 0, "floating_network": None, "template_id": "tpl-1", "next": None, "id": "cls-1234567890ab", "name": "c1", "worker_count": workers, "network_id": "net-1", "project_id": "p1", "status": status,
             "master_ip": master_ip, "created_at": created, "nodes": nodes or [], "key_id": "key-1", "agent": True, "image": "img-t", "master_flavor": "big", "worker_flavor": "mid"}
 
 
 def n(role, sid, ready=False, ip=None, nid=None):
-    return {"id": nid or f"node-{sid}", "server_id": sid, "role": role, "ready": ready, "ip": ip}
+    return {"id": nid or f"node-{sid}", "server_id": sid, "role": role, "ready": ready, "ip": ip, "name": f"c1-7890ab-{sid}",
+            "template_id": "tpl-1", "replace": False, "drained": False, "drain_since": None, "kube_ready": True if ready else None}
 
 
 class Env:
@@ -30,6 +32,9 @@ class Env:
         self.sgs = {}  # security groups networking-api knows: name -> id
         self.sg_rules_fail = False  # networking-api answers 500 for a rule
         self.named, self.server_status, self.answer = {}, "BUILD", None  # servers by name; what POST /servers answers instead
+        self.lbs, self.members, self.groups, self.monitor = [], {}, set(), False   # what the load balancer service and compute know
+        self.vip, self.fip, self.lb_answer = "10.0.0.99", None, None
+        mp.setenv("LOAD_BALANCER_API_URL", "http://lb.test:8008")
         self.sg_in_use = False  # networking-api answers 409 for a delete (ports still use the group)
         mp.setenv("INTERNAL_TOKEN", IT)
         mp.setenv("NETWORKING_API_URL", "http://networking.test:8001")
@@ -57,7 +62,46 @@ class Env:
         """networking-api finds a group by name or id."""
         return next((name for name, sg_id in self.sgs.items() if ref in (name, sg_id)), None)
 
+    def lb(self, method, url, json=None):
+        self.calls.append((method, url, json))
+        path = url.split(":8008", 1)[1]
+        if self.lb_answer and (r := self.lb_answer(method, path)):
+            return r
+        if path.startswith("/load-balancers?"):
+            return self._r(200, {"load_balancers": self.lbs})
+        if (method, path) == ("POST", "/load-balancers"):
+            self.lbs.append({"id": "lb-1", "name": json["name"], "vip_address": self.vip, "vip_floating_ip": self.fip, "provisioning_status": "ACTIVE", "listeners": [], "pools": []})
+            return self._r(201, self.lbs[0])
+        if method == "DELETE" and path.startswith("/load-balancers/"):
+            return self._r(200, {"status": "deleted"}) if self.lbs else self._r(404)
+        if path.endswith("/listeners"):
+            if method == "POST":
+                self.lbs[0]["listeners"].append({"id": "ls-1"})
+                return self._r(201, {"id": "ls-1"})
+            return self._r(200, {"listeners": self.lbs[0]["listeners"]})
+        if path.startswith("/pools?"):
+            return self._r(200, {"pools": self.lbs[0]["pools"]})
+        if path == "/listeners/ls-1/pools":
+            self.lbs[0]["pools"].append({"id": "pool-1"})
+            return self._r(201, {"id": "pool-1"})
+        if path == "/pools/pool-1/health-monitors":
+            had, self.monitor = self.monitor, True
+            return self._r(409, {"detail": "has one"}) if had else self._r(201, {})
+        if path == "/pools/pool-1/members":
+            if method == "POST":
+                self.members[json["instance_id"]] = json["address"]
+                return self._r(201, {})
+            return self._r(200, {"members": [{"instance_id": i} for i in self.members]})
+        if method == "DELETE" and path.startswith("/pools/pool-1/members/"):
+            del self.members[path.rsplit("/", 1)[-1]]
+            return self._r(204)
+        raise AssertionError((method, url))
+
     def get(self, url, **k):
+        if ":8008/" in url:
+            return self.lb("GET", url)
+        if "/server-groups/" in url:
+            return self._r(200 if url.rsplit("/", 1)[-1] in self.groups else 404, {})
         if "/networks/" in url or "/subnets/" in url:
             self.calls.append(("GET", url, None))
         if url.endswith("/networks/net-1"):
@@ -76,6 +120,10 @@ class Env:
         return self._r(200, self.clusters)
 
     def post(self, url, json=None, **k):
+        if ":8008/" in url:
+            return self.lb("POST", url, json)
+        if url.endswith("/server-groups"):
+            self.groups.add(json["name"])
         self.calls.append(("POST", url, json))
         if url.endswith("/security-groups"):
             self.sgs[json["name"]] = f"sg-{len(self.sgs) + 1}"
@@ -92,7 +140,11 @@ class Env:
         return self._r(201 if url.endswith("/nodes") else 200, {})
 
     def delete(self, url, **k):
+        if ":8008/" in url:
+            return self.lb("DELETE", url)
         self.calls.append(("DELETE", url, None))
+        if "/server-groups/" in url:
+            self.groups.discard(url.rsplit("/", 1)[-1])
         sid = url.rsplit("/", 1)[-1]
         if "/security-groups/" in url:
             name = self._sg_name(sid)
@@ -122,11 +174,11 @@ def test_master_first_with_exact_payload_then_node_recorded(env):
     w.tick()
     (_, _, body), = env.servers()
     assert set(body) == {"name", "image", "flavor", "network", "user_data", "security_groups"}
-    assert body["name"] == "c1-7890ab-master"
+    assert body["name"] == "c1-7890ab-master-1"
     assert body["network"] == "net-1" and body["flavor"] == "big" and body["image"] == "img-t"
     assert "k3s server" in body["user_data"] and all(t in body["user_data"] for t in (JT, AT, GT))
     (_, _, rec), = env.of("POST", "/nodes")
-    assert rec == {"server_id": "srv-1", "role": "master", "name": "c1-7890ab-master"}
+    assert rec == {"server_id": "srv-1", "role": "master", "name": "c1-7890ab-master-1", "number": 1, "template_id": "tpl-1"}
     assert len(env.servers()) == 1  # no worker before the master is ready
 
 
@@ -140,10 +192,11 @@ def test_workers_only_after_master_ready_and_only_missing_ones(env):
     env.clusters = [cluster(nodes=[n("master", "srv-1", ready=False)], workers=2)]
     w.tick()
     assert env.calls == []  # no VM and no ERROR status while the master boots
+    env.members = {"srv-1": "10.0.0.5"}
     env.clusters = [cluster(nodes=[n("master", "srv-1", True, "10.0.0.5"), n("worker", "srv-2")], workers=2, master_ip="10.0.0.5")]
     w.tick()
     (_, _, body), = env.servers()
-    assert "https://10.0.0.5:6443" in body["user_data"] and body["name"].endswith("-worker-2") and (body["flavor"], body["image"]) == ("mid", "img-t")
+    assert "https://10.0.0.99:6443" in body["user_data"] and body["name"].endswith("-worker-2") and (body["flavor"], body["image"]) == ("mid", "img-t")
     assert JT in body["user_data"] and AT not in body["user_data"] and GT not in body["user_data"]   # a worker is not the master
 
 
@@ -220,7 +273,7 @@ def test_a_new_worker_gets_a_number_that_none_had_before(env):
     w.tick()
     assert [c[2]["name"][-8:] for c in env.servers()] == ["worker-5", "worker-6"]
     assert [c[2] for c in env.of("POST", "/nodes")] == [
-        {"server_id": f"srv-{i}", "role": "worker", "number": i + 4, "name": f"c1-7890ab-worker-{i + 4}"} for i in (1, 2)]
+        {"server_id": f"srv-{i}", "role": "worker", "number": i + 4, "name": f"c1-7890ab-worker-{i + 4}", "template_id": "tpl-1"} for i in (1, 2)]
 
 
 def test_a_scale_that_takes_too_long_ends_with_the_workers_that_joined(env):
@@ -273,7 +326,7 @@ def test_delete_removes_every_vm_before_the_row(env):
     env.clusters = [cluster("DELETING", [n("master", "srv-m"), n("worker", "srv-w")])]
     w.tick()
     kinds = [c[1].rsplit("/", 1)[-1] for c in env.calls if c[0] == "DELETE"]
-    assert kinds == ["srv-m", "srv-w", "k8s-cls-1234567890ab", "cls-1234567890ab"]  # the security group goes between
+    assert kinds == ["srv-m", "srv-w", "lb-1", "k8s-cls-1234567890ab", "cls-1234567890ab"]  # the load balancer and the security group go between
 
 
 def test_delete_during_creating_leaves_no_vm_and_failure_keeps_the_row(env):
@@ -370,17 +423,21 @@ def test_the_security_group_lets_its_own_members_in_and_keeps_ssh_and_icmp(env):
     # the nodes talk to each other on every port (k3s 6443, kubelet, flannel); the rule names the group itself, so a
     # server of the same network that is not a node stays out
     assert {"direction": "ingress", "protocol": "any", "remote_group_id": "sg-1"} in rules
-    assert not any("remote_ip_prefix" in r and r["remote_ip_prefix"] not in ("0.0.0.0/0",) for r in rules)
+    # the load balancer passes on the addresses of its clients, and checks the masters from the subnet
+    assert {"direction": "ingress", "protocol": "tcp", "port_min": 6443, "port_max": 6443, "remote_ip_prefix": "10.0.0.0/24"} in rules
     assert {"direction": "ingress", "protocol": "tcp", "port_min": 22, "port_max": 22, "remote_ip_prefix": "0.0.0.0/0"} in rules
     assert {"direction": "ingress", "protocol": "icmp", "remote_ip_prefix": "0.0.0.0/0"} in rules
-    assert len(rules) == 3
+    assert len(rules) == 4
 
 
-def test_the_security_group_does_not_look_up_the_networks_subnets(env):
-    env.clusters = [cluster()]
+def test_with_a_floating_ip_the_api_is_open(env):
+    env.clusters, env.fip = [{**cluster(), "floating_network": "ext"}], "172.16.0.9"
     w.tick()
 
     assert not any("/networks/" in u or "/subnets/" in u for _, u, _ in env.calls)
+    assert {"direction": "ingress", "protocol": "tcp", "port_min": 6443, "port_max": 6443, "remote_ip_prefix": "0.0.0.0/0"} in [b for _, u, b in env.calls if u.endswith("/rules")]
+    assert env.of("POST", "/load-balancers")[0][2]["floating_network"] == "ext"
+    assert '"tls-san\\": [\\"10.0.0.99\\", \\"172.16.0.9\\"]' in env.servers()[0][2]["user_data"]
 
 
 def test_an_existing_security_group_is_reused_without_new_rules(env):
@@ -409,7 +466,7 @@ def test_deleting_a_cluster_removes_its_security_group_after_the_vms_and_before_
     w.tick()
 
     order = [(m, u.rsplit("/", 1)[-1]) for m, u, _ in env.calls if m == "DELETE"]
-    assert order == [("DELETE", "srv-1"), ("DELETE", "srv-2"), ("DELETE", SG), ("DELETE", "cls-1234567890ab")]
+    assert order == [("DELETE", "srv-1"), ("DELETE", "srv-2"), ("DELETE", "lb-1"), ("DELETE", SG), ("DELETE", "cls-1234567890ab")]
     assert env.sgs == {}
 
 
@@ -474,9 +531,9 @@ def test_a_server_that_was_made_although_the_answer_got_lost_is_taken(env):
     env.clusters = [cluster()]
     env.answer = _away(w.requests.Timeout)
     w.tick()
-    env.answer, env.named = None, {"c1-7890ab-master": "srv-9"}
+    env.answer, env.named = None, {"c1-7890ab-master-1": "srv-9"}
     w.tick()
-    assert len(env.servers()) == 1 and env.of("POST", "/nodes")[0][2] == {"server_id": "srv-9", "role": "master", "name": "c1-7890ab-master"}
+    assert len(env.servers()) == 1 and env.of("POST", "/nodes")[0][2] == {"server_id": "srv-9", "role": "master", "name": "c1-7890ab-master-1", "number": 1, "template_id": "tpl-1"}
 
 
 @pytest.mark.parametrize("known,status", [(True, "ACTIVE"), (False, "DELETED"), (False, "ERROR"), (False, "DELETING")])
@@ -492,7 +549,7 @@ def test_a_creation_that_is_refused_says_why(env):
     env.clusters = [cluster()]
     env.answer = _http(413, "Quota exceeded: max_instances")
     w.tick()
-    [(_, _, body)] = env.of("POST", "/status")
+    [_, (_, _, body)] = env.of("POST", "/status")   # the first is about the load balancer
     assert body["status"] == "ERROR" and "Quota exceeded: max_instances" in body["status_reason"]
 
 

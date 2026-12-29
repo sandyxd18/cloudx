@@ -9,12 +9,12 @@ import re
 import secrets
 import datetime
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 import requests
 from fastapi import FastAPI, HTTPException, Depends, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from shared.db import make_engine
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Boolean, Text, func, select, update
+from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Boolean, Text, func, or_, select, update
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from shared import catalog, key_client, policy
 from shared.auth_middleware import AUTH_API_URL, InternalAuth, _internal_token_matches
@@ -27,6 +27,9 @@ from shared.schema import require_schema
 log = logging.getLogger("k8s-engine-api")
 AGENT = (Path(__file__).parent / "agent.py").read_bytes()   # the program that runs on the master of every cluster
 AGENT_VERSION = hashlib.sha256(AGENT).hexdigest()
+ROLLING = ("UPGRADING", "REPLACING")   # nodes are replaced one at a time
+K3S_VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)\+k3s(\d+)")
+EMPTY = datetime.timedelta(seconds=300)   # for the pods of a master to move, no matter how many agents take turns at it; then it leaves etcd
 SILENT = datetime.timedelta(seconds=60)   # an agent that says nothing for so long: how its nodes are is not known
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/cloudx_k8s_engine")
@@ -40,7 +43,7 @@ class ClusterTemplate(Base):
     __tablename__ = "k8s_cluster_templates"
     id = Column(String, primary_key=True, default=lambda: f"tpl-{uuid_hex(12)}")
     name = Column(String, nullable=False)
-    k8s_version = Column(String, default="v1.30.2+k3s1")
+    k8s_version = Column(String)   # what its image says; empty: not known, and no cluster is upgraded to it
     master_flavor = Column(String, default="m1.medium")
     worker_flavor = Column(String, default="m1.small")
     image_id = Column(String, nullable=False)
@@ -76,6 +79,14 @@ class K8sCluster(Base):
     ready_at = Column(DateTime)
     scaling_since = Column(DateTime)
     worker_serial = Column(Integer, default=0)   # the highest number that a worker ever had
+    master_serial = Column(Integer, default=0)
+    lb_id = Column(String)            # the network load balancer in front of the masters; empty: a cluster of before
+    pool_id = Column(String)
+    api_address = Column(String)      # of the load balancer
+    public_address = Column(String)   # its floating IP
+    floating_network = Column(String)
+    next_template_id = Column(String)   # an upgrade goes there; it is the template once every master is new
+    agent_node = Column(String)       # the master whose agent does the work
 
 class K8sNode(Base):
     __tablename__ = "k8s_nodes"
@@ -90,7 +101,11 @@ class K8sNode(Base):
     version = Column(String)       # these two as the agent sees them
     kube_ready = Column(Boolean)
     drain_since = Column(DateTime)
-    drained = Column(Boolean)
+    emptied = Column(Boolean)      # a master: its drain is over, and it can leave etcd
+    drained = Column(Boolean)      # it can go; a master: it is out of etcd too
+    template_id = Column(String)   # it was made from this one
+    replace = Column(Boolean)
+    local_volumes = Column(Integer)   # volumes that are on the disk of the node, and go with it
 
 app = FastAPI(title="CloudX Kubernetes Engine Service API", version="1.0.0")
 
@@ -191,7 +206,7 @@ def health_check():
 
 class TemplateCreate(BaseModel):
     name: str
-    k8s_version: Optional[str] = "v1.30.2+k3s1"
+    k8s_version: Optional[str] = Field(None, max_length=64, description="left out: what the image says in its property k3s_version")
     master_flavor: Optional[str] = "m1.medium"
     worker_flavor: Optional[str] = "m1.small"
     image_id: str
@@ -202,17 +217,34 @@ class ClusterCreate(BaseModel):
     # part of the names of its servers, which are host names: `<name>-<6 of the id>-worker-<number>`
     name: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$", description="lower case letters, digits and `-`, at most 40")
     template_id: str
-    master_count: Optional[int] = Field(1, ge=1, le=1, description="one master is made")
+    master_count: Optional[Literal[1, 3]] = 1   # two are worse than one: both have to be there for etcd
     worker_count: int = Field(2, ge=0, le=100)
     network_id: str
+    floating_network: Optional[str] = Field(None, description="an external network: the API of the cluster gets a floating IP from it")
 
 class ClusterScale(BaseModel):
     worker_count: int = Field(ge=0, le=100)
+
+class NodeReplace(BaseModel):
+    delete_local_volumes: bool = False   # say so when volumes on the disk of a node may go with it
+
+class ClusterUpgrade(NodeReplace):
+    template_id: str
 
 def _nodes(db: Session, cls_id: str) -> list[K8sNode]:
     """Oldest first."""
     nodes = db.scalars(select(K8sNode).where(K8sNode.cluster_id == cls_id)).all()
     return sorted(nodes, key=lambda n: (n.created_at or datetime.datetime.min, n.id))
+
+def _heard(cls: K8sCluster) -> bool:
+    return bool(cls.agent_seen_at and datetime.datetime.utcnow() - cls.agent_seen_at < SILENT)
+
+def _state(cls: K8sCluster, n: K8sNode) -> str:
+    if not n.ready:
+        return "BUILDING"
+    if n.drain_since:
+        return "DRAINING"
+    return "UNKNOWN" if not _heard(cls) or n.kube_ready is None else "READY" if n.kube_ready else "NOT_READY"
 
 def cluster_out(cls: K8sCluster) -> dict:
     return {
@@ -227,6 +259,9 @@ def cluster_out(cls: K8sCluster) -> dict:
         "created_at": cls.created_at.isoformat() if cls.created_at else None,
         "status_reason": cls.status_reason,
         "master_ip": cls.master_ip,
+        "api_address": cls.api_address,
+        "public_address": cls.public_address,
+        "next_template_id": cls.next_template_id,
         "ready_at": cls.ready_at.isoformat() if cls.ready_at else None,
     }
 
@@ -234,12 +269,16 @@ def cluster_out(cls: K8sCluster) -> dict:
 def create_cluster_template(body: TemplateCreate, request: Request, current: Caller("template:create"), db: Session = Depends(get_db)):
     for flavor in dict.fromkeys((body.master_flavor, body.worker_flavor)):
         _there(request, "compute", "flavor", flavor)
+    image = _there(request, "image", "image", body.image_id)
+    says = (image.get("properties") or {}).get("k3s_version")
+    if says and body.k8s_version and says != body.k8s_version:
+        raise HTTPException(400, f"the image has {says}")
     tpl = ClusterTemplate(
         name=body.name,
-        k8s_version=body.k8s_version,
+        k8s_version=says or body.k8s_version,
         master_flavor=body.master_flavor,
         worker_flavor=body.worker_flavor,
-        image_id=_there(request, "image", "image", body.image_id)["id"],
+        image_id=image["id"],
         network_driver=body.network_driver,
         volume_driver=body.volume_driver,
         project_id=current["project_id"]
@@ -265,20 +304,26 @@ def delete_cluster_template(tpl_id: str, current: Caller("template:delete"), db:
     tpl = db.get(ClusterTemplate, tpl_id)
     if not tpl or not owns(current, tpl.project_id):
         raise HTTPException(status_code=404, detail="Template not found")
-    if db.scalar(select(K8sCluster.id).where(K8sCluster.template_id == tpl_id).limit(1)):
+    if db.scalar(select(K8sCluster.id).where(or_(K8sCluster.template_id == tpl_id, K8sCluster.next_template_id == tpl_id)).limit(1)):
         raise HTTPException(status_code=409, detail="The template is used by a cluster")
     db.delete(tpl)
     db.commit()
     return None
 
-@app.post("/clusters", status_code=201)
-def create_cluster(body: ClusterCreate, request: Request, current: Caller("cluster:create"), db: Session = Depends(get_db)):
-    tpl = db.get(ClusterTemplate, body.template_id)
+def _usable(tpl_id: str, request: Request, current: dict, db: Session) -> ClusterTemplate:
+    """A template of the caller whose image and flavors are there: they can be gone by now."""
+    tpl = db.get(ClusterTemplate, tpl_id)
     if not tpl or not owns(current, tpl.project_id):
         raise HTTPException(status_code=400, detail="Invalid template_id")
-    for flavor in dict.fromkeys((tpl.master_flavor, tpl.worker_flavor)):   # can be gone by now
+    for flavor in dict.fromkeys((tpl.master_flavor, tpl.worker_flavor)):
         _there(request, "compute", "flavor", flavor)
     _there(request, "image", "image", tpl.image_id)
+    return tpl
+
+@app.post("/clusters", status_code=201)
+def create_cluster(body: ClusterCreate, request: Request, current: Caller("cluster:create"), db: Session = Depends(get_db)):
+    _usable(body.template_id, request, current, db)
+    floating = _there(request, "network", "network", body.floating_network)["id"] if body.floating_network else None
     _check_quota(db, current["project_id"])
     cls = K8sCluster(
         id=f"cls-{uuid_hex(12)}",
@@ -287,6 +332,7 @@ def create_cluster(body: ClusterCreate, request: Request, current: Caller("clust
         master_count=body.master_count or 1,
         worker_count=body.worker_count,
         network_id=body.network_id,
+        floating_network=floating,
         status="CREATING",
         project_id=current["project_id"],
     )
@@ -333,26 +379,84 @@ def list_cluster_nodes(cls_id: str, current: Caller("cluster:show"), db: Session
     cls = db.get(K8sCluster, cls_id)
     if not cls or not owns(current, cls.project_id):
         raise HTTPException(status_code=404, detail="Cluster not found")
-    heard = bool(cls.agent_seen_at and datetime.datetime.utcnow() - cls.agent_seen_at < SILENT)
+    return [{"id": n.id, "name": n.name, "role": n.role, "status": _state(cls, n), "ip": n.ip, "version": n.version, "server_id": n.server_id,
+             "template_id": n.template_id, "local_volumes": n.local_volumes, "created_at": n.created_at.isoformat() if n.created_at else None}
+            for n in _nodes(db, cls_id)]
 
-    def state(n: K8sNode) -> str:
-        if not n.ready:
-            return "BUILDING"
-        if n.drain_since:
-            return "DRAINING"
-        return "UNKNOWN" if not heard or n.kube_ready is None else "READY" if n.kube_ready else "NOT_READY"
-    return [{"id": n.id, "name": n.name, "role": n.role, "status": state(n), "ip": n.ip, "version": n.version, "server_id": n.server_id,
-             "created_at": n.created_at.isoformat() if n.created_at else None} for n in _nodes(db, cls_id)]
+def _version(text: str | None) -> tuple[int, ...] | None:
+    found = K3S_VERSION.fullmatch(text or "")
+    return tuple(map(int, found.groups())) if found else None
+
+def _to_roll(cls_id: str, current: dict, db: Session) -> tuple[K8sCluster, list[K8sNode]]:
+    """A cluster whose nodes can be replaced now, locked."""
+    cls = db.get(K8sCluster, cls_id, with_for_update=True)
+    if not cls or not owns(current, cls.project_id):
+        raise HTTPException(404, "Cluster not found")
+    if cls.status != "ACTIVE":
+        raise HTTPException(409, f"the cluster is {cls.status}, it has to be ACTIVE")
+    if not cls.lb_id:
+        raise HTTPException(409, "the cluster was made before its API had an address of its own: its nodes cannot be replaced, make a new cluster")
+    return cls, _nodes(db, cls_id)
+
+def _may_go(nodes: list[K8sNode], body: NodeReplace) -> None:
+    if (local := [n.name for n in nodes if n.local_volumes]) and not body.delete_local_volumes:
+        raise HTTPException(409, f"there are volumes on the disks of {', '.join(local)}, which would be lost: move the data, or say delete_local_volumes")
+
+def _roll(cls: K8sCluster, status: str, change: str, current: dict, db: Session) -> dict:
+    cls.status, cls.status_reason, cls.scaling_since = status, None, datetime.datetime.utcnow()
+    db.commit()
+    db.refresh(cls)
+    publish_event("cluster.update", _event(cls, current, change=change))
+    return cluster_out(cls)
+
+@app.post("/clusters/{cls_id}/upgrade", status_code=202)
+def upgrade_cluster(cls_id: str, body: ClusterUpgrade, request: Request, current: Caller("cluster:upgrade"), db: Session = Depends(get_db)):
+    """Every node is replaced by one of another template, the masters first. After a failure the same call goes on where it stopped."""
+    tpl = _usable(body.template_id, request, current, db)
+    cls, nodes = _to_roll(cls_id, current, db)
+    old = [n for n in nodes if n.template_id != tpl.id]
+    if not old and cls.template_id == tpl.id:
+        raise HTTPException(409, "every node is of this template already")
+    if bad := [f"{n.name} is {state}" for n in nodes if (state := _state(cls, n)) not in ("READY", "DRAINING", "BUILDING")]:
+        raise HTTPException(409, f"not every node is READY: {', '.join(bad)}")
+    to, have = _version(tpl.k8s_version), sorted(v for n in nodes if (v := _version(n.version)))
+    if not to or not have:
+        raise HTTPException(409, "the K3s version of the template is not known: its image needs the property k3s_version" if not to else "the version of the nodes is not known")
+    if to < have[-1]:
+        raise HTTPException(409, f"{tpl.k8s_version} is older than what runs now")
+    if to[0] != have[0][0] or to[1] > have[0][1] + 1:
+        raise HTTPException(409, f"Kubernetes goes one minor version at a time: from {have[0][0]}.{have[0][1]} to {have[0][0]}.{have[0][1] + 1} first")
+    _may_go(old, body)
+    cls.next_template_id = tpl.id if cls.template_id != tpl.id else None
+    return _roll(cls, "UPGRADING", "upgrade", current, db)
+
+@app.post("/clusters/{cls_id}/nodes/{ref}/replace", status_code=202)
+def replace_cluster_node(cls_id: str, ref: str, current: Caller("cluster:update"), body: NodeReplace = NodeReplace(), db: Session = Depends(get_db)):
+    """A new server in place of this one, from the template of the cluster."""
+    cls, nodes = _to_roll(cls_id, current, db)
+    node = next((n for n in nodes if ref in (n.id, n.name)), None)
+    if not node:
+        raise HTTPException(404, "Node not found")
+    if (state := _state(cls, node)) == "UNKNOWN":
+        raise HTTPException(409, "the cluster does not say how its nodes are, so it could not let this one go")
+    if node.role == "master":
+        if cls.master_count == 1 and state == "NOT_READY":
+            raise HTTPException(409, "it is the only master, and what the cluster knows is on it")
+        if bad := [n.name for n in nodes if n.role == "master" and n is not node and _state(cls, n) == "NOT_READY"]:
+            raise HTTPException(409, f"another master is not READY: {', '.join(bad)}")
+    _may_go([node], body)
+    node.replace = True
+    return _roll(cls, "REPLACING", "replace", current, db)
 
 @app.get("/clusters/{cls_id}/kubeconfig")
 def get_cluster_kubeconfig(cls_id: str, current: Caller("cluster:kubeconfig"), db: Session = Depends(get_db)):
     cls = db.get(K8sCluster, cls_id)
     if not cls or not owns(current, cls.project_id):
         raise HTTPException(status_code=404, detail="Cluster not found")
-    if cls.status not in ("ACTIVE", "SCALING"):
+    if cls.status not in ("ACTIVE", "SCALING", *ROLLING):
         raise HTTPException(status_code=409, detail="Cluster must be ACTIVE to get kubeconfig")
 
-    master_ip, admin_token = cls.master_ip, cls.admin_token
+    master_ip, admin_token = cls.public_address or cls.api_address or cls.master_ip, cls.admin_token
     if cls.key_id:
         try:
             admin_token = json.loads(key_client.fetch_passphrase(cls.key_id))["admin"]
@@ -360,7 +464,7 @@ def get_cluster_kubeconfig(cls_id: str, current: Caller("cluster:kubeconfig"), d
             raise HTTPException(502, str(exc)) from None
     if not master_ip:
         raise HTTPException(status_code=409, detail="Cluster has no master address yet")
-    # The certificate has the address of the master and this name: with it, a floating IP in front works too.
+    # The certificate always has this name: with it, any address in front works.
     trust = f"certificate-authority-data: {cls.ca}\n    tls-server-name: kubernetes.default.svc" if cls.ca else "insecure-skip-tls-verify: true"
     yaml_kubeconfig = f"""apiVersion: v1
 clusters:
@@ -403,10 +507,18 @@ def internal_list_clusters(db: Session = Depends(get_db)):
         d["worker_serial"] = c.worker_serial or 0
         d["key_id"] = c.key_id
         d["agent"] = bool(c.agent_hash)
-        # A cluster of before does not follow its template: nobody checked what that says.
-        tpl = templates[c.template_id] if c.agent_hash else None
-        d["image"], d["master_flavor"], d["worker_flavor"] = (tpl.image_id, tpl.master_flavor, tpl.worker_flavor) if tpl else (None, None, None)
+        d |= {k: getattr(c, k) for k in ("lb_id", "pool_id", "floating_network")}
+        d["master_serial"] = c.master_serial or 0
+        heard = _heard(c)
+
+        def made_from(ref: str | None) -> dict:
+            # A cluster of before does not follow its template: nobody checked what that says.
+            tpl = templates[ref] if ref and c.agent_hash else None
+            return {"image": tpl and tpl.image_id, "master_flavor": tpl and tpl.master_flavor, "worker_flavor": tpl and tpl.worker_flavor}
+        d |= made_from(c.template_id)
+        d["next"] = {"template_id": c.next_template_id, **made_from(c.next_template_id)} if c.next_template_id else None
         d["nodes"] = [{"id": n.id, "server_id": n.server_id, "role": n.role, "ip": n.ip, "ready": n.ready, "name": n.name, "drained": bool(n.drained),
+                       "template_id": n.template_id, "replace": bool(n.replace), "kube_ready": n.kube_ready if heard else None,
                        "drain_since": n.drain_since.isoformat() if n.drain_since else None} for n in _nodes(db, c.id)]
         result.append(d)
     return result
@@ -414,8 +526,14 @@ def internal_list_clusters(db: Session = Depends(get_db)):
 class NodeCreateInternal(BaseModel):
     server_id: str
     role: str
-    number: Optional[int] = None   # of a worker; a worker service before 1.0.42 does not send it
+    number: Optional[int] = None   # a worker service before 1.0.42 does not send it
     name: Optional[str] = None
+    template_id: Optional[str] = None
+
+def _step(cls: K8sCluster) -> None:
+    """The time limit of an upgrade is for each step, not for all of it."""
+    if cls.status in ROLLING:
+        cls.scaling_since = datetime.datetime.utcnow()
 
 @app.post("/internal/k8s-engine/clusters/{cls_id}/nodes", status_code=201, dependencies=[InternalAuth])
 def internal_create_node(cls_id: str, body: NodeCreateInternal, db: Session = Depends(get_db)):
@@ -425,7 +543,10 @@ def internal_create_node(cls_id: str, body: NodeCreateInternal, db: Session = De
     if body.role == "worker":
         serial = cls.worker_serial or 0
         cls.worker_serial = max(serial, body.number or serial + 1)
-    node = K8sNode(cluster_id=cls_id, server_id=body.server_id, role=body.role, name=body.name, ready=False)
+    else:
+        cls.master_serial = max(cls.master_serial or 0, body.number or 1)
+    _step(cls)
+    node = K8sNode(cluster_id=cls_id, server_id=body.server_id, role=body.role, name=body.name, template_id=body.template_id, ready=False)
     db.add(node)
     db.commit()
     db.refresh(node)
@@ -436,6 +557,7 @@ def internal_delete_node(cls_id: str, node_id: str, db: Session = Depends(get_db
     node = db.get(K8sNode, node_id)
     if not node or node.cluster_id != cls_id:
         raise HTTPException(status_code=404, detail="Node not found")
+    _step(db.get(K8sCluster, cls_id))
     db.delete(node)
     db.commit()
     return None
@@ -446,7 +568,10 @@ def internal_drain_node(cls_id: str, node_id: str, db: Session = Depends(get_db)
     node = db.get(K8sNode, node_id)
     if not node or node.cluster_id != cls_id:
         raise HTTPException(status_code=404, detail="Node not found")
-    node.drain_since = node.drain_since or datetime.datetime.utcnow()
+    if not node.drain_since:   # how long the node before it took to come does not count
+        node.drain_since = datetime.datetime.utcnow()
+        if node.ready:   # one that never came goes because the time is up
+            _step(db.get(K8sCluster, cls_id))
     db.commit()
     return {"status": "ok"}
 
@@ -478,29 +603,44 @@ class AgentNode(BaseModel):
     name: str = Field(max_length=253)
     ready: bool
     version: str = Field("", max_length=64)
+    volumes: int = Field(0, ge=0)   # on its own disk
 
 class AgentReport(BaseModel):
-    nodes: list[AgentNode] = Field(max_length=1000)
+    node: str = Field("", max_length=253)   # where the agent is
+    nodes: Optional[list[AgentNode]] = Field(max_length=1000)   # null: the API server there does not answer
+    emptied: list[str] = Field([], max_length=1000)
     drained: list[str] = Field([], max_length=1000)
 
 @app.post("/internal/k8s-engine/clusters/{cls_id}/agent/sync")
 def internal_agent_sync(body: AgentReport, cls: K8sCluster = Depends(_of_agent), db: Session = Depends(get_db)):
-    """What the agent sees, and what it has to do: empty nodes that go, and delete those whose server is gone."""
-    seen, ours, drain = {n.name: n for n in body.nodes}, set(), []
-    for n in _nodes(db, cls.id):
+    """What the agent sees, and what it has to do: empty nodes that go, take masters out of etcd, and delete the nodes whose server is
+    gone. Every master has an agent, and one of them has the work: not one on a master that goes, and another when it is silent."""
+    nodes, now = _nodes(db, cls.id), datetime.datetime.utcnow()
+    stay = {n.name for n in nodes if n.role == "master" and not n.drain_since}
+    if cls.agent_node in stay and cls.agent_node != body.node and cls.agent_seen_at and now - cls.agent_seen_at < SILENT / 2 \
+            or body.node not in stay and stay and None not in stay or body.nodes is None:
+        # K3s must not start again there once it is out of etcd. Not sooner: until then its vote counts.
+        leaving = any(n.name == body.node and n.emptied for n in nodes)
+        return {"version": AGENT_VERSION, "drain": [], "masters": [], "leave": [], "forget": [], "leaving": leaving}
+    seen, ours, drain, masters, leave = {n.name: n for n in body.nodes}, set(), [], [], []
+    for n in nodes:
         ours.add(n.name)
         there = seen.get(n.name)
         done = bool(n.drained or n.drain_since and (n.name in body.drained or not there))
-        new = {"kube_ready": bool(there and there.ready) if n.ready else None, "version": there.version if there else n.version, "drained": done}
+        emptied = n.role == "master" and bool(n.emptied or n.drain_since and (n.name in body.emptied or now - n.drain_since > EMPTY))
+        new = {"kube_ready": bool(there and there.ready) if n.ready else None, "version": there.version if there else n.version, "drained": done, "emptied": emptied,
+               "local_volumes": there.volumes if there else n.local_volumes}
         if new != {k: getattr(n, k) for k in new}:   # not through the object: the worker can delete the row in the meantime
             db.execute(update(K8sNode).where(K8sNode.id == n.id).values(**new), execution_options={"synchronize_session": False})
         if n.drain_since and not done:
-            drain.append(n.name)
-    db.execute(update(K8sCluster).where(K8sCluster.id == cls.id).values(agent_seen_at=datetime.datetime.utcnow()), execution_options={"synchronize_session": False})
-    mine = re.compile(rf"{re.escape(cls.name)}-{re.escape(cls.id[-6:])}-worker-\d+")   # a node that a user added stays
+            (leave if emptied else drain).append(n.name)
+            if n.role == "master" and not emptied:
+                masters.append(n.name)
+    db.execute(update(K8sCluster).where(K8sCluster.id == cls.id).values(agent_seen_at=now, agent_node=body.node), execution_options={"synchronize_session": False})
+    mine = re.compile(rf"{re.escape(cls.name)}-{re.escape(cls.id[-6:])}-(worker|master)-\d+")   # a node that a user added stays
     forget = [name for name in seen if name not in ours and mine.fullmatch(name)]
     db.commit()
-    return {"version": AGENT_VERSION, "drain": drain, "forget": forget}
+    return {"version": AGENT_VERSION, "drain": drain, "masters": masters, "leave": leave, "forget": forget}
 
 class NodeReadyInternal(BaseModel):
     role: str
@@ -538,6 +678,8 @@ def internal_node_ready(cls_id: str, body: NodeReadyInternal, request: Request, 
         or next((n for n in nodes if not n.name and not n.ready and not n.ip), None)   # a node of before has no name: the first that waits
     if not node:
         raise HTTPException(status_code=404, detail="No matching node")
+    if cls.status == "CREATING" and body.role == "master" and not any(n.ready for n in nodes):
+        cls.scaling_since = datetime.datetime.utcnow()   # the first one: the others get the full time from now
     node.ready = True
     node.ip = body.ip
     if body.role == "master":
@@ -551,6 +693,12 @@ class ClusterStatusInternal(BaseModel):
     status_reason: Optional[str] = None
     master_ip: Optional[str] = None
     count_workers: bool = False   # the scale did not work out: the cluster has the workers that are there
+    lb_id: Optional[str] = None
+    pool_id: Optional[str] = None
+    api_address: Optional[str] = None
+    public_address: Optional[str] = None
+    waiting: bool = False         # compute still makes a server: the time limit starts when that is done
+    masters_done: bool = False    # every master is of the next template, which is that of the cluster from now on
 
 @app.post("/internal/k8s-engine/clusters/{cls_id}/status", dependencies=[InternalAuth])
 def internal_update_status(cls_id: str, body: ClusterStatusInternal, db: Session = Depends(get_db)):
@@ -563,11 +711,19 @@ def internal_update_status(cls_id: str, body: ClusterStatusInternal, db: Session
         cls.worker_count = db.scalar(select(func.count()).select_from(K8sNode).where(K8sNode.cluster_id == cls_id, K8sNode.role == "worker"))
     if body.status:
         cls.status = body.status
-        cls.scaling_since = datetime.datetime.utcnow() if body.status == "SCALING" else None
+        cls.scaling_since = datetime.datetime.utcnow() if body.status in ("SCALING", "CREATING") else None
     if body.status_reason is not None:
         cls.status_reason = body.status_reason
-    if body.master_ip:
-        cls.master_ip = body.master_ip
+    for field in ("master_ip", "lb_id", "pool_id", "api_address", "public_address"):
+        if value := getattr(body, field):
+            setattr(cls, field, value)
+    if body.waiting and cls.status in ("CREATING", "SCALING", *ROLLING):
+        cls.scaling_since = datetime.datetime.utcnow()
+    if body.masters_done and cls.next_template_id:
+        cls.template_id, cls.next_template_id = cls.next_template_id, None
+        _step(cls)
+    if body.status == "ACTIVE":
+        db.execute(update(K8sNode).where(K8sNode.cluster_id == cls_id, K8sNode.replace.is_(True)).values(replace=False))
     if body.status == "ACTIVE" and not cls.ready_at:
         cls.ready_at = datetime.datetime.utcnow()
     db.commit()

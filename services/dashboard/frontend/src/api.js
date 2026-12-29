@@ -605,6 +605,8 @@ export const api = {
   createK8sCluster: (b) => request('POST', '/k8s-engine/clusters', b),
   scaleK8sCluster: (id, b) => request('POST', `/k8s-engine/clusters/${id}/scale`, b),
   deleteK8sCluster: (id) => request('DELETE', `/k8s-engine/clusters/${id}`),
+  upgradeK8sCluster: (id, b) => request('POST', `/k8s-engine/clusters/${id}/upgrade`, b),
+  replaceK8sNode: (id, node, b) => request('POST', `/k8s-engine/clusters/${id}/nodes/${node}/replace`, b),
   getK8sNodes: (id) => request('GET', `/k8s-engine/clusters/${id}/nodes`),
   getKubeconfig: (id) => request('GET', `/k8s-engine/clusters/${id}/kubeconfig`),
 
