@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import shutil
+from collections import Counter
 from shared.domain import check_domain_caps, lock_domain
 from datetime import datetime
 from urllib.parse import urlencode
@@ -131,12 +132,12 @@ def _constraints(db: Session, flavor, group=None, az=None, host=None, avoid=(), 
         in_aggs = {h for (h,) in db.execute(select(AggregateHost.host).where(AggregateHost.aggregate_id.in_(ids)))}
         only = in_aggs if only is None else only & in_aggs
     if group:
-        used = [h for (h,) in db.execute(select(Server.host).where(
-            Server.server_group_id == group.id, Server.status != "DELETED", Server.host.is_not(None)))]
+        used = _used(db, group)
         if group.policy == "anti-affinity":
             exclude |= set(used)
         elif group.policy == "affinity" and used:
-            only = {used[0]} if only is None else only & {used[0]}
+            first = next(iter(used))
+            only = {first} if only is None else only & {first}
     if reach is not None:
         only = set(reach) if only is None else only & reach
     if host:
@@ -148,8 +149,41 @@ def _constraints(db: Session, flavor, group=None, az=None, host=None, avoid=(), 
     return sorted(exclude), None if only is None else sorted(only)
 
 
-def fallback_host(db: Session, flavor, **kw) -> str | None:
+def _used(db: Session, group) -> Counter:
+    """How many servers of the group each node has."""
+    return Counter(h for (h,) in db.execute(select(Server.host).where(
+        Server.server_group_id == group.id, Server.status != "DELETED", Server.host.is_not(None)).order_by(Server.created_at)))
+
+
+def _soft(db: Session, group, choose, avoid: tuple, none_is_full: bool = False):
+    """`choose(group, avoid)`. A soft policy is a wish: first the nodes with the fewest servers of the group (affinity: the most), then
+    the others, and at last any node. None is an answer too (placement is away), or with `none_is_full` a reason to go on."""
+    if group is None or not group.policy.startswith("soft-"):
+        return choose(group, avoid)
+    used = _used(db, group)
+    # soft-affinity: what has fewer than n is out, from the highest n down. The nodes without any are known only to compute_hosts.
+    if group.policy == "soft-affinity":
+        every = set(used) | set(compute_hosts())
+        outs = [{h for h in every if used[h] < n} for n in sorted(set(used.values()), reverse=True)]
+    else:
+        outs = [{h for h, there in used.items() if there > n} for n in sorted({0, *used.values()})]
+    for out in outs:
+        try:
+            found = choose(None, (*avoid, *out))
+            if found or not none_is_full:
+                return found
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+    return choose(None, avoid)
+
+
+def fallback_host(db: Session, flavor, group=None, **kw) -> str | None:
     """Least-servers choice that still honours the filters (used when placement cannot decide)."""
+    return _soft(db, group, lambda g, out: _fallback_host(db, flavor, group=g, avoid=out, **kw), tuple(kw.pop("avoid", ())), none_is_full=True)
+
+
+def _fallback_host(db: Session, flavor, **kw) -> str | None:
     exclude, only = _constraints(db, flavor, **kw)
     hosts = [h for h in (only if only is not None else compute_hosts()) if h not in exclude]
     return schedule_host(db, hosts) if hosts else None
@@ -161,6 +195,10 @@ def claim_host(db: Session, server_id: str, project_id: str, flavor: Flavor, dis
     """Placement picks a node and records the allocation. Returns the host, or None to use the legacy
     least-servers path (placement down, or no node has reported inventory yet). With `lease` the server takes a place of that lease if
     there is one; with `lease_only` nothing else will do."""
+    return _soft(db, group, lambda g, out: _claim_host(db, server_id, project_id, flavor, g, az, host, out, reach, lease, lease_only), tuple(avoid))
+
+
+def _claim_host(db: Session, server_id: str, project_id: str, flavor: Flavor, group, az, host, avoid, reach, lease, lease_only) -> str | None:
     exclude, only = _constraints(db, flavor, group, az, host, avoid, reach)
     resources = {"VCPU": flavor.vcpus, "MEMORY_MB": flavor.ram_mb}
     try:

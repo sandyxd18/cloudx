@@ -149,6 +149,8 @@ By default the scheduler (`placement-api`) puts a new VM on the node with the mo
 cloudx server-group create spread --policy anti-affinity
 ```
 
+With `anti-affinity` a server is refused when every node already has one of the group. `soft-anti-affinity` takes the node with the fewest servers of the group that has room, so it shares a node only when it has to; `soft-affinity` is the same for servers that should be together.
+
 The CLI cannot yet name a server group when it creates a server, so create the servers through the API. Get a token and the compute address (the token is a short-lived JWT):
 
 ```bash

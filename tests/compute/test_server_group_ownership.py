@@ -184,3 +184,28 @@ def test_show_and_delete_by_name_stay_in_the_callers_project(env):
     env.as_(OWNER)
     assert env.client.get("/server-groups/grp").status_code == 200
     assert env.client.delete("/server-groups/grp").status_code == 204
+
+
+def test_a_service_makes_and_deletes_a_group_for_a_project(env):
+    """k8s-engine-worker keeps the masters of a cluster apart."""
+    from shared.auth_middleware import require_auth
+    from shared.internal import on_behalf_headers
+    env.svc.app.dependency_overrides.pop(require_auth)
+    c, mine = env.client, on_behalf_headers({"sub": "k8s-cluster:c", "role": "member", "roles": ["member"], "project_id": "p1", "scope_type": "project"})
+    other = on_behalf_headers({"sub": "k8s-cluster:d", "role": "member", "roles": ["member"], "project_id": "p9", "scope_type": "project"})
+    made = c.post("/server-groups", json={"name": "k8s-c", "policy": "soft-anti-affinity"}, headers=mine)
+    assert made.status_code == 201 and made.json()["project_id"] == "p1"
+    assert c.get("/server-groups/k8s-c", headers=mine).status_code == 200 and c.get("/server-groups/k8s-c", headers=other).status_code == 404
+    assert c.delete("/server-groups/k8s-c", headers=other).status_code == 404 and c.delete("/server-groups/k8s-c", headers=mine).status_code == 204
+    assert c.post("/server-groups", json={"name": "x"}).status_code == 401
+
+
+def test_a_group_shows_the_servers_that_are_in_it(env):
+    env.as_(OWNER)
+    server = create(env, "sg-p1").json()["id"]
+    members = lambda: (env.client.get("/server-groups/sg-p1").json()["members"], {g["id"]: g["members"] for g in env.client.get("/server-groups").json()["items"]}["sg-p1"])   # noqa: E731
+    assert members() == ([server], [server])
+    with env.svc.SessionLocal() as db:
+        db.get(env.svc.Server, server).status = "DELETED"
+        db.commit()
+    assert members() == ([], [])
