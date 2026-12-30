@@ -36,5 +36,6 @@ METERS: dict[str, Meter] = {
     "db_connections": Meter("database", "count", "Open connections"),
     "db_connections_percent": Meter("database", "%", "Open connections, of the most that its settings allow"),
     "db_disk_percent": Meter("database", "%", "Use of the disk that holds the data"),
+    "db_replica_lag": Meter("database", "s", "How far a replica is behind its primary"),
 }
 RESOURCE_TYPES = ("server", "volume", "load_balancer", "database")

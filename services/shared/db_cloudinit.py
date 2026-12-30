@@ -59,7 +59,8 @@ PGC=/etc/postgresql/$V/main
 sed -i "s/^#\\?listen_addresses.*/listen_addresses = '*'/" $PGC/postgresql.conf
 echo "host all all {cidr} scram-sha-256" >> $PGC/pg_hba.conf
 {recover}systemctl start postgresql
-runuser -u postgres -- psql -c "ALTER USER postgres PASSWORD '{secret}'"
+{admin}"""
+_PG_ADMIN = """runuser -u postgres -- psql -c "ALTER USER postgres PASSWORD '{secret}'"
 """
 _PG_MOVE = """pg_dropcluster --stop $V main
 chown postgres:postgres $DATA || true
@@ -75,7 +76,8 @@ bind-address = 0.0.0.0
 skip-name-resolve
 CNF
 {recover}systemctl start mariadb
-mariadb -e "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING '{secret}'; CREATE USER IF NOT EXISTS 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; ALTER USER 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES"
+{admin}"""
+_MY_ADMIN = """mariadb -e "ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket OR mysql_native_password USING '{secret}'; CREATE USER IF NOT EXISTS 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; ALTER USER 'root'@'%' IDENTIFIED BY PASSWORD '{secret}'; GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES"
 """
 _MY_MOVE = """echo "alias /var/lib/mysql/ -> $DATA/mysql/," >> /etc/apparmor.d/tunables/alias
 systemctl reload apparmor || true
@@ -89,10 +91,11 @@ grep -q "^datadir" /etc/mysql/mariadb.conf.d/50-server.cnf || echo -e "[mysqld]\
 _PG_RESTORE = """sed -i "s|^#\\?data_directory.*|data_directory = '$DATA/pgdata'|" /etc/postgresql/$V/main/postgresql.conf
 chown -R postgres:postgres $DATA/pgdata
 chmod 700 $DATA/pgdata"""
-_MY_RESTORE = """echo "alias /var/lib/mysql/ -> $DATA/mysql/," >> /etc/apparmor.d/tunables/alias
+_MY_COPY = """echo "alias /var/lib/mysql/ -> $DATA/mysql/," >> /etc/apparmor.d/tunables/alias
 systemctl reload apparmor || true
 sed -i "s|^datadir.*|datadir = $DATA/mysql|" /etc/mysql/mariadb.conf.d/50-server.cnf
-grep -q "^datadir" /etc/mysql/mariadb.conf.d/50-server.cnf || echo -e "[mysqld]\\ndatadir = $DATA/mysql" > /etc/mysql/mariadb.conf.d/60-cloudx-data.cnf
+grep -q "^datadir" /etc/mysql/mariadb.conf.d/50-server.cnf || echo -e "[mysqld]\\ndatadir = $DATA/mysql" > /etc/mysql/mariadb.conf.d/60-cloudx-data.cnf"""
+_MY_RESTORE = _MY_COPY + """
 # the backup's root@localhost has the old password and no socket login: reset it with grants off, no network. A source that kept its logs
 # needs them for its own recovery, and what is changed here is not to be in them.
 reset_root() {{
@@ -107,6 +110,8 @@ reset_root"""
 _RECOVER = """curl -fsS --max-time 30 --retry 5 --retry-all-errors -K /etc/cloudx-db-agent.curl -o /usr/local/lib/cloudx-db-agent.py
 python3 -I /usr/local/lib/cloudx-db-agent.py recover
 """
+# A replica: the copy is told where its primary is before it starts. The admin and all others are those of the primary.
+_REPLICA = _RECOVER.replace("recover", "replica")
 
 # The user data can be read by the whole project, so it has a token that works once: the server makes the one that stays, and gives CloudX its hash.
 _JOIN = """umask 077
@@ -153,10 +158,10 @@ def verifier(engine: str, password: str) -> str:
     salt, stored, server = (base64.b64encode(x).decode() for x in (salt, stored, server))
     return f"SCRAM-SHA-256$4096:{salt}${stored}:{server}"
 
-def render(engine: str, storage: str, password: str, agent_url: str, token: str, *, cidr: str,
-           nfs: str | None = None, restore: bool = False, recover: bool = False) -> str:
+def render(engine: str, storage: str, password: str | None, agent_url: str, token: str, *, cidr: str,
+           nfs: str | None = None, restore: bool = False, recover: bool = False, replica: bool = False) -> str:
     check_engine(engine)
-    secret = verifier(engine, password).replace("$", "\\$")   # inside double quotes of the shell
+    secret = "" if replica else verifier(engine, password).replace("$", "\\$")   # inside double quotes of the shell
     cidr = check_cidr(cidr)
     if storage not in ("local", "block", "file"):
         raise ValueError("storage must be local, block or file")
@@ -172,10 +177,11 @@ def render(engine: str, storage: str, password: str, agent_url: str, token: str,
     body += _JOIN.format(token=token, url=agent_url, conf=json.dumps({"url": agent_url, "engine": engine, "data": "/" if local else "/srv/dbdata"})[:-1])
     if engine == "postgresql":
         move = "" if local else (_PG_RESTORE if restore else _PG_MOVE)
-        body += _PG.format(move=move, cidr=cidr, secret=secret, recover=_RECOVER if recover else "")
+        body += _PG.format(move=move, cidr=cidr, recover=_REPLICA if replica else _RECOVER if recover else "", admin="" if replica else _PG_ADMIN.format(secret=secret))
     else:
-        move = "" if local else (_MY_RESTORE.format(secret=secret) if restore else _MY_MOVE)
-        body += _MY.format(move=move, secret=secret, recover=_RECOVER + "reset_root   # the logs can have changed it\n" if recover else "")
+        move = "" if local else _MY_COPY.format() if replica else (_MY_RESTORE.format(secret=secret) if restore else _MY_MOVE)
+        body += _MY.format(move=move, recover=_REPLICA if replica else _RECOVER + "reset_root   # the logs can have changed it\n" if recover else "",
+                           admin="" if replica else _MY_ADMIN.format(secret=secret))
     body += _AGENT
     script = "#!/bin/bash\nset -eu\nexec > >(tee -a /var/log/cloudx-db-setup.log >/dev/console) 2>&1\ntrap 'echo \"cloudx-db-setup FAILED at line $LINENO\"' ERR\n" + body
     ind = "\n".join("      " + ln if ln else "" for ln in script.splitlines())

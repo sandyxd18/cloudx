@@ -7,6 +7,7 @@ load_service_config("database-api")
 
 import hashlib
 import logging
+import sys
 import threading
 import time
 import uuid
@@ -36,7 +37,7 @@ from shared.samples import Samples
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 
-from . import provision
+from . import provision, replicas
 from .provision import event, publish_event
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/cloudx")
@@ -44,6 +45,7 @@ AUTH_API_URL = os.getenv("AUTH_API_URL", "http://127.0.0.1:8005").rstrip("/")
 PUBLIC_URL = os.getenv("DATABASE_PUBLIC_URL", "http://127.0.0.1:8019").rstrip("/")
 ADMIN_USER = {"postgresql": "postgres", "mariadb": "root"}
 log = logging.getLogger("database-api")
+here = sys.modules[__name__]
 AGENT = (Path(__file__).parent / "agent.py").read_bytes()   # the program that runs on the server of every instance
 AGENT_VERSION = hashlib.sha256(AGENT).hexdigest()
 SILENT = timedelta(seconds=60)   # an agent that says nothing for so long: how its database is, is not known
@@ -99,6 +101,15 @@ class Instance(Base):
     log_series: Mapped[str | None] = mapped_column(String, nullable=True)    # where its logs go now; empty: they are not kept
     keep_days: Mapped[int | None] = mapped_column(Integer, nullable=True)    # how far back a point in time has to be possible
     recover: Mapped[dict | None] = mapped_column(JSON, nullable=True)        # made from a backup and logs: which, and until when
+    primary_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)   # a replica: of which instance
+    member: Mapped[dict | None] = mapped_column(JSON, nullable=True)         # what its agent said last of its part in the group
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # up to when a replica has every change
+    turn: Mapped[dict | None] = mapped_column(JSON, nullable=True)           # of a primary: another one is taking over, see replicas.py
+    fenced: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")   # was replaced while it did not answer: never a primary again
+    balancer: Mapped[dict | None] = mapped_column(JSON, nullable=True)       # of a primary: the address of the group, and who is behind it
+    rules: Mapped[dict | None] = mapped_column(JSON, nullable=True)          # of its security group, for the others of the group: address -> rule
+    tended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)   # since when a thread sets up the network of the group
+    copy_id: Mapped[str | None] = mapped_column(String, nullable=True)       # the volume backup that a replica is made from; gone after that
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 class Task(Base):
@@ -249,10 +260,13 @@ def watch() -> None:
         for payload in failed:
             publish_event("database.error", payload)
 
+def tend_groups() -> None:
+    replicas.tend_groups(here)
+
 def _sweeps() -> None:
     while True:
         time.sleep(30)
-        for work in (sweep, watch, samples.flush, late_logs, clean_logs):
+        for work in (sweep, watch, tend_groups, samples.flush, late_logs, clean_logs):
             try:
                 work()
             except Exception as exc:  # the database is away for a moment
@@ -294,7 +308,25 @@ def _pitr(db: Session, rows: list[Instance]) -> dict[str, dict]:
     return {on[s.id].id: {"keep_days": on[s.id].keep_days, "from": None, "until": _utc(s.until), "error": s.error, **ranges.get(s.id, {})}
             for s in db.scalars(select(LogSeries).where(LogSeries.id.in_(on)))}
 
-def _out(i: Instance, password: str | None = None, restarts: dict | None = None, pitr: dict | None = None) -> dict:
+def _group(i: Instance, heads: dict[str, Instance]) -> dict:
+    """Its part in a group. The address of a primary with replicas stays the same whoever is the primary."""
+    b, said = i.balancer or {}, i.member or {}
+    head = heads.get(i.primary_id) if i.primary_id else i
+    d = {"role": "replica" if i.primary_id else "primary" if b or i.id in heads else None, "primary_id": i.primary_id, "own_host": i.ip,
+         "read_port": None, "replication": None, "lag": None, "replication_error": None, "address_error": b.get("error")}
+    if b.get("lb") and set(b.get("members", ())) == {"write", "read"}:
+        d.update(host=b["vip"], read_port=PORTS[i.engine] + 1)
+    if i.primary_id and head:
+        d["replication"] = replicas.state(i, head)
+        d.update(lag=said.get("lag") if d["replication"] in ("ok", "promoting") else None, replication_error=said.get("error"))
+    return d
+
+def _heads(db: Session, rows: list[Instance]) -> dict[str, Instance]:
+    """The primaries that have replicas, of all that these instances have to do with."""
+    ids = {i.primary_id or i.id for i in rows}
+    return {x.id: x for x in db.scalars(select(Instance).where(Instance.id.in_(ids), Instance.id.in_(select(Instance.primary_id).where(Instance.primary_id.is_not(None)))))}
+
+def _out(i: Instance, password: str | None = None, restarts: dict | None = None, pitr: dict | None = None, heads: dict | None = None) -> dict:
     seen, health = i.seen or {}, _health(i)
     pitr = _pitr(object_session(i), [i]) if pitr is None else pitr
     restarts = _restarts(object_session(i), i.id) if restarts is None else restarts
@@ -306,6 +338,7 @@ def _out(i: Instance, password: str | None = None, restarts: dict | None = None,
          "health": health, "health_error": i.agent_error if health == "down" else None, "restart_error": restarts.get(i.id), "agent": bool(i.agent_hash),
          **{k: seen.get(k) for k in ("version", "connections", "max_connections", "disk", "restart_needed")},
          "backup_every_hours": i.backup_every_hours, "backup_keep": i.backup_keep, "pitr": pitr.get(i.id),
+         **_group(i, _heads(object_session(i), [i]) if heads is None else heads),
          "created_at": i.created_at.isoformat() if i.created_at else None}
     if password:
         d["password"] = password
@@ -400,8 +433,8 @@ def list_instances(current: Caller("instance:list"), db: DB):
     if ids is not None:
         q = q.where(Instance.project_id.in_(ids or [_pid(current)]))
     rows = db.scalars(q).all()
-    restarts, pitr = _restarts(db, *(i.id for i in rows if i.agent_hash)), _pitr(db, rows)
-    return {"items": [_out(i, restarts=restarts, pitr=pitr) for i in rows]}
+    restarts, pitr, heads = _restarts(db, *(i.id for i in rows if i.agent_hash)), _pitr(db, rows), _heads(db, rows)
+    return {"items": [_out(i, restarts=restarts, pitr=pitr, heads=heads) for i in rows]}
 
 @app.get("/instances/{iid}")
 def get_instance(iid: str, current: Caller("instance:show"), db: DB):
@@ -412,11 +445,26 @@ def delete_instance(iid: str, request: Request, current: Caller("instance:delete
     i = _get(db, iid, current, write=True)
     if i.status == "deleting":
         raise HTTPException(409, "Database instance is already being deleted")
-    headers = _auth_headers(request)
+    db.refresh(i, with_for_update=True)
+    if names := [x.name for x in replicas.of(here, db, i)]:
+        raise HTTPException(409, f"It has replicas: delete {', '.join(names)} first, or promote one")
+    _settled(db, i)
+    headers, hid = _auth_headers(request), i.primary_id
     i.status, i.error, i.beat_at = "deleting", None, i.beat_at if i.worker else datetime.utcnow()
     db.commit()
-    run_async(provision.teardown, SessionLocal, Instance, i.id, make_api(headers))
-    return _out(i)
+    out = _out(i)
+    run_async(_delete, iid, hid, make_api(headers))
+    return out
+
+def _delete(iid: str, hid: str | None, api) -> None:
+    provision.teardown(SessionLocal, Instance, iid, api)
+    if hid:   # nobody else is to come from its address
+        replicas.tend(here, hid)
+
+def _settled(db: Session, i: Instance) -> None:
+    """Not in the middle of a change of the primary."""
+    if (head := replicas.head_of(here, db, i)) and head.turn:
+        raise HTTPException(409, "The primary of its group is being changed; try again in a minute")
 
 class ChangeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -439,6 +487,9 @@ def change_instance(iid: str, body: ChangeIn, request: Request, current: Caller(
     again = i.status == "error" and (i.error or "").startswith(provision.AGAIN)
     if body.size_gb and (i.storage != "block" or body.size_gb < i.size_gb or body.size_gb == i.size_gb and not again):
         raise HTTPException(422, f"size_gb must be more than {i.size_gb}, and the storage block")
+    _settled(db, i)
+    if small := [x.name for x in replicas.of(here, db, i) if body.size_gb and x.size_gb < body.size_gb]:
+        raise HTTPException(409, f"Its replicas need as much room as it has: enlarge {', '.join(small)} first")
     headers, was = _auth_headers(request), "active" if again else i.status
     if was not in ("active", "stopped") or not db.execute(update(Instance).where(Instance.id == iid, Instance.status == i.status, Instance.worker.is_(None)).values(
             status="updating", error=None, beat_at=datetime.utcnow())).rowcount:
@@ -453,6 +504,9 @@ def _power(iid: str, action: str, request: Request, current: dict, db: Session) 
     want = {"start": "stopped", "stop": "active"}[action]
     if i.status != want:
         raise HTTPException(409, f"Instance is {i.status}; {action} needs {want}")
+    if i.fenced:
+        raise HTTPException(409, "It was replaced as the primary, and has changes that the others do not have: rebuild it, or delete it")
+    _settled(db, i)
     api = make_api(_auth_headers(request))
     try:
         if i.backend == "vm":
@@ -523,12 +577,26 @@ class Disk(BaseModel):
     size: int = Field(ge=0)
     used: int = Field(ge=0)
 
+class Member(BaseModel):
+    """What an agent says of the part of its database in a group."""
+    role: Literal["primary", "replica", "frozen"]
+    hash: str | None = Field(None, max_length=300)       # of the password with which it reads from a primary
+    connected: bool | None = None
+    position: str | None = Field(None, max_length=300)   # up to which change it is
+    lag: float | None = Field(None, ge=0)
+    lost: list[Annotated[str, Field(max_length=64)]] | bool | None = None    # a primary: the replicas that are too far behind; a replica: whether it is
+    ready: list[Annotated[str, Field(max_length=64)]] | None = Field(None, max_length=10)   # the replicas for which it keeps what they lack
+    turn: str | None = Field(None, max_length=64)
+    refused: str | None = Field(None, max_length=300)
+    error: str | None = Field(None, max_length=300)
+
 class Report(BaseModel):
     seen: Seen | None                  # null: the database does not answer
     error: str | None = Field(None, max_length=300)
     disk: Disk
     done: dict[int, Annotated[str, Field(max_length=300)] | None] = Field({}, max_length=WAITING)   # id of a task -> what went wrong
     now: float | None = Field(None, ge=0, le=1e11)   # its clock
+    member: Member | None = None
 
 def _measure(i: Instance, body: Report) -> None:
     found = {"db_up": 1 if body.seen else 0}
@@ -538,6 +606,8 @@ def _measure(i: Instance, body: Report) -> None:
         found["db_connections"] = body.seen.connections
         if body.seen.max_connections:
             found["db_connections_percent"] = round(100 * body.seen.connections / body.seen.max_connections, 2)
+    if body.member and body.member.lag is not None:
+        found["db_replica_lag"] = body.member.lag
     samples.add("database", i.id, i.project_id, found)
 
 @app.post("/internal/db-agent/{iid}/sync")
@@ -550,7 +620,10 @@ def agent_sync(body: Report, i: Agent, db: DB):
     if not i.agent_seen_at or int(i.agent_seen_at.timestamp()) // MEASURE != int(now.timestamp()) // MEASURE:
         _measure(i, body)
     db.execute(update(Instance).where(Instance.id == i.id).values(**new), execution_options={"synchronize_session": False})
-    if body.seen:   # the first time: it is ready
+    if body.member:
+        new = replicas.told(i, body.member.model_dump(exclude_none=True), now)
+        db.execute(update(Instance).where(Instance.id == i.id).values(**new), execution_options={"synchronize_session": False})
+    if body.seen and (not i.primary_id or body.member and body.member.connected):   # the first time: it is ready
         first = db.execute(update(Instance).where(Instance.id == i.id, Instance.status == "building").values(status="active", ready_at=now), execution_options={"synchronize_session": False}).rowcount
     for tid, error in body.done.items():
         mine = (Task.id == tid, Task.instance_id == i.id)
@@ -558,11 +631,29 @@ def agent_sync(body: Report, i: Agent, db: DB):
     if body.seen and body.seen.settings is not None and not any(t.kind == "configure" and not t.error for t in _tasks(db, i.id)):
         real = from_engine(i.engine, body.seen.settings)   # not what was asked for when the engine did not start with it
         db.execute(update(Instance).where(Instance.id == i.id).values(settings=real), execution_options={"synchronize_session": False})
-    ready = event(i, change="active") if first else None
+    ready = [event(i, change="active")] if first else []
+    db.expire(i)
+    if done := replicas.heard(here, db, i):
+        ready.append(event(i, change="promote"))
     db.commit()
-    if ready:
-        publish_event("database.update", ready)
-    return {"version": AGENT_VERSION, "logs": bool(i.log_series), "tasks": [{"id": t.id, "kind": t.kind, "args": t.args} for t in _tasks(db, i.id) if not t.error]}
+    for payload in ready:
+        publish_event("database.update", payload)
+    if done:
+        run_async(replicas.tend, here, i.id)
+    group, soon = replicas.plan(here, db, i)
+    return {"version": AGENT_VERSION, "logs": bool(i.log_series), "group": group, "soon": soon, "tasks": [{"id": t.id, "kind": t.kind, "args": t.args} for t in _tasks(db, i.id) if not t.error]}
+
+class NewReplica(BaseModel):
+    hash: str = Field(max_length=300)
+
+@app.post("/internal/db-agent/{iid}/replica")
+def agent_replica(body: NewReplica, i: Agent, db: DB):
+    """For the server of a new replica, before its database starts: where its primary is. The primary hears the hash of the password."""
+    if i.status != "building" or not i.primary_id:
+        raise HTTPException(409, "It is no new replica")
+    i.member = {"hash": body.hash}
+    db.commit()
+    return replicas.plan(here, db, i)[0]
 
 class LogReport(BaseModel):
     """One of: logs that can be sent, those that were, and until when all of them were; or why that is not possible."""
@@ -666,8 +757,8 @@ class Failed(BaseModel):
 
 @app.post("/internal/db-agent/{iid}/failed")
 def agent_failed(body: Failed, i: Agent, db: DB):
-    """The server cannot make the database out of the backup and its logs."""
-    if not i.recover or not db.execute(update(Instance).where(Instance.id == i.id, Instance.status == "building").values(status="error", error=body.error),
+    """The server cannot make the database out of the backup and its logs, or a replica out of the copy."""
+    if not (i.recover or i.primary_id) or not db.execute(update(Instance).where(Instance.id == i.id, Instance.status == "building").values(status="error", error=body.error),
                                        execution_options={"synchronize_session": False}).rowcount:
         raise HTTPException(409, "It is not being recovered")
     failed = event(i, reason=body.error)
@@ -733,8 +824,17 @@ def clean_logs() -> None:
 def _tasks(db: Session, iid: str) -> list[Task]:
     return list(db.scalars(select(Task).where(Task.instance_id == iid).order_by(Task.id)))
 
-def _guest(db: Session, iid: str, current: dict, write: bool = False) -> Instance:
+def _no_replica(i: Instance) -> None:
+    if i.primary_id:
+        raise HTTPException(409, "This is a replica: it has what its primary has. Do it there")
+
+def _guest(db: Session, iid: str, current: dict, write: bool = False, own: bool = False) -> Instance:
+    """`own`: what a replica has of its own, and not from its primary."""
     i = _get(db, iid, current, write)
+    if write and not own:
+        _no_replica(i)
+    if write:
+        _settled(db, i)
     if not i.agent_hash:
         raise HTTPException(409, "This instance has no agent: only one on a vm that was made by CloudX 2.0 has. A backup of a vm can be restored into a new instance")
     if write and _health(i) != "up":
@@ -884,7 +984,7 @@ class SettingsIn(BaseModel):
 
 @app.patch("/instances/{iid}/settings", status_code=202)
 def change_settings(iid: str, body: SettingsIn, current: Caller("setting:update"), db: DB):
-    i = _guest(db, iid, current, write=True)
+    i = _guest(db, iid, current, write=True, own=True)
     db.refresh(i, with_for_update=True)
     new = {k: v for k, v in {**(i.settings or {}), **body.settings}.items() if v is not None}
     try:
@@ -899,7 +999,7 @@ def change_settings(iid: str, body: SettingsIn, current: Caller("setting:update"
 @app.post("/instances/{iid}/restart", status_code=202)
 def restart_instance(iid: str, current: Caller("instance:restart"), db: DB):
     """The database, not its server."""
-    i = _guest(db, iid, current, write=True)
+    i = _guest(db, iid, current, write=True, own=True)
     if iid in (r := _restarts(db, iid)) and not r[iid]:
         raise HTTPException(409, "It is being restarted")
     _ask(db, i, current, "restart", "restart/")
@@ -969,6 +1069,7 @@ def create_backup(iid: str, body: BackupIn, request: Request, current: Caller("b
     i = _get(db, iid, current, write=True)
     if i.backend != "vm" or i.storage != "block":
         raise HTTPException(422, "backups are only supported for a vm with block storage")
+    _no_replica(i)
     if i.status != "active" or not i.volume_id:
         raise HTTPException(409, f"Instance is {i.status}; a backup needs an active instance")
     api = make_api(_auth_headers(request))
@@ -1006,6 +1107,7 @@ def set_backup_schedule(iid: str, body: ScheduleIn, current: Caller("backup:sche
     i = _get(db, iid, current, write=True)
     if body.every_hours and (i.backend != "vm" or i.storage != "block"):
         raise HTTPException(422, "backups are only supported for a vm with block storage")
+    _no_replica(i)
     if i.log_series and not body.every_hours:
         raise HTTPException(409, "A point in time needs backups to begin from: disable pitr first")
     i.backup_every_hours, i.backup_keep = body.every_hours, body.keep
@@ -1182,6 +1284,94 @@ def restore_to_time(iid: str, body: RestoreToTimeIn, request: Request, current: 
         ranges = sorted(_ranges(db, *(s.id for s in series)).values(), key=lambda r: r["from"])
         raise HTTPException(409, "That time cannot be restored; what can be restored: " + (", ".join(f"{r['from']} to {r['until']}" for r in ranges[-5:]) or "nothing yet"))
     return _restore(db, b, body, request, current, until=body.time)
+
+# ── replicas: see replicas.py ──
+
+class ReplicaIn(BaseModel):
+    name: str
+    flavor: str | None = Field(None, min_length=1, max_length=255)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v):
+        return check_name(v)
+
+def _spec(i: Instance, **more) -> dict:
+    return {"engine": i.engine, "backend": "vm", "storage": "block", "network_id": i.network_id, "size_gb": i.size_gb, "image": i.image, "flavor": i.flavor,
+            "allowed_cidr": i.allowed_cidr, "public_url": PUBLIC_URL, **more}
+
+@app.post("/instances/{iid}/replicas", status_code=201)
+def create_replica(iid: str, body: ReplicaIn, request: Request, current: Caller("replica:create"), db: DB):
+    """A copy that can be read from, and follows its primary. The first one gives the group an address that stays when the primary changes."""
+    p = _get(db, iid, current, write=True)
+    if p.backend != "vm" or p.storage != "block":
+        raise HTTPException(422, "replicas are only possible for a vm with block storage")
+    _guest(db, iid, current, write=True)
+    _check_quota(db, p.project_id)
+    db.refresh(p, with_for_update=True)
+    _settled(db, p)
+    _no_replica(p)
+    if len(replicas.of(here, db, p)) >= replicas.MOST:
+        raise HTTPException(409, f"A database has {replicas.MOST} replicas at most")
+    i = Instance(name=body.name, project_id=p.project_id, engine=p.engine, backend="vm", storage="block", network_id=p.network_id, size_gb=p.size_gb, image=p.image,
+                 flavor=body.flavor or p.flavor, allowed_cidr=p.allowed_cidr, primary_id=p.id)
+    db.add(i)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Database instance name already exists") from None
+    if p.settings:   # those of the primary to begin with
+        db.add(Task(instance_id=i.id, kind="configure", target="settings/", args={"settings": for_engine(i.engine, p.settings)}))
+        i.settings = p.settings
+        db.commit()
+    publish_event("database.create", event(i, current, primary_id=p.id))
+    out = _out(i)
+    run_async(replicas.make, here, i.id, make_api(_auth_headers(request)), _spec(i))
+    return out
+
+@app.get("/instances/{iid}/replicas")
+def list_replicas(iid: str, current: Caller("replica:list"), db: DB):
+    """`may_lose`: of how many seconds the changes would be missing if it became the primary now; 0 while the primary answers."""
+    p = _get(db, iid, current)
+    rows = replicas.of(here, db, p)
+    return {"items": [{**_out(x), "may_lose": replicas.may_lose(x, p)} for x in rows]}
+
+class PromoteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    accept_loss: bool = False
+
+@app.post("/instances/{iid}/promote", status_code=202)
+def promote_replica(iid: str, request: Request, current: Caller("replica:promote"), db: DB, body: PromoteIn | None = None):
+    """It becomes the primary, and the primary one of its replicas. Nothing is lost while the primary answers."""
+    i = _guest(db, iid, current)
+    _get(db, iid, current, write=True)
+    replicas.promote(here, db, i, _auth_headers(request), bool(body and body.accept_loss))
+    db.expire_all()
+    return _out(i)
+
+class RebuildIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    flavor: str | None = Field(None, min_length=1, max_length=255)
+
+@app.post("/instances/{iid}/rebuild", status_code=202)
+def rebuild_replica(iid: str, request: Request, current: Caller("replica:rebuild"), db: DB, body: RebuildIn | None = None):
+    """A new server with a new copy of the primary, in the place of a replica that cannot follow any more. What only it had is lost."""
+    i = _get(db, iid, current, write=True)
+    if not i.primary_id:
+        raise HTTPException(409, "Only a replica can be made again")
+    _settled(db, i)
+    p, headers = db.get(Instance, i.primary_id), _auth_headers(request)
+    if not db.execute(update(Instance).where(Instance.id == iid, Instance.status.in_(("active", "stopped", "error")), Instance.worker.is_(None)).values(
+            status="building", error=None, agent_hash=None, agent_seen_at=None, agent_error=None, seen=None, member=None, synced_at=None, fenced=False,
+            size_gb=max(i.size_gb, p.size_gb), flavor=body and body.flavor or i.flavor, image=p.image, beat_at=datetime.utcnow())).rowcount:
+        raise HTTPException(409, f"Instance is {i.status}, or something is done to it")
+    db.commit()
+    db.refresh(i)
+    changed, out = event(i, current, change="rebuild"), _out(i)
+    publish_event("database.update", changed)
+    run_async(replicas.make, here, iid, make_api(headers), _spec(i, again=True))
+    return out
 
 @app.get("/internal/stale-errors", dependencies=[InternalAuth])
 def stale_errors(hours: float, db: DB):

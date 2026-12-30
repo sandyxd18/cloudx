@@ -20,6 +20,7 @@ class ServerIn(BaseModel):
     user_data: str | None = None
     security_groups: list[str] = Field(default_factory=list)
     server_group: str | None = None   # server group id or name
+    apart_from: list[str] = Field(default_factory=list, max_length=20)   # ids of servers: on another node than theirs while one has room
     lease_id: str | None = None       # reservation lease, id or name: the server takes one of its places
     availability_zone: str | None = None
     volume_size: int | None = None    # root volume size override (GB)

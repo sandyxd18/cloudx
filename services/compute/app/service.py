@@ -3,6 +3,7 @@ import logging
 import os
 import shutil
 from collections import Counter
+from dataclasses import dataclass
 from shared.domain import check_domain_caps, lock_domain
 from datetime import datetime
 from urllib.parse import urlencode
@@ -10,7 +11,7 @@ from urllib.parse import urlencode
 import requests
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from . import clients
@@ -149,10 +150,20 @@ def _constraints(db: Session, flavor, group=None, az=None, host=None, avoid=(), 
     return sorted(exclude), None if only is None else sorted(only)
 
 
+@dataclass
+class Apart:
+    """The wish to be on another node than these servers, in the place of a server group."""
+    servers: list[str]
+    project_id: str
+    id: None = None
+    policy: str = "soft-anti-affinity"
+
+
 def _used(db: Session, group) -> Counter:
     """How many servers of the group each node has."""
+    which = and_(Server.id.in_(group.servers), Server.project_id == group.project_id) if isinstance(group, Apart) else Server.server_group_id == group.id
     return Counter(h for (h,) in db.execute(select(Server.host).where(
-        Server.server_group_id == group.id, Server.status != "DELETED", Server.host.is_not(None)).order_by(Server.created_at)))
+        which, Server.status != "DELETED", Server.host.is_not(None)).order_by(Server.created_at)))
 
 
 def _soft(db: Session, group, choose, avoid: tuple, none_is_full: bool = False):
