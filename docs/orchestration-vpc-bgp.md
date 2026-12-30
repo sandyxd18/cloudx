@@ -136,6 +136,9 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 | `OS::Neutron::Router` | `routes` | replaced |
 | `OS::Neutron::SecurityGroup` | `rules` | replaced |
 | `OS::Neutron::FloatingIPAssociation` | all | |
+| `OS::Neutron::Port` | `name`, `dns_name`, `security_groups`, `allowed_address_pairs`, `qos_policy` | replaced |
+| `OS::Barbican::Secret` | | replaced |
+| `OS::Barbican::Order` | | refused: the key would go |
 | `Cloudx::AutoScalingGroup` | `size`; `name`, `image`, `flavor` and `network` for the servers that come later | replaced |
 | `Cloudx::ScalingGroup` | everything except `pool` and `port` | refused: its servers would go |
 | nested stack | its template and parameters | |
@@ -146,7 +149,7 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 | `OS::Manila::Share` | `size`, upwards | refused: its files would go |
 | `OS::Zun::Container` | `name`, `cpu`, `memory`, `restart_policy` | replaced |
 | `OS::Blazar::Lease` | `name`, `amount`, `end_date`, `on_end` | replaced |
-| networks, subnets, router interfaces, floating IPs, `OS::Nova::KeyPair`, `OS::Nova::ServerGroup`, `OS::Cinder::VolumeAttachment`, `OS::Heat::RandomString` | | replaced |
+| networks, subnets, router interfaces, floating IPs, `OS::Nova::KeyPair`, `OS::Nova::ServerGroup`, `OS::Cinder::VolumeAttachment`, `OS::Heat::RandomString`, `OS::Heat::WaitConditionHandle`, `OS::Heat::WaitCondition` | | replaced |
 
 - What uses a replaced resource changes with it. When that would replace a server, the update is refused, because the data on its disk would go.
 - A refused update answers 400 and changes nothing. To replace a volume, or to rename a server, give the resource another name in the template: the old one is then deleted because you removed it.
@@ -179,12 +182,54 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 | `OS::Nova::ServerGroup` | | `policy` |
 | `OS::Cinder::VolumeAttachment` | `volume_id`, `instance_uuid` | |
 | `OS::Heat::RandomString` | | `length` (32), `sequence`, `salt`; the attribute is `value` |
+| `OS::Neutron::Port` | `network` | `name`, `fixed_ips` (a list of `subnet` and `ip_address`), `security_groups`, `dns_name`, `allowed_address_pairs`, `port_security_enabled`, `qos_policy`; the attributes are `ip_address`, `ipv6_address`, `mac_address` and `subnet_id`. A server takes it with `networks: [{port: {get_resource: ...}}]` |
+| `OS::Barbican::Secret` | `payload` | `name`, `secret_type` (`opaque`), `payload_content_type`, `payload_content_encoding`, `algorithm`, `bit_length`, `mode`, `expiration`, `metadata` |
+| `OS::Barbican::Order` | | `type` (`key` when left out, or `asymmetric`), `name`, `algorithm`, `bit_length`, `mode`; the attributes are `secret_ref`, or `private_key_ref`, `public_key_ref` and `container_ref` |
+| `OS::Heat::WaitConditionHandle` | | the attributes are `url` and `curl_cli` |
+| `OS::Heat::WaitCondition` | `handle` | `timeout` (seconds: 3600 when left out, 43200 at most), `count` (1); the attribute is `data` |
 
 - A property that such a resource does not have is refused, and one that you take out goes back to the default of the service. `topology` stays.
 - Useful attributes: `vip_address` and `vip_port_id` of a load balancer (the port for a `FloatingIPAssociation`), `export_location` of a share, `endpoint_url` of a container, `name_servers` of a zone.
 - `Cloudx::ScalingGroup` is a scaling group as above: it follows its load, and `cloudx scaling-group` works with it. The stack waits until its servers are there, and fails with the `problem` of the group when they do not come. `size` is the number to begin with; an update sets it again only when the template has another one, so the load of the group is no difference in `stack check`. Another image or flavor holds for new servers; `cloudx scaling-group refresh` renews the others. `Cloudx::AutoScalingGroup` is a fixed number of servers that the stack makes itself.
 - A container that still has objects is not deleted, and the deletion of its stack fails with that reason.
-- The value of a `RandomString` is stored as plain text in the database, and outputs that use it show it. There is no resource for a secret of the key manager for the same reason: its text would be in the template.
+- The value of a `RandomString` is stored as plain text in the database, and outputs that use it show it.
+- The `payload` of an `OS::Barbican::Secret` comes from a parameter with `hidden: true` or from another resource, for example a `RandomString`. A text in the template itself is refused. The stack does not store the payload with the resource and shows `******`; the hidden parameter it came from is stored as plain text, like every parameter. When that matters, use `OS::Barbican::Order`: the key manager then makes the key itself, and only its reference is in the stack.
+
+**Resources are made at the same time**, up to five of one stack, each as soon as what it needs is there. A deletion does the same the other way round. The resources of a nested stack come one after another, and so do volume attachments, router interfaces, record sets and the parts of load balancers.
+
+- A resource waits for what it refers to with `get_resource`, `get_attr` or `depends_on`. It also waits for a resource whose `name` it uses, and whatever uses a network waits for the subnets of that network and for their router interfaces.
+- When a resource depends on another in a way that the template does not show, say so with `depends_on`. Before 2.0 such a template worked when the resources were in the right order; now the order in the file has no meaning.
+- When one fails, nothing new begins. What has begun is waited for, and then all of it is rolled back.
+
+**Waiting for a server.** A server is complete for the stack when it runs, which is before its setup is done. With a wait condition the server says so itself:
+
+```yaml
+resources:
+  ready: {type: OS::Heat::WaitConditionHandle}
+  web:
+    type: OS::Nova::Server
+    properties:
+      image: ubuntu
+      flavor: small
+      network: app-net
+      user_data:
+        str_replace:
+          params: {$notify: {get_attr: [ready, curl_cli]}}
+          template: |
+            #!/bin/sh
+            apt-get install -y nginx && $notify --data '{"status": "SUCCESS"}' \
+              || $notify --data '{"status": "FAILURE", "reason": "nginx was not installed"}'
+  wait:
+    type: OS::Heat::WaitCondition
+    depends_on: web
+    properties: {handle: {get_resource: ready}, timeout: 900}
+```
+
+- A signal is `POST` to the address of the handle, with `{"status": "SUCCESS" or "FAILURE", "reason": text, "data": anything, "id": text}`. All of it can be left out; no body means `SUCCESS`. A `FAILURE` fails the stack at once.
+- With `count: 3` the condition waits for three signals. One with an `id` that came before replaces that one. A handle takes 100 signals, each with at most 4096 characters of `data`. The attribute `data` of the condition is a JSON text with the data by `id`.
+- The address needs no login. Whoever has it can signal this one handle and nothing else, but it is in the user data of the server, in the attributes of the stack and in the access logs of a proxy, so do not take `data` for something secret or proven.
+- The server has to reach orchestration-api at its public address: with a route to that network, and with a certificate that it trusts when the address is `https`.
+- An update that changes the server does not wait again. Give the handle and the condition other names in the template when it has to.
 
 **Template functions:** `get_param` (also `[name, key, ...]`), `get_resource`, `get_attr`, `str_replace`, `list_join`, `if`. `conditions` with `equals`, `not`, `and`, `or`; `condition` on a resource or output leaves it out. Other functions of HOT are refused. Every template has `OS::stack_name`, `OS::stack_id` and `OS::project_id`.
 

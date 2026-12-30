@@ -243,7 +243,7 @@ cloudx load-balancer l7rule create POLICY --type HEADER --key X-Env --compare-ty
 
 All options: [load-balancer.md](load-balancer.md) and [orchestration-vpc-bgp.md](orchestration-vpc-bgp.md#2-auto-scaling-group-orchestration-orchestration-api---port-8013).
 
-`cloudx stack --help` shows the orchestration (Heat-like) commands.
+`cloudx stack --help` shows the orchestration (Heat-like) commands; the templates are in [orchestration-vpc-bgp.md](orchestration-vpc-bgp.md#stacks-cloudx-stack).
 
 ### Platform services
 
