@@ -105,6 +105,7 @@ export default function DatabaseDetailPage() {
             { label: 'Database', value: <DatabaseHealth instance={instance} /> },
             { label: 'Engine', value: `${instance.engine}${instance.version ? ` ${instance.version}` : ''}` },
             ...(endpointsOf(instance).length ? endpointsOf(instance) : [['Endpoint', '-']]).map(([label, value]) => ({ label, value })),
+            ...(instance.role === 'replica' ? [{ label: 'Role', value: 'Replica' }] : []),
             { label: 'Administrator', value: instance.admin_user },
             { label: 'Allowed network', value: instance.allowed_cidr || '-' },
             { label: 'Connections', value: instance.connections == null ? '-' : `${instance.connections} of ${instance.max_connections}` },
