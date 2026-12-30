@@ -28,7 +28,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import (
-    JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, func, select
+    JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, false, func, select
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
@@ -84,6 +84,10 @@ class ScalingGroup(Base):
     load_balancer_port: Mapped[int | None] = mapped_column(Integer, nullable=True)   # None: that of the pool
     drain_seconds: Mapped[int] = mapped_column(Integer, default=30, server_default="30")
     desired_instances: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    replace_broken: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # on for new groups; a new server has none of the old one's data
+    health_check: Mapped[str] = mapped_column(String(16), default="server", server_default="server")   # or load-balancer: that of its pool too
+    grace_seconds: Mapped[int] = mapped_column(Integer, default=300, server_default="300")   # that a new server has to get ready
+    refresh: Mapped[dict | None] = mapped_column(JSON, nullable=True)   # the newest one, see health.py
     scale_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)   # why it has not the number that is wanted yet
     scale_cpu: Mapped[float | None] = mapped_column(Float, nullable=True)
     problem: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -103,6 +107,10 @@ class ScalingGroup(Base):
     @property
     def server_count(self) -> int:
         return len(scaling.staying(self))
+
+    @property
+    def outdated_count(self) -> int:
+        return sum(m.template_version != self.template_version for m in scaling.staying(self))
 
 
 class GroupTemplate(Base):
@@ -141,9 +149,20 @@ class ScalingGroupInstance(Base):
     leaves_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)   # draining until then
     leave_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     leave_cpu: Mapped[float | None] = mapped_column(Float, nullable=True)
+    leave_action: Mapped[str | None] = mapped_column(String(16), nullable=True)   # for the history
+    detached: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # it leaves the group and is not deleted
+    protected: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # the group never deletes it
+    replacement: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())   # nobody asked for one more
+    ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)   # since when it is known to work
+    broken_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    problem: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     group: Mapped["ScalingGroup"] = relationship("ScalingGroup", back_populates="instances")
+
+    @property
+    def ready(self) -> bool:
+        return self.ready_at is not None and self.broken_since is None
 
 
 class ScalingHistory(Base):
@@ -213,6 +232,8 @@ def on_shutdown():
 GroupName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[^\x00-\x1f\x7f]+$")]
 Pause = Annotated[int, Field(ge=0, le=7 * 86400)]
 MAX_SERVERS = 1000
+Grace = Annotated[int, Field(ge=10, le=86400)]
+HealthCheck = Literal["server", "load-balancer"]
 Ref = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 
 
@@ -244,6 +265,9 @@ class ScalingGroupIn(TemplateFields):
     load_balancer_port: int | None = Field(None, ge=1, le=65535)
     drain_seconds: int = Field(30, ge=0, le=3600)
     zones: list[Ref] = Field(default_factory=list, max_length=20)
+    replace_broken: bool = True
+    health_check: HealthCheck = "server"
+    grace_seconds: Grace = 300
 
     @model_validator(mode="after")
     def _limits(self):
@@ -253,6 +277,8 @@ class ScalingGroupIn(TemplateFields):
             raise ValueError("desired_instances is not between min_instances and max_instances")
         if self.load_balancer_port and not self.load_balancer_pool_id:
             raise ValueError("load_balancer_port is for a group with a load_balancer_pool_id")
+        if self.health_check == "load-balancer" and not self.load_balancer_pool_id:
+            raise ValueError("health_check load-balancer is for a group with a load_balancer_pool_id")
         return self
 
 
@@ -269,6 +295,9 @@ class ScalingGroupUpdate(TemplateFields):
     target_cpu_percent: int | None = Field(None, ge=1, le=100)
     cooldown_seconds: Pause | None = None
     scale_in_cooldown_seconds: Pause | None = None
+    replace_broken: bool | None = None
+    health_check: HealthCheck | None = None
+    grace_seconds: Grace | None = None
 
 
 class ScalingGroupInstanceOut(BaseModel):
@@ -280,11 +309,23 @@ class ScalingGroupInstanceOut(BaseModel):
     port_id: str | None
     status: str
     zone: str | None
-    template_version: int
+    template_version: int   # 0: it was brought in
+    ready: bool   # it is known to work
+    protected: bool
+    problem: str | None   # why it is `error`
+    broken_since: datetime | None
     created_at: datetime
 
     class Config:
         from_attributes = True
+
+
+class RefreshOut(BaseModel):
+    status: Literal["running", "done", "failed", "cancelled"]
+    at_once: int
+    started_at: datetime
+    finished_at: datetime | None
+    message: str | None
 
 
 class ScalingGroupOut(BaseModel):
@@ -313,6 +354,11 @@ class ScalingGroupOut(BaseModel):
     load_balancer_port: int | None
     drain_seconds: int
     zones: list[str] | None
+    replace_broken: bool
+    health_check: str
+    grace_seconds: int
+    outdated_count: int   # servers that were not made from the newest template
+    refresh: RefreshOut | None   # the newest one
     is_active: bool
     status: str
     created_at: datetime
@@ -369,6 +415,8 @@ def _scaled(change, *args, **kw):
         return change(*args, **kw)
     except scaling.Refused as exc:
         raise HTTPException(status_code=400 if exc.limit else 409, detail=str(exc)) from exc
+    except scaling.Unknown as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except scaling.Failed as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -516,6 +564,8 @@ def update_scaling_group(user: Caller("group:update"), group_id: str, data: Scal
         raise HTTPException(status_code=409, detail="The scaling group is being deleted")
     if given.get("name", group.name) != group.name and db.scalar(select(ScalingGroup.id).where(ScalingGroup.name == given["name"], ScalingGroup.project_id == group.project_id).limit(1)):
         raise HTTPException(status_code=409, detail=f"Scaling group '{given['name']}' already exists")
+    if given.get("health_check") == "load-balancer" and not group.load_balancer_pool_id:
+        raise HTTPException(status_code=400, detail="health_check load-balancer is for a group with a pool")
     changed = _new_version(group, _of_template(given))
     for field, val in given.items():
         if field in ScalingGroup.__table__.columns and getattr(group, field) != val:
@@ -559,7 +609,7 @@ def delete_scaling_group(user: Caller("group:delete"), group_id: str, db: DB, ke
     """Its servers go with it, unless they are kept. What cannot go now is deleted by the upkeep; until then the group is `deleting`."""
     ref = _own_group(db, user, group_id).id
     db.rollback()
-    scaling.delete_group(ref, keep_servers, user)
+    _scaled(scaling.delete_group, ref, keep_servers, user)
 
 
 class ScaleTo(BaseModel):
@@ -603,6 +653,78 @@ def list_group_templates(user: Caller("template:list"), group_id: str, db: DB):
 @app.get("/orchestration/scaling-groups/{group_id}/instances", response_model=list[ScalingGroupInstanceOut])
 def list_group_instances(user: CallerOrWorker("server:list"), group_id: str, db: DB):
     return sorted(_own_group(db, user, group_id).instances, key=lambda m: m.created_at)
+
+
+class ProtectIn(BaseModel):
+    protected: bool
+
+
+@app.put("/scaling-groups/{group_id}/instances/{server}", response_model=ScalingGroupInstanceOut)
+@app.put("/orchestration/scaling-groups/{group_id}/instances/{server}", response_model=ScalingGroupInstanceOut)
+def protect_server(user: Caller("server:protect"), group_id: str, server: str, data: ProtectIn, db: DB):
+    """The group never deletes a protected server: not to get smaller, not in a refresh, and not when it is broken."""
+    ref = _own_group(db, user, group_id).id
+    db.rollback()
+    return _scaled(scaling.protect, ref, server, data.protected)
+
+
+class AttachIn(BaseModel):
+    server: Ref
+    protected: bool = True   # it was not made for the group, so the group does not delete it unasked
+
+
+@app.post("/scaling-groups/{group_id}/attach", response_model=ScalingGroupOut)
+@app.post("/orchestration/scaling-groups/{group_id}/attach", response_model=ScalingGroupOut)
+def attach_server(user: Caller("server:attach"), group_id: str, data: AttachIn, db: DB, request: Request):
+    """Bring in a server that is there already; the group has one more from then on."""
+    group = _own_group(db, user, group_id)
+    ref, project = group.id, group.project_id
+    db.rollback()
+    server = _scaled(scaling.ask, _headers(request), "GET", "compute", f"/servers/{path_ref(data.server)}")
+    if not server or server.get("project_id") != project:
+        raise HTTPException(status_code=400, detail=f"server '{data.server}' not found in the project of the group")
+    if server["status"] != "ACTIVE":
+        raise HTTPException(status_code=409, detail=f"The server has to be ACTIVE; it is {server['status']}")
+    _scaled(scaling.attach, ref, server, data.protected, user)
+    return _own_group(db, user, ref)
+
+
+class DetachIn(BaseModel):
+    server: Ref
+    replace: bool = False
+
+
+@app.post("/scaling-groups/{group_id}/detach", response_model=ScalingGroupOut)
+@app.post("/orchestration/scaling-groups/{group_id}/detach", response_model=ScalingGroupOut)
+def detach_server(user: Caller("server:detach"), group_id: str, data: DetachIn, db: DB):
+    """Take a server out of the group and its pool. It is not deleted; the group has one less, or makes another one with `replace`."""
+    ref = _own_group(db, user, group_id).id
+    db.rollback()
+    _scaled(scaling.detach, ref, data.server, data.replace, user)
+    return _own_group(db, user, ref)
+
+
+class RefreshIn(BaseModel):
+    at_once: int | None = Field(None, ge=1, le=MAX_SERVERS)   # none: a tenth of the group
+
+
+@app.post("/scaling-groups/{group_id}/refresh", response_model=ScalingGroupOut)
+@app.post("/orchestration/scaling-groups/{group_id}/refresh", response_model=ScalingGroupOut)
+def refresh_group(user: Caller("group:refresh"), group_id: str, data: RefreshIn, db: DB):
+    """Renew the servers that were not made from the newest template, some at a time; `refresh` in the group says how far it is."""
+    ref = _own_group(db, user, group_id).id
+    db.rollback()
+    _scaled(scaling.refresh, ref, data.at_once, user)
+    return _own_group(db, user, ref)
+
+
+@app.delete("/scaling-groups/{group_id}/refresh", response_model=ScalingGroupOut)
+@app.delete("/orchestration/scaling-groups/{group_id}/refresh", response_model=ScalingGroupOut)
+def cancel_refresh(user: Caller("group:refresh"), group_id: str, db: DB):
+    ref = _own_group(db, user, group_id).id
+    db.rollback()
+    _scaled(scaling.cancel_refresh, ref, user)
+    return _own_group(db, user, ref)
 
 
 @app.get("/scaling-groups/{group_id}/history", response_model=list[ScalingHistoryOut])

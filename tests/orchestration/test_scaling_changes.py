@@ -97,6 +97,8 @@ def cloud(env, monkeypatch):  # noqa: F811
     c.events = []
     monkeypatch.setattr(s, "publish_event", lambda kind, payload: c.events.append((kind, payload)))
     monkeypatch.setattr(s, "_listing", lambda age=10: {x["id"]: dict(x) for x in c.servers.values()})
+    nodes = s.health.nodes
+    monkeypatch.setattr(s.health, "nodes", lambda age: nodes(0))
     api = threading.Lock()   # sqlite
 
     def http(method):
@@ -115,7 +117,7 @@ def cloud(env, monkeypatch):  # noqa: F811
 
     client.delete("/scaling-groups/g1?keep_servers=true")
     c.events.clear()
-    c.make_group = lambda **k: _ok(client.post("/scaling-groups", json={**BODY, "drain_seconds": 0, **k}))
+    c.make_group = lambda **k: _ok(client.post("/scaling-groups", json={**BODY, "drain_seconds": 0, "replace_broken": False, **k}))   # test_scaling_health.py has those that replace
     c.set = lambda g, **k: client.patch(f"/scaling-groups/{g['id']}", json=k)
     c.scale = lambda g, n: client.post(f"/scaling-groups/{g['id']}/scale", json={"desired_instances": n})
     c.show = lambda g: client.get(f"/scaling-groups/{g['id']}").json()

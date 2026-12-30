@@ -368,9 +368,13 @@ _PROJECT_USER_ACTIONS = (
     "scaling-group:group:show",
     "scaling-group:group:update",
     "scaling-group:group:scale",
+    "scaling-group:group:refresh",
     "scaling-group:group:delete",
     "scaling-group:template:list",
     "scaling-group:server:list",
+    "scaling-group:server:protect",
+    "scaling-group:server:attach",
+    "scaling-group:server:detach",
     "scaling-group:history:list",
     # k8s-engine
     "k8s:template:create",
