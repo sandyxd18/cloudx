@@ -10,6 +10,7 @@ from .models import LoadBalancer, new_id
 
 log = logging.getLogger("load-balancer-api")
 OWNER, SIDE = "cloudx:loadbalancer", "cloudx:loadbalancer:side"
+PORT_TIMEOUT = 60   # seconds: networking makes a port with several calls to OVN, each of which may wait for its turn
 _rpc = None
 
 
@@ -66,24 +67,26 @@ def segment_hosts(network: str, subnet_id: str | None, caller: dict) -> list[str
     return segments.ask(net, params)
 
 
-def _give_back(port_id: str) -> None:
+def _give_back(port: str) -> None:
+    """By its id, or by its name, which no other port has."""
     try:
-        remove(f"/ports/{port_id}")
+        remove(f"/ports/{port}")
     except Exception as exc:
-        log.warning("port %s of a load balancer that was not made is still there: %s", port_id, exc)
+        log.warning("port %s of a load balancer that was not made is still there: %s", port, exc)
 
 
 def allocate_vip(network_id: str, subnet_id: str | None, current: dict, host: str | None = None) -> dict:
     """Allocate the VIP port as the caller and look up what the data plane needs to answer for it (switch, mask, gateway).
     `host`, the node of an ALB: on a routed network the VIP takes the subnet of the segment that node reaches."""
-    port = None
+    port, asked = None, None
     try:
         payload = {"name": f"lb-vip-{new_id()}", "network": network_id, "device_owner": OWNER}
         if host:
             payload["host"] = host
         if subnet_id:
             payload["fixed_ips"] = [{"subnet_id": check_subnet(network_id, subnet_id, current)}]
-        port = net("POST", "/ports", caller=current, json=payload)
+        asked = payload["name"]
+        port = net("POST", "/ports", caller=current, json=payload, timeout=PORT_TIMEOUT)
         fixed = next((ip for ip in port["fixed_ips"] if ip.get("subnet_id")), None)
         if not fixed:
             raise HTTPException(400, "the network gives no IPv4 address; a load balancer needs one")
@@ -93,8 +96,8 @@ def allocate_vip(network_id: str, subnet_id: str | None, current: dict, host: st
         return {**port, "ip": fixed["ip_address"], "switch": on.get("ovn_name") or on["name"],
                 "prefix": int(subnet["cidr"].split("/")[1]), "gateway": subnet.get("gateway_ip")}
     except Exception as exc:
-        if port:
-            _give_back(port["id"])
+        if port or (asked and refused(exc) is None):   # without an answer it can have been made all the same
+            _give_back(port["id"] if port else asked)
         if isinstance(exc, HTTPException):
             raise
         if (no := refused(exc)) is not None:
