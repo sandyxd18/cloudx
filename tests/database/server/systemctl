@@ -1,0 +1,33 @@
+#!/bin/bash
+# The few things that the agent and the setup script ask of systemd, for one engine in a container.
+ENV=/run/fake-systemd-env
+case "$1" in
+  set-environment) shift; printf 'export %q\n' "$@" > $ENV; exit 0;;
+  unset-environment) rm -f $ENV; exit 0;;
+  daemon-reload|enable|disable|reload) exit 0;;
+  kill) pkill -KILL -x mariadbd; while pgrep -x mariadbd >/dev/null; do sleep .1; done; exit 0;;
+esac
+what=$1; unit=$2
+case "$unit" in
+  postgresql*)
+    up() { pg_ctlcluster 16 main status >/dev/null 2>&1; }
+    start() { up || pg_ctlcluster 16 main start; }
+    stop() { ! up || pg_ctlcluster 16 main stop -m fast; };;
+  mariadb*)
+    up() { pgrep -x mariadbd >/dev/null; }
+    start() {
+      up && return 0
+      [ -f $ENV ] && . $ENV
+      install -d -o mysql /run/mysqld
+      setsid mariadbd --user=mysql $MYSQLD_OPTS >/dev/null 2>&1 </dev/null &
+      for i in $(seq 300); do mariadb -e "select 1" >/dev/null 2>&1 && return 0; up || [ $i -lt 10 ] || return 1; sleep .1; done; return 1; }
+    stop() { ! up || pkill -TERM -x mariadbd; while up; do sleep .1; done; };;
+  *) exit 0;;
+esac
+case "$what" in
+  start) start && rm -f /run/failed || { touch /run/failed; exit 1; };;
+  stop) stop;;
+  restart) stop; start && rm -f /run/failed || { touch /run/failed; exit 1; };;
+  is-failed) [ -e /run/failed ];;
+  is-active) if up; then echo active; else echo inactive; exit 3; fi;;
+esac
