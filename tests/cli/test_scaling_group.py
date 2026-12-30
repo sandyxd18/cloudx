@@ -125,3 +125,27 @@ def test_single_servers(run):
     assert run.calls == [("put", f"{URL}/web/instances/a%20b", {"protected": True}), ("put", f"{URL}/web/instances/s", {"protected": False}),
                          ("post", f"{URL}/web/attach", {"server": "s", "protected": True}), ("post", f"{URL}/web/attach", {"server": "s", "protected": False}),
                          ("post", f"{URL}/web/detach", {"server": "s", "replace": False}), ("post", f"{URL}/web/detach", {"server": "s", "replace": True})]
+
+
+def test_schedules(run):
+    run("scaling-group", "schedule", "add", "my web", "--cron", "0 8 * * 1-5", "--timezone", "Asia/Jakarta", "--min", "4")
+    run("scaling-group", "schedule", "add", "web", "--cron", "0 18 * * *", "--min", "0", "--max", "2", "--desired", "1")
+    run("scaling-group", "schedule", "list", "web")
+    run("scaling-group", "schedule", "delete", "web", "s1")
+    assert run.calls == [("post", f"{URL}/my%20web/schedules", {"cron": "0 8 * * 1-5", "timezone": "Asia/Jakarta", "min_instances": 4}),
+                         ("post", f"{URL}/web/schedules", {"cron": "0 18 * * *", "timezone": "UTC", "min_instances": 0, "max_instances": 2, "desired_instances": 1}),
+                         ("get", f"{URL}/web/schedules", None), ("delete", f"{URL}/web/schedules/s1", None)]
+
+
+@pytest.mark.parametrize("change, body", [("+2", {"change": "add", "amount": 2, "unit": "servers"}), ("-50%", {"change": "remove", "amount": 50, "unit": "percent"})])
+def test_webhooks(run, change, body):
+    run("scaling-group", "webhook", "create", "web", "--change", change, "--name", "ci")
+    run("scaling-group", "webhook", "list", "web")
+    run("scaling-group", "webhook", "delete", "web", "w1")
+    assert run.calls == [("post", f"{URL}/web/webhooks", {"name": "ci", **body}), ("get", f"{URL}/web/webhooks", None), ("delete", f"{URL}/web/webhooks/w1", None)]
+
+
+@pytest.mark.parametrize("change", ["2", "+0", "+", "+2x", "-101%", "+1001"])
+def test_a_change_that_is_none(run, change):
+    run("scaling-group", "webhook", "create", "web", "--change", change, ok=False)
+    assert run.calls == []
