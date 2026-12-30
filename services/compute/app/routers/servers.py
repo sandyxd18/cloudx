@@ -20,7 +20,7 @@ from ..lookups import (
     require_server_group,
     server_port_name,
 )
-from ..models import Server, ServerTag, new_id
+from ..models import Keypair, Server, ServerTag, new_id
 from ..schemas import ServerIn, ServerUserDataIn
 from ..serializers import obj_to_dict, server_to_dict
 from ..service import (
@@ -132,7 +132,7 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
     trusted = trusted_certificates(payload.trusted_image_certificates, current) if payload.image else None
     backend = selected_backend(payload.backend)
     keypair_ref = payload.key_name or payload.keypair
-    keypair = require_keypair(db, keypair_ref, current) if keypair_ref else None
+    keypair = Keypair(name=keypair_ref, public_key=payload.public_key) if payload.public_key else require_keypair(db, keypair_ref, current) if keypair_ref else None
     flavor = require_flavor(db, payload.flavor, current)
     _check_project_quota(db, project_id, flavor.vcpus, flavor.ram_mb, count=payload.min_count)
     db.commit()  # lets go of the domain quota lock: block-store and networking take the same one for the volume and the ports
