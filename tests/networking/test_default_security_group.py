@@ -59,7 +59,7 @@ def test_the_ssh_and_icmp_switches_apply_to_both_families(boot, monkeypatch):
 
 def _matches(calls):
     """The match string of every ACL added to a port group: acl-add PG DIRECTION PRIORITY MATCH ACTION."""
-    return [a[6] for a in calls if a[:3] == ("--type=port-group", "--may-exist", "acl-add")]
+    return [a[i + 4] for a in calls for i, word in enumerate(a) if word == "acl-add"]
 
 
 def test_the_acls_for_ipv6_use_plain_ip6_and_icmp6(boot):

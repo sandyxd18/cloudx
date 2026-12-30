@@ -17,7 +17,7 @@ def net(monkeypatch, tmp_path):
     monkeypatch.setenv("ANTI_SPOOFING", "enforce")
     n, _ = networking_peer(monkeypatch, tmp_path)
     n.calls = []
-    monkeypatch.setattr(n.ovn_cli, "ovn", lambda *a, **k: n.calls.append(a) or ("_uuid : u-1" if "Logical_Switch_Port" in a else ""))
+    monkeypatch.setattr(n.ovn_cli, "ovn", lambda *a, **k: n.calls.append(a) or ("_uuid : u-1" if "Logical_Switch_Port" in a else a[-1].removeprefix("name=") if a[-1].startswith("name=") else ""))
     n.app.dependency_overrides[require_auth] = lambda: dict(P2)
     n.api = TestClient(n.app, raise_server_exceptions=False)
     r = n.api.post("/ports", json={"name": "vip", "network": "net-p2", "device_owner": "cloudx:loadbalancer"}, headers=ON_BEHALF)
