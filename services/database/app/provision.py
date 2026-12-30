@@ -25,7 +25,7 @@ from shared.events import about
 from shared.refs import path_ref
 
 log = logging.getLogger("database-api")
-SERVICES = {"net": "network", "compute": "compute", "block": "volume", "file": "file-store", "container": "container", "object": "object-store"}
+SERVICES = {"net": "network", "compute": "compute", "block": "volume", "file": "file-store", "container": "container", "object": "object-store", "lb": "load-balancer", "placement": "placement"}
 POLL = 5  # seconds between status polls (tests set 0)
 TIMEOUT = {"vm": 900, "container": 300, "step": 300, "backup": 3600, "recover": 6 * 3600}
 IMAGES = {"postgresql": "postgres:16", "mariadb": "mariadb:11"}
@@ -268,10 +268,11 @@ def _build(sf, Inst, iid, api, s):
         nfs = f"{sn['ip']}:/{share_id}"
     token = secrets.token_urlsafe(24)
     up(token_hash=token_hash(token))
-    user_data = render(engine, storage, s["password"], f"{s['public_url']}/internal/db-agent/{iid}", token, cidr=cidr, nfs=nfs, restore=bool(s.get("restore")), recover=bool(s.get("recover")))
+    user_data = render(engine, storage, s.get("password"), f"{s['public_url']}/internal/db-agent/{iid}", token, cidr=cidr, nfs=nfs, restore=bool(s.get("restore")),
+                       recover=bool(s.get("recover")), replica=bool(s.get("replica")))
     srv = api.call("compute", "POST", "/servers", {"name": name, "image": s["image"], "flavor": s["flavor"],
                                                    "network": s["network_id"], "security_groups": [sg["id"]],
-                                                   "user_data": user_data})
+                                                   "user_data": user_data, **({"apart_from": s["apart_from"]} if s.get("apart_from") else {})})
     up(server_id=srv["id"])
 
     def server_active():
@@ -281,6 +282,8 @@ def _build(sf, Inst, iid, api, s):
         return d if d["status"] == "ACTIVE" and d.get("ip_address") else None
     d = wait_for(server_active, TIMEOUT["vm"], "the server")   # its image may have to be copied first
     up(ip=d["ip_address"])
+    if s.get("joined"):   # its primary lets it in from now on
+        s["joined"]()
     if vol:
         wait_for(volume_there, TIMEOUT["step"], "the volume")
         api.call("block", "POST", f"/volumes/{vol['id']}/attach", {"server": srv["id"]})
@@ -379,11 +382,16 @@ def teardown(sf, Inst, iid: str, api) -> None:
         me = wait(lambda: _claim(sf, Inst, iid, ("deleting", "error")), TIMEOUT["step"], "the work on it to stop")
         with _working(sf, Inst, iid, me):
             _upd(sf, Inst, iid, status="deleting", error=None)
-            _teardown(sf, Inst, iid, api)
+            clear(sf, Inst, iid, api)
+            _forget(sf, Inst, iid)
     except Exception as exc:  # best-effort: keep the row (status error) so delete can be retried
         _fail(sf, Inst, iid, exc)
 
-def _teardown(sf, Inst, iid, api):
+def clear(sf, Inst, iid, api):
+    """Delete all that an instance is made of, but its row."""
+    from . import replicas
+    replicas.dissolve(sf, Inst, iid, api)
+    replicas.forget_copy(sf, Inst, iid, api)
     with sf() as db:
         row = db.get(Inst, iid)
         r = {k: getattr(row, k) for k in ("server_id", "container_id", "volume_id", "share_id", "share_net_id", "rule_id", "sg_id")}
@@ -419,7 +427,9 @@ def _teardown(sf, Inst, iid, api):
             except Failure:
                 return False
         wait(del_sg, TIMEOUT["step"], "the security group to be deletable")
-        _upd(sf, Inst, iid, sg_id=None)
+        _upd(sf, Inst, iid, sg_id=None, rules=None)
+
+def _forget(sf, Inst, iid):
     with sf() as db:
         db.execute(text("DELETE FROM db_tasks WHERE instance_id = :i"), {"i": iid})
         row = db.get(Inst, iid)

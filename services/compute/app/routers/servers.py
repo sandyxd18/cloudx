@@ -24,6 +24,7 @@ from ..models import Server, ServerTag, new_id
 from ..schemas import ServerIn, ServerUserDataIn
 from ..serializers import obj_to_dict, server_to_dict
 from ..service import (
+    Apart,
     segment_hosts,
     _check_project_quota,
     claim_host,
@@ -135,7 +136,9 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
     flavor = require_flavor(db, payload.flavor, current)
     _check_project_quota(db, project_id, flavor.vcpus, flavor.ram_mb, count=payload.min_count)
     db.commit()  # lets go of the domain quota lock: block-store and networking take the same one for the volume and the ports
-    group = require_server_group(db, payload.server_group, current) if payload.server_group else None
+    if payload.server_group and payload.apart_from:
+        raise HTTPException(status_code=400, detail="name a server group, or the servers to be apart from")
+    group = require_server_group(db, payload.server_group, current) if payload.server_group else Apart(payload.apart_from, project_id) if payload.apart_from else None
     lease = _lease_for(payload.lease_id, current, flavor) if payload.lease_id else None
     networking_url = networking_api_url()
     block_store_api_url()

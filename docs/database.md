@@ -82,7 +82,7 @@ For a VM: another flavor, a larger volume (block storage), or both. The server s
 
 - `max_databases` (10) is a quota of the project, and of the domain. Servers and volumes of an instance count in their own quotas too.
 - The actions are `database:*`, see [policy.md](policy.md). A rule on `database:instance:reset_password` decides who can become the administrator of a database.
-- Events are `database.*`, and the metrics `db_up`, `db_connections`, `db_connections_percent` and `db_disk_percent` (every 30 seconds) can be used in alarms, see [telemetry-billing-events.md](telemetry-billing-events.md).
+- Events are `database.*`, and the metrics `db_up`, `db_connections`, `db_connections_percent`, `db_disk_percent` and, of a replica, `db_replica_lag` (every 30 seconds) can be used in alarms, see [telemetry-billing-events.md](telemetry-billing-events.md).
 
 ## An image with the packages
 
@@ -165,6 +165,47 @@ In a bucket `cloudx-db-<instance id>` of the project, compressed. They count in 
 They wait on the disk of the database, and `pitr.error` says why. After 10 minutes there is an event `database.pitr.error`. When the disk is 90% full and they still cannot be sent, the agent deletes them, so that the database goes on; a new range begins then.
 
 An administrator of the database can switch its logs off in SQL (`ALTER SYSTEM` in PostgreSQL, `SET sql_log_bin = 0` in MariaDB). What is done so cannot be brought back. MariaDB has to be 10.8 or newer (Ubuntu 24.04 has 10.11).
+
+## Replicas
+
+VM + block instances with an agent. A replica is another instance with a copy of the primary that gets every change from it (streaming replication in PostgreSQL, GTID in MariaDB). Programs can read from it, and it can become the primary when it is told to. That never happens by itself.
+
+```
+cloudx database replica create <instance> <name>
+cloudx database replica list <instance>
+cloudx database promote <replica>
+cloudx database replica rebuild <replica>
+```
+
+- A primary has three replicas at most. Each is a server and a volume like those of the primary (`--flavor` gives it another flavor, `--image` another image when that of the primary is gone; the version of the engine has to be the same), on another compute node while one has room. It counts in `max_databases` and in the quotas of servers and volumes.
+- The copy is a backup of the volume, so it takes as long as one. The primary goes on meanwhile. MariaDB restarts once for its first replica, unless [logs are kept](#a-point-in-time) already.
+- Replication is asynchronous: a change is there first on the primary, and on the replicas a moment later. `replica list` shows `lag`, the seconds that a replica is behind, and `replication`: `ok`, `connecting`, `promoting`, `error`, `rebuild` (it cannot follow any more) or `unknown` (its agent is silent).
+- Nobody can write to a replica, the administrator neither. Users, databases, passwords, backups and a point in time are those of the primary, and are refused with `409` on a replica. Settings, size and restart are its own; it begins with the settings of the primary.
+- A replica that is away is waited for: the primary keeps the changes for it, up to a quarter of its disk. After that the replica has to be rebuilt.
+- The volume of a primary can only grow to the size of its replicas: enlarge these first.
+
+### The address
+
+With its first replica the database gets a network load balancer (it counts in that quota). `host` of `database show` is its address from then on, and it stays the same whoever is the primary:
+
+- `host:port` (5432 or 3306) is the primary, for reading and writing.
+- `host:read_port` (5433 or 3307) are the replicas, for reading. While no replica follows, it is the primary.
+
+**Programs have to be given this address once.** The address of before (`own_host`) goes on working until the first promotion. The load balancer stays when the last replica is deleted, and goes with the last instance. When it cannot be made, `address_error` says why, and it is tried again every 30 seconds. The addresses of the clients are kept, so `allowed_cidr` is what decides, as before.
+
+### Another primary
+
+`cloudx database promote <replica>`:
+
+- **The primary answers.** It stops, all its last changes get to the replica, and the replica takes over. Nothing is lost. The primary of before becomes a replica. Programs are cut off for some seconds and have to connect again. When the primary does not stop (a transaction of more than 20 seconds holds MariaDB), or the replica does not get the last changes within a minute, everything stays as it was, and `error` of the replica says why. A replica that is more than 30 seconds behind is refused.
+- **The primary does not answer.** What did not reach the replica is lost. The command says how many seconds that can be, and asks; in the API it is `accept_loss`. Then the server of the primary is powered off and its security group closed, so there are never two primaries. When another replica has more of the changes, that one has to be promoted. The primary of before is shown with `replication: rebuild`: `replica rebuild` makes a new replica in its place.
+- **The node of the primary does not answer.** Then nobody can power off its server, and the promotion is refused. With [instance HA](ha.md) a protected server comes back on another node by itself. Without it, an operator who is certain that the node is off says so with `forced_down`, and the promotion can be asked for again.
+
+The backup schedule, the backups and the kept logs go to the new primary. For a point in time a new range begins with its next backup, so there is a gap between the last log that the primary of before had sent and that backup.
+
+A connection to a server that was powered off is not closed by anybody: the client waits for an answer until its own timeout. Give it one (`connect_timeout` and `tcp_user_timeout` in PostgreSQL clients, a read timeout in those of MariaDB).
+
+A program that keeps its connections open has to test them: one that was made to a replica before it became the primary stays read-only in MariaDB.
 
 ## Automatic cleanup
 

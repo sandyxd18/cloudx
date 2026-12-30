@@ -1,4 +1,7 @@
+import subprocess
+
 import pytest
+import yaml
 from shared.db_cloudinit import PORTS, READY, render
 from shared.db_validate import check_backend_storage, check_cidr, check_engine, check_password, gen_password
 
@@ -72,3 +75,14 @@ def test_render_restore_keeps_the_data(engine):
     fresh = render(engine, "block", "pw1234567890", "http://1.2.3.4:8019/internal/db-agent/x", "tok", cidr="10.0.0.0/24")
     assert ("mysql_install_db --datadir=$DATA/mysql --skip-test-db" in fresh) if engine == "mariadb" else ("pg_createcluster" in fresh)   # else a database for everybody
     assert "RequiresMountsFor=$DATA" in fresh and "RequiresMountsFor=$DATA" in ud
+
+
+@pytest.mark.parametrize("engine", ["postgresql", "mariadb"])
+def test_render_replica_has_no_admin_of_its_own(engine):
+    """Its users are those of the primary, whose password CloudX does not have. It joins before the first start, and the copy is not made empty."""
+    s = render(engine, "block", None, URL, "tok", cidr="10.0.0.0/24", restore=True, replica=True)
+    assert "ALTER USER" not in s and "skip-grant-tables" not in s and "mysql_install_db" not in s and "pg_createcluster" not in s
+    assert "None" not in s and " replica" in s and " recover" not in s
+    for f in yaml.safe_load(s).get("write_files", []):
+        if f["content"].startswith("#!/bin/bash"):
+            assert subprocess.run(["bash", "-n"], input=f["content"], text=True, capture_output=True).stderr == ""

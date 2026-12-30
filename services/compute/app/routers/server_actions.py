@@ -29,6 +29,7 @@ from ..schemas import (
     ServerRescueIn,
     ServerResizeIn,
     ServerSnapshotIn,
+    ServerStopIn,
     VolumeAttachIn,
 )
 from ..serializers import obj_to_dict
@@ -49,11 +50,11 @@ def start_server(ref: str, current: Annotated[dict, Depends(policy.require("comp
 
 
 @router.post("/servers/{ref}/stop")
-def stop_server(ref: str, current: Annotated[dict, Depends(policy.require("compute:server:stop"))], db: DB):
+def stop_server(ref: str, current: Annotated[dict, Depends(policy.require("compute:server:stop"))], db: DB, payload: ServerStopIn | None = None):
     server = require_settled_server(db, ref, current)
     server.status = "STOPPING"
     db.commit()
-    clients.cast_to_worker("stop", server_worker_payload(server))
+    clients.cast_to_worker("stop", {**server_worker_payload(server), "force": bool(payload and payload.force)})
     db.refresh(server)
     return obj_to_dict(server)
 

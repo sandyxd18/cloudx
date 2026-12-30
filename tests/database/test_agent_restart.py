@@ -76,3 +76,11 @@ def test_a_slow_start_is_left_alone(e):
     program.write(e.path, "work = 8M\n")
     a.repair()               # systemd does not say that it failed
     assert e.log == ["is-failed"]
+
+
+def test_the_reason_is_in_what_the_client_says(monkeypatch):
+    """That of MariaDB 10.11.14, which Ubuntu 24.04 has, shows the statement first: a password hash can be in it."""
+    said = "--------------\nALTER USER 'ana'@'%' IDENTIFIED BY PASSWORD '*AB'\n--------------\n\nERROR 1396 (HY000) at line 1: Operation ALTER USER failed for 'ana'@'%'\n"
+    monkeypatch.setattr(program.subprocess, "run", lambda *a, **k: program.subprocess.CompletedProcess(a, 1, "", said))
+    with pytest.raises(RuntimeError, match=r"^ERROR 1396 .* failed for 'ana'@'%'$"):
+        program.sql("mariadb", "ALTER USER")

@@ -43,3 +43,10 @@ def test_revert_resize_calls_revert(monkeypatch):
 
     assert res.exit_code == 0, res.output
     assert calls == [("post", "http://compute.test:8003/servers/vm1/revertResize", None)]
+
+
+def test_a_stop_can_be_forced(monkeypatch):
+    calls = _capture(monkeypatch)
+    for args in ([], ["--force"]):
+        assert CliRunner().invoke(cli, ["server", "stop", "vm1", *args]).exit_code == 0
+    assert calls == [("post", "http://compute.test:8003/servers/vm1/stop", None), ("post", "http://compute.test:8003/servers/vm1/stop", {"force": True})]

@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 MAX_SERVERS_PER_REQUEST = 20
@@ -20,6 +20,7 @@ class ServerIn(BaseModel):
     user_data: str | None = None
     security_groups: list[str] = Field(default_factory=list)
     server_group: str | None = None   # server group id or name
+    apart_from: list[str] = Field(default_factory=list, max_length=20)   # ids of servers: on another node than theirs while one has room
     lease_id: str | None = None       # reservation lease, id or name: the server takes one of its places
     availability_zone: str | None = None
     volume_size: int | None = None    # root volume size override (GB)
@@ -60,6 +61,11 @@ class ServerPasswordIn(BaseModel):
 
 class ServerRebootIn(BaseModel):
     type: str = "soft"  # soft | hard
+
+
+class ServerStopIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    force: bool = False     # the power is cut: the guest is not asked to shut down
 
 
 class ServerGroupIn(BaseModel):

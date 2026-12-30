@@ -70,6 +70,17 @@ def test_a_member_can_still_use_a_server_that_is_not_locked(api):
     assert casts == ["stop"]
 
 
+def test_a_stop_can_be_forced(api, monkeypatch):
+    svc, client, _, _ = api
+    sent = []
+    monkeypatch.setattr(svc.clients, "cast_to_worker", lambda method, payload: sent.append((method, payload["force"])))
+    _server(svc, "ACTIVE")
+    assert client.post("/servers/srv1/stop", json={"force": True}).status_code == 200
+    assert client.post("/servers/srv1/stop").status_code == 200
+    assert client.post("/servers/srv1/stop", json={"hard": True}).status_code == 422
+    assert sent == [("stop", True), ("stop", False)]
+
+
 def test_a_member_can_read_and_unlock_their_own_lock_on_a_locked_server(locked):
     svc, client, _, _ = locked
     svc.app.dependency_overrides[require_auth] = lambda: {**MEMBER, "username": "alice", "sub": "u1"}

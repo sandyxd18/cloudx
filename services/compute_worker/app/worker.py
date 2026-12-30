@@ -153,7 +153,7 @@ def start_server(payload: dict) -> dict:
 
 
 def stop_server(payload: dict) -> dict:
-    libvirt_driver.stop(payload["libvirt_domain_name"])
+    libvirt_driver.stop(payload["libvirt_domain_name"], bool(payload.get("force")))
     return {"status": "SHUTOFF"}
 
 

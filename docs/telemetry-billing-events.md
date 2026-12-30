@@ -108,6 +108,7 @@ A **sample** is everything that was measured of one resource at one time: `{"res
 | `db_connections` | database | count | Open connections |
 | `db_connections_percent` | database | % | Open connections, of the most that its settings allow |
 | `db_disk_percent` | database | % | Use of the disk that holds the data |
+| `db_replica_lag` | database | s | How far a replica is behind its primary; only a replica that is connected has it |
 
 `memory_used_mb` comes from the guest: it needs the balloon driver, which Linux has. Without it the metric is missing. A volume that is attached to several servers is measured at the first one.
 

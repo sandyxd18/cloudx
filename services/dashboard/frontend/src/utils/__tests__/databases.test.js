@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canManage, canPitr, daysProblem, healthOf, objectNameProblem, resizeBody, resizeProblem, settingProblem, settingsChange, settingsForm, timeField, timeProblem, usedPercent } from '../databases.js'
+import { endpointsOf, lossText, replicationOf, canManage, canPitr, daysProblem, healthOf, objectNameProblem, resizeBody, resizeProblem, settingProblem, settingsChange, settingsForm, timeField, timeProblem, usedPercent } from '../databases.js'
 
 const vm = { agent: true, status: 'active', storage: 'block', size_gb: 5, flavor: 'small', health: 'up' }
 
@@ -53,4 +53,17 @@ test('a point in time: who can have it, and which times', () => {
   assert.match(timeProblem(ranges, timeField('2026-12-04T00:00:31Z')), /cannot be restored/)
   assert.match(timeProblem(ranges, timeField('2026-12-02T12:00:00Z')), /cannot be restored/)
   assert.match(timeProblem(ranges, ''), /Choose/)
+})
+
+test('replicas: how they are, where to connect, and what a promotion costs', () => {
+  assert.deepEqual(replicationOf({ replication: 'ok', lag: 0 }), ['success', 'Follows, up to date'])
+  assert.deepEqual(replicationOf({ replication: 'ok', lag: 4.2 }), ['success', 'Follows, 4.2 s behind'])
+  assert.equal(replicationOf({ replication: 'rebuild' })[0], 'error')
+  assert.equal(replicationOf({ replication: null }), null)
+  assert.deepEqual(endpointsOf({ host: '10.0.0.5', port: 5432, read_port: null }), [['Endpoint', '10.0.0.5:5432']])
+  assert.deepEqual(endpointsOf({ host: '10.0.0.9', port: 5432, read_port: 5433 })[1], ['Endpoint for reading', '10.0.0.9:5433'])
+  assert.deepEqual(endpointsOf({ host: null }), [])
+  assert.equal(lossText(0), '')
+  assert.match(lossText(12), /up to 12 seconds/)
+  assert.match(lossText(null), /unknown time/)
 })

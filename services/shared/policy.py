@@ -403,6 +403,10 @@ _PROJECT_USER_ACTIONS = (
     "database:pitr:disable",
     "database:pitr:show",
     "database:pitr:restore",
+    "database:replica:create",
+    "database:replica:list",
+    "database:replica:promote",
+    "database:replica:rebuild",
     # messaging
     "messaging:queue:create",
     "messaging:queue:list",

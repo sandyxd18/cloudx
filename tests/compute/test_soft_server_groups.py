@@ -96,3 +96,14 @@ def test_a_policy_that_nobody_knows_is_refused():
     assert ServerGroupIn(name="g", policy="soft-affinity").policy == "soft-affinity"
     with pytest.raises(ValidationError):
         ServerGroupIn(name="g", policy="anti-afinity")
+
+
+def test_apart_from_some_servers(env):
+    """Those of a database and its replicas, which are in no group."""
+    from services.compute.app.service import Apart
+    env.used("n1", "n2")
+    place = lambda *ids, project="p1": env.svc.claim_host(env.db, "new", "p1", env.flavor, group=Apart(list(ids), project))   # noqa: E731
+    assert place("s0") == "n2" and place("s0", "s1") == "n3"
+    assert place("s0", project="p2") == "n1"          # where the servers of others are is not told
+    env.room -= {"n2", "n3"}
+    assert place("s0", "s1") == "n1"                  # a wish

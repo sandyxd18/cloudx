@@ -27,6 +27,12 @@ class Engine:
     def logs_are_on(self):
         return False
 
+    def role(self):
+        return "primary"
+
+    def serve(self, replicas, group):
+        return {"ready": [r["name"] for r in replicas], "lost": []}
+
     def __getattr__(self, kind):
         def work(**args):
             self.log.append((kind, args))
@@ -61,7 +67,7 @@ def items(g, what):
 
 
 def run(g):
-    while g.agent.step() is None:
+    while g.agent.step() == 0:
         pass
 
 
@@ -115,7 +121,7 @@ def test_what_went_wrong_is_shown_and_can_be_tried_again(g):
 
 def test_an_answer_that_was_lost(g, monkeypatch):
     g.post(f"{g.url}/databases", json={"name": "toko"})
-    assert g.agent.step() is None
+    assert g.agent.step() == 0
     real = g.agent.ask
     monkeypatch.setattr(g.agent, "ask", lambda body: (_ for _ in ()).throw(OSError("away")))
     with pytest.raises(OSError):
@@ -145,7 +151,7 @@ def test_how_the_database_is(g):
 
 
 def test_the_agent_takes_a_new_version(g):
-    assert g.agent.step() is True
+    assert g.agent.step() == program.EVERY
     g.agent.version = "old"
     assert g.agent.step() is False
     p = g.get(f"/internal/db-agent/{g.iid}/agent", headers={"X-Database-Agent": AGENT})
