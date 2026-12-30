@@ -158,7 +158,7 @@ def answers(head) -> bool:
 
 def may_lose(i, head) -> int | None:
     """Of how many seconds changes can be missing, when the primary is dead. None: not known."""
-    if answers(head):
+    if answers(head) or (head.turn and not head.fenced and head.turn["stage"] != "fence"):   # it is stopped for a change that loses nothing
         return 0
     last = (head.member or {}).get("at")
     if not last or not i.synced_at:

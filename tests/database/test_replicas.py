@@ -314,6 +314,23 @@ def test_a_change_of_roles(c):
     assert get(c, c.a)["role"] == "primary" and servers(c, "pool5432") == {c.a}
 
 
+def test_nothing_is_said_to_be_lost_while_the_primary_is_changed(c):
+    """The primary is stopped then, and says so. It is not dead: whoever looks now must not be asked to go on without it."""
+    b = replica(c)
+    rounds(c)
+    assert promote(c, b).status_code == 202
+    seen = []
+    for _ in range(6):
+        with c.m.SessionLocal() as s:
+            head = s.get(c.m.Instance, c.a)
+            if (head.turn or {}).get("stage") in ("freeze", "lead"):
+                head.agent_error = "the database does not run"
+                s.commit()
+                seen.append(c.get(f"/instances/{c.a}/replicas").json()["items"][0]["may_lose"])
+        rounds(c, 1)
+    assert seen and set(seen) == {0} and get(c, b)["role"] == "primary"
+
+
 def test_a_primary_that_does_not_stop_stays(c):
     b = replica(c)
     rounds(c)
