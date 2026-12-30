@@ -160,11 +160,16 @@ def env(monkeypatch, tmp_path):
     orch = importlib.reload(orch)
     importlib.reload(orch.scaling)   # no list of servers of another test
     orch.Base.metadata.create_all(bind=orch.engine)
+    monkeypatch.setattr(orch.scaling, "run_async", lambda do, *args: do(*args))
+    monkeypatch.setattr(orch.scaling, "publish_event", lambda *a: None)
 
     def group(**over):
         with orch.SessionLocal() as db:
-            db.merge(orch.ScalingGroup(**{"id": "g1", "name": "web", "project_id": "p2", "launch_template_id": "default", "flavor_id": "small", "min_instances": 0,
-                                          "image_id": images["p2"]["id"], "network_id": "net-p2", **over}))
+            made = {"image_id": images["p2"]["id"], "flavor_id": "small", "network_id": "net-p2"}
+            made.update({k: over.pop(k) for k in list(over) if k in made or k in orch.GroupTemplate.__table__.columns})
+            db.merge(orch.ScalingGroup(**{"id": "g1", "name": "web", "project_id": "p2", "launch_template_id": "default", "min_instances": 0, "desired_instances": 1, "drain_seconds": 0,
+                                          **{k: made[k] for k in ("image_id", "flavor_id", "network_id")}, **over}))
+            db.merge(orch.GroupTemplate(id="t1", group_id="g1", version=1, **made))
             db.merge(orch.ScalingGroupInstance(id="m1", group_id="g1", server_id="srv-p2", server_name="p2-vm", status="active"))
             db.commit()
 
@@ -172,6 +177,12 @@ def env(monkeypatch, tmp_path):
         with orch.SessionLocal() as db:
             return {i.server_id: i.status for i in db.query(orch.ScalingGroupInstance)}
     group()
+
+    def scale(to):
+        orch.scaling._listed = (0.0, {})
+        orch.scaling.change("g1", "a test", to=to)
+        with orch.SessionLocal() as db:
+            return db.get(orch.ScalingGroup, "g1").problem
 
     def server_rows():
         with svc.SessionLocal() as db:
@@ -185,7 +196,7 @@ def env(monkeypatch, tmp_path):
         return {sid: s.project_id for sid, s in server_rows().items()}
 
     return SimpleNamespace(images=images, seen=seen, server_projects=server_projects, members=members,
-                           svc=svc, net=net, scaling=orch.scaling, group=group, in_group=in_group, headers=lambda: orch.scaling.as_group("g1", "p2"),
+                           svc=svc, net=net, lb=lb, scaling=orch.scaling, group=group, scale=scale, in_group=in_group, headers=lambda: orch.scaling.as_group("g1", "p2"),
                            orch=orch)
 
 
@@ -205,26 +216,41 @@ def test_a_group_without_a_project_acts_as_nobody(env, project):
 
 
 def test_a_new_server_lands_in_the_groups_project(env):
-    env.scaling.add("g1", env.headers(), "more")
+    assert env.scale(2) is None
 
     [new] = set(env.in_group()) - {"srv-p2"}
     assert env.server_projects()[new] == "p2" and env.in_group()[new] == "active"
 
 
-@pytest.mark.parametrize("what", ["image", "network"])
+@pytest.mark.parametrize("what", ["image", "network", "extra network"])
 def test_an_image_or_a_network_of_another_project_creates_nothing(env, what):
-    env.group(**{"image": {"image_id": env.images["p1"]["id"]}, "network": {"network_id": "net-p1"}}[what])
+    env.group(**{"image": {"image_id": env.images["p1"]["id"]}, "network": {"network_id": "net-p1"}, "extra network": {"extra_network_ids": ["net-p1"]}}[what])
     before = env.server_projects()
 
-    with pytest.raises(env.scaling.Failed):
-        env.scaling.add("g1", env.headers(), "more")
+    assert "not found" in env.scale(2)
 
     assert env.server_projects() == before and env.in_group() == {"srv-p2": "active"}
     assert env.seen["released"] == env.seen["claims"]
 
 
+def test_compute_takes_the_key_of_the_template_and_the_wish_to_be_apart(env):
+    """The key pair is not one of the group, which has none; its public key is in the template."""
+    env.group(key_name="laptop", public_key="ssh-ed25519 AAAA me@home", user_data="#cloud-config\n", security_group_ids=["sg-p2"])
+    with env.net.db.SessionLocal() as db:
+        db.add(env.net.models.SecurityGroup(id="sg-p2", name="web", project_id="p2"))
+        db.commit()
+    assert env.scale(2) is None
+    [new] = set(env.in_group()) - {"srv-p2"}
+    with env.svc.SessionLocal() as db:
+        s = db.get(env.svc.Server, new)
+        assert (s.keypair_name, s.public_key_snapshot, s.user_data) == ("laptop", "ssh-ed25519 AAAA me@home", "#cloud-config\n")
+        port = s.port_id
+    with env.net.db.SessionLocal() as db:
+        assert "sg-p2" in str(db.get(env.net.models.Port, port).security_group_ids)
+
+
 def test_removing_a_server_of_the_groups_project(env):
-    env.scaling.remove("g1", env.headers(), "less")
+    assert env.scale(0) is None
 
     with env.svc.SessionLocal() as db:
         assert db.get(env.svc.Server, "srv-p2").status == "DELETING"
@@ -236,45 +262,49 @@ def test_a_server_of_another_project_is_left_alone(env):
         db.get(env.orch.ScalingGroupInstance, "m1").server_id = "srv-p1"
         db.commit()
 
-    env.scaling.remove("g1", env.headers(), "less")   # not found in the group's project: nothing to do
+    env.scale(0)   # not found in the group's project: nothing to do
 
     with env.svc.SessionLocal() as db:
         assert db.get(env.svc.Server, "srv-p1").status == "ACTIVE"
     assert env.in_group() == {}
 
 
-def test_a_server_that_compute_does_not_delete_stays_in_the_group(env):
+def test_a_locked_server_stays_in_the_group(env):
     with env.svc.SessionLocal() as db:
         db.get(env.svc.Server, "srv-p2").locked = True
         db.commit()
 
-    with pytest.raises(env.scaling.Failed, match="409|423"):
-        env.scaling.remove("g1", env.headers(), "less")
-
-    assert env.in_group() == {"srv-p2": "active"}
+    assert "locked" in env.scale(0) and env.in_group() == {"srv-p2": "active"}
 
 
 def test_the_pool_of_the_groups_project_takes_and_drops_servers(env):
-    env.group(load_balancer_pool_id="pool-p2")
-    env.scaling.add("g1", env.headers(), "more")
+    env.group(load_balancer_pool_id="pool-p2", load_balancer_port=8080)
+    assert env.scale(2) is None
     assert len(env.members("pool-p2")) == 2 and set(env.in_group().values()) == {"active"}
 
-    env.scaling.remove("g1", env.headers(), "less")   # the newest one
+    assert env.scale(1) is None   # the newest one goes
     assert env.members("pool-p2") == ["member-p2"] and env.in_group() == {"srv-p2": "active"}
+
+
+def test_the_pool_takes_the_weight_of_a_server_that_drains(env):
+    env.group(load_balancer_pool_id="pool-p2", drain_seconds=30)
+    assert env.scale(0) is None and env.in_group() == {"srv-p2": "draining"} and env.members("pool-p2") == ["member-p2"]
+    with env.lb.SessionLocal() as db:
+        assert db.get(env.lb.Member, "member-p2").weight == 0
 
 
 def test_a_pool_of_another_project_is_left_alone(env, caplog):
     env.group(load_balancer_pool_id="pool-p1")
     with caplog.at_level(logging.WARNING, logger="orchestration-api"):
-        env.scaling.add("g1", env.headers(), "more")
+        assert "not found" in env.scale(2)
 
-    assert "is not in pool pool-p1 yet" in caplog.text and sorted(env.in_group().values()) == ["active", "joining"]
-    env.scaling.delete_group("g1", env.headers(), keep_servers=False)
+    assert sorted(env.in_group().values()) == ["active", "joining"]
+    env.scaling.delete_group("g1", keep_servers=False)
     assert env.members("pool-p1") == ["member-p1"]
 
 
 def test_the_upkeep_with_the_list_that_compute_really_gives(env):
-    env.group(min_instances=2)
+    env.group(min_instances=2, desired_instances=2)
     env.scaling.tend("g1")
     assert len(env.in_group()) == 2 and set(env.in_group().values()) == {"active"}
     with env.svc.SessionLocal() as db:

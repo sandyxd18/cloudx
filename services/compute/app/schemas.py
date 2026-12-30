@@ -16,11 +16,12 @@ class ServerIn(BaseModel):
     networks: list[str] = Field(default_factory=list)
     key_name: str | None = None
     keypair: str | None = None          # frontend alias for key_name
+    public_key: str | None = Field(default=None, max_length=16384)   # the key itself, for who has no key pair here (a scaling group); key_name is then only its label
     backend: str | None = None
     user_data: str | None = None
     security_groups: list[str] = Field(default_factory=list)
     server_group: str | None = None   # server group id or name
-    apart_from: list[str] = Field(default_factory=list, max_length=20)   # ids of servers: on another node than theirs while one has room
+    apart_from: list[str] = Field(default_factory=list, max_length=1000)   # ids of servers: on another node than theirs while one has room
     lease_id: str | None = None       # reservation lease, id or name: the server takes one of its places
     availability_zone: str | None = None
     volume_size: int | None = None    # root volume size override (GB)
@@ -32,6 +33,16 @@ class ServerIn(BaseModel):
     trusted_image_certificates: list[str] | None = Field(default=None, max_length=MAX_TRUSTED_CERTIFICATES)
     min_count: int = Field(default=1, ge=1, le=MAX_SERVERS_PER_REQUEST)
     max_count: int | None = Field(default=None, ge=1, le=MAX_SERVERS_PER_REQUEST)
+
+    @model_validator(mode="after")
+    def _key(self):
+        if self.public_key is not None:
+            self.public_key = self.public_key.strip()
+            if len(self.public_key.split()) < 2 or not self.public_key.isprintable():
+                raise ValueError("public_key must be one line in OpenSSH authorized_keys format")
+            if not (self.key_name or self.keypair):
+                raise ValueError("public_key needs a key_name")
+        return self
 
     @model_validator(mode="after")
     def _counts(self):

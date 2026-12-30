@@ -44,6 +44,7 @@ class QuotaUpdate(BaseModel):
     max_lease_instances: int | None = Field(default=None, ge=0)
     max_clusters: int | None = Field(default=None, ge=0)
     max_databases: int | None = Field(default=None, ge=0)
+    max_scaling_groups: int | None = Field(default=None, ge=0)
 
 
 class DomainQuotaUpdate(QuotaUpdate):

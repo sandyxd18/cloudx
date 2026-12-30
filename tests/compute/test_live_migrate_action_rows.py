@@ -116,12 +116,13 @@ def test_internal_servers_names_the_open_live_migrate_action(wired, internal):  
     _row(svc, "act-old", minutes_ago=5, finished=True)
     _row(svc, "act-1", minutes_ago=3)
     _row(svc, "act-2", minutes_ago=1)
-    _server(svc, "MIGRATING", id="srv2", name="vm2", libvirt_domain_name="cloudx-srv2")  # a cold migrate
+    _server(svc, "MIGRATING", id="srv2", name="vm2", libvirt_domain_name="cloudx-srv2", locked=True)  # a cold migrate
 
     servers = {s["id"]: s for s in client.get("/internal/servers", headers=TOKEN).json()["servers"]}
 
     assert servers["srv1"]["live_migrate_action_id"] == "act-2"
     assert servers["srv2"]["live_migrate_action_id"] is None
+    assert (servers["srv1"]["locked"], servers["srv2"]["locked"]) == (False, True)   # a scaling group lets a locked server be
 
 
 # --- fix round 1: the row is recorded right after MIGRATING, before the payload and the claim --------------------

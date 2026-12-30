@@ -22,8 +22,8 @@ function Control({ field, value, onChange }) {
     return <Multiselect controlId={id} selectedOptions={value.map(v => field.options.find(o => o.value === v) || { value: v, label: v })} options={field.options}
       onChange={({ detail }) => onChange(detail.selectedOptions.map(o => o.value))} placeholder="None" empty="Nothing to choose from" />
   }
-  if (field.kind === 'lines' || field.kind === 'pem') {
-    return <Textarea controlId={id} value={value} onChange={set} rows={field.kind === 'pem' ? 5 : 3} placeholder={field.kind === 'pem' ? '-----BEGIN ...' : undefined} spellcheck={false} />
+  if (['lines', 'pem', 'area'].includes(field.kind)) {
+    return <Textarea controlId={id} value={value} onChange={set} rows={field.kind === 'lines' ? 3 : 5} placeholder={field.kind === 'pem' ? '-----BEGIN ...' : undefined} spellcheck={false} />
   }
   return <Input controlId={id} type={field.kind === 'number' ? 'number' : 'text'} value={value} onChange={set} />
 }

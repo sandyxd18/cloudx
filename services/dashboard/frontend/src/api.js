@@ -196,6 +196,8 @@ export const api = {
   importKeypair: (b) => request('POST', '/compute/keypairs/import', b),
   deleteKeypair: (name) => request('DELETE', `/compute/keypairs/${name}`),
 
+  getAvailabilityZones: () => request('GET', '/compute/os-availability-zone'),
+
   // Compute — Server Groups
   getServerGroups: () => request('GET', '/compute/server-groups'),
   getServerGroup: (id) => request('GET', `/compute/server-groups/${id}`),
@@ -548,6 +550,7 @@ export const api = {
   getLoadBalancerStats: (id) => request('GET', `/load-balancer/load-balancers/${id}/stats`),
   updateListener: (id, b) => request('PUT', `/load-balancer/listeners/${id}`, b),
   deleteListener: (id) => request('DELETE', `/load-balancer/listeners/${id}`),
+  getAllPools: () => request('GET', '/load-balancer/pools'),
   getPools: (lbId) => request('GET', `/load-balancer/pools?load_balancer=${lbId}`),
   updatePool: (id, b) => request('PUT', `/load-balancer/pools/${id}`, b),
   deletePool: (id) => request('DELETE', `/load-balancer/pools/${id}`),
@@ -639,6 +642,9 @@ export const api = {
   // Orchestration & Auto Scaling
   getScalingGroups: () => request('GET', '/orchestration/scaling-groups'),
   getScalingGroup: (id) => request('GET', `/orchestration/scaling-groups/${id}`),
+  updateScalingGroup: (id, b) => request('PATCH', `/orchestration/scaling-groups/${id}`, b),
+  scaleGroup: (id, n) => request('POST', `/orchestration/scaling-groups/${id}/scale`, { desired_instances: n }),
+  getScalingGroupTemplates: (id) => request('GET', `/orchestration/scaling-groups/${id}/templates`),
   createScalingGroup: (b) => request('POST', '/orchestration/scaling-groups', b),
   deleteScalingGroup: (id, keepServers) => request('DELETE', `/orchestration/scaling-groups/${id}${keepServers ? '?keep_servers=true' : ''}`),
   scaleOutGroup: (id) => request('POST', `/orchestration/scaling-groups/${id}/scale-out`, {}),

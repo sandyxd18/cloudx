@@ -359,11 +359,11 @@ def test_a_group_needs_limits_that_make_sense(stk, limits):
 
 def test_a_change_of_one_limit_is_checked_against_the_other(stk, monkeypatch):
     m, _ = stk
-    monkeypatch.setattr(m, "_things", lambda request, data: {})
+    monkeypatch.setattr(m, "_things", lambda request, given: given)
     with m.SessionLocal() as db:
         g = m.create_scaling_group(A, m.ScalingGroupIn(name="g", image_id="i", flavor_id="f", network_id="n", min_instances=2, max_instances=4), db, None)
         with pytest.raises(HTTPException) as e:
-            m.update_scaling_group(A, g.id, m.ScalingGroupUpdate(max_instances=1), db)
+            m.update_scaling_group(A, g.id, m.ScalingGroupUpdate(max_instances=1), db, None)
         assert e.value.status_code == 400
         db.rollback()
         assert db.get(m.ScalingGroup, g.id).max_instances == 4

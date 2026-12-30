@@ -222,7 +222,9 @@ The K3s image has to be built first: [k8s-engine.md](k8s-engine.md).
 
 ```bash
 cloudx scaling-group create web-asg --image ubuntu --flavor small --network app-net \
-    --min-instances 2 --max-instances 10 --target-cpu 75
+    --min-instances 2 --max-instances 10 --target-cpu 75 --key laptop --security-group web
+cloudx scaling-group scale web-asg 5
+cloudx scaling-group instance-list web-asg
 
 cloudx load-balancer create web-lb --network app-net --type alb --wait
 cloudx load-balancer listener create web-lb --name http --port 80
@@ -235,7 +237,7 @@ cloudx load-balancer l7policy create LISTENER --name api --redirect-pool POOL --
 cloudx load-balancer l7rule create POLICY --type HEADER --key X-Env --compare-type EQUAL_TO --value prod
 ```
 
-All options: [load-balancer.md](load-balancer.md).
+All options: [load-balancer.md](load-balancer.md) and [orchestration-vpc-bgp.md](orchestration-vpc-bgp.md#2-auto-scaling-group-orchestration-orchestration-api---port-8013).
 
 `cloudx stack --help` shows the orchestration (Heat-like) commands.
 

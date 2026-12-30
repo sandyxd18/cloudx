@@ -6,17 +6,15 @@ You will create a scaling group, start its first VM, load that VM's CPU until th
 
 ## How it works
 
-- `orchestration-api` stores the scaling groups. `orchestration-worker` (controller) wakes up every 30 seconds, and for each group takes the latest CPU sample of every VM in it from `telemetry-api`.
+- `orchestration-api` stores the scaling groups. `orchestration-worker` (controller) wakes up every 30 seconds, and for each group takes the latest CPU sample of every VM in it from `telemetry-api`. It only decides how many VMs there should be; `orchestration-api` makes and deletes them.
 - `telemetry-worker` (every compute node) samples each VM's CPU, memory, disk and network every 30 seconds and posts the samples to `telemetry-api`.
 - **Scale out** when the average CPU of the group is above `--target-cpu`, one VM at a time, up to `--max-instances`, and not more often than every `--cooldown` seconds.
 - **Scale in** when the average is below half of `--target-cpu` and the group has more than `--min-instances` VMs: the newest VM is deleted (one that is in `ERROR` before it), not more often than every `--scale-in-cooldown` seconds. The CPU of every VM of the group has to be known for that.
-- **Upkeep**, also every 30 seconds: VMs are made until the group has its `--min-instances`; a VM that somebody deleted leaves the group (`lost` in the history) and its pool; a change that a restart interrupted is finished.
+- **Upkeep**, also every 30 seconds: VMs are made until the group has the number it should have, `--min-instances` at first; a VM that somebody deleted leaves the group (`lost` in the history) and its pool; a change that a restart interrupted is finished.
 
 `orchestration-api` makes every change, one at a time per group, so the worker can run on every controller.
 
-One thing that surprises people:
-
-- The group's VMs are created with the group's image, flavor and network only: no key pair, no user data, and no security group is named, so the compute API's default applies.
+Key pair, security groups, user data, zones and a load balancer pool are options of `create`, see [orchestration-vpc-bgp.md](../orchestration-vpc-bgp.md). Without them a VM gets no key pair and the default security group.
 
 ## 1. What has to be running
 
@@ -67,20 +65,20 @@ cloudx scaling-group create web-asg \
     --target-cpu 50 --cooldown 60 --scale-in-cooldown 60
 ```
 
-Note the group `id` it prints (the commands below take the id, not the name). The cooldowns are short so the tutorial moves along; use minutes in real life.
+The commands below take the name of the group or its id. The cooldowns are short so the tutorial moves along; use minutes in real life.
 
 ## 3. Wait for the first VM
 
-The worker makes it, because the minimum is 1:
+It is made at once, because the minimum is 1:
 
 ```bash
-GROUP=<group id>
-sleep 90
+GROUP=web-asg
+sleep 20
 cloudx scaling-group instance-list $GROUP
 cloudx server list
 ```
 
-The VM is named after the group and a part of a random id, `web-asg-asg-3f9c1a07` for example. Wait until its status is `ACTIVE`. `cloudx scaling-group history $GROUP` shows one entry, `scale_out`, reason `The group has 0 servers, its minimum is 1`.
+The VM is named after the group and a part of a random id, `web-asg-asg-3f9c1a07` for example. Wait until its status is `ACTIVE`. `cloudx scaling-group history $GROUP` shows one entry, `scale_out`, reason `The group was made with 1 server`.
 
 > The outputs below are from the run of 2026-10-26, when the first VM was started by hand and the names were made in another way.
 
@@ -136,10 +134,11 @@ In the lab this took about three minutes after the load stopped (one telemetry c
 ## 6. Manual control and updates
 
 ```bash
+cloudx scaling-group scale $GROUP 2           # this many VMs
 cloudx scaling-group scale-out $GROUP         # add one VM now (up to max)
 cloudx scaling-group scale-in $GROUP          # remove one VM now
-cloudx scaling-group update --help            # change min, max, target and the cooldowns
-cloudx scaling-group show $GROUP
+cloudx scaling-group update --help            # change min, max, target, the cooldowns, or what new VMs are made from
+cloudx scaling-group show $GROUP              # `problem` says why a VM cannot be made
 ```
 
 ## Clean up
@@ -154,7 +153,6 @@ cloudx scaling-group delete $GROUP
 
 ## Limits
 
-- A group changes by one VM at a time. For other metrics, or other limits than the target CPU and half of it, let alarms change the group: create it with `--no-target-cpu` and see [Alarms](../telemetry-billing-events.md#alarms).
+- The CPU target changes a group by one VM at a time. For other metrics, or other limits than the target CPU and half of it, let alarms change the group: create it with `--no-target-cpu` and see [Alarms](../telemetry-billing-events.md#alarms).
 - The worker looks at the latest sample of each VM, so a short spike can trigger a scale-out; use the cooldown to damp it.
-- The CLI does not put a group into a load balancer; the API does, with `load_balancer_pool_id`. The VMs then go into the pool and leave it by themselves.
 - Lab size: the nodes have 3.7 GB RAM, so the group was kept to two `tiny` VMs.

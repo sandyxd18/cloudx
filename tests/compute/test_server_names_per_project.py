@@ -120,3 +120,18 @@ def test_another_users_key_cannot_be_used(env, who):
     for ref in ("deploy", kid):
         r = create(env, who, key_name=ref)
         assert r.status_code == 404 and r.json()["detail"] == f"keypair '{ref}' not found"
+
+
+def test_a_server_with_a_key_that_is_no_key_pair(env):
+    """A scaling group brings the key of its template: it has no key pairs, and `key_name` is only the label."""
+    server = create(env, OWNER, key_name="laptop", public_key=f" {PUB_A}\n")
+    assert server.status_code == 201
+    with env.svc.SessionLocal() as db:
+        s = db.get(env.svc.Server, server.json()["id"])
+        assert (s.keypair_name, s.public_key_snapshot) == ("laptop", PUB_A)
+        assert not db.query(env.svc.Keypair).count()   # none was made
+
+
+@pytest.mark.parametrize("given", [{"public_key": PUB_A}, {"public_key": "AAAA", "key_name": "k"}, {"public_key": f"{PUB_A}\n{PUB_B}", "key_name": "k"}, {"public_key": "", "key_name": "k"}])
+def test_a_key_that_is_none(env, given):
+    assert create(env, OWNER, **given).status_code == 422

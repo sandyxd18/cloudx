@@ -35,11 +35,10 @@ def generate_keypair_material(key_type: str = "rsa") -> tuple[str, str]:
     """Generate an SSH key pair. Returns (private_key_pem, public_key_openssh)."""
     if key_type == "ed25519":
         private_key = ed25519.Ed25519PrivateKey.generate()
-        # Ed25519 has no "TraditionalOpenSSL" PKCS1 form — PEM here is PKCS8, which
-        # OpenSSH, PuTTYgen, and every mainstream SSH client accept transparently.
+        # its own format: OpenSSH does not read an Ed25519 key in PKCS8
         private_pem = private_key.private_bytes(
             encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.PKCS8,
+            format=serialization.PrivateFormat.OpenSSH,
             encryption_algorithm=serialization.NoEncryption(),
         ).decode("ascii")
     else:

@@ -129,7 +129,7 @@ def show_pool_member(ref: str, member: str, current: Caller("member:show"), db: 
 
 
 @router.put("/pools/{ref}/members/{member}")
-def update_pool_member(ref: str, member: str, payload: MemberUpdate, current: Caller("member:update"), db: DB):
+def update_pool_member(ref: str, member: str, payload: MemberUpdate, current: Service("member:update"), db: DB):
     given = changes(payload, "weight", "backup")
     pool, lb = pool_of(db, current, ref, change=True)
     m = _member(db, pool, member)
