@@ -238,7 +238,7 @@ def test_delete_container_and_power(db):
     assert db.get("/instances").json()["items"] == [] and db.fake.alive == set()
 
 
-def test_restart_marks_stale_rows(db):
+def test_restart_marks_stale_rows(db, monkeypatch):
     m = db.m
     with m.SessionLocal() as s:
         s.add(m.Instance(id="x", name="x", project_id="p1", engine="postgresql", backend="vm", storage="local",
@@ -246,6 +246,7 @@ def test_restart_marks_stale_rows(db):
         s.commit()
     with m.engine.begin() as cx:
         cx.exec_driver_sql("create table alembic_version_database (version_num varchar)")
+    monkeypatch.setattr(m, "_sweeps", lambda: None)   # its thread would go on, and work in the tests after this one
     with TestClient(m.app):
         pass
     assert db.get("/instances/x").json()["status"] == "error"

@@ -1,6 +1,7 @@
 """Replicas through the API: the real agent program on each server and the real API. The engines, and the other services, are made up."""
 import hashlib
 import re
+import threading
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -531,6 +532,49 @@ def test_a_load_balancer_whose_making_was_not_answered_goes_with_the_instance(c)
     for iid in (b, c.a):
         assert c.delete(f"/instances/{iid}").status_code in (200, 202, 204)
     assert set(c.lbs) == {"other"}
+
+
+def test_a_load_balancer_that_is_being_made_goes_with_the_instance(c, monkeypatch):
+    """The sweep has asked for it, and nothing says so yet, when the group is deleted."""
+    b, call, asked, deleted, made = replica(c), c.fake.call, threading.Event(), threading.Event(), []
+    rounds(c)
+    with c.m.SessionLocal() as s:
+        s.get(c.m.Instance, c.a).balancer = None
+        s.commit()
+    c.lbs.clear()
+
+    def slow(svc, method, path, *more, **kw):
+        if (svc, method, path) == ("lb", "POST", "/load-balancers") and not made:
+            made.append(1)
+            asked.set()
+            deleted.wait(.5)   # nobody deletes the row in the meantime
+        return call(svc, method, path, *more, **kw)
+    monkeypatch.setattr(c.fake, "call", slow)
+    sweep = threading.Thread(target=c.m.tend_groups)
+    sweep.start()
+    assert asked.wait(5)
+    for iid in (b, c.a):
+        assert c.delete(f"/instances/{iid}").status_code == 202
+    deleted.set()
+    sweep.join()
+    assert made and c.lbs == {}
+    assert c.get("/instances").json()["items"] == []
+
+
+def test_a_load_balancer_that_a_dead_controller_asked_for(c):
+    b = replica(c)
+    rounds(c)
+    with c.m.SessionLocal() as s:
+        i = s.get(c.m.Instance, c.a)
+        i.balancer, i.tended_at = None, datetime.utcnow() - timedelta(minutes=3)
+        s.commit()
+    c.lbs.clear()
+    c.lbs["late"] = {"id": "late", "name": its_name(c), "vip_address": "10.0.0.8", "provisioning_status": "ACTIVE"}
+    with c.m.SessionLocal() as s:   # the replica went with that controller
+        s.delete(s.get(c.m.Instance, b))
+        s.commit()
+    assert c.delete(f"/instances/{c.a}").status_code == 202
+    assert c.lbs == {} and c.get("/instances").json()["items"] == []
 
 
 def test_a_load_balancer_that_went_before_it_had_listeners(c):
