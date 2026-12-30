@@ -14,7 +14,7 @@ def database():
 @click.pass_context
 def database_list(ctx):
     _output(_api("get", _u("/instances"), ctx.obj["profile"])["items"], ctx.obj["fmt"],
-            ["id", "name", "engine", "backend", "storage", "host", "port", "status", "health"])
+            ["id", "name", "engine", "role", "backend", "storage", "host", "port", "status", "health"])
 
 @database.command("show")
 @click.argument("ref")
@@ -262,3 +262,53 @@ def restore_to_time(ctx, instance, name, **kw):
     """A new database instance as INSTANCE was at that second"""
     body = {"name": name, **{k: v for k, v in kw.items() if v is not None}}
     _output(_api("post", _u(f"/instances/{instance}/restore-to-time"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+@database.group("replica")
+def replica():
+    """Copies of a VM + block database that can be read from, and can become the primary"""
+
+@replica.command("create")
+@click.argument("instance")
+@click.argument("name")
+@click.option("--flavor", default=None, help="Default: that of the primary")
+@click.pass_context
+def replica_create(ctx, instance, name, flavor):
+    """Three at most. With the first one the database gets an address that stays when the primary changes; see `database show`."""
+    body = {"name": name, **({"flavor": flavor} if flavor else {})}
+    _output(_api("post", _u(f"/instances/{instance}/replicas"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
+
+@replica.command("list")
+@click.argument("instance")
+@click.pass_context
+def replica_list(ctx, instance):
+    """`lag`: seconds behind the primary"""
+    _output(_api("get", _u(f"/instances/{instance}/replicas"), ctx.obj["profile"])["items"], ctx.obj["fmt"],
+            ["id", "name", "status", "replication", "lag", "host", "replication_error"])
+
+@replica.command("rebuild")
+@click.argument("ref")
+@click.option("--flavor", default=None)
+@click.option("--yes", is_flag=True, help="Do not ask")
+@click.pass_context
+def replica_rebuild(ctx, ref, flavor, yes):
+    """A new copy of the primary in the place of a replica that cannot follow any more, such as a primary that was replaced while it was dead"""
+    if not yes:
+        click.confirm("Its server and its volume are deleted, with the changes that only it has. Go on?", abort=True)
+    _output(_api("post", _u(f"/instances/{ref}/rebuild"), ctx.obj["profile"], json={"flavor": flavor} if flavor else {}), ctx.obj["fmt"])
+
+@database.command("promote")
+@click.argument("ref")
+@click.option("--accept-loss", is_flag=True, help="Do not ask when the primary is dead and its last changes are lost")
+@click.pass_context
+def promote(ctx, ref, accept_loss):
+    """Make a replica the primary. While the primary answers, nothing is lost, and it becomes a replica."""
+    profile = ctx.obj["profile"]
+    if not accept_loss:
+        primary = _api("get", _u(f"/instances/{ref}"), profile).get("primary_id")
+        rows = _api("get", _u(f"/instances/{primary}/replicas"), profile)["items"] if primary else []
+        lost = next((r["may_lose"] for r in rows if r["id"] == ref), 0)
+        if lost != 0:
+            time = "an unknown time" if lost is None else f"up to {lost} seconds"
+            click.confirm(f"The primary does not answer. Its server is powered off, and its last changes are lost: those of {time}. Go on?", abort=True)
+            accept_loss = True
+    _output(_api("post", _u(f"/instances/{ref}/promote"), profile, json={"accept_loss": accept_loss}), ctx.obj["fmt"])

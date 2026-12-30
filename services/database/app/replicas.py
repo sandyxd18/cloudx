@@ -251,7 +251,7 @@ def _power_off(api, inner, srv: str) -> None:
         there = {short(host)}
     if short(host) not in there:   # it would stay STOPPING, and no other node could take it over
         raise Failure(f"its server could not be powered off, because the node {host} does not answer. When the node is off for certain, an operator can say so "
-                      f"(forced_down); with instance HA the server comes back on another node by itself")
+                      f"(forced_down); with instance HA a protected server comes back on another node by itself")
     api.call("compute", "POST", f"/servers/{srv}/stop")
     provision.wait(lambda: (now() or {"status": "SHUTOFF"})["status"] == "SHUTOFF", provision.TIMEOUT["step"], "the server of the primary to be off")
 

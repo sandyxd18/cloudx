@@ -86,7 +86,7 @@ export default function DatabasesPage() {
   }
 
   const oneB = selB.length === 1 ? selB[0] : null
-  const backupOk = one && one.status === 'active' && one.backend === 'vm' && one.storage === 'block'
+  const backupOk = one && one.status === 'active' && one.backend === 'vm' && one.storage === 'block' && !one.primary_id
   const restore = () => run(async () => { setSecret(await api.restoreDatabaseBackup(oneB.id, { name, network_id: net.value, image: image.value, flavor: flavor.value })) }, () => { setName(''); setSelB([]) })
 
   const create = () => {
@@ -129,6 +129,7 @@ export default function DatabasesPage() {
         columnDefinitions={[
           { id: 'name', header: 'Name', cell: i => <Link href={`/databases/${i.id}`} onFollow={e => { e.preventDefault(); navigate(`/databases/${i.id}`) }}>{i.name}</Link>, sortingField: 'name', isRowHeader: true },
           { id: 'engine', header: 'Engine', cell: i => i.engine },
+          { id: 'role', header: 'Role', cell: i => i.role || '-' },
           { id: 'backend', header: 'Backend', cell: i => `${i.backend} / ${i.storage}` },
           { id: 'endpoint', header: 'Endpoint', cell: i => (i.host ? `${i.host}:${i.port}` : '-') },
           { id: 'status', header: 'Status', cell: i => <StatusIndicator type={stateType(i.status)}>{i.status}</StatusIndicator> },

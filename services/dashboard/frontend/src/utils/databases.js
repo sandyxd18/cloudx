@@ -62,3 +62,28 @@ export function timeProblem(ranges, field) {
   if (Number.isNaN(t)) return 'Choose a date and a time.'
   return ranges.some(r => new Date(r.from).getTime() <= t && t <= new Date(r.until).getTime()) ? '' : 'This time cannot be restored.'
 }
+
+const REPLICATION = {
+  ok: ['success', 'Follows'], promoting: ['in-progress', 'Becomes the primary'], connecting: ['in-progress', 'Connecting'],
+  error: ['error', 'Stopped'], rebuild: ['error', 'Has to be rebuilt'], unknown: ['warning', 'Not known'],
+}
+
+/** [type, text] of the replication of a replica; null while it is made or deleted. */
+export function replicationOf(i) {
+  const [type, text] = REPLICATION[i.replication] || []
+  if (!type) return null
+  return [type, i.replication === 'ok' ? `${text}, ${i.lag ? `${i.lag} s behind` : 'up to date'}` : text]
+}
+
+/** Where the programs connect: [label, address] for each endpoint. */
+export function endpointsOf(i) {
+  if (!i.host) return []
+  if (!i.read_port) return [['Endpoint', `${i.host}:${i.port}`]]
+  return [['Endpoint', `${i.host}:${i.port}`], ['Endpoint for reading', `${i.host}:${i.read_port}`]]
+}
+
+/** What a promotion costs, as `may_lose` of the replica says it. '' when nothing is lost. */
+export function lossText(seconds) {
+  if (seconds === 0) return ''
+  return `The primary does not answer. Its server is powered off, and its last changes are lost: those of ${seconds == null ? 'an unknown time' : `up to ${seconds} seconds`}.`
+}

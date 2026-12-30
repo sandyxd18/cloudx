@@ -28,6 +28,7 @@ export const CHARTS = {
     { title: 'Answers', metrics: { db_up: '1: yes, 0: no' } },
     { title: 'Open connections', metrics: { db_connections: 'Connections' } },
     { title: 'Use of limits', metrics: { db_disk_percent: 'Disk of the data', db_connections_percent: 'Connections' } },
+    { title: 'Behind the primary', metrics: { db_replica_lag: 'Seconds' } },
   ],
 }
 

@@ -20,9 +20,10 @@ import DatabaseHealth from '../components/databases/DatabaseHealth.jsx'
 import ObjectsTab from '../components/databases/ObjectsTab.jsx'
 import PasswordModal from '../components/databases/PasswordModal.jsx'
 import PitrTab from '../components/databases/PitrTab.jsx'
+import ReplicasTab from '../components/databases/ReplicasTab.jsx'
 import SettingsTab from '../components/databases/SettingsTab.jsx'
 import ResourceMetrics from '../components/telemetry/ResourceMetrics.jsx'
-import { canManage, canPitr, resizeBody, resizeProblem, usedPercent } from '../utils/databases.js'
+import { canManage, canPitr, endpointsOf, resizeBody, resizeProblem, usedPercent } from '../utils/databases.js'
 import { sizeText } from '../utils/objects.js'
 
 const REFRESH = 5000
@@ -54,7 +55,7 @@ export default function DatabaseDetailPage() {
   const toast = useToast()
   const [instance, setInstance] = useState(null)
   const [loading, setLoading] = useState(true)
-  const [tab, setTab] = useState('objects')
+  const [tab, setTab] = useState(null)
   const [modal, setModal] = useState(null)
   const [password, setPassword] = useState(null)
 
@@ -75,9 +76,10 @@ export default function DatabaseDetailPage() {
   const problem = instance.error || instance.health_error
   const tabs = [
     ...(instance.agent ? [
-      { id: 'objects', label: 'Databases and users', content: <ObjectsTab instance={instance} /> },
+      ...(instance.primary_id ? [] : [{ id: 'objects', label: 'Databases and users', content: <ObjectsTab instance={instance} /> }]),
       { id: 'settings', label: 'Settings', content: <SettingsTab instance={instance} onRestart={restart} /> },
-      ...(canPitr(instance) ? [{ id: 'pitr', label: 'Point in time', content: <PitrTab instance={instance} onChange={load} onRestored={r => setPassword(r)} /> }] : []),
+      ...(canPitr(instance) ? [{ id: 'replicas', label: 'Replicas', content: <ReplicasTab instance={instance} onChange={load} /> }] : []),
+      ...(canPitr(instance) && !instance.primary_id ? [{ id: 'pitr', label: 'Point in time', content: <PitrTab instance={instance} onChange={load} onRestored={r => setPassword(r)} /> }] : []),
       { id: 'monitoring', label: 'Monitoring', content: <ResourceMetrics type="database" id={id} /> },
     ] : []),
   ]
@@ -91,17 +93,18 @@ export default function DatabaseDetailPage() {
           <Button disabled={instance.status !== 'active'} onClick={() => act(() => api.databaseAction(id, 'stop'))}>Stop</Button>
           <Button disabled={!can || instance.health !== 'up'} onClick={restart}>Restart database</Button>
           <Button disabled={instance.backend !== 'vm' || !['active', 'stopped'].includes(instance.status)} onClick={() => setModal('resize')}>Change size</Button>
-          <Button disabled={!can || instance.health !== 'up'} onClick={() => setModal('password')}>Reset admin password</Button>
+          <Button disabled={!can || instance.health !== 'up' || Boolean(instance.primary_id)} onClick={() => setModal('password')}>Reset admin password</Button>
         </SpaceBetween>}>{instance.name}</Header>}>
       <SpaceBetween size="l">
         {problem && <Alert type={instance.status === 'error' || instance.health === 'down' ? 'error' : 'warning'}>{problem}</Alert>}
         {instance.restart_error && <Alert type="warning" header="The last restart of the database failed">{instance.restart_error}</Alert>}
+        {instance.address_error && <Alert type="warning" header="The address of the group could not be set up">{instance.address_error}</Alert>}
         <Container header={<Header variant="h2">Overview</Header>}>
           <KeyValuePairs columns={4} items={[
             { label: 'Status', value: instance.status },
             { label: 'Database', value: <DatabaseHealth instance={instance} /> },
             { label: 'Engine', value: `${instance.engine}${instance.version ? ` ${instance.version}` : ''}` },
-            { label: 'Endpoint', value: instance.host ? `${instance.host}:${instance.port}` : '-' },
+            ...(endpointsOf(instance).length ? endpointsOf(instance) : [['Endpoint', '-']]).map(([label, value]) => ({ label, value })),
             { label: 'Administrator', value: instance.admin_user },
             { label: 'Allowed network', value: instance.allowed_cidr || '-' },
             { label: 'Connections', value: instance.connections == null ? '-' : `${instance.connections} of ${instance.max_connections}` },
@@ -112,7 +115,7 @@ export default function DatabaseDetailPage() {
             { label: 'Id', value: instance.id },
           ]} />
         </Container>
-        {tabs.length ? <Tabs activeTabId={tab} onChange={({ detail }) => setTab(detail.activeTabId)} tabs={tabs} />
+        {tabs.length ? <Tabs activeTabId={tabs.some(t => t.id === tab) ? tab : tabs[0].id} onChange={({ detail }) => setTab(detail.activeTabId)} tabs={tabs} />
           : <Alert type="info">Users, databases, settings and metrics need an instance on a server that was made by this version of CloudX. Connect as the administrator to manage this one.</Alert>}
       </SpaceBetween>
       {modal === 'resize' && <Resize instance={instance} onDismiss={() => setModal(null)} onDone={() => { setModal(null); load() }} />}
