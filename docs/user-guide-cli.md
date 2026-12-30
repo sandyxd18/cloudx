@@ -227,6 +227,8 @@ cloudx scaling-group scale web-asg 5
 cloudx scaling-group instance-list web-asg
 cloudx scaling-group update web-asg --image ubuntu-new   # for new servers
 cloudx scaling-group refresh web-asg                     # and now for the others, step by step
+cloudx scaling-group schedule add web-asg --cron "0 8 * * 1-5" --timezone Asia/Jakarta --min 4
+cloudx scaling-group webhook create web-asg --change +2  # an address that a program without a login can call
 
 cloudx load-balancer create web-lb --network app-net --type alb --wait
 cloudx load-balancer listener create web-lb --name http --port 80

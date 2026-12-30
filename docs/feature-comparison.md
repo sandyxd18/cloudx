@@ -801,7 +801,7 @@ The linked page for each says what is and is not covered.
 | Cloud service | Function | Notes |
 |---|---|---|
 | **Ironic** | Bare-metal provisioning | VMs only |
-| **Senlin** | Clustering service | Not a service of its own: the scaling groups in `orchestration-api`, with a wanted number, template versions, zones, load balancer pools, replacement of broken servers and rolling renewal; docs/orchestration-vpc-bgp.md |
+| **Senlin** | Clustering service | Not a service of its own: the scaling groups in `orchestration-api`, with a wanted number, template versions, zones, load balancer pools, replacement of broken servers, rolling renewal, a CPU target, schedules, webhooks and a stack resource; docs/orchestration-vpc-bgp.md |
 
 ---
 

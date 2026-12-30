@@ -40,6 +40,10 @@ A scaling group keeps a number of equal VMs, `desired_instances`, between its mi
 ### How it works
 
 - **The number.** `scale` sets it, `scale-out` and `scale-in` make it one more or one less, and so do an alarm ([telemetry-billing-events.md](telemetry-billing-events.md#alarms)) and the CPU target. The cooldowns hold for alarms and the CPU target, the limits for everybody. The answer comes at once, the VMs follow one after the other. `server_count` says how many there are, without those that are leaving.
+- **The CPU target.** The CPU of a VM is its average over the last five minutes, and counts from the time that the VM is ready (`grace_seconds` after it was made, or `ONLINE` in the pool with the `load-balancer` health check). The group gets as many VMs as that load needs to come down to `target_cpu_percent`, several at once when it is high. It gets smaller by one VM at a time, when the others would stay below 90 % of the target and the CPU of every VM is known.
+- **Schedules** give the group other limits, or another number of VMs, at certain times. `cron` has five fields (minute, hour, day of the month, month, day of the week), with lists, ranges, steps and names such as `mon-fri`; `timezone` is `UTC` or a name such as `Asia/Jakarta`. The limits stay until something changes them, so a pair of schedules raises and lowers them. A time that was missed because no controller worked is made up for once. A schedule that does not fit the limits of the group any more changes nothing and says so in `problem`. A group has at most 20.
+- **Webhooks** are addresses for programs without an account, a monitoring system or a deployment for example. A `POST` to one adds or removes a number or a percentage of VMs, and nothing else. The limits and the cooldown hold: 409 says why the group does not change now. The address is shown once and only a hash of it is kept; delete the webhook when it became known. It takes 10 calls a minute (429 after that), and a group has at most 20. The address begins with the public address of `orchestration` in the service catalog, which the caller must be able to reach; it can appear in the access log of a proxy before `orchestration-api`.
+- **Percentages** are of the VMs that the group has: at least one VM, rounded up when it grows and down when it shrinks.
 - **What does not work** is in the field `problem` of the group: a full quota, no node with room, a locked or protected VM. A VM that could not be made is tried again after 30 s, 1 min and so on up to 15 min, and at once after a change of the group. The first failure is also the event `scaling_group.error`.
 - **The upkeep.** `orchestration-worker` looks at every group every 30 seconds: it finishes what a restart interrupted, and notices VMs that are gone (`lost` in the history) or broken (`error`). The workers may run on every controller; one of them at a time works on a group. When a controller dies while it changes a group, another one goes on within two minutes.
 - **Broken VMs are replaced** in a group with `replace_broken`, which new groups have. The disk of a broken VM goes with it, so data that matters belongs on a volume, a share or in a database outside the group.
@@ -77,6 +81,9 @@ A scaling group keeps a number of equal VMs, `desired_instances`, between its mi
 | `PUT /scaling-groups/{id}/instances/{server}` | `{"protected": true}` |
 | `POST /scaling-groups/{id}/attach` | `{"server": "db1", "protected": true}` |
 | `POST /scaling-groups/{id}/detach` | `{"server": "web-asg-3f9c1a07", "replace": false}` |
+| `GET`, `POST /scaling-groups/{id}/schedules`, `GET`, `DELETE .../schedules/{schedule}` | `{"cron": "0 8 * * 1-5", "timezone": "Asia/Jakarta", "min_instances": 4}`; also `max_instances` and `desired_instances` |
+| `GET`, `POST /scaling-groups/{id}/webhooks`, `DELETE .../webhooks/{webhook}` | `{"change": "add", "amount": 50, "unit": "percent", "name": "ci"}`; `remove`, and `servers` (the default). Only the answer to the `POST` has the `url` |
+| `POST /scaling-webhooks/{secret}` | The address of a webhook: 202, or 409, 429 and 404. No login, and no body |
 | `GET /scaling-groups/{id}/templates` | The versions of the template, the newest first |
 | `GET /scaling-groups/{id}/history` | What was added, removed, replaced, renewed and lost, the newest first (`limit`, 200) |
 
@@ -95,6 +102,9 @@ cloudx scaling-group update web --health load-balancer --grace 120
 cloudx scaling-group protect web web-asg-3f9c1a07            # --off ends it
 cloudx scaling-group detach web web-asg-3f9c1a07 --replace
 cloudx scaling-group attach web old-server
+cloudx scaling-group schedule add web --cron "0 8 * * 1-5" --timezone Asia/Jakarta --min 4
+cloudx scaling-group schedule add web --cron "0 18 * * 1-5" --timezone Asia/Jakarta --min 1
+cloudx scaling-group webhook create web --change +50% --name ci      # shows the address, once
 cloudx scaling-group update web --clear user-data --max-instances 10
 cloudx scaling-group show web                                # `problem` says what does not work
 cloudx scaling-group instance-list web
@@ -108,6 +118,7 @@ cloudx scaling-group delete web --keep-servers
 - The group is kept at its minimum by itself: after the upgrade an empty group with a minimum of 1 makes a VM.
 - An old group gets version 1 of a template from its image, flavor and network, and the number of VMs that it has as its wanted number.
 - An old group does not replace broken VMs; `cloudx scaling-group update web --replace-broken` turns that on.
+- The CPU target looks at the average of five minutes instead of the newest value, can add several VMs at once, and removes one when the others can carry the load, instead of below half of the target. A new VM counts when it is ready, so a group of one VM does not react in its first `grace_seconds`.
 - `scale-out` and `scale-in` answer with the group before the VM is there; they used to wait for it.
 
 ---
@@ -126,6 +137,7 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 | `OS::Neutron::SecurityGroup` | `rules` | replaced |
 | `OS::Neutron::FloatingIPAssociation` | all | |
 | `Cloudx::AutoScalingGroup` | `size`; `name`, `image`, `flavor` and `network` for the servers that come later | replaced |
+| `Cloudx::ScalingGroup` | everything except `pool` and `port` | refused: its servers would go |
 | nested stack | its template and parameters | |
 | `OS::Octavia::LoadBalancer`, `Listener`, `Pool`, `PoolMember`, `HealthMonitor` | what the service can change, not the protocol, port or address | replaced |
 | `OS::Designate::Zone`, `RecordSet` | `email`, `ttl`, `description`; `records` | a zone is refused, a record set replaced |
@@ -161,6 +173,8 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 | `OS::Manila::Share` | `share_network`, `size` | `snapshot` |
 | `OS::Zun::Container` | `name`, `image`, `network` | `subnet`, `command` (a list), `environment`, `cpu`, `memory` (MB), `security_groups`, `restart_policy`, `registry` (a registry login), `mounts` (a list of `volume` or `share`, `path` and `read_only`); the attributes are `ip` and `host` |
 | `OS::Blazar::Lease` | `flavor`, `end_date` | `name`, `amount`, `start_date` (now when left out), `on_end`; the attributes are `status` and `held`. A server takes a place with `lease_id: {get_resource: ...}` |
+| `Cloudx::ScalingGroup` | `image`, `flavor`, `network` | `min_size` (1), `max_size` (10), `size`, `target_cpu` (none when left out), `cooldown`, `scale_in_cooldown`, `pool`, `port`, `drain_seconds`, `zones`, `extra_networks`, `security_groups`, `key_name`, `user_data`, `volume_size`, `volume_type`, `replace_broken`, `health_check`, `grace_seconds`, `description` |
+| `Cloudx::ScalingGroupSchedule` | `group`, `cron` | `timezone`, `min_size`, `max_size`, `size` |
 | `OS::Nova::KeyPair` | `public_key` | |
 | `OS::Nova::ServerGroup` | | `policy` |
 | `OS::Cinder::VolumeAttachment` | `volume_id`, `instance_uuid` | |
@@ -168,6 +182,7 @@ A stack is a template in the style of Heat (HOT): resources, the references betw
 
 - A property that such a resource does not have is refused, and one that you take out goes back to the default of the service. `topology` stays.
 - Useful attributes: `vip_address` and `vip_port_id` of a load balancer (the port for a `FloatingIPAssociation`), `export_location` of a share, `endpoint_url` of a container, `name_servers` of a zone.
+- `Cloudx::ScalingGroup` is a scaling group as above: it follows its load, and `cloudx scaling-group` works with it. The stack waits until its servers are there, and fails with the `problem` of the group when they do not come. `size` is the number to begin with; an update sets it again only when the template has another one, so the load of the group is no difference in `stack check`. Another image or flavor holds for new servers; `cloudx scaling-group refresh` renews the others. `Cloudx::AutoScalingGroup` is a fixed number of servers that the stack makes itself.
 - A container that still has objects is not deleted, and the deletion of its stack fails with that reason.
 - The value of a `RandomString` is stored as plain text in the database, and outputs that use it show it. There is no resource for a secret of the key manager for the same reason: its text would be in the template.
 
