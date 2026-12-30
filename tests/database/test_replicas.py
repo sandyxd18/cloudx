@@ -496,9 +496,9 @@ def test_the_load_balancer_that_cannot_be_made_is_told(c):
 
 def test_a_replica_that_is_still_made_says_so(c):
     b = replica(c)
-    with c.m.SessionLocal() as db:
-        db.get(c.m.Instance, b).status, db.get(c.m.Instance, b).agent_hash = "building", None
-        db.commit()
+    with c.m.SessionLocal() as s:
+        s.get(c.m.Instance, b).status, s.get(c.m.Instance, b).agent_hash = "building", None
+        s.commit()
     r = c.post(f"/instances/{b}/promote")
     assert r.status_code == 409 and r.json()["detail"] == "Instance is building"
 
