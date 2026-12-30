@@ -48,6 +48,7 @@ class FakeApi:
 @pytest.fixture(autouse=True)
 def fast(monkeypatch):
     monkeypatch.setattr(eng, "POLL", 0)
+    monkeypatch.setattr(eng, "WIDTH", 1)   # one after another, so that tests know the order; test_stack_parallel.py has more
 
 
 def test_order_params_and_errors():
@@ -73,7 +74,7 @@ def test_create_rolls_back_in_reverse_order():
     err, _ = eng.create(t, eng.merge_params(t, {}), "s", api, rec)
     assert err.startswith("sub:")
     deleted = [n for n, s in events if s == "DELETE_COMPLETE"]
-    assert deleted == ["srv", "net"]  # reverse of creation; the failed subnet was never built
+    assert deleted == ["net"]  # the server waited for the subnet, which was never built
     assert ("sub", "CREATE_FAILED") in events
 
 

@@ -296,7 +296,7 @@ def test_a_share_that_goes_is_there_until_the_end(wide):
     ({"type": "OS::Octavia::Listener", "properties": {"protocol": "HTTP", "protocol_port": 80}}, "loadbalancer"),
     ({"type": "OS::Nova::KeyPair", "properties": {"name": "me"}}, "public_key"),
     ({"type": "OS::Zaqar::Queue", "properties": {"name": "q", "color": "red"}}, "color"),
-    ({"type": "OS::Barbican::Secret", "properties": {"payload": "x"}}, "unsupported type"),
+    ({"type": "OS::Sahara::Cluster", "properties": {"name": "x"}}, "unsupported type"),
 ])
 def test_what_is_missing_or_unknown_is_said_first(wide, t, text):
     with pytest.raises(HTTPException) as e:

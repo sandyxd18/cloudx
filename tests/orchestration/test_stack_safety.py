@@ -54,6 +54,7 @@ def cloud(stk, monkeypatch):
     event.listen(m.engine, "connect", lambda con, _: con.execute("PRAGMA foreign_keys=ON"))   # as PostgreSQL does
     m.engine.dispose()
     monkeypatch.setattr(eng, "POLL", 0)
+    monkeypatch.setattr(eng, "WIDTH", 1)
     c = Cloud()
     _patch_api(monkeypatch, s, c)
     with m.SessionLocal() as db:
