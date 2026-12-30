@@ -6,6 +6,7 @@ Admins may name a user (`user_id`) to list, show, delete or create that user's k
 for the keypairs of its domain's projects. Keypairs from before owners existed (user_id NULL) are for admins only.
 """
 import pytest
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key, load_ssh_private_key
 from fastapi.testclient import TestClient
 from shared.auth_middleware import require_auth
 from tests.stack import fresh_service
@@ -66,6 +67,17 @@ def test_a_generated_keypair_records_its_user_too(env):
     r = env.client.post("/keypairs", json={"name": "gen", "key_type": "ed25519"})
 
     assert r.status_code == 201 and r.json()["user_id"] == "u-owner" and r.json()["private_key"]
+
+
+@pytest.mark.parametrize("key_type, kind", [("rsa", "RSA"), ("ed25519", "OPENSSH")])
+def test_ssh_reads_the_generated_private_key(env, key_type, kind):
+    """OpenSSH refuses an ED25519 key in PKCS8 ("BEGIN PRIVATE KEY") with "invalid format"."""
+    env.as_(OWNER)
+    made = env.client.post("/keypairs", json={"name": "gen", "key_type": key_type}).json()
+
+    assert made["private_key"].startswith(f"-----BEGIN {kind} PRIVATE KEY-----\n")
+    public = load_ssh_private_key(made["private_key"].encode(), None).public_key() if kind == "OPENSSH" else load_pem_private_key(made["private_key"].encode(), None).public_key()
+    assert public.public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode() == made["public_key"]
 
 
 @pytest.mark.parametrize("who", [TEAMMATE, OTHER], ids=["same_project", "other_project"])
