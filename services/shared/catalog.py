@@ -139,6 +139,16 @@ def url(service: str, interface: str = "internal") -> str:
     return _resolve(service, interface)[0]
 
 
+def public_url(service: str) -> str:
+    """Where callers from outside find a service. An override of its address does not count: that is for the calls between services."""
+    for item in _catalog(service):
+        if item["name"] == service:
+            for endpoint in item["endpoints"]:
+                if endpoint["interface"] == "public":
+                    return endpoint["url"]
+    raise CatalogError(f"service '{service}' has no 'public' endpoint in the catalog")
+
+
 def invalidate() -> None:
     global _cache, _retry
     with _lock:

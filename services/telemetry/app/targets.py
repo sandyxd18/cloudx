@@ -25,6 +25,11 @@ def group_servers(project: str, group_id: str) -> list[str] | None:
     return None if found is None else [i["server_id"] for i in found if i["server_id"]]   # one that is being made has none yet
 
 
+def group(project: str, ref: str) -> dict | None:
+    """By its id or name."""
+    return _get("orchestration", f"/scaling-groups/{ref}", project)
+
+
 def topic(project: str, ref: str) -> dict | None:
     return _get("messaging", f"/topics/{ref}", project)
 
@@ -33,7 +38,7 @@ def publish(project: str, topic_id: str, body: dict):
     return catalog.request("POST", "messaging", f"/topics/{topic_id}/messages", headers=_member_of(project), json={"messages": [{"body": body}]}, timeout=20)
 
 
-def scale(project: str, group_id: str, action: str, reason: str):
-    """`action`: scale_out or scale_in. orchestration-worker does it; 409 says why it does not."""
+def scale(project: str, group_id: str, action: str, reason: str, amount: int = 1, unit: str = "servers"):
+    """`action`: scale_out or scale_in. orchestration-api does it; 409 says why it does not."""
     return catalog.request("POST", "orchestration", f"/internal/scaling-groups/{group_id}/scale", headers=internal_headers(),
-                           json={"project_id": project, "action": action, "reason": reason}, timeout=20)
+                           json={"project_id": project, "action": action, "reason": reason, "amount": amount, "unit": unit}, timeout=20)

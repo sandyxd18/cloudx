@@ -283,8 +283,9 @@ def _check(project: str, data: AlarmIn) -> None:
         raise HTTPException(400, f"unknown metric_type {data.metric_type}")
     if data.group_id:
         try:
-            if targets.group_servers(project, data.group_id) is None:
+            if not (group := targets.group(project, data.group_id)):
                 raise HTTPException(404, f"The project has no scaling group {data.group_id}")
+            data.group_id = group["id"]   # a name can change
         except targets.Unavailable:
             raise HTTPException(503, "orchestration does not answer") from None
 
@@ -362,6 +363,8 @@ def update_alarm(alarm_id: str, given: dict, user: _gate("update"), db: DB):
     data = _merged(a, given)
     if data.metric_type != a.metric_type or data.group_id != a.group_id:
         _check(project, data)
+        if "group_id" in given:
+            given["group_id"] = data.group_id
     if "actions" in given:
         todo = actions.prepare(project, data.actions, {x.id: x for x in a.actions})
     db.rollback()   # the checks took a while: from here on with a lock

@@ -40,6 +40,9 @@ def run(monkeypatch):
      {"metric_type": "cpu_percent", "comparison": ">", "threshold": 80, "actions": [
          {"on": "alarm", "type": "webhook", "url": "https://h/x?a=1"}, {"on": "ok", "type": "topic", "topic": "news"},
          {"on": "alarm", "type": "scaling_group", "group_id": "g1", "change": "add"}, {"on": "ok", "type": "scaling_group", "group_id": "g1", "change": "remove"}]}),
+    ([*RULE, "--action", "alarm=scale-out:g1:50%", "--action", "ok=scale-in:g1:2"], {"metric_type": "cpu_percent", "comparison": ">", "threshold": 80, "actions": [
+        {"on": "alarm", "type": "scaling_group", "group_id": "g1", "change": "add", "amount": 50, "unit": "percent"},
+        {"on": "ok", "type": "scaling_group", "group_id": "g1", "change": "remove", "amount": 2, "unit": "servers"}]}),
 ])
 def test_create(run, args, body):
     out = run("alarm", "create", "hot", *args)
@@ -54,4 +57,6 @@ def test_update(run):
     assert run.calls == [("patch", f"{URL}/a1", b) for b in ({"threshold": 90, "name": "warm"}, {"actions": []}, {"enabled": False}, {"enabled": True})]
     run("alarm", "update", "a1", ok=False)
     run("alarm", "create", "x", *RULE, "--action", "alarm=mail:me", ok=False)
+    for wrong in ("scale-out:g1:", "scale-out:g1:two", "scale-in:g1:0", "scale-out::2"):
+        run("alarm", "create", "x", *RULE, "--action", f"alarm={wrong}", ok=False)
     assert len(run.calls) == 4

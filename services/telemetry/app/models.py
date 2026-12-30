@@ -152,6 +152,8 @@ class AlarmAction(Base):
     topic_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     group_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     change: Mapped[str | None] = mapped_column(String(8), nullable=True)   # add, remove
+    amount: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    unit: Mapped[str] = mapped_column(String(8), nullable=False, default="servers", server_default="servers")   # or percent
     repeat: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

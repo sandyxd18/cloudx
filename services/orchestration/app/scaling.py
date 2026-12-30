@@ -186,7 +186,15 @@ def want(g: own.ScalingGroup, number: int, reason: str, cpu: float | None = None
     return True
 
 
-def _automatic(g: own.ScalingGroup, by: int, seen: int | None) -> int:
+def moved(g: own.ScalingGroup, before: int) -> None:
+    """The cooldown begins."""
+    if g.desired_instances > before:
+        g.last_scale_out_at = _now()
+    else:
+        g.last_scale_in_at = _now()
+
+
+def _automatic(g: own.ScalingGroup, by: int, seen: int | None, percent: bool = False) -> int:
     """The number that an alarm or the CPU target asks for. What they saw can be old: another one may have asked already."""
     here, what = len(staying(g)), "scale-out" if by > 0 else "scale-in"
     if not g.is_active:
@@ -200,19 +208,24 @@ def _automatic(g: own.ScalingGroup, by: int, seen: int | None) -> int:
     last, pause = (g.last_scale_out_at, g.cooldown_seconds) if by > 0 else (g.last_scale_in_at, g.scale_in_cooldown_seconds)
     if since(last) < pause:
         raise Refused(f"The last {what} was less than {pause} s ago")
-    return (g.desired_instances if by > 0 else here) + by   # a group that cannot grow makes do with what is there
+    base = g.desired_instances if by > 0 else here   # a group that cannot grow makes do with what is there
+    if percent:
+        by = max(1, -(-base * by // 100)) if by > 0 else -max(1, base * -by // 100)
+    if by > 0:
+        return min(base + by, max(g.max_instances, base + 1))   # as far as it goes; at the limit itself it is refused
+    return max(base + by, min(g.min_instances, base - 1))
 
 
 def change(group_id: str, reason: str, by: int = 0, to: int | None = None, cpu: float | None = None, automatic: bool = False,
-           seen: int | None = None, user: dict | None = None) -> None:
-    """Another number of servers: `to`, or `by` more or less."""
+           seen: int | None = None, user: dict | None = None, percent: bool = False) -> None:
+    """Another number of servers: `to`, or `by` more or less. What is `automatic` goes as far as the limits allow, and keeps to the cooldown."""
     with own.SessionLocal() as db:
         g = _locked(db, group_id)
         if not g or g.status == "deleting":
             raise Refused("The scaling group is being deleted" if g else "The scaling group is gone")
         before = g.desired_instances
         if to is None:
-            to = _automatic(g, by, seen) if automatic else before + by
+            to = _automatic(g, by, seen, percent) if automatic else before + by
             if to > g.max_instances:
                 raise Refused(f"Scaling group already at max_instances limit ({g.max_instances})", limit=True)
             if to < g.min_instances:
@@ -221,10 +234,7 @@ def change(group_id: str, reason: str, by: int = 0, to: int | None = None, cpu: 
             raise Refused(f"The number has to be between {g.min_instances} and {g.max_instances}", limit=True)
         if not want(g, to, reason, cpu):
             return
-        if to > before:
-            g.last_scale_out_at = _now()
-        else:
-            g.last_scale_in_at = _now()
+        moved(g, before)
         told = event(g, user, before=before, reason=reason)
         db.commit()
     publish_event("scaling_group.scale", told)

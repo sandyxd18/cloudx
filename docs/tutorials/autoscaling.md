@@ -6,10 +6,10 @@ You will create a scaling group, start its first VM, load that VM's CPU until th
 
 ## How it works
 
-- `orchestration-api` stores the scaling groups. `orchestration-worker` (controller) wakes up every 30 seconds, and for each group takes the latest CPU sample of every VM in it from `telemetry-api`. It only decides how many VMs there should be; `orchestration-api` makes and deletes them.
+- `orchestration-api` stores the scaling groups. `orchestration-worker` (controller) wakes up every 30 seconds, and for each group takes the CPU of every VM in it, the average of the last five minutes, from `telemetry-api`. It only decides how many VMs there should be; `orchestration-api` makes and deletes them.
 - `telemetry-worker` (every compute node) samples each VM's CPU, memory, disk and network every 30 seconds and posts the samples to `telemetry-api`.
-- **Scale out** when the average CPU of the group is above `--target-cpu`, one VM at a time, up to `--max-instances`, and not more often than every `--cooldown` seconds.
-- **Scale in** when the average is below half of `--target-cpu` and the group has more than `--min-instances` VMs: the newest VM is deleted (one that is in `ERROR` before it), not more often than every `--scale-in-cooldown` seconds. The CPU of every VM of the group has to be known for that.
+- **Scale out** when the average CPU of the group is above `--target-cpu`, by as many VMs as bring it down to the target, up to `--max-instances`, and not more often than every `--cooldown` seconds.
+- **Scale in** when one VM less would still stay below 90 % of `--target-cpu` and the group has more than `--min-instances` VMs: the newest VM is deleted (one that is in `ERROR` before it), not more often than every `--scale-in-cooldown` seconds. The CPU of every VM of the group has to be known for that. A new VM counts when it is ready, `--grace` seconds (300) after it was made.
 - **Upkeep**, also every 30 seconds: VMs are made until the group has the number it should have, `--min-instances` at first; a VM that somebody deleted leaves the group (`lost` in the history) and its pool; a change that a restart interrupted is finished.
 
 `orchestration-api` makes every change, one at a time per group, so the worker can run on every controller.
@@ -62,7 +62,7 @@ An empty table means the telemetry worker is not sending. Look at `journalctl -u
 cloudx scaling-group create web-asg \
     --image cirros --flavor tiny --network demo-net \
     --min-instances 1 --max-instances 2 \
-    --target-cpu 50 --cooldown 60 --scale-in-cooldown 60
+    --target-cpu 50 --cooldown 60 --scale-in-cooldown 60 --grace 60
 ```
 
 The commands below take the name of the group or its id. The cooldowns are short so the tutorial moves along; use minutes in real life.
@@ -122,14 +122,14 @@ In the VM:
 killall dd
 ```
 
-The group's average CPU drops under 25 % (half of the target). After the scale-in cooldown the worker deletes the newest VM:
+The CPU of the group is an average over five minutes, so it takes a few minutes until one VM can carry the rest of the load below 45 % (90 % of the target). Then the worker deletes the newest VM:
 
 ```console
 $ cloudx scaling-group history $GROUP
 |  3 | scale_in  | Low CPU usage: 0.2%        | e7cb4631-... | 0.1655... | 1 | ...
 ```
 
-In the lab this took about three minutes after the load stopped (one telemetry cycle, one worker cycle, the cooldown). The group is back at one VM, the floor.
+In the lab this took two to five minutes after the load stopped. The group is back at one VM, the floor.
 
 ## 6. Manual control and updates
 
@@ -138,6 +138,7 @@ cloudx scaling-group scale $GROUP 2           # this many VMs
 cloudx scaling-group scale-out $GROUP         # add one VM now (up to max)
 cloudx scaling-group scale-in $GROUP          # remove one VM now
 cloudx scaling-group update --help            # change min, max, target, the cooldowns, or what new VMs are made from
+cloudx scaling-group schedule add $GROUP --cron "0 8 * * 1-5" --timezone Asia/Jakarta --min 2    # from 8:00 on working days
 cloudx scaling-group refresh $GROUP           # replace the VMs that were made from an older template
 cloudx scaling-group show $GROUP              # `problem` says why a VM cannot be made
 ```
@@ -156,6 +157,6 @@ cloudx scaling-group delete $GROUP
 
 ## Limits
 
-- The CPU target changes a group by one VM at a time. For other metrics, or other limits than the target CPU and half of it, let alarms change the group: create it with `--no-target-cpu` and see [Alarms](../telemetry-billing-events.md#alarms).
+- For other metrics than the CPU, or limits of your own, let alarms change the group: create it with `--no-target-cpu` and see [Alarms](../telemetry-billing-events.md#alarms).
 - The worker looks at the latest sample of each VM, so a short spike can trigger a scale-out; use the cooldown to damp it.
 - Lab size: the nodes have 3.7 GB RAM, so the group was kept to two `tiny` VMs.

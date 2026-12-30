@@ -241,9 +241,16 @@ def test_a_server_that_works_again_is_active_again(cloud):
 
 # ---- once, not once per caller ----
 
+def warm(cloud, g):
+    """Its servers have been working for a while, and nothing changed lately."""
+    cloud.age(g, 2000)
+    cloud.rounds()
+
+
 def test_three_workers_and_one_high_cpu_make_one_server(cloud):
     g = cloud.make_group(target_cpu_percent=50, cooldown_seconds=0)
     cloud.do(g, "scale-out")
+    warm(cloud, g)
     cloud.cpu["srv1"] = 90
     seen, instances = cloud.show(g), cloud.members(g)
     for _ in range(3):
@@ -254,7 +261,7 @@ def test_three_workers_and_one_high_cpu_make_one_server(cloud):
 def test_a_worker_with_an_old_view_of_the_group_keeps_to_the_cooldown(cloud):
     g = cloud.make_group(target_cpu_percent=50, cooldown_seconds=300)
     cloud.do(g, "scale-out")
-    cloud.age(g, 1000)
+    warm(cloud, g)
     cloud.cpu["srv1"] = 90
     before = cloud.show(g)
     w._check_group(before, cloud.members(g))
@@ -461,6 +468,7 @@ def test_a_group_does_not_shrink_while_the_cpu_of_a_server_is_unknown(cloud):
     g = cloud.make_group(target_cpu_percent=50)
     for _ in range(3):
         cloud.do(g, "scale-out")
+    warm(cloud, g)
     cloud.cpu["srv1"] = 2
     cloud.rounds()
     assert len(cloud.servers) == 3
@@ -684,6 +692,7 @@ def test_who_lost_the_group_stops_and_the_next_one_finds_the_server(cloud):
 def test_a_low_cpu_makes_do_with_what_is_there_when_the_group_cannot_grow(cloud):
     g = cloud.make_group(target_cpu_percent=50)
     cloud.scale(g, 2)
+    warm(cloud, g)
     cloud.fail[("POST", "compute")] = 413
     cloud.scale(g, 4)
     cloud.cpu.update(srv1=1, srv2=1)

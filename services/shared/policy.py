@@ -375,6 +375,12 @@ _PROJECT_USER_ACTIONS = (
     "scaling-group:server:protect",
     "scaling-group:server:attach",
     "scaling-group:server:detach",
+    "scaling-group:schedule:list",
+    "scaling-group:schedule:create",
+    "scaling-group:schedule:delete",
+    "scaling-group:webhook:list",
+    "scaling-group:webhook:create",
+    "scaling-group:webhook:delete",
     "scaling-group:history:list",
     # k8s-engine
     "k8s:template:create",

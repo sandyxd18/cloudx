@@ -1,3 +1,4 @@
+import re
 from urllib.parse import quote
 
 import click
@@ -218,6 +219,81 @@ def scaling_group_attach(ctx, group, server, no_protect):
 def scaling_group_detach(ctx, group, server, replace):
     """Take a server out of the group and its pool. It is not deleted."""
     _output(_api("post", _url(group, "detach"), ctx.obj["profile"], json={"server": server, "replace": replace}), ctx.obj["fmt"])
+
+
+@scaling_group.group("schedule")
+def scaling_group_schedule():
+    """Other limits at certain times"""
+
+
+@scaling_group_schedule.command("add")
+@click.argument("group")
+@click.option("--cron", required=True, help='Minute, hour, day of the month, month, day of the week: "0 8 * * 1-5" is 8:00 from Monday to Friday')
+@click.option("--timezone", default="UTC", show_default=True, help="Such as Asia/Jakarta")
+@click.option("--min", "min_instances", type=click.IntRange(min=0), help="The minimum from then on")
+@click.option("--max", "max_instances", type=click.IntRange(min=1), help="The maximum from then on")
+@click.option("--desired", "desired_instances", type=click.IntRange(min=0), help="The number of servers at that time")
+@click.pass_context
+def scaling_group_schedule_add(ctx, group, **options):
+    """Give a group other limits, or another number of servers, every time that it is due. A second schedule takes them back."""
+    _output(_api("post", _url(group, "schedules"), ctx.obj["profile"], json=_given(options)), ctx.obj["fmt"])
+
+
+@scaling_group_schedule.command("list")
+@click.argument("group")
+@click.pass_context
+def scaling_group_schedule_list(ctx, group):
+    _output(_api("get", _url(group, "schedules"), ctx.obj["profile"]), ctx.obj["fmt"],
+            ["id", "cron", "timezone", "min_instances", "max_instances", "desired_instances", "next_at", "last_at", "problem"])
+
+
+@scaling_group_schedule.command("delete")
+@click.argument("group")
+@click.argument("schedule_id")
+@click.pass_context
+def scaling_group_schedule_delete(ctx, group, schedule_id):
+    """The limits that it set last stay."""
+    _api("delete", _url(group, "schedules", quote(schedule_id, safe="")), ctx.obj["profile"])
+    click.echo(f"✓ Schedule {schedule_id} deleted")
+
+
+@scaling_group.group("webhook")
+def scaling_group_webhook():
+    """Addresses that change a group without a login"""
+
+
+def _change(ctx, param, value):
+    m = re.fullmatch(r"([+-])([1-9][0-9]{0,2}|1000)(%?)", value)
+    if not m or (m[1] == "-" and m[3] and int(m[2]) > 100):
+        raise click.BadParameter(f"{value!r} is not a change such as +2, -1, +50% or -25%")
+    return {"change": "add" if m[1] == "+" else "remove", "amount": int(m[2]), "unit": "percent" if m[3] else "servers"}
+
+
+@scaling_group_webhook.command("create")
+@click.argument("group")
+@click.option("--change", required=True, callback=_change, help="+2, -1, +50% or -25%: what a call does")
+@click.option("--name", help="For you, and for the history of the group")
+@click.pass_context
+def scaling_group_webhook_create(ctx, group, change, name):
+    """Make an address that changes the group when a program sends a POST to it. It is a secret, and shown only now."""
+    _output(_api("post", _url(group, "webhooks"), ctx.obj["profile"], json={**({"name": name} if name else {}), **change}), ctx.obj["fmt"])
+
+
+@scaling_group_webhook.command("list")
+@click.argument("group")
+@click.pass_context
+def scaling_group_webhook_list(ctx, group):
+    _output(_api("get", _url(group, "webhooks"), ctx.obj["profile"]), ctx.obj["fmt"], ["id", "name", "change", "amount", "unit", "last_called_at", "last_result", "created_at"])
+
+
+@scaling_group_webhook.command("delete")
+@click.argument("group")
+@click.argument("webhook_id")
+@click.pass_context
+def scaling_group_webhook_delete(ctx, group, webhook_id):
+    """The address does nothing from then on."""
+    _api("delete", _url(group, "webhooks", quote(webhook_id, safe="")), ctx.obj["profile"])
+    click.echo(f"✓ Webhook {webhook_id} deleted")
 
 
 @scaling_group.command("history")

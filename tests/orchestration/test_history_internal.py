@@ -121,3 +121,9 @@ def test_the_owner_still_reads_history_and_instances(env):
     assert [h["action"] for h in history.json()] == ["scale_out"]
     assert instances.status_code == 200
     assert sorted(i["server_id"] for i in instances.json()) == ["srv-new", "srv-old"]
+
+
+def test_telemetry_reads_a_group_for_a_project(env):
+    """It turns the name in an alarm into an id, and must not find the groups of others."""
+    assert env.client.get("/scaling-groups/g1", headers=on_behalf_headers(MEMBER)).json()["id"] == "g1"
+    assert env.client.get("/scaling-groups/g1", headers=on_behalf_headers({**MEMBER, "project_id": "other"})).status_code == 404

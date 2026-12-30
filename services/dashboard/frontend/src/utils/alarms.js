@@ -1,28 +1,30 @@
 // The form of an alarm, what is sent for it, and how alarms are described in words
 import { duration } from './messages.js'
+import { stepText } from './scalingGroups.js'
 
 export const STATES = { ok: ['success', 'OK'], alarm: ['error', 'In alarm'], insufficient_data: ['pending', 'Not enough data'] }
 export const RESOURCES = { server: ['server', 'servers'], volume: ['volume', 'volumes'], load_balancer: ['load balancer', 'load balancers'], database: ['database', 'databases'] }
 export const STATISTICS = { avg: 'Average', min: 'Minimum', max: 'Maximum', sum: 'Sum', count: 'Number of samples' }
 export const MAX_ACTIONS = 5
 
-export const newAction = () => ({ on: 'alarm', type: 'webhook', url: '', topic: '', group_id: '', change: 'add', repeat: true })
+export const newAction = () => ({ on: 'alarm', type: 'webhook', url: '', topic: '', group_id: '', change: 'add', amount: '1', unit: 'servers', repeat: true })
 
 export function alarmForm(a) {
   return {
     name: a?.name || '', combined: !!a?.combine, metric_type: a?.metric_type || 'cpu_percent', target: a?.target || 'each',
     resource_id: a?.resource_id || '', group_id: a?.group_id || '', statistic: a?.statistic || 'avg', comparison: a?.comparison || '>',
     threshold: String(a?.threshold ?? 80), period: String(a?.period || 300), evaluation_periods: String(a?.evaluation_periods || 1),
-    combine: a?.combine || 'and', alarms: a?.alarms || [], actions: (a?.actions || []).map(x => ({ ...newAction(), ...x })),
+    combine: a?.combine || 'and', alarms: a?.alarms || [], actions: (a?.actions || []).map(x => ({ ...newAction(), ...x, amount: String(x.amount ?? 1) })),
   }
 }
 
 function actionBody(a) {
-  const what = { webhook: { url: a.url.trim() }, topic: { topic: a.topic }, scaling_group: { group_id: a.group_id, change: a.change, repeat: a.repeat } }[a.type]
+  const what = { webhook: { url: a.url.trim() }, topic: { topic: a.topic }, scaling_group: { group_id: a.group_id, change: a.change, amount: Number(a.amount), unit: a.unit, repeat: a.repeat } }[a.type]
   return { ...(a.id ? { id: a.id } : {}), on: a.on, type: a.type, ...what }
 }
 
-const actionReady = (a) => !!{ webhook: a.url.trim(), topic: a.topic, scaling_group: a.group_id }[a.type]
+const amountReady = (a) => /^[1-9]\d{0,3}$/.test(a.amount) && Number(a.amount) <= (a.unit === 'percent' && a.change === 'remove' ? 100 : 1000)
+const actionReady = (a) => !!{ webhook: a.url.trim(), topic: a.topic, scaling_group: a.group_id && amountReady(a) }[a.type]
 const number = (text) => (text.trim() === '' ? NaN : Number(text))
 
 function ruleBody(f) {
@@ -59,7 +61,7 @@ export function alarmErrors(f) {
     if (!Number.isInteger(n) || n < 1) e.evaluation_periods = 'At least 1'
     else if (!e.period && p * n > 86400) e.evaluation_periods = 'All periods together can be a day at most'
   }
-  if (!f.actions.every(actionReady)) e.actions = 'Every action needs its target'
+  if (!f.actions.every(actionReady)) e.actions = 'Every action needs its target, and a change of a group a whole number'
   return e
 }
 
@@ -76,7 +78,7 @@ export function ruleText(a, types = {}, name = (id) => id) {
 export function actionText(a, name = (id) => id) {
   if (a.type === 'webhook') return `Call ${a.url}`
   if (a.type === 'topic') return `Publish to the topic ${a.topic}`
-  return `${a.change === 'add' ? 'Add a server to' : 'Remove a server from'} ${name(a.group_id)}${a.repeat ? ', every period while it lasts' : ''}`
+  return `${stepText(a)} ${a.change === 'add' ? 'to' : 'from'} ${name(a.group_id)}${a.repeat ? ', every period while it lasts' : ''}`
 }
 
 /** The secrets of webhooks in the answer of a create or a change. */

@@ -20,6 +20,7 @@ import DeleteGroups from '../components/scaling-groups/DeleteGroups.jsx'
 import RefreshModal from '../components/scaling-groups/RefreshModal.jsx'
 import ScaleModal from '../components/scaling-groups/ScaleModal.jsx'
 import { AttachModal, DetachModal } from '../components/scaling-groups/ServerModals.jsx'
+import { Schedules, Webhooks } from '../components/scaling-groups/Rules.jsx'
 import useThings from '../components/scaling-groups/useThings.js'
 import { groupBody, numbersOf, refreshLine, ruleFields, templateFields, templateRow } from '../utils/scalingGroups.js'
 
@@ -128,6 +129,8 @@ export default function ScalingGroupDetailPage() {
               { id: 'version', header: 'Template', cell: m => (m.template_version === 0 ? 'Brought in' : m.template_version === group.template_version ? `${m.template_version}` : `${m.template_version} (old)`) },
               { id: 'created', header: 'Created', cell: m => fmtDate(m.created_at) },
             ]} />) },
+          { id: 'schedules', label: 'Schedules', content: <Schedules group={group} onChanged={() => act(async () => {})} /> },
+          { id: 'webhooks', label: 'Webhooks', content: <Webhooks group={group} /> },
           { id: 'history', label: 'History', content: (
             <Table variant="container" trackBy="id" items={history} empty={empty('Nothing happened yet')} columnDefinitions={[
               { id: 'time', header: 'Time', cell: h => fmtDate(h.created_at) },

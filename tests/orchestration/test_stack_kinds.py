@@ -27,6 +27,8 @@ class Wide(Cloud):
         if parts[0] == "shares" and parts[-1] == "extend":
             self.log.append((method, path, body))
             return self.things[parts[1]].update(body) or self.things[parts[1]]
+        if parts[0] == "scaling-groups" and (len(parts) < 3 or parts[2] == "scale"):
+            return self._group(method, parts, body, ok, super().call(svc, method, path, body, ok) if len(parts) < 3 else self.log.append((method, path, body)))
         if parts[-1] in ("attach", "detach"):
             self.log.append((method, path, body))
             vol = self.things[parts[1]]
@@ -92,6 +94,32 @@ LB = stack(
     check={"type": "OS::Octavia::HealthMonitor", "properties": {"pool": ref("pool"), "type": "HTTP", "url_path": "/up"}},
     fip={"type": "OS::Neutron::FloatingIPAssociation", "properties": {"floatingip_id": ref("ip"), "port_id": {"get_attr": ["lb", "vip_port_id"]}}},
     ip={"type": "OS::Neutron::FloatingIP", "properties": {"floating_network": "public"}})
+def _made_by_group(self, g):
+    """One server more with every look at the group."""
+    if "server_limit" in g and g["active_count"] >= g["server_limit"]:
+        g["problem"] = "Quota exceeded"
+    elif g["active_count"] < g["desired_instances"]:
+        g["active_count"] += 1
+
+
+def _group(self, method, parts, body, ok, got):
+    if method == "DELETE":
+        return got
+    g = got if len(parts) < 3 else self.things[parts[1]]
+    if not g:
+        return g
+    if method == "POST" and len(parts) == 1:
+        g.update(status="active", active_count=0, problem=None, desired_instances=body.get("desired_instances", body.get("min_instances", 1)), **({"server_limit": 1} if body["name"] in self.sick else {}))
+    elif method == "PATCH":
+        g.update(body)
+    elif method == "POST":
+        g.update(body)
+    else:
+        _made_by_group(self, g)
+    return dict(g)
+
+
+Wide._group = _group
 LB["outputs"] = {"vip": {"value": {"get_attr": ["lb", "vip_address"]}}}
 
 
@@ -178,6 +206,48 @@ def test_a_container(wide):
     assert wide.left() == []
     wide.sick = {"web"}
     assert wide.create(t) == "ROLLBACK_COMPLETE" and "went to error: no such image" in wide.why() and wide.left() == []
+
+
+ASG = stack(web={"type": "Cloudx::ScalingGroup", "properties": {"name": "web", "image": "ubuntu", "flavor": "small", "network": "app", "min_size": 2, "max_size": 6, "size": 3, "security_groups": ["sg"],
+                                                                "target_cpu": 60, "zones": ["a"]}},
+            day={"type": "Cloudx::ScalingGroupSchedule", "properties": {"group": ref("web"), "cron": "0 8 * * 1-5", "timezone": "Asia/Jakarta", "min_size": 4}})
+
+
+def test_a_scaling_group(wide):
+    assert wide.create(ASG) == "CREATE_COMPLETE", wide.why()
+    sent = {p: b for m, p, b in wide.log if m == "POST"}
+    [g], [day] = wide.left("scaling-groups"), wide.left("schedules")
+    assert sent["/scaling-groups"] == {"name": "web", "image_id": "ubuntu", "flavor_id": "small", "network_id": "app", "min_instances": 2, "max_instances": 6, "desired_instances": 3,
+                                       "security_groups": ["sg"], "target_cpu_percent": 60, "zones": ["a"]}
+    assert sent[f"/scaling-groups/{g}/schedules"] == {"cron": "0 8 * * 1-5", "timezone": "Asia/Jakarta", "min_instances": 4}
+    assert eng.SERVICES[wide.svcs["scaling-groups"]] == "orchestration" and wide.things[g]["active_count"] == 3   # it waited for them
+    wide.things[g]["desired_instances"] = 5   # by its load: that is no difference from the template
+    assert {d for d, _ in drift(wide).values()} == {"IN_SYNC"}
+    wide.log = []
+    new = changed(ASG, "web", image="ubuntu-new", max_size=8)
+    del new["resources"]["web"]["properties"]["target_cpu"]
+    assert wide.update(new) == "UPDATE_COMPLETE", wide.why()
+    assert [(m, p, b) for m, p, b in wide.log if m != "GET"] == [("PATCH", f"/scaling-groups/{g}", {"image_id": "ubuntu-new", "max_instances": 8, "target_cpu_percent": None})]
+    wide.log = []
+    assert wide.update(changed(new, "web", size=7)) == "UPDATE_COMPLETE", wide.why()
+    assert [(m, p, b) for m, p, b in wide.log if m != "GET"] == [("POST", f"/scaling-groups/{g}/scale", {"desired_instances": 7})] and wide.things[g]["active_count"] == 7
+    assert wide.update(changed(changed(new, "web", size=7), "day", cron="0 9 * * *")) == "UPDATE_COMPLETE" and wide.left("schedules") != [day]
+    with pytest.raises(HTTPException) as no:
+        wide.update(changed(new, "web", pool="p1"))
+    assert no.value.status_code == 400 and "delete its servers" in str(no.value.detail)
+    wide.delete()
+    assert wide.left("scaling-groups") == []
+
+
+def test_a_scaling_group_that_does_not_get_its_servers(wide):
+    wide.sick = {"web"}
+    assert wide.create(ASG) == "ROLLBACK_COMPLETE" and "1 of 3 servers: Quota exceeded" in wide.why() and wide.left() == []
+
+
+def test_a_group_without_a_cpu_target_in_a_template(wide):
+    t = stack(web={"type": "Cloudx::ScalingGroup", "properties": {"image": "i", "flavor": "f", "network": "n", "max_size": 2}})
+    assert wide.create(t) == "CREATE_COMPLETE", wide.why()
+    assert next(b for m, p, b in wide.log if m == "POST")["target_cpu_percent"] is None
 
 
 def test_a_lease_and_a_server_in_it(wide):

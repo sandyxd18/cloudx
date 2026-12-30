@@ -24,7 +24,7 @@ from shared.refs import path_ref
 
 POLL = 3  # seconds between status polls (tests set 0)
 SERVICES = {"net": "network", "compute": "compute", "block": "volume", "lb": "load-balancer", "dns": "dns", "messaging": "messaging", "object": "object-store",
-            "share": "file-store", "container": "container", "reservation": "reservation"}
+            "share": "file-store", "container": "container", "reservation": "reservation", "scaling": "orchestration"}
 
 
 class TemplateError(ValueError):
@@ -848,6 +848,20 @@ KINDS = {
 }
 
 
+_GROUP_UNSET = {"description": None, "min_size": 1, "max_size": 10, "target_cpu": None, "cooldown": 300, "scale_in_cooldown": 600, "drain_seconds": 30, "extra_networks": [],
+                "security_groups": [], "key_name": None, "user_data": None, "volume_size": None, "volume_type": None, "zones": [], "replace_broken": True,
+                "health_check": "server", "grace_seconds": 300}
+KINDS["Cloudx::ScalingGroup"] = Kind(
+    "scaling", "/scaling-groups", {**_same_name("name", "description", "key_name", "user_data", "volume_size", "volume_type", "security_groups", "zones", "drain_seconds", "replace_broken", "health_check",
+                                                "grace_seconds"),
+                                   "image": "image_id", "flavor": "flavor_id", "network": "network_id", "extra_networks": "extra_network_ids", "min_size": "min_instances", "max_size": "max_instances",
+                                   "size": "desired_instances", "target_cpu": "target_cpu_percent", "cooldown": "cooldown_seconds", "scale_in_cooldown": "scale_in_cooldown_seconds",
+                                   "pool": "load_balancer_pool_id", "port": "load_balancer_port"},
+    ("image", "flavor", "network"), change=("name", "image", "flavor", "network", *_GROUP_UNSET), how="PATCH", unset=_GROUP_UNSET, preset=(("target_cpu_percent", None),), data="its servers")
+KINDS["Cloudx::ScalingGroupSchedule"] = Kind(
+    "scaling", "/scaling-groups/{group}/schedules", {**_same_name("cron", "timezone"), "min_size": "min_instances", "max_size": "max_instances", "size": "desired_instances"}, ("group", "cron"))
+
+
 def _named(kind: Kind, p: dict) -> dict:
     return {kind.also.get(k, k): v for k, v in p.items()}
 
@@ -915,6 +929,46 @@ def _share_u(api, pid, old_p, new_p):
     return pid, _seen(KINDS["OS::Manila::Share"], share)
 
 
+def _group_servers(api, pid: str) -> None:
+    """Wait until a scaling group has the servers that it is to have. It is given up when it says for a while that it cannot, or when none comes for long."""
+    most, still, wrong = -1, 0, 0
+    while still < 100:
+        g = api.call("scaling", "GET", f"/scaling-groups/{pid}")
+        have, want = g["active_count"], g["desired_instances"]
+        if have >= want:
+            return
+        still, most = (0, have) if have > most else (still + 1, most)
+        wrong = wrong + 1 if g.get("problem") else 0
+        if wrong > 10:   # one from before a change is gone by then
+            raise ResourceFailure(f"the scaling group has {have} of {want} servers: {g['problem']}")
+        time.sleep(POLL)
+    raise ResourceFailure(f"timed out: the scaling group has {most} of {want} servers")
+
+
+def _without_size(attrs: dict) -> dict:
+    return {k: v for k, v in attrs.items() if k != "size"}   # it changes by itself, which is no difference from the template
+
+
+def _group_c(api, p):
+    pid, attrs = _kind_c(KINDS["Cloudx::ScalingGroup"])(api, p)
+    _group_servers(api, pid)
+    return pid, _without_size(attrs)
+
+
+def _group_d(api, pid):
+    path = f"/scaling-groups/{pid}"
+    api.call("scaling", "DELETE", path, ok=(200, 202, 204, 404))
+    _gone(api, "scaling", path)
+
+
+def _group_u(api, pid, old_p, new_p):
+    _, attrs = _kind_u(KINDS["Cloudx::ScalingGroup"])(api, pid, old_p, new_p)
+    if new_p.get("size") not in (None, old_p.get("size")):
+        attrs = {**attrs, **_seen(KINDS["Cloudx::ScalingGroup"], api.call("scaling", "POST", f"/scaling-groups/{pid}/scale", {"desired_instances": new_p["size"]}))}
+    _group_servers(api, pid)
+    return pid, _without_size(attrs)
+
+
 def _attach_c(api, p):
     vol = _seg(p["volume_id"])
     api.call("block", "POST", f"/volumes/{vol}/attach", {"server": p["instance_uuid"]})
@@ -957,6 +1011,7 @@ TYPES = {
     **{t: (_kind_c(k), _kind_d(k), _kind_u(k)) for t, k in KINDS.items()},
 }
 TYPES["OS::Manila::Share"] = (*TYPES["OS::Manila::Share"][:2], _share_u)
+TYPES["Cloudx::ScalingGroup"] = (_group_c, _group_d, _group_u)
 NEEDS = {   # (properties that must be there, all that there are). Of the other types nothing is said beforehand
     **{t: (k.needs, {*k.props, *k.parents(), "name"}) for t, k in KINDS.items()},
     "OS::Cinder::VolumeAttachment": (("volume_id", "instance_uuid"), {"volume_id", "instance_uuid", "name"}),
@@ -1060,8 +1115,9 @@ IN_PLACE = {   # the properties that change without a new resource; a volume onl
     "OS::Manila::Share": {"size"},
     **{t: set(k.change) for t, k in KINDS.items() if k.change},
 }
+IN_PLACE["Cloudx::ScalingGroup"].add("size")
 GROWS = ("OS::Cinder::Volume", "OS::Manila::Share")
-KEEPS = ("OS::Cinder::Volume", "OS::Nova::Server", "OS::Manila::Share")   # when they go, they go last
+KEEPS = ("OS::Cinder::Volume", "OS::Nova::Server", "OS::Manila::Share", "Cloudx::ScalingGroup")   # when they go, they go last
 
 
 def _gb(props: dict) -> int:

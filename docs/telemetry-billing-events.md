@@ -163,7 +163,7 @@ An action has `on` (`alarm`, `ok` or `insufficient_data`) and `type`:
 |---|---|---|
 | `webhook` | `url` | A POST with the change as JSON. Its header `X-CloudX-Signature` is `sha256=` and the HMAC-SHA256 of the body with the `secret` that the answer to the create shows, once. The address must be public or allowed by the operator, as for the webhooks of events. Tried 5 times (after 10 s, 1, 5 and 30 minutes). |
 | `topic` | `topic` | The same JSON is published to a topic of the project ([messaging.md](messaging.md)). Tried as often. |
-| `scaling_group` | `group_id`, `change` (`add` or `remove`), `repeat` (default `true`) | One server more or less. The minimum, the maximum and the cooldown of the group hold. With `repeat` it happens again every period while the state lasts. |
+| `scaling_group` | `group_id` (id or name), `change` (`add` or `remove`), `amount` (1), `unit` (`servers`, or `percent` of those that the group has), `repeat` (default `true`) | So many servers more or fewer, as far as the limits allow. The minimum, the maximum and the cooldown of the group hold. With `repeat` it happens again every period while the state lasts. |
 
 An action arrives at least once: a receiver finds doubles by `delivery_id`. In a change, an action that is sent with its `id` keeps its secret.
 
@@ -182,6 +182,7 @@ cloudx scaling-group create web --image ubuntu --flavor small --network app --ma
 cloudx alarm create web-busy --metric cpu_percent --group <group_id> --comparison '>' --threshold 70 --period 60 --evaluation-periods 3 \
     --action alarm=scale-out:<group_id> --action alarm=webhook:https://example.org/hook
 cloudx alarm create web-idle --metric cpu_percent --group <group_id> --comparison '<' --threshold 20 --period 300 --action alarm=scale-in:<group_id>
+cloudx alarm create web-flood --metric cpu_percent --group web --comparison '>' --threshold 90 --period 60 --action alarm=scale-out:web:50%   # half as many again
 cloudx alarm create any-server --metric cpu_percent --target each --comparison '>' --threshold 90 --action alarm=topic:ops
 cloudx alarm create both --combine and --alarm <id> --alarm <id>
 cloudx alarm list

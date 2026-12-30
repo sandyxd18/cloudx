@@ -103,10 +103,16 @@ class ScalingGroup(Base):
 
     instances: Mapped[list["ScalingGroupInstance"]] = relationship("ScalingGroupInstance", back_populates="group", cascade="all, delete-orphan")
     templates: Mapped[list["GroupTemplate"]] = relationship("GroupTemplate", cascade="all, delete-orphan", order_by="GroupTemplate.version.desc()")
+    schedules: Mapped[list["GroupSchedule"]] = relationship("GroupSchedule", cascade="all, delete-orphan", order_by="GroupSchedule.created_at")
+    webhooks: Mapped[list["GroupWebhook"]] = relationship("GroupWebhook", cascade="all, delete-orphan", order_by="GroupWebhook.created_at")
 
     @property
     def server_count(self) -> int:
         return len(scaling.staying(self))
+
+    @property
+    def active_count(self) -> int:
+        return sum(m.status == "active" for m in self.instances)
 
     @property
     def outdated_count(self) -> int:
@@ -163,6 +169,39 @@ class ScalingGroupInstance(Base):
     @property
     def ready(self) -> bool:
         return self.ready_at is not None and self.broken_since is None
+
+
+class GroupSchedule(Base):
+    __tablename__ = "orchestration_group_schedules"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    group_id: Mapped[str] = mapped_column(String(64), ForeignKey("orchestration_scaling_groups.id", ondelete="CASCADE"), nullable=False, index=True)
+    cron: Mapped[str] = mapped_column(String(255), nullable=False)
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False)
+    min_instances: Mapped[int | None] = mapped_column(Integer, nullable=True)   # None: it stays as it is
+    max_instances: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    desired_instances: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    problem: Mapped[str | None] = mapped_column(String(255), nullable=True)   # why it did nothing the last time
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class GroupWebhook(Base):
+    __tablename__ = "orchestration_group_webhooks"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    group_id: Mapped[str] = mapped_column(String(64), ForeignKey("orchestration_scaling_groups.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)   # the token itself is shown once
+    change: Mapped[str] = mapped_column(String(8), nullable=False)   # add, remove
+    amount: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit: Mapped[str] = mapped_column(String(8), nullable=False)   # servers, percent
+    window_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)   # when the minute began whose calls are counted
+    window_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_called_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_result: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
 class ScalingHistory(Base):
@@ -311,6 +350,7 @@ class ScalingGroupInstanceOut(BaseModel):
     zone: str | None
     template_version: int   # 0: it was brought in
     ready: bool   # it is known to work
+    ready_at: datetime | None
     protected: bool
     problem: str | None   # why it is `error`
     broken_since: datetime | None
@@ -337,6 +377,7 @@ class ScalingGroupOut(BaseModel):
     max_instances: int
     desired_instances: int
     server_count: int   # without those that are leaving
+    active_count: int   # those that do their work
     problem: str | None   # why the group is not as it should be
     retry_at: datetime | None
     target_cpu_percent: int | None
@@ -543,7 +584,7 @@ def list_scaling_groups(user: CallerOrWorker("group:list"), db: DB, project_id: 
 
 @app.get("/scaling-groups/{group_id}", response_model=ScalingGroupOut)
 @app.get("/orchestration/scaling-groups/{group_id}", response_model=ScalingGroupOut)
-def get_scaling_group(user: Caller("group:show"), group_id: str, db: DB):
+def get_scaling_group(user: CallerOrWorker("group:show"), group_id: str, db: DB):
     return _own_group(db, user, group_id)
 
 
@@ -735,6 +776,177 @@ def get_scaling_history(user: Caller("history:list"), group_id: str, db: DB, lim
     return db.scalars(select(ScalingHistory).where(ScalingHistory.group_id == ref).order_by(ScalingHistory.id.desc()).limit(limit)).all()
 
 
+class StepFields(BaseModel):
+    amount: int = Field(1, ge=1, le=MAX_SERVERS)
+    unit: Literal["servers", "percent"] = "servers"   # percent of the servers that the group has, at least one
+
+    @model_validator(mode="after")
+    def _sense(self):
+        if self.unit == "percent" and self.amount > 100 and "remove" in (getattr(self, "change", ""), {"scale_in": "remove"}.get(getattr(self, "action", ""))):
+            raise ValueError("no more than 100 percent can be removed")
+        return self
+
+
+def _child(db, user, group_id: str, kind, ref: str):
+    """A schedule or webhook of a group of the caller."""
+    group = _own_group(db, user, group_id)
+    found = db.get(kind, ref)
+    if not found or found.group_id != group.id:
+        raise HTTPException(status_code=404, detail="Not found")
+    return found
+
+
+def _add_child(db, user, group_id: str, kind, limit: int, what: str, **values):
+    ref = _own_group(db, user, group_id).id
+    db.rollback()
+    group = scaling._locked(db, ref)
+    if not group or group.status == "deleting":
+        raise HTTPException(status_code=409, detail="The scaling group is being deleted")
+    if db.scalar(select(func.count()).select_from(kind).where(kind.group_id == ref)) >= limit:
+        raise HTTPException(status_code=409, detail=f"A scaling group has at most {limit} {what}")
+    db.add(made := kind(group_id=ref, **values))
+    told = scaling.event(group, user, change=what)
+    db.commit()
+    scaling.publish_event("scaling_group.update", told)
+    return made
+
+
+def _drop_child(db, user, group_id: str, kind, ref: str, what: str) -> None:
+    found = _child(db, user, group_id, kind, ref)
+    told = scaling.event(db.get(ScalingGroup, found.group_id), user, change=what)
+    db.delete(found)
+    db.commit()
+    scaling.publish_event("scaling_group.update", told)
+
+
+class ScheduleIn(BaseModel):
+    cron: str = Field(max_length=255, description="Minute, hour, day of the month, month, day of the week")
+    timezone: str = Field("UTC", max_length=64)
+    min_instances: int | None = Field(None, ge=0, le=MAX_SERVERS)
+    max_instances: int | None = Field(None, ge=1, le=MAX_SERVERS)
+    desired_instances: int | None = Field(None, ge=0, le=MAX_SERVERS)
+
+    @model_validator(mode="after")
+    def _sense(self):
+        low, high, number = self.min_instances, self.max_instances, self.desired_instances
+        if (low, high, number) == (None, None, None):
+            raise ValueError("a schedule changes min_instances, max_instances or desired_instances")
+        if low is not None and high is not None and low > high:
+            raise ValueError("min_instances is more than max_instances")
+        if number is not None and not (low or 0) <= number <= (MAX_SERVERS if high is None else high):
+            raise ValueError("desired_instances is not between min_instances and max_instances")
+        self.cron = " ".join(self.cron.split())
+        if not schedules.following(self.cron, self.timezone, datetime.now(timezone.utc)):
+            raise ValueError(f"cron: {self.cron!r} never comes")
+        return self
+
+
+class ScheduleOut(BaseModel):
+    id: str
+    group_id: str
+    cron: str
+    timezone: str
+    min_instances: int | None
+    max_instances: int | None
+    desired_instances: int | None
+    next_at: datetime | None
+    last_at: datetime | None
+    problem: str | None   # why it did nothing the last time
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+@app.get("/scaling-groups/{group_id}/schedules", response_model=list[ScheduleOut])
+@app.get("/orchestration/scaling-groups/{group_id}/schedules", response_model=list[ScheduleOut])
+def list_group_schedules(user: Caller("schedule:list"), group_id: str, db: DB):
+    return _own_group(db, user, group_id).schedules
+
+
+@app.post("/scaling-groups/{group_id}/schedules", response_model=ScheduleOut, status_code=status.HTTP_201_CREATED)
+@app.post("/orchestration/scaling-groups/{group_id}/schedules", response_model=ScheduleOut, status_code=status.HTTP_201_CREATED)
+def create_group_schedule(user: Caller("schedule:create"), group_id: str, data: ScheduleIn, db: DB):
+    """At each of these times the group gets these limits and this number of servers."""
+    return _add_child(db, user, group_id, GroupSchedule, schedules.MAX, "schedules", **data.model_dump(),
+                      next_at=schedules.following(data.cron, data.timezone, datetime.now(timezone.utc)))
+
+
+@app.get("/scaling-groups/{group_id}/schedules/{schedule_id}", response_model=ScheduleOut)
+@app.get("/orchestration/scaling-groups/{group_id}/schedules/{schedule_id}", response_model=ScheduleOut)
+def get_group_schedule(user: Caller("schedule:list"), group_id: str, schedule_id: str, db: DB):
+    return _child(db, user, group_id, GroupSchedule, schedule_id)
+
+
+@app.delete("/scaling-groups/{group_id}/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+@app.delete("/orchestration/scaling-groups/{group_id}/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_group_schedule(user: Caller("schedule:delete"), group_id: str, schedule_id: str, db: DB):
+    """The limits that it set stay as they are."""
+    _drop_child(db, user, group_id, GroupSchedule, schedule_id, "schedules")
+
+
+class WebhookIn(StepFields):
+    name: GroupName | None = None
+    change: Literal["add", "remove"]
+
+
+class WebhookOut(BaseModel):
+    id: str
+    group_id: str
+    name: str | None
+    change: str
+    amount: int
+    unit: str
+    last_called_at: datetime | None
+    last_result: str | None   # `requested`, or why the group did not change
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class NewWebhookOut(WebhookOut):
+    url: str   # shown this once
+
+
+@app.get("/scaling-groups/{group_id}/webhooks", response_model=list[WebhookOut])
+@app.get("/orchestration/scaling-groups/{group_id}/webhooks", response_model=list[WebhookOut])
+def list_group_webhooks(user: Caller("webhook:list"), group_id: str, db: DB):
+    return _own_group(db, user, group_id).webhooks
+
+
+@app.post("/scaling-groups/{group_id}/webhooks", response_model=NewWebhookOut, status_code=status.HTTP_201_CREATED)
+@app.post("/orchestration/scaling-groups/{group_id}/webhooks", response_model=NewWebhookOut, status_code=status.HTTP_201_CREATED)
+def create_group_webhook(user: Caller("webhook:create"), group_id: str, data: WebhookIn, db: DB, request: Request):
+    """An address for a program without an account: a POST to it makes this one change, within the limits and the cooldown of the group."""
+    token, kept = webhooks.new()
+    made = _add_child(db, user, group_id, GroupWebhook, webhooks.MAX, "webhooks", **data.model_dump(), token_hash=kept)
+    try:
+        base = scaling.catalog.public_url("orchestration")
+    except scaling.catalog.CatalogError as exc:
+        log.warning("the public address of orchestration is not known: %s", exc)
+        base = str(request.base_url)
+    return NewWebhookOut(**WebhookOut.model_validate(made).model_dump(), url=f"{base.rstrip('/')}/scaling-webhooks/{token}")
+
+
+@app.delete("/scaling-groups/{group_id}/webhooks/{webhook_id}", status_code=status.HTTP_204_NO_CONTENT)
+@app.delete("/orchestration/scaling-groups/{group_id}/webhooks/{webhook_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_group_webhook(user: Caller("webhook:delete"), group_id: str, webhook_id: str, db: DB):
+    _drop_child(db, user, group_id, GroupWebhook, webhook_id, "webhooks")
+
+
+@app.post("/scaling-webhooks/{token}", status_code=status.HTTP_202_ACCEPTED)
+def call_webhook(token: str):
+    """Without a login: the address is the secret. 409 says why the group does not change now."""
+    try:
+        _scaled(webhooks.call, token)
+    except webhooks.TooMany as exc:
+        raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": str(exc.wait)}) from exc
+    except HTTPException as exc:
+        raise HTTPException(status_code=409 if exc.status_code == 400 else exc.status_code, detail=exc.detail) from exc
+    return {"status": "requested"}
+
+
 class ScalingEventIn(BaseModel):
     action: str = Field(pattern="^(scale_out|scale_in)$")
     reason: str | None = None
@@ -774,27 +986,31 @@ def record_scaling_event(admin: Annotated[dict, Depends(require_user_or_internal
     return {"status": "recorded"}
 
 
-class ScaleRequest(BaseModel):
+class ScaleRequest(StepFields):
     project_id: str
     action: Literal["scale_out", "scale_in"]
     reason: str = Field(max_length=255)
 
 
+def _by(data: StepFields) -> dict:
+    return {"by": data.amount if data.action == "scale_out" else -data.amount, "percent": data.unit == "percent"}
+
+
 @app.post("/internal/scaling-groups/{group_id}/scale", status_code=status.HTTP_202_ACCEPTED)
 def request_scaling(admin: AdminOrInternal, group_id: str, data: ScaleRequest, db: DB):
-    """An alarm of the project wants one server more or less. 409 when the group does not change now, with the reason."""
+    """An alarm of the project wants more or fewer servers. 409 when the group does not change now, with the reason."""
     group = db.get(ScalingGroup, group_id)
     if not group or group.project_id != data.project_id:
         raise HTTPException(status_code=404, detail="Scaling group not found")
     db.rollback()
     try:
-        scaling.change(group_id, data.reason, by=1 if data.action == "scale_out" else -1, automatic=True)
+        scaling.change(group_id, data.reason, **_by(data), automatic=True)
     except scaling.Refused as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": "requested"}
 
 
-class Change(BaseModel):
+class Change(StepFields):
     action: Literal["scale_out", "scale_in"]
     reason: str = Field(max_length=255)
     count: int   # the servers of the group that the worker saw
@@ -806,13 +1022,14 @@ def change_group(admin: AdminOrInternal, group_id: str, data: Change, db: DB):
     """What orchestration-worker decided. 409 when the group is no longer as the worker saw it."""
     ref = _own_group(db, admin, group_id).id
     db.rollback()
-    _scaled(scaling.change, ref, data.reason, by=1 if data.action == "scale_out" else -1, cpu=data.avg_cpu, automatic=True, seen=data.count)
+    _scaled(scaling.change, ref, data.reason, **_by(data), cpu=data.avg_cpu, automatic=True, seen=data.count)
     return {"status": "done"}
 
 
 @app.post("/internal/scaling-groups/{group_id}/tend")
 def tend_group(admin: AdminOrInternal, group_id: str, db: DB):
     """The upkeep of one group, and how it is afterwards."""
+    schedules.run_due(group_id)
     _scaled(scaling.tend, group_id)
     group = db.get(ScalingGroup, group_id)
     if not group or group.status == "deleting":
@@ -820,7 +1037,7 @@ def tend_group(admin: AdminOrInternal, group_id: str, db: DB):
     return {"group": ScalingGroupOut.model_validate(group), "instances": [ScalingGroupInstanceOut.model_validate(i) for i in group.instances]}
 
 
-from . import scaling, stacks  # noqa: E402  (they import Base/DB from here, so they must come last)
+from . import scaling, schedules, stacks, webhooks  # noqa: E402  (they import Base/DB from here, so they must come last)
 app.include_router(stacks.router)
 
 try:

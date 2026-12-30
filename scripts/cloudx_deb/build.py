@@ -248,7 +248,7 @@ def _stage_common(staging: Path, version: str, work_dir: Path, with_venv: bool) 
     for cmd in ("cloudx-manage", "cloudx-db-migrate"):
         (staging / "usr/bin" / cmd).symlink_to(f"{VENV}/bin/{cmd}")
     _write(staging / "DEBIAN/control", control_file(
-        "cloudx-common", version, ["python3 (>= 3.12)", "python3 (<< 3.13)"],
+        "cloudx-common", version, ["python3 (>= 3.12)", "python3 (<< 3.13)", "tzdata"],   # the schedules of scaling groups
         "CloudX common files: Python environment, cloudx user, cloudx.conf and cloudx-manage"))
     _write(staging / "DEBIAN/postinst", _common_postinst(), 0o755)
 

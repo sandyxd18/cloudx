@@ -1,11 +1,24 @@
+import re
+
 import click
 
 from cloudx_cli.app import cli
 from cloudx_cli.common import DEFAULT_URLS, _api, _output
 
+
+def _step(change):
+    """GROUP, GROUP:2 or GROUP:50%"""
+    def action(value):
+        group, colon, amount = value.partition(":")
+        m = re.fullmatch(r"([1-9][0-9]{0,3})(%?)", amount)
+        if not group or (colon and not m):
+            raise ValueError
+        return {"type": "scaling_group", "group_id": group, "change": change, **({"amount": int(m[1]), "unit": "percent" if m[2] else "servers"} if m else {})}
+    return action
+
+
 ACTIONS = {"webhook": lambda v: {"type": "webhook", "url": v}, "topic": lambda v: {"type": "topic", "topic": v},
-           "scale-out": lambda v: {"type": "scaling_group", "group_id": v, "change": "add"},
-           "scale-in": lambda v: {"type": "scaling_group", "group_id": v, "change": "remove"}}
+           "scale-out": _step("add"), "scale-in": _step("remove")}
 
 
 def _alarms(ctx, method, path="", **kw):
@@ -38,9 +51,13 @@ def _action(ctx, param, values):
     for value in values:
         state, _, what = value.partition("=")
         kind, _, target = what.partition(":")
-        if state not in ("alarm", "ok", "insufficient_data") or kind not in ACTIONS or not target:
-            raise click.BadParameter(f"{value!r} is not STATE=webhook:URL, STATE=topic:NAME, STATE=scale-out:GROUP or STATE=scale-in:GROUP")
-        out.append({"on": state, **ACTIONS[kind](target)})
+        try:
+            if state not in ("alarm", "ok", "insufficient_data") or kind not in ACTIONS or not target:
+                raise ValueError
+            out.append({"on": state, **ACTIONS[kind](target)})
+        except ValueError:
+            raise click.BadParameter(f"{value!r} is not STATE=webhook:URL, STATE=topic:NAME, STATE=scale-out:GROUP or STATE=scale-in:GROUP; "
+                                     "GROUP:2 is two servers, GROUP:50% half as many as there are") from None
     return out
 
 
@@ -59,7 +76,7 @@ def _settings(command):
             click.option("--combine", type=click.Choice(["and", "or"]), help="Of other alarms, instead of a metric"),
             click.option("--alarm", "alarms", multiple=True, help="Id of an alarm to combine; repeat it"),
             click.option("--action", "actions", multiple=True, callback=_action, metavar="STATE=WHAT:TARGET",
-                         help="On alarm, ok or insufficient_data: webhook:URL, topic:NAME, scale-out:GROUP or scale-in:GROUP. Up to 5"))):
+                         help="On alarm, ok or insufficient_data: webhook:URL, topic:NAME, scale-out:GROUP or scale-in:GROUP, with :2 or :50% behind it for more than one server. Up to 5"))):
         command = option(command)
     return command
 

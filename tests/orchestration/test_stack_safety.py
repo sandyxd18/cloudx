@@ -360,6 +360,7 @@ def test_a_group_needs_limits_that_make_sense(stk, limits):
 def test_a_change_of_one_limit_is_checked_against_the_other(stk, monkeypatch):
     m, _ = stk
     monkeypatch.setattr(m, "_things", lambda request, given: given)
+    monkeypatch.setattr(m.scaling, "run_async", lambda do, *args: None)   # else it works on into the next test
     with m.SessionLocal() as db:
         g = m.create_scaling_group(A, m.ScalingGroupIn(name="g", image_id="i", flavor_id="f", network_id="n", min_instances=2, max_instances=4), db, None)
         with pytest.raises(HTTPException) as e:
