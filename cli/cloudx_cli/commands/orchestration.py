@@ -29,6 +29,9 @@ _FROM = [
     click.option("--volume-type"),
     click.option("--zone", "zones", multiple=True, help="Spread the servers over these availability zones (repeatable)"),
     click.option("--drain", "drain_seconds", type=int, help="Seconds that a server has to finish its connections before it leaves the pool"),
+    click.option("--replace-broken/--no-replace-broken", default=None, help="Delete a broken server and make another one [new groups do]"),
+    click.option("--health", "health_check", type=click.Choice(["server", "load-balancer"]), help="load-balancer: a server that fails the health check of the pool is broken too"),
+    click.option("--grace", "grace_seconds", type=int, help="Seconds that a new server has to get ready [300]"),
 ]
 _CLEAR = {"key": ("key_name", None), "user-data": ("user_data", None), "volume-size": ("volume_size", None), "volume-type": ("volume_type", None),
           "security-groups": ("security_groups", []), "extra-networks": ("extra_network_ids", []), "zones": ("zones", [])}
@@ -170,7 +173,51 @@ def scaling_group_template_list(ctx, group):
 @click.pass_context
 def scaling_group_instance_list(ctx, group):
     _output(_api("get", _url(group, "instances"), ctx.obj["profile"]), ctx.obj["fmt"],
-            ["server_id", "server_name", "status", "ip_address", "zone", "template_version", "created_at"])
+            ["server_id", "server_name", "status", "ready", "ip_address", "zone", "template_version", "protected", "problem", "created_at"])
+
+
+@scaling_group.command("refresh")
+@click.argument("group")
+@click.option("--at-once", type=click.IntRange(min=1), help="Servers that are renewed at the same time [a tenth of the group]")
+@click.option("--cancel", is_flag=True, help="Stop; the servers stay as they are now")
+@click.pass_context
+def scaling_group_refresh(ctx, group, at_once, cancel):
+    """Renew the servers that were not made from the newest template, some at a time. `show` says how far it is."""
+    if cancel and at_once:
+        raise click.UsageError("--cancel and --at-once do not go together")
+    data = _api("delete", _url(group, "refresh"), ctx.obj["profile"]) if cancel else \
+        _api("post", _url(group, "refresh"), ctx.obj["profile"], json={"at_once": at_once} if at_once else {})
+    _output(data, ctx.obj["fmt"])
+
+
+@scaling_group.command("protect")
+@click.argument("group")
+@click.argument("server")
+@click.option("--off", is_flag=True, help="The group may delete it again")
+@click.pass_context
+def scaling_group_protect(ctx, group, server, off):
+    """The group never deletes this server, not even when it is broken."""
+    _output(_api("put", _url(group, "instances", quote(server, safe="")), ctx.obj["profile"], json={"protected": not off}), ctx.obj["fmt"])
+
+
+@scaling_group.command("attach")
+@click.argument("group")
+@click.argument("server")
+@click.option("--no-protect", is_flag=True, help="The group may delete it like its other servers")
+@click.pass_context
+def scaling_group_attach(ctx, group, server, no_protect):
+    """Bring in a server that is there already. The group has one more from then on, and does not delete this one."""
+    _output(_api("post", _url(group, "attach"), ctx.obj["profile"], json={"server": server, "protected": not no_protect}), ctx.obj["fmt"])
+
+
+@scaling_group.command("detach")
+@click.argument("group")
+@click.argument("server")
+@click.option("--replace", is_flag=True, help="Make another one in its place")
+@click.pass_context
+def scaling_group_detach(ctx, group, server, replace):
+    """Take a server out of the group and its pool. It is not deleted."""
+    _output(_api("post", _url(group, "detach"), ctx.obj["profile"], json={"server": server, "replace": replace}), ctx.obj["fmt"])
 
 
 @scaling_group.command("history")
