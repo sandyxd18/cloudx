@@ -246,3 +246,46 @@ def test_without_a_group_nothing_is_kept_for_its_replicas(g):
     assert c.sql("SELECT count(*) FROM pg_replication_slots" if g.engine == "postgresql" else "SELECT count(*) FROM mysql.user WHERE User LIKE 'cloudx%'") == "0"
     a.tell(g.primary(a, []))                                                      # the last replica was deleted
     assert a.sql("SELECT count(*) FROM pg_replication_slots" if g.engine == "postgresql" else "SELECT count(*) FROM mysql.user WHERE User LIKE 'cloudx%'") == "0"
+
+
+def test_a_replica_takes_no_change_while_it_starts(g):
+    """Not from the admin either, who can connect at any moment. One change of its own, and it can never follow again."""
+    a, b = g.server(), g.server()
+    a.first()
+    a.add(1, 10)
+    g.replicate(a, b)
+    docker("exec", "-d", b.box, "bash", "-c", f"for w in 1 2 3 4; do (while [ ! -e /stop ]; do echo 'INSERT INTO {b.table} SELECT 1 + max(n) FROM {b.table}' | {CLIENT[g.engine]} >/dev/null 2>&1 && echo taken >> /taken; done) & done; wait")
+    for _ in range(6):
+        b.sh(f"systemctl restart {g.engine}")
+        g.until(lambda: b.tell(g.replica(b, a)).get("connected"), b)
+    b.sh("touch /stop")
+    assert b.sh("cat /taken 2>/dev/null | wc -l") == "0"
+    a.add(11, 20)
+    assert same(g, a, b) == "20"
+
+
+def test_what_was_answered_while_the_primary_stopped_is_there(g):
+    """Many write until the last moment. What they were told is stored has to be on the new primary."""
+    a, b = g.server(), g.server()
+    a.first()
+    g.replicate(a, b)
+    here, other = a, b
+    for turn in ("t1", "t2", "t3"):
+        first = 1000000 * int(turn[1])
+        # each number is said after its INSERT was answered
+        say = r"\\echo &" if g.engine == "postgresql" else "SELECT &;"
+        client = CLIENT[g.engine].replace("mariadb -N", "mariadb -N -n")
+        one = rf"seq $(({first} + w * 100000)) $(({first} + w * 100000 + 99999)) | sed 's/.*/INSERT INTO {here.table} VALUES (&);\n{say}/' | {client} > /told$w 2>/dev/null"
+        docker("exec", "-d", here.box, "bash", "-c", f"rm -f /told*; for w in 1 2 3 4 5 6; do {one} & done; wait")
+        time.sleep(1.2)
+        frozen = here.tell(g.frozen(here, turn))
+        assert frozen.get("position"), here.said
+        told = {x.strip("; ") for x in here.sh("cat /told*").split("\n")} - {""}
+        g.hashes[here.name] = frozen["hash"]
+        said = other.tell(g.primary(other, [here], turn=turn, after=frozen["position"]))
+        assert said["role"] == "primary" and "refused" not in said, other.said
+        there = set(other.sql(f"SELECT n FROM {other.table}").split())
+        assert len(told) > 50 and told <= there, sorted(told - there)[:9]
+        g.until(lambda: here.tell(g.replica(here, other)).get("connected"), here)
+        same(g, here, other)
+        here, other = other, here

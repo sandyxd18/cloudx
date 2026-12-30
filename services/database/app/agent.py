@@ -727,9 +727,10 @@ class MariaDB(Engine):
         return "frozen" if os.path.exists(self.marker()) else "replica" if "\nread_only = ON" in read(self.member_path()) else "primary"
 
     def member(self, group, reads):
-        """No transaction can change anything on a replica, also not one of the admin, whom read_only does not stop."""
+        """No transaction can change anything on a replica, also not one of the admin, whom read_only does not stop. Only what applies the changes
+        of the primary may (init_slave). There is no moment without this: one change of its own, and a replica can never follow again."""
         return (f"[mysqld]\nlog_bin = binlog\nserver_id = {int(replica(group['name'])[-8:], 16) or 1}\nlog_slave_updates = ON\nsync_binlog = 1\nbinlog_format = ROW\n"
-                "expire_logs_days = 0\nmax_binlog_size = 64M\ngtid_strict_mode = ON\n" + ("read_only = ON\ntransaction_read_only = ON\nskip_slave_start = ON\n" if reads else ""))
+                "expire_logs_days = 0\nmax_binlog_size = 64M\ngtid_strict_mode = ON\n" + ("read_only = ON\ntransaction_read_only = ON\ninit_slave = 'SET SESSION tx_read_only = 0'\nskip_slave_start = ON\n" if reads else ""))
 
     def begin(self, group):
         """In the files of a copy of the primary, before the first start."""
@@ -754,11 +755,8 @@ class MariaDB(Engine):
             self.sql(f"SET SESSION tx_read_only = 0; STOP SLAVE; {fresh}CHANGE MASTER TO MASTER_HOST = '{host}', MASTER_PORT = {number}, MASTER_USER = '{me}', "
                      f"MASTER_PASSWORD = '{own_secret(self.engine)['password']}', MASTER_USE_GTID = slave_pos, MASTER_CONNECT_RETRY = 5, MASTER_HEARTBEAT_PERIOD = 5")
             now = {}
-        if "No" in (now.get("Slave_IO_Running", "No"), now.get("Slave_SQL_Running", "No")):   # what applies the changes would refuse them too, if it began while the other is on
-            try:
-                self.sql("SET GLOBAL tx_read_only = 0; START SLAVE")
-            finally:
-                self.sql("SET GLOBAL tx_read_only = 1")
+        if "No" in (now.get("Slave_IO_Running", "No"), now.get("Slave_SQL_Running", "No")):
+            self.sql("START SLAVE")
         remove(self.marker())
 
     def standing(self):
@@ -773,14 +771,21 @@ class MariaDB(Engine):
             if self.stopped():
                 self.starts()
             try:   # one session: what it locked is locked until the end
-                (at,), = self.sql("SET lock_wait_timeout = 20; FLUSH TABLES WITH READ LOCK; SELECT @@gtid_binlog_pos; SHUTDOWN WAIT FOR ALL SLAVES", timeout=90) or [[""]]
+                (logs,), = self.sql("SET lock_wait_timeout = 20; FLUSH TABLES WITH READ LOCK; SELECT @@log_bin_basename; SHUTDOWN WAIT FOR ALL SLAVES", timeout=90)
             except Exception as exc:
                 if self.stopped():
                     self.starts()
                 raise Refused(f"the primary did not stop: {exc}") from None
             self.systemctl("stop")   # waits for it
+            last = {}   # where it ended, as it wrote it itself: a change can still have come in when its session was ended. `domain-server-number` on each line
+            for domain, server, n in re.findall(r"^(\d+)-(\d+)-(\d+)$", read(f"{logs}.state"), re.M):
+                if int(n) >= int(last.get(domain, "0-0-0").split("-")[2]):
+                    last[domain] = f"{domain}-{server}-{n}"
+            if not last:
+                self.starts()
+                raise Refused("the primary did not stop properly, so it is not known which change was its last")
             write(self.member_path(), self.member(group, True))
-            write(self.marker(), at)
+            write(self.marker(), ",".join(last[d] for d in sorted(last, key=int)))
         return read(self.marker())
 
     def thaw(self, group):
