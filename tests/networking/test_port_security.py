@@ -19,10 +19,22 @@ class Ovn:
     """A stand-in for ovn-nbctl: logical ports (addresses, port_security) and port groups (ports, ACLs)."""
 
     def __init__(self):
-        self.calls, self.lsps, self.pgs = [], {}, {}
+        self.calls, self.lsps, self.pgs, self.open = [], {}, {}, []
 
     def __call__(self, *args, check=True):
+        """One call is one transaction, whatever is between its `--`."""
         self.calls.append(args)
+        before = {name for name, pg in self.pgs.items() if pg["acls"]}
+        out, one = "", []
+        for a in [*args, "--"]:
+            if a != "--":
+                one.append(a)
+            elif one:
+                out, one = self.do(*one), []
+        self.open += [name for name in before if name in self.pgs and not self.pgs[name]["acls"]]
+        return out
+
+    def do(self, *args):
         flags = [a for a in args if a.startswith("--")]
         words = [a for a in args if not a.startswith("--")]
         cmd, rest = words[0], words[1:]
@@ -51,6 +63,8 @@ class Ovn:
             self.pgs[rest[1]]["ports"].discard(rest[3])
         elif cmd == "find" and rest[0] == "port_group" and "--format=json" in flags:
             return json.dumps({"headings": ["name"], "data": [[name] for name in self.pgs]})
+        elif cmd == "find" and rest[0] == "port_group" and rest[1].startswith("ports{>=}"):
+            return "\n\n".join(name for name, pg in self.pgs.items() if rest[1].partition("}")[2] in pg["ports"])
         elif cmd == "find" and rest[0] == "port_group":
             name = rest[1].partition("=")[2]
             return name if name in self.pgs else ""

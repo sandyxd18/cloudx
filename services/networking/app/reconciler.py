@@ -340,8 +340,30 @@ def reconcile_ports() -> None:
         log.warning("[reconcile] ports: %s", exc)
 
 
+def reconcile_groups() -> None:
+    """The rules of every security group, as the database has them. A port that is made or deleted only touches its own groups, so what an
+    older version wrote, or somebody changed by hand, is put right here."""
+    from sqlalchemy import select, text
+
+    from . import ovn_cli
+    from .db import SessionLocal
+    from .models import SecurityGroup
+
+    try:
+        with SessionLocal() as lock, SessionLocal() as db:
+            if lock.get_bind().dialect.name == "postgresql" and not lock.execute(text("SELECT pg_try_advisory_xact_lock(80230003)")).scalar():
+                return
+            for gid in db.scalars(select(SecurityGroup.id)).all():
+                if group := db.get(SecurityGroup, gid):
+                    ovn_cli.apply_security_group_acls(db, group)
+                db.commit()   # lets the group go
+    except Exception as exc:
+        log.warning("[reconcile] security groups: %s", exc)
+
+
 def port_security_loop() -> None:
     time.sleep(5)   # the service is up first
+    reconcile_groups()
     while True:
         reconcile_ports()
         time.sleep(PORT_PASS_INTERVAL)
