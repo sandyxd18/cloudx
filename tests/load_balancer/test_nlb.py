@@ -151,6 +151,7 @@ def test_the_state_of_a_member_is_the_one_of_its_own_port(lbs):
     row["status"] = None   # not known yet
     lbs.m.controller.read_health()
     assert state() == "OFFLINE"
+    assert lbs.ok("POST", f"/pools/{p['id']}/members", 201, address="10.3.0.22")["operating_status"] == "OFFLINE"   # nobody has seen it work
     lbs.ok("DELETE", f"/pools/{p['id']}/health-monitors", 204)
     assert state() == "ONLINE"   # nobody looks any more
 

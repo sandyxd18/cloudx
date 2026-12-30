@@ -119,16 +119,25 @@ def _tls(ls: dict) -> str:
         + (" alpn http/1.1" if ls.get("http2") is False else " alpn h2,http/1.1")
 
 
+_DOWN = {"srv_op_state": "0", "srv_admin_state": "0", "srv_time_since_last_change": "0", "srv_check_health": "0", "srv_check_result": "2"}
+
+
 def keep_state(state: str, listeners: list[dict]) -> str:
     """The members of haproxy's `show servers state` that are down and are still checked: one without a check would stay down for good.
+    A new member of a pool that has others is down too, until its check passes; haproxy would send it requests while it still boots.
     haproxy takes the address and port of the check from here rather than from its configuration, so they are the ones of now."""
-    checked = {f"m_{m['id']}": m for ls in listeners for p in ls.get("pools", []) if p.get("health_monitor") for m in p["members"]}
+    pools = [p for ls in listeners for p in ls.get("pools", []) if p.get("health_monitor")]
+    checked = {f"m_{m['id']}": m for p in pools for m in p["members"]}
     lines = state.splitlines()
     if lines[:1] != ["1"] or len(lines) < 2:
         return "1\n"
     names, down = lines[1].removeprefix("# ").split(), []
-    for line in lines[2:]:
-        row = dict(zip(names, line.split()))
+    rows = [dict(zip(names, line.split())) for line in lines[2:]]
+    known, beside = {r.get("srv_name") for r in rows}, {r.get("be_name"): r for r in rows}
+    for p in pools:
+        if like := beside.get(f"be_{p['id']}"):
+            rows += [{**like, "srv_name": f"m_{m['id']}", "srv_addr": m["address"], "srv_port": str(m["protocol_port"]), **dict.fromkeys(("srv_uweight", "srv_iweight"), str(m["weight"])), **_DOWN} for m in p["members"] if f"m_{m['id']}" not in known]
+    for row in rows:
         if (m := checked.get(row.get("srv_name", ""))) and row["srv_op_state"] == "0":
             row["srv_check_port"], row["srv_check_addr"] = str(m.get("monitor_port") or 0), m.get("monitor_address") or "-"
             down.append(" ".join(row[n] for n in names))

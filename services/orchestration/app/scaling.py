@@ -7,9 +7,11 @@ A member is written down before compute is asked for it. The states of a member 
   creating   compute was asked for it; it has no server id yet
   joining    it is there, and not in the pool of the group yet
   active     it does its work
-  error      compute says ERROR
+  error      it is broken, `problem` says how
   draining   it gets no new connections and finishes those that it has
   deleting   it leaves the pool, then it is deleted
+  detaching  it leaves the pool and the group, and stays
+Which servers are broken, and which one is replaced or renewed next, is decided in health.py.
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ from shared.internal import on_behalf_headers
 from shared.refs import path_ref
 from shared.servers import all_servers
 
+from . import health
 from . import main as own   # main imports this module last, so its names are looked up when they are needed
 
 log = logging.getLogger("orchestration-api")
@@ -39,7 +42,7 @@ WORKS = 40           # seconds that one upkeep, or the deletion of a group, work
 FOLLOWS = 600        # seconds that a change is followed in the background
 PAUSES = (30, 60, 120, 240, 480, 900)   # seconds until a server that could not be made is tried again
 VERSIONS = 20        # versions of a template that are kept without a server that uses them
-LEAVING = ("draining", "deleting")
+LEAVING = ("draining", "deleting", "detaching")
 
 
 class Refused(Exception):
@@ -48,6 +51,10 @@ class Refused(Exception):
     def __init__(self, why: str, limit: bool = False):
         super().__init__(why)
         self.limit = limit
+
+
+class Unknown(Exception):
+    """The group has no such server."""
 
 
 class Failed(Exception):
@@ -308,8 +315,8 @@ def _unfinished(group_id: str) -> bool:
         g = db.get(own.ScalingGroup, group_id)
         if not g:
             return False
-        here = len(staying(g))
-        return here > 0 if g.status == "deleting" else here > g.desired_instances or (here < g.desired_instances and since(g.retry_at) >= 0)
+        here, goal = len(staying(g)), health.goal(g)
+        return here > 0 if g.status == "deleting" else here > goal or (here < goal and since(g.retry_at) >= 0)
 
 
 def _work(hold: Hold, until: float, age: float) -> None:
@@ -317,16 +324,15 @@ def _work(hold: Hold, until: float, age: float) -> None:
         g = hold.group(db)
         members = [(m.id, m.server_id, m.server_name, m.status, since(m.created_at), since(m.leaves_at)) for m in g.instances]
         db.commit()
-    try:
-        servers = _listing(age)
-    except (*Unreachable, ValueError) as exc:   # without a list nothing is known to be gone
-        log.warning("Scaling group %s: the servers of compute are not known: %s", hold.group_id, exc)
-        servers = None
+    seen = _look(hold, age, bool(members))
     for member in members:
-        _trying(hold, member[1] or member[2], _tend_member, servers, *member)
+        _trying(hold, member[1] or member[2], _tend_member, seen.servers, *member)
+    with own.SessionLocal() as db:
+        health.update(hold.group(db), seen)
+        db.commit()
     failed = False
     while not failed and time.monotonic() < until:
-        if _shrink(hold, servers or {}):
+        if _replace(hold, seen) or _renew(hold, seen) or _shrink(hold, seen):
             continue
         try:
             if not _grow(hold):
@@ -334,7 +340,30 @@ def _work(hold: Hold, until: float, age: float) -> None:
         except Failed as exc:
             hold.wrong.append(str(exc))
             failed = True
+            if exc.answered and 400 <= exc.status < 500:
+                _stop_refresh(hold, str(exc))
     _finish(hold, failed)
+
+
+def _look(hold: Hold, age: float, members: bool) -> health.Seen:
+    try:
+        seen = health.Seen(_listing(age))
+    except (*Unreachable, ValueError) as exc:   # without a list nothing is known to be gone
+        log.warning("Scaling group %s: the servers of compute are not known: %s", hold.group_id, exc)
+        return health.Seen(None)
+    if members:
+        seen.down = health.nodes(10)
+        with own.SessionLocal() as db:
+            g = hold.group(db)
+            pool = g.load_balancer_pool_id if g.health_check == "load-balancer" else None
+            db.commit()
+        if pool:
+            try:
+                seen.pool, seen.settled = health.pool_health(hold.ask("GET", "load-balancer", f"/pools/{path_ref(pool)}"))
+            except Failed as exc:
+                log.warning("Scaling group %s: the health of its pool is not known: %s", hold.group_id, exc)
+                seen.pool, seen.settled = {}, 0   # nobody is OFFLINE, and nobody gets ready
+    return seen
 
 
 def _trying(hold: Hold, what: str, do, *args) -> None:
@@ -354,12 +383,14 @@ def _finish(hold: Hold, failed: bool) -> None:
             db.delete(g)
             db.commit()
             return
-        complete = len(staying(g)) >= g.desired_instances
+        complete = len(staying(g)) >= health.goal(g)
         if failed:
             g.retry_at = _now() + timedelta(seconds=PAUSES[min(g.tries, len(PAUSES) - 1)])
             g.tries += 1
         elif complete:
-            g.tries, g.retry_at = 0, None
+            g.retry_at = None
+            if all(m.ready_at for m in staying(g)):   # one that never works is not made again and again without a pause
+                g.tries = 0
         if complete:
             g.scale_reason = g.scale_cpu = None
         wrong = hold.wrong[0][:255] if hold.wrong else None if complete else g.problem
@@ -380,17 +411,19 @@ def _grow(hold: Hold) -> bool:
     with own.SessionLocal() as db:
         g = hold.group(db)
         here = staying(g)
-        if g.status == "deleting" or len(here) >= g.desired_instances or since(g.retry_at) < 0:
+        if g.status == "deleting" or len(here) >= health.goal(g) or since(g.retry_at) < 0:
             return False
         t = db.scalar(select(own.GroupTemplate).where(own.GroupTemplate.group_id == g.id, own.GroupTemplate.version == g.template_version))
         used = Counter(m.zone for m in here)
         zones = sorted(g.zones or [None], key=lambda z: used[z])
-        reason, cpu = g.scale_reason or f"The group has {len(here)} servers and needs {g.desired_instances}", g.scale_cpu
+        reason, cpu = g.scale_reason or (f"The servers are renewed from version {g.template_version} of the template" if len(here) >= g.desired_instances else
+                                         f"The group has {len(here)} servers and needs {g.desired_instances}"), g.scale_cpu
         name = f"{g.name[:100]}-asg-{member_id[:8]}"
         body = {"name": name, "image": t.image_id, "flavor": t.flavor_id, "network": t.network_id, "networks": t.extra_network_ids, "security_groups": t.security_group_ids,
                 "apart_from": [m.server_id for m in here if m.server_id],
                 **{k: v for k, v in (("key_name", t.key_name), ("public_key", t.public_key), ("user_data", t.user_data), ("volume_size", t.volume_size), ("volume_type", t.volume_type)) if v}}
-        db.add(own.ScalingGroupInstance(id=member_id, group_id=g.id, server_id="", server_name=name, status="creating", template_version=t.version, zone=zones[0]))
+        db.add(own.ScalingGroupInstance(id=member_id, group_id=g.id, server_id="", server_name=name, status="creating", template_version=t.version, zone=zones[0],
+                                        replacement=not g.scale_reason))
         db.commit()
     try:
         server = _make(hold, member_id, body, zones)
@@ -460,53 +493,218 @@ def _mark(hold: Hold, member_id: str, status: str, **more) -> None:
 
 # ---- one server less ----
 
-def _shrink(hold: Hold, servers: dict) -> bool:
-    """Let one server go, if there is one too many. A broken one goes first, then one of the fullest zone, of the fullest node, the newest."""
+def _shrink(hold: Hold, seen: health.Seen) -> bool:
+    """Let one server go, if there is one too many. A broken one goes first, then an old one in a refresh, then one of the fullest zone, of the fullest node, the newest."""
     with own.SessionLocal() as db:
         g = hold.group(db)
         here, ending = staying(g), g.status == "deleting"
         ready = [m for m in here if m.server_id]
-        if not ready or (not ending and len(here) <= g.desired_instances):
+        if not ready or (not ending and len(here) <= health.goal(g)):
             return False
-        free = ready if ending else [m for m in ready if not servers.get(m.server_id, {}).get("locked")]
+        free = ready if ending else [m for m in ready if not m.protected and not seen.server(m.server_id).get("locked")]
         if not free:
-            hold.wrong.append("The servers that are left are locked")
+            hold.wrong.append("The servers that are left are locked or protected")
             return False
-        node = {m.id: servers.get(m.server_id, {}).get("host") for m in here}
+        node, old = {m.id: seen.server(m.server_id).get("host") for m in here}, health.old(g) if health.refreshing(g) else []
         zones, nodes = Counter(m.zone for m in here), Counter(node.values())
-        m = max(free, key=lambda m: (m.status == "error", zones[m.zone], nodes[node[m.id]], m.created_at))
-        pool, reason, cpu = g.load_balancer_pool_id, "The scaling group is deleted" if ending else g.scale_reason or f"The group has {len(here)} servers and needs {g.desired_instances}", g.scale_cpu
-        drains = bool(pool and g.drain_seconds and m.status == "active" and not ending)
-        member_id, server_id = m.id, m.server_id
-        m.status, m.leave_reason, m.leave_cpu = "draining" if drains else "deleting", reason, cpu
-        m.leaves_at = _now() + timedelta(seconds=g.drain_seconds) if drains else None
-        db.commit()
+        m = max(free, key=lambda m: (m.broken_since is not None, m in old, zones[m.zone], nodes[node[m.id]], m.created_at))
+        reason = "The scaling group is deleted" if ending else g.scale_reason or f"The group has {len(here)} servers and needs {health.goal(g)}"
+        _let_leave(hold, db, g, m, "scale_in", reason, g.scale_cpu, drains=not ending)
+    return True
+
+
+def _let_leave(hold: Hold, db, g, m, action: str, reason: str, cpu: float | None = None, drains: bool = True) -> None:
+    """Begin the removal of a member of the locked group. One that works finishes its connections first."""
+    pool, member_id, server_id = g.load_balancer_pool_id, m.id, m.server_id
+    drains = bool(drains and pool and g.drain_seconds and m.status == "active")
+    m.status, m.leave_action, m.leave_reason, m.leave_cpu = "draining" if drains else "deleting", action, reason[:255], cpu
+    m.leaves_at = _now() + timedelta(seconds=g.drain_seconds) if drains else None
+    db.commit()
     if drains:
-        try:
-            hold.ask("PUT", "load-balancer", f"/pools/{path_ref(pool)}/members/{path_ref(server_id)}", {"weight": 0})
-        except Failed as exc:
-            log.warning("Scaling group %s: server %s still gets new connections: %s", hold.group_id, server_id, exc)
+        _no_new_connections(hold, pool, server_id)
     else:
         _trying(hold, server_id, _leave, member_id)
+
+
+def _no_new_connections(hold: Hold, pool: str, server_id: str) -> None:
+    try:
+        hold.ask("PUT", "load-balancer", f"/pools/{path_ref(pool)}/members/{path_ref(server_id)}", {"weight": 0})
+    except Failed as exc:
+        log.warning("Scaling group %s: server %s still gets new connections: %s", hold.group_id, server_id, exc)
+
+
+def _replace(hold: Hold, seen: health.Seen) -> bool:
+    """Let a broken server go; the group then makes another one."""
+    with own.SessionLocal() as db:
+        g = hold.group(db)
+        m, why_not = health.to_replace(g, seen)
+        if not m:
+            if why_not and why_not not in hold.wrong:
+                hold.wrong.append(why_not)
+            return False
+        if not m.ready_at:   # it never worked, and the next one may not either
+            hold.wrong.append(f"The new server {m.server_name} did not work: {m.problem}")
+            g.retry_at = _now() + timedelta(seconds=PAUSES[min(g.tries, len(PAUSES) - 1)])
+            g.tries += 1
+        g.scale_reason = g.scale_cpu = None   # the next one takes its place, whatever else the group is waiting for
+        told = event(g, server_id=m.server_id, reason=m.problem)
+        _let_leave(hold, db, g, m, "replace", m.problem)
+    publish_event("scaling_group.replace", told)
     return True
+
+
+# ---- the refresh: every server from the newest template ----
+
+def _renew(hold: Hold, seen: health.Seen) -> bool:
+    """The next old server goes, when enough others work."""
+    with own.SessionLocal() as db:
+        g = hold.group(db)
+        going, m = health.refreshing(g), health.next_old(g, seen)
+        told = _told_refresh(g) if going and not health.refreshing(g) else None
+        if m:
+            _let_leave(hold, db, g, m, "refresh", f"It was made from version {m.template_version} of the template, the newest is {g.template_version}"
+                       if m.template_version else f"It was not made by the group; the newest template is version {g.template_version}")
+        else:
+            db.commit()
+    if told:
+        publish_event("scaling_group.refresh", told)
+    return m is not None
+
+
+def _told_refresh(g, user: dict | None = None) -> dict:
+    return event(g, user, status=g.refresh["status"], reason=g.refresh["message"])
+
+
+def _stop_refresh(hold: Hold, why: str) -> None:
+    """A new server is refused: no old one is given up for it."""
+    with own.SessionLocal() as db:
+        g = hold.group(db)
+        if not health.refreshing(g):
+            return
+        health.end(g, "failed", why)
+        told = _told_refresh(g)
+        db.commit()
+    publish_event("scaling_group.refresh", told)
+
+
+def _changeable(db, group_id: str) -> own.ScalingGroup:
+    g = _locked(db, group_id)
+    if not g or g.status == "deleting":
+        raise Refused("The scaling group is being deleted" if g else "The scaling group is gone")
+    return g
+
+
+def refresh(group_id: str, at_once: int | None, user: dict | None = None) -> None:
+    """Renew the servers that were not made from the newest template, some at a time."""
+    with own.SessionLocal() as db:
+        g = _changeable(db, group_id)
+        if health.refreshing(g):
+            raise Refused("The group is being refreshed already")
+        now = _now().isoformat()
+        g.refresh = {"status": "running", "at_once": at_once or health.a_few(g), "started_at": now, "finished_at": None, "message": None}
+        nothing = not health.old(g)
+        if nothing:
+            health.end(g, "done", "There was nothing to renew")
+        g.tries, g.retry_at = 0, None
+        told = _told_refresh(g, user)
+        db.commit()
+    publish_event("scaling_group.refresh", told)
+    if not nothing:
+        follow(group_id)
+
+
+def cancel_refresh(group_id: str, user: dict | None = None) -> None:
+    """What is new stays, and so does what is old."""
+    with own.SessionLocal() as db:
+        g = _changeable(db, group_id)
+        if not health.refreshing(g):
+            raise Refused("The group is not being refreshed")
+        health.end(g, "cancelled", None)
+        told = _told_refresh(g, user)
+        db.commit()
+    publish_event("scaling_group.refresh", told)
+    follow(group_id)
+
+
+# ---- single servers ----
+
+def _member(g, ref: str) -> own.ScalingGroupInstance:
+    m = next((m for m in g.instances if m.server_id and ref in (m.server_id, m.server_name)), None)
+    if not m:
+        raise Unknown(f"The group has no server '{ref}'")
+    if m.status in LEAVING:
+        raise Refused("The server is leaving the group already")
+    return m
+
+
+def protect(group_id: str, ref: str, protected: bool) -> own.ScalingGroupInstanceOut:
+    """The group does not delete this server, whatever happens."""
+    with own.SessionLocal() as db:
+        m = _member(_changeable(db, group_id), ref)
+        m.protected = protected
+        now = own.ScalingGroupInstanceOut.model_validate(m)
+        db.commit()
+    follow(group_id)   # it may go at once
+    return now
+
+
+def detach(group_id: str, ref: str, replace: bool, user: dict | None = None) -> None:
+    """The server leaves the group and its pool, and stays. Another one is made for it only when that is asked for."""
+    with own.SessionLocal() as db:
+        g = _changeable(db, group_id)
+        m = _member(g, ref)
+        if not replace:
+            if g.desired_instances - 1 < g.min_instances:
+                raise Refused(f"The group would have fewer servers than its minimum ({g.min_instances}); ask for another one in its place, or lower the minimum", limit=True)
+            g.desired_instances -= 1
+        drains = bool(g.load_balancer_pool_id and g.drain_seconds and m.status == "active")
+        m.detached, m.status, m.leaves_at = True, "draining" if drains else "detaching", None
+        m.leave_action, m.leave_reason = "detach", "Taken out of the group"
+        told = event(g, user, change="servers", server_id=m.server_id, reason=m.leave_reason)
+        db.commit()
+    publish_event("scaling_group.update", told)
+    follow(group_id)
+
+
+def attach(group_id: str, server: dict, protected: bool, user: dict | None = None) -> None:
+    """A server that is there already becomes one of the group."""
+    I = own.ScalingGroupInstance   # noqa: E741
+    with own.SessionLocal() as db:
+        g = _changeable(db, group_id)
+        own.lock_domain(db, f"scaling-groups:{g.project_id}")   # two groups may want it at once
+        if other := db.scalar(select(I).where(I.server_id == server["id"]).limit(1)):
+            raise Refused("The server is in this group already" if other.group_id == g.id else "The server is in another scaling group")
+        if g.desired_instances + 1 > g.max_instances:
+            raise Refused(f"The group has its maximum of {g.max_instances} servers", limit=True)
+        count = _there(g)
+        g.desired_instances += 1
+        g.instances.append(I(server_id=server["id"], server_name=server["name"][:128], ip_address=server.get("ip_address"), port_id=server.get("port_id"),
+                             status="joining" if g.load_balancer_pool_id else "active", template_version=0, protected=protected,
+                             zone=server.get("availability_zone") if g.zones else None))
+        _record(db, g.id, "attach", "Brought into the group", server["id"], count, count + 1)
+        told = event(g, user, change="servers", server_id=server["id"], reason="Brought into the group")
+        db.commit()
+    publish_event("scaling_group.update", told)
+    follow(group_id)
 
 
 def _leave(hold: Hold, member_id: str, gone: bool = False) -> None:
     """Out of the pool first, then away. Doing it twice does no harm."""
     with own.SessionLocal() as db:
         g, m = hold.group(db), db.get(own.ScalingGroupInstance, member_id)
-        pool, server_id, reason, cpu = g.load_balancer_pool_id, m.server_id, m.leave_reason or "A removal that was interrupted", m.leave_cpu
+        pool, server_id, reason, cpu, stays = g.load_balancer_pool_id, m.server_id, m.leave_reason or "A removal that was interrupted", m.leave_cpu, m.detached
+        action = m.leave_action or "scale_in"
     if pool:
         hold.ask("DELETE", "load-balancer", f"/pools/{path_ref(pool)}/members/{path_ref(server_id)}")
-    if not gone:
+    if not gone and not stays:
         hold.ask("DELETE", "compute", f"/servers/{path_ref(server_id)}")
     with own.SessionLocal() as db:
         g = hold.group(db)
         count, here, counted = _there(g), len(staying(g)), db.get(own.ScalingGroupInstance, member_id).status not in LEAVING
-        if gone and counted and here <= g.desired_instances:   # who deleted it wants one less
+        if gone and counted and not g.replace_broken and here <= g.desired_instances:   # who deleted it wants one less
             g.desired_instances = max(g.min_instances, g.desired_instances - 1)
         db.execute(delete(own.ScalingGroupInstance).where(own.ScalingGroupInstance.id == member_id))
-        _record(db, g.id, "lost" if gone else "scale_in", "The server no longer exists" if gone else reason, server_id, count, count - 1, None if gone else cpu)
+        _record(db, g.id, "lost" if gone else action, "The server no longer exists" if gone else reason, server_id, count, count - 1, None if gone else cpu)
         db.commit()
 
 
@@ -518,13 +716,16 @@ def delete_group(group_id: str, keep_servers: bool, user: dict | None = None) ->
         g = _locked(db, group_id)
         if not g:
             return
+        if not keep_servers and (kept := sum(m.protected and m.status not in LEAVING for m in g.instances)):
+            raise Refused(f"{kept} of its servers {'is' if kept == 1 else 'are'} protected: end that first, or keep the servers")
         told = event(g, user, keep_servers=keep_servers) if g.status != "deleting" else None
         if keep_servers:
             db.delete(g)
         else:
             g.status = "deleting"
             for m in g.instances:
-                m.leaves_at = None   # nobody waits for connections any more
+                if m.status == "draining":   # nobody waits for connections any more
+                    m.status = "detaching" if m.detached else "deleting"
         db.commit()
     if told:
         publish_event("scaling_group.delete", told)
@@ -546,11 +747,18 @@ def _tend_member(hold: Hold, servers, member_id, server_id, name, status, age, o
                 db.execute(delete(own.ScalingGroupInstance).where(own.ScalingGroupInstance.id == member_id))
                 db.commit()
         return
-    if status == "deleting" or (status == "draining" and overdue >= 0):
+    if status == "draining" and overdue == float("inf"):   # taken out by a user
+        with own.SessionLocal() as db:
+            g = hold.group(db)
+            db.get(own.ScalingGroupInstance, member_id).leaves_at = _now() + timedelta(seconds=g.drain_seconds)
+            pool = g.load_balancer_pool_id
+            db.commit()
+        _no_new_connections(hold, pool, server_id)
+        return
+    if status in ("deleting", "detaching") or (status == "draining" and overdue >= 0):
         _leave(hold, member_id)
         return
-    broken = (servers or {}).get(server_id, {}).get("status")
-    if broken == "DELETING":   # by somebody else
+    if (servers or {}).get(server_id, {}).get("status") == "DELETING":   # by somebody else
         _leave(hold, member_id, gone=True)
         return
     if servers is not None and server_id not in servers:
@@ -560,6 +768,3 @@ def _tend_member(hold: Hold, servers, member_id, server_id, name, status, age, o
             return
     if status == "joining":
         _join(hold, member_id)
-        return
-    if status != "draining" and broken and (broken == "ERROR") != (status == "error"):
-        _mark(hold, member_id, "error" if broken == "ERROR" else "active")

@@ -225,6 +225,8 @@ cloudx scaling-group create web-asg --image ubuntu --flavor small --network app-
     --min-instances 2 --max-instances 10 --target-cpu 75 --key laptop --security-group web
 cloudx scaling-group scale web-asg 5
 cloudx scaling-group instance-list web-asg
+cloudx scaling-group update web-asg --image ubuntu-new   # for new servers
+cloudx scaling-group refresh web-asg                     # and now for the others, step by step
 
 cloudx load-balancer create web-lb --network app-net --type alb --wait
 cloudx load-balancer listener create web-lb --name http --port 80

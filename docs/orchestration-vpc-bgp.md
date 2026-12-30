@@ -40,8 +40,22 @@ A scaling group keeps a number of equal VMs, `desired_instances`, between its mi
 ### How it works
 
 - **The number.** `scale` sets it, `scale-out` and `scale-in` make it one more or one less, and so do an alarm ([telemetry-billing-events.md](telemetry-billing-events.md#alarms)) and the CPU target. The cooldowns hold for alarms and the CPU target, the limits for everybody. The answer comes at once, the VMs follow one after the other. `server_count` says how many there are, without those that are leaving.
-- **What does not work** is in the field `problem` of the group: a full quota, no node with room, a locked VM. A VM that could not be made is tried again after 30 s, 1 min and so on up to 15 min, and at once after a change of the group. The first failure is also the event `scaling_group.error`.
-- **The upkeep.** `orchestration-worker` looks at every group every 30 seconds: it finishes what a restart interrupted, and notices VMs that are gone (`lost` in the history) or broken (`error`). A VM that somebody deleted makes the wanted number one smaller, not below the minimum. The workers may run on every controller; one of them at a time works on a group. When a controller dies while it changes a group, another one goes on within two minutes.
+- **What does not work** is in the field `problem` of the group: a full quota, no node with room, a locked or protected VM. A VM that could not be made is tried again after 30 s, 1 min and so on up to 15 min, and at once after a change of the group. The first failure is also the event `scaling_group.error`.
+- **The upkeep.** `orchestration-worker` looks at every group every 30 seconds: it finishes what a restart interrupted, and notices VMs that are gone (`lost` in the history) or broken (`error`). The workers may run on every controller; one of them at a time works on a group. When a controller dies while it changes a group, another one goes on within two minutes.
+- **Broken VMs are replaced** in a group with `replace_broken`, which new groups have. The disk of a broken VM goes with it, so data that matters belongs on a volume, a share or in a database outside the group.
+
+  | A VM is broken when | It is replaced after |
+  |---|---|
+  | it is gone, deleted by somebody else for example | at once |
+  | it is in `ERROR` | 1 minute |
+  | its node does not answer, or is forced down | 10 minutes; instance HA moves protected VMs to another node in that time |
+  | it fails the health check of the pool, with `health_check` `load-balancer` | 2 minutes, and not before `grace_seconds` (300) after it was made |
+
+  One VM at a time is replaced, or a tenth of the group. When more than half of the VMs look broken (and more than one), none is replaced and `problem` says so, because the reason is probably elsewhere. A new VM that never worked is made again after longer and longer pauses. A VM that a user stopped, paused or suspended is not broken. Whether a node answers comes from `ha-api`, which hears `cloudx-compute-worker` and the HA watchdog of each node. Stop both for more than 10 minutes and the node looks dead; without `ha-api` only a node that was forced down does.
+
+  Without `replace_broken`, a broken VM stays and says what is wrong; one that somebody deleted makes the wanted number one smaller, not below the minimum.
+- **The refresh** replaces the VMs that were not made from the newest template, a tenth of the group at a time or `at_once`. A new VM has to be ready before an old one goes: `ONLINE` in the pool with the `load-balancer` health check, else `grace_seconds` old. For that the group has more VMs than wanted for a while, up to its maximum; at the maximum an old VM goes first. When a new VM is refused or does not work, the refresh stops (`failed`) and the old VMs that are left stay. When its node died, it is made again and the refresh goes on. Locked and protected VMs are passed over.
+- **Single VMs.** The group never deletes a *protected* VM. *Detach* takes a VM out of the group and its pool and leaves it running; the group is one smaller, or makes another one. *Attach* brings in a VM of the project that is there already; it is protected unless you say otherwise.
 - **The template.** Image, flavor, networks, security groups, key pair, user data and root volume are the template of the group. Changing one of them makes a new version for new VMs; the VMs that are there stay as they are. Each VM says which version it was made from. Versions in use and the newest 20 are kept.
 - **The key pair** belongs to a user, so the group keeps a copy of its public key: the group goes on when the key pair or the user is deleted.
 - **Where the VMs go.** With `zones` a new VM goes to the zone with the fewest VMs of the group, and to the next one when that is full. Inside a zone it goes to another node than the others while one has room. When one has to go, broken ones go first, then the newest one of the fullest zone and node. A locked VM is left alone.
@@ -54,13 +68,17 @@ A scaling group keeps a number of equal VMs, `desired_instances`, between its mi
 
 | Route | |
 |---|---|
-| `GET /scaling-groups`, `POST /scaling-groups` | `POST` needs `name`, `image_id`, `flavor_id` and `network_id` (each an id or a name). Also: `min_instances` (1), `max_instances` (10), `desired_instances` (the minimum), `target_cpu_percent` (70; `null` for none), `cooldown_seconds` (300), `scale_in_cooldown_seconds` (600), `zones`, `load_balancer_pool_id`, `load_balancer_port`, `drain_seconds` (30), `extra_network_ids`, `security_groups`, `key_name`, `user_data`, `volume_size`, `volume_type`, `description` |
+| `GET /scaling-groups`, `POST /scaling-groups` | `POST` needs `name`, `image_id`, `flavor_id` and `network_id` (each an id or a name). Also: `min_instances` (1), `max_instances` (10), `desired_instances` (the minimum), `target_cpu_percent` (70; `null` for none), `cooldown_seconds` (300), `scale_in_cooldown_seconds` (600), `zones`, `load_balancer_pool_id`, `load_balancer_port`, `drain_seconds` (30), `replace_broken` (`true`), `health_check` (`server` or `load-balancer`), `grace_seconds` (300), `extra_network_ids`, `security_groups`, `key_name`, `user_data`, `volume_size`, `volume_type`, `description` |
 | `GET`, `PATCH`, `DELETE /scaling-groups/{id}` | `PATCH` changes what is given, except the pool. A new minimum or maximum moves the wanted number along |
 | `POST /scaling-groups/{id}/scale` | `{"desired_instances": 5}` |
 | `POST /scaling-groups/{id}/scale-out`, `/scale-in` | One VM more or less |
-| `GET /scaling-groups/{id}/instances` | `creating`, `joining` (not in the pool yet), `active`, `error`, `draining` or `deleting`, with zone and template version |
+| `POST /scaling-groups/{id}/refresh` | `{"at_once": 2}` or `{}`. `refresh` in the group says how it goes, `outdated_count` how many VMs are left. `DELETE` stops it |
+| `GET /scaling-groups/{id}/instances` | `creating`, `joining` (not in the pool yet), `active`, `error` (`problem` says why), `draining`, `deleting` or `detaching`, with zone and template version |
+| `PUT /scaling-groups/{id}/instances/{server}` | `{"protected": true}` |
+| `POST /scaling-groups/{id}/attach` | `{"server": "db1", "protected": true}` |
+| `POST /scaling-groups/{id}/detach` | `{"server": "web-asg-3f9c1a07", "replace": false}` |
 | `GET /scaling-groups/{id}/templates` | The versions of the template, the newest first |
-| `GET /scaling-groups/{id}/history` | What was added, removed and lost, the newest first (`limit`, 200) |
+| `GET /scaling-groups/{id}/history` | What was added, removed, replaced, renewed and lost, the newest first (`limit`, 200) |
 
 `max_scaling_groups` (10) is a quota of the project, and of the domain. The VMs of a group count as servers. The actions are `scaling-group:*`, see [policy.md](policy.md).
 
@@ -72,6 +90,11 @@ cloudx scaling-group list
 cloudx scaling-group scale web 5
 cloudx scaling-group scale-out web
 cloudx scaling-group update web --image ubuntu-new          # new VMs get it
+cloudx scaling-group refresh web --at-once 2                 # the old ones too; --cancel stops it
+cloudx scaling-group update web --health load-balancer --grace 120
+cloudx scaling-group protect web web-asg-3f9c1a07            # --off ends it
+cloudx scaling-group detach web web-asg-3f9c1a07 --replace
+cloudx scaling-group attach web old-server
 cloudx scaling-group update web --clear user-data --max-instances 10
 cloudx scaling-group show web                                # `problem` says what does not work
 cloudx scaling-group instance-list web
@@ -84,6 +107,7 @@ cloudx scaling-group delete web --keep-servers
 
 - The group is kept at its minimum by itself: after the upgrade an empty group with a minimum of 1 makes a VM.
 - An old group gets version 1 of a template from its image, flavor and network, and the number of VMs that it has as its wanted number.
+- An old group does not replace broken VMs; `cloudx scaling-group update web --replace-broken` turns that on.
 - `scale-out` and `scale-in` answer with the group before the VM is there; they used to wait for it.
 
 ---

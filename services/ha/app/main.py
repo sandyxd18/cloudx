@@ -28,7 +28,7 @@ from shared.request_id_middleware import RequestIDMiddleware
 from shared.schema import require_schema
 
 from . import monitor, recovery, segments
-from .models import Base, Host, Notification, Protected, Recovery, Segment  # noqa: F401  (Base: the tests)
+from .models import Base, Host, Notification, Protected, Recovery, Segment, alive_at  # noqa: F401  (Base: the tests)
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://cloudx:cloudx@127.0.0.1:5432/cloudx")
 log = logging.getLogger("ha-api")
@@ -142,6 +142,12 @@ def protected_domains(host: str, db: DB):
     prot = recovery.protected(db, db.get(Host, host), servers)
     return {"domains": [s["libvirt_domain_name"] for s in servers
                         if s["host"] == host and s["id"] in prot and s["status"] != "DELETED" and s.get("libvirt_domain_name")]}
+
+@app.get("/internal/hosts", dependencies=[InternalAuth])
+def internal_hosts(db: DB):
+    """Which hosts nobody has heard for a minute, neither their compute-worker nor their watchdog."""
+    now = datetime.utcnow()
+    return {"hosts": [{"host": h.host, "silent": is_stale(alive_at(h), now)} for h in db.scalars(select(Host).order_by(Host.host))]}
 
 @app.get("/internal/hosts/{host}", dependencies=[InternalAuth])
 def internal_host(host: str, db: DB):

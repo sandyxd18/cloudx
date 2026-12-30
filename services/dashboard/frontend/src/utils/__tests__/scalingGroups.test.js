@@ -1,21 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { initial, missing } from '../loadBalancers.js'
-import { groupBody, numberProblem, numbersOf, ruleFields, templateFields, templateRow } from '../scalingGroups.js'
+import { groupBody, numberProblem, numbersOf, refreshLine, ruleFields, templateFields, templateRow } from '../scalingGroups.js'
 
 const things = {
   images: [{ id: 'img', name: 'cirros' }], flavors: [{ id: 'f1', name: 'tiny', vcpus: 1, ram_mb: 512 }], networks: [{ id: 'n1', name: 'net' }, { id: 'n2', name: 'back' }],
   securityGroups: [{ id: 'sg1', name: 'web' }], keypairs: [{ name: 'laptop' }], volumeTypes: [{ name: 'ssd' }], zones: ['a', 'b'], pools: [{ id: 'p1', name: 'web', protocol_port: 80 }],
 }
 const template = { version: 3, image_id: 'img', flavor_id: 'f1', network_id: 'n1', extra_network_ids: ['n2'], security_group_ids: ['sg1'], key_name: 'laptop', user_data: '#cloud-config\n', volume_size: 10, volume_type: null }
-const group = { name: 'web', description: null, min_instances: 0, max_instances: 5, target_cpu_percent: null, cooldown_seconds: 300, scale_in_cooldown_seconds: 600, drain_seconds: 30, zones: [] }
+const group = { name: 'web', description: null, min_instances: 0, max_instances: 5, target_cpu_percent: null, cooldown_seconds: 300, scale_in_cooldown_seconds: 600, drain_seconds: 30, zones: [], replace_broken: false, health_check: 'server', grace_seconds: 300 }
 
 test('a new group: what is not filled in is left to the service', () => {
   const fields = [...ruleFields(things), ...templateFields(things)]
   const start = initial(fields)
   assert.deepEqual(missing(fields, start).sort(), ['Flavor', 'Image', 'Name', 'Network'])
   const body = groupBody(fields, { ...start, name: 'web', image_id: 'img', flavor_id: 'f1', network_id: 'n1', min_instances: '0' })
-  assert.deepEqual(body, { name: 'web', image_id: 'img', flavor_id: 'f1', network_id: 'n1', min_instances: 0, max_instances: 5, target_cpu_percent: 70, cooldown_seconds: 300, scale_in_cooldown_seconds: 600 })
+  assert.deepEqual(body, { name: 'web', image_id: 'img', flavor_id: 'f1', network_id: 'n1', min_instances: 0, max_instances: 5, target_cpu_percent: 70, cooldown_seconds: 300, scale_in_cooldown_seconds: 600, grace_seconds: 300 })
 })
 
 test('a new group without a CPU target says so', () => {
@@ -67,4 +67,24 @@ test('another number of servers', () => {
   assert.equal(numberProblem(g, '3'), '')
   for (const bad of ['', '0', '5', '1.5', 'x', '-1']) assert.match(numberProblem(g, bad), /from 1 to 4/)
   assert.match(numberProblem(g, '2'), /already/)
+})
+
+test('broken servers: the service decides unless something was chosen, and the pool counts only for a group with one', () => {
+  const fields = ruleFields(things)
+  const start = { ...initial(fields), name: 'web' }
+  assert.equal(start.replace_broken, true)
+  assert.equal('replace_broken' in groupBody(fields, start), false)
+  assert.equal(groupBody(fields, { ...start, replace_broken: false }).replace_broken, false)
+  assert.equal('health_check' in groupBody(fields, { ...start, health_check: 'load-balancer' }), false)
+  assert.equal(groupBody(fields, { ...start, health_check: 'load-balancer', load_balancer_pool_id: 'p1' }).health_check, 'load-balancer')
+  const edit = ruleFields({ ...things, group })
+  assert.deepEqual(groupBody(edit, { ...initial(edit, group), replace_broken: true, grace_seconds: '60' }, group), { replace_broken: true, grace_seconds: 60 })
+})
+
+test('a refresh in one line', () => {
+  assert.equal(refreshLine({ refresh: null }), null)
+  assert.equal(refreshLine({ outdated_count: 1, refresh: { status: 'running', at_once: 2 } }), '1 server still to be renewed, 2 at a time')
+  assert.equal(refreshLine({ refresh: { status: 'done', message: null } }), 'All servers were renewed')
+  assert.equal(refreshLine({ refresh: { status: 'done', message: 'There was nothing to renew' } }), 'There was nothing to renew')
+  assert.equal(refreshLine({ refresh: { status: 'failed', message: 'The new server x does not work' } }), 'It stopped. The new server x does not work')
 })

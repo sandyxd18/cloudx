@@ -349,10 +349,10 @@ def read_stats(lb_id: str) -> list[dict]:
 
 
 def member_status(rows: list[dict]) -> dict[str, str]:
-    """member id -> ONLINE|OFFLINE from haproxy's own health checks."""
+    """member id -> ONLINE|OFFLINE from haproxy's own health checks. Before the first one haproxy says UP and knows nothing, so such a member is left out."""
     out = {}
     for r in rows:
-        if r["svname"].startswith("m_"):
+        if r["svname"].startswith("m_") and not (r["status"].startswith("UP") and r.get("check_status") in ("INI", "UNK")):
             if r["status"].startswith("UP") or r["status"] == "no check":
                 out[r["svname"][2:]] = "ONLINE"
             elif r["status"].startswith("DOWN"):
@@ -411,7 +411,7 @@ def measure(lb: dict, rows: list[dict], at: float) -> None:
 
     def total(column: str) -> int:
         return sum(int(r.get(column) or 0) for r in fronts)
-    metrics = {"lb_connections": total("scur"), "lb_members_total": len(members), "lb_members_healthy": sum(s == "ONLINE" for s in members.values())}
+    metrics = {"lb_connections": total("scur"), "lb_members_total": sum(r["svname"].startswith("m_") for r in rows), "lb_members_healthy": sum(s == "ONLINE" for s in members.values())}
     for metric, column in (("lb_requests", "req_tot"), ("lb_bytes_in", "bin"), ("lb_bytes_out", "bout"), ("lb_errors_5xx", "hrsp_5xx")):
         if (rate := rates.rate((lb["id"], metric), total(column), at)) is not None:
             metrics[metric] = rate

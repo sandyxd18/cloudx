@@ -100,3 +100,28 @@ def test_deleting_a_group_says_how_many_servers_go(run, monkeypatch):
     run("scaling-group", "delete", "g1", "--yes")
     run("scaling-group", "delete", "g1", "--keep-servers")
     assert sent == [("delete", "g1", None), ("delete", "g1", {"keep_servers": "true"})]
+
+
+def test_broken_servers(run):
+    run(*NEW, "--no-replace-broken", "--health", "load-balancer", "--grace", "60")
+    assert {k: run.calls[0][2][k] for k in ("replace_broken", "health_check", "grace_seconds")} == {"replace_broken": False, "health_check": "load-balancer", "grace_seconds": 60}
+    run("scaling-group", "update", "g", "--replace-broken")
+    assert run.calls[-1] == ("patch", f"{URL}/g", {"replace_broken": True})
+    run("scaling-group", "update", "g", "--grace", "90")
+    assert run.calls[-1][2] == {"grace_seconds": 90}
+
+
+def test_a_refresh(run):
+    run("scaling-group", "refresh", "my web")
+    run("scaling-group", "refresh", "web", "--at-once", "3")
+    run("scaling-group", "refresh", "web", "--cancel")
+    assert run.calls == [("post", f"{URL}/my%20web/refresh", {}), ("post", f"{URL}/web/refresh", {"at_once": 3}), ("delete", f"{URL}/web/refresh", None)]
+    run("scaling-group", "refresh", "web", "--cancel", "--at-once", "3", ok=False)
+
+
+def test_single_servers(run):
+    for args in (["protect", "web", "a b"], ["protect", "web", "s", "--off"], ["attach", "web", "s"], ["attach", "web", "s", "--no-protect"], ["detach", "web", "s"], ["detach", "web", "s", "--replace"]):
+        run("scaling-group", *args)
+    assert run.calls == [("put", f"{URL}/web/instances/a%20b", {"protected": True}), ("put", f"{URL}/web/instances/s", {"protected": False}),
+                         ("post", f"{URL}/web/attach", {"server": "s", "protected": True}), ("post", f"{URL}/web/attach", {"server": "s", "protected": False}),
+                         ("post", f"{URL}/web/detach", {"server": "s", "replace": False}), ("post", f"{URL}/web/detach", {"server": "s", "replace": True})]

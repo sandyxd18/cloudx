@@ -53,6 +53,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setenv("INTERNAL_TOKEN", TOKEN)
     monkeypatch.setenv("REVOCATION_CHECK", "false")
     monkeypatch.setenv("COMPUTE_API_URL", COMPUTE_URL)
+    monkeypatch.setenv("HA_API_URL", "http://ha.test")
     monkeypatch.setenv("LOAD_BALANCER_API_URL", LB_URL)
     monkeypatch.setenv("IMAGE_API_URL", IMAGE_URL)
     monkeypatch.setenv("NETWORKING_API_URL", NET_URL)
@@ -146,6 +147,8 @@ def env(monkeypatch, tmp_path):
             if "/internal/allocations/" in url:  # placement release
                 seen["released"].append(url.rsplit("/", 1)[1])
                 return Reply(200, {})
+            if url.endswith("/internal/hosts"):   # ha-api
+                return Reply(200, {"hosts": [{"host": "node-1", "silent": False}]})
             raise AssertionError(f"unexpected {method} {url}")
         return send
 

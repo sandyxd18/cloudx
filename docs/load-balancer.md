@@ -31,7 +31,7 @@ Every change gives the load balancer a new revision. It is `ACTIVE` when that re
 
 One controller at a time compares all NLBs with OVN every 30 seconds. It repairs what is missing or different and removes what belongs to no load balancer any more. A listener that did not change is not touched, so its connections go on.
 
-`operating_status` of a member is what its health check says; without a monitor it is always `ONLINE`. An ALB on two nodes is `DEGRADED` while only one of them works.
+`operating_status` of a member is what its health check says, and `OFFLINE` until a first check has passed; without a monitor it is always `ONLINE`. A member that joins an ALB pool with other members gets no requests before two checks have passed. An ALB on two nodes is `DEGRADED` while only one of them works.
 
 ## Two nodes
 

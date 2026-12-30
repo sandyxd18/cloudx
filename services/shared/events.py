@@ -109,6 +109,8 @@ TYPES: dict[str, EventType] = {
     "scaling_group.create": _scaling_group("A scaling group was made"),
     "scaling_group.update": _scaling_group("The limits, the template or another setting of a scaling group were changed; `change` says which"),
     "scaling_group.scale": _scaling_group("A scaling group is to have another number of servers: `desired_instances`, `before` and `reason`"),
+    "scaling_group.replace": _scaling_group("A scaling group deletes a broken server and makes another one: `server_id` and `reason`"),
+    "scaling_group.refresh": _scaling_group("The servers of a scaling group are renewed from its newest template; `status` is running, done, failed or cancelled"),
     "scaling_group.error": _scaling_group("A scaling group is not as it should be, a server cannot be made for example; the reason is in the payload, and it is tried again"),
     "scaling_group.delete": _scaling_group("A scaling group is deleted, with its servers unless `keep_servers` is true", ends_resource=True),
     "cluster.create": _cluster("A Kubernetes cluster is being made"),
