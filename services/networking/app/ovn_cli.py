@@ -459,30 +459,35 @@ def ensure_security_group_port_group(group: SecurityGroup) -> str:
     ovn("set", "port_group", pg, "external_ids:cloudx=true", f"external_ids:security_group_id={group.id}", f"external_ids:name={group.name}", check=False)
     return pg
 
-def apply_security_group_acls(db: Session, group: SecurityGroup) -> None:
+def write_acls(group: SecurityGroup, rules) -> None:
+    """All rules of a group, in place of those it has. In one transaction: the old ones go when the new ones are there."""
     pg = ensure_security_group_port_group(group)
-    ovn("--type=port-group", "acl-del", pg)  # no --if-exists: acl-del does not take it; pg exists, ensured above
-    rules = db.scalars(select(SecurityGroupRule).where(SecurityGroupRule.security_group_id == group.id)).all()
-    for rule in rules:
-        direction = "to-lport" if rule.direction == "ingress" else "from-lport"
-        action = "allow-related" if rule.action == "allow" else rule.action
-        ovn("--type=port-group", "--may-exist", "acl-add", pg, direction, acl_priority(rule), acl_match(group.id, rule), action)
-    ovn("--type=port-group", "--may-exist", "acl-add", pg, "to-lport", "1001", f"outport == @{pg} && ip4", "drop")
+    acls = [("to-lport" if r.direction == "ingress" else "from-lport", acl_priority(r), acl_match(group.id, r), "allow-related" if r.action == "allow" else r.action) for r in rules]
     # no `!nd`: ovn-controller refuses to compile negated nominal predicates, so the flow was never installed.
     # OVN's built-in priority 65532 flows already allow ND/MLD, so a plain ip6 drop is safe.
-    ovn("--type=port-group", "--may-exist", "acl-add", pg, "to-lport", "1001", f"outport == @{pg} && ip6", "drop")
+    acls += [("to-lport", "1001", f"outport == @{pg} && {ip}", "drop") for ip in ("ip4", "ip6")]
+    args = ["--type=port-group", "acl-del", pg]   # no --if-exists: acl-del does not take it; pg exists, ensured above
+    for acl in acls:
+        args += ["--", "--type=port-group", "--may-exist", "acl-add", pg, *acl]
+    ovn(*args)
 
-def get_lsp_uuid(logical_port_name: str) -> str | None:
+
+def apply_security_group_acls(db: Session, group: SecurityGroup) -> None:
+    """The group is locked until the caller commits: of two changes at once, the one that writes last has read both."""
+    db.scalars(select(SecurityGroup.id).where(SecurityGroup.id == group.id).with_for_update()).all()
+    write_acls(group, db.scalars(select(SecurityGroupRule).where(SecurityGroupRule.security_group_id == group.id)).all())
+
+def get_lsp_uuid(logical_port_name: str, check: bool = False) -> str | None:
     """Resolve a Logical_Switch_Port name to its OVN NB UUID.
 
     pg-add-port / pg-del-port require the UUID of the LSP object, not its
-    name string.  Without this look-up the commands fail silently (check=False)
-    and the port is never added to the port group, so ACLs never apply.
+    name string.  With `check`, an OVN that does not answer is an error and not a
+    port that is not there: a port in no port group has no ACLs.
     """
     out = ovn(
         "--format=list", "--columns=_uuid",
         "find", "Logical_Switch_Port", f"name={logical_port_name}",
-        check=False,
+        check=check,
     )
     # output looks like:  _uuid               : <uuid>
     for line in out.splitlines():
@@ -491,28 +496,25 @@ def get_lsp_uuid(logical_port_name: str) -> str | None:
     return None
 
 def refresh_port_group_membership(db: Session, port: Port) -> None:
+    """Put the port into the port groups of its security groups, and take it out of the others. No other group is touched: with the number of
+    groups in the cloud, each port would take longer to make. What OVN does not do or answer is an error, and the port is not made."""
     if not port.logical_port_name:
         return
-    # pg-add-port / pg-del-port are not available in older OVN versions.
-    # Use the generic OVSDB mutation commands instead:
-    #   ovn-nbctl add    port_group <pg> ports <lsp-uuid>   (idempotent set-add)
-    #   ovn-nbctl remove port_group <pg> ports <lsp-uuid>   (idempotent set-remove)
-    # These require the LSP UUID, not its name.
-    lsp_uuid = get_lsp_uuid(port.logical_port_name)
-    groups = db.scalars(select(SecurityGroup)).all()
-    selected = set(parse_id_list(port.security_group_ids)) if port.port_security_enabled else set()
-    for group in groups:
-        pg = ensure_security_group_port_group(group)
-        if group.id in selected:
-            if lsp_uuid:
-                ovn("add", "port_group", pg, "ports", lsp_uuid, check=False)
-            else:
-                print(f"[warn] refresh_port_group_membership: LSP UUID not found for {port.logical_port_name!r}, skipping", flush=True)
-        else:
-            if lsp_uuid:
-                ovn("remove", "port_group", pg, "ports", lsp_uuid, check=False)
+    # pg-add-port / pg-del-port are not available in older OVN versions, so the generic commands are used. They want the UUID of the port, not its name.
+    lsp_uuid = get_lsp_uuid(port.logical_port_name, check=True)
+    if not lsp_uuid:
+        log.warning("no logical port %s: it is in no security group", port.logical_port_name)
+        return
+    ids = parse_id_list(port.security_group_ids) if port.port_security_enabled else []
+    wanted = {port_group_name(g.id): g for g in db.scalars(select(SecurityGroup).where(SecurityGroup.id.in_(ids))).all()} if ids else {}
+    inside = {n for n in ovn("--bare", "--columns=name", "find", "port_group", f"ports{{>=}}{lsp_uuid}").split() if not n.startswith("pg_spoof_")}
+    for pg, group in wanted.items():
+        if pg not in inside and not ovn("--format=list", "--columns=name", "find", "port_group", f"name={pg}"):
+            apply_security_group_acls(db, group)   # OVN does not have the group: a new database
+    changes = [("add", pg) for pg in wanted.keys() - inside] + [("remove", pg) for pg in inside - wanted.keys()]
+    args = [a for what, pg in sorted(changes) for a in ("--", what, "port_group", pg, "ports", lsp_uuid)][1:]
+    if args:
+        ovn(*args)
 
 def apply_security_groups(db: Session, port: Port) -> None:
     refresh_port_group_membership(db, port)
-    for group in db.scalars(select(SecurityGroup)).all():
-        apply_security_group_acls(db, group)

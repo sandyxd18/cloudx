@@ -12,11 +12,13 @@ def api(networking, monkeypatch):
 
     def ovn(*args, check=True, **kwargs):
         networking.calls.append(args)
+        if networking.down(args):
+            if check:
+                raise HTTPException(status_code=502, detail={"message": "ovn-nbctl failed"})
+            return ""
         if "find" in args and "QoS" in args:
             return "_uuid : row-1" if any("create" in a and "QoS" in a for a in networking.calls) else ""
-        if networking.down(args) and check:
-            raise HTTPException(status_code=502, detail={"message": "ovn-nbctl failed"})
-        return ""
+        return "_uuid : lsp-1" if "find" in args and "Logical_Switch_Port" in args else ""
 
     monkeypatch.setattr(networking.ovn_cli, "ovn", ovn)
     monkeypatch.setattr(networking.events, "_rpc", type("Rpc", (), {"publish_event": lambda *a, **k: None})())
@@ -32,7 +34,8 @@ def api(networking, monkeypatch):
     return networking
 
 
-@pytest.mark.parametrize("fails", ["acl-del", "lsp-set-addresses"], ids=["after it was stored", "before it was stored"])
+@pytest.mark.parametrize("fails", ["acl-del", "lsp-set-addresses", "Logical_Switch_Port", "ports{>=}lsp-1", "ports"],
+                         ids=["after it was stored", "before it was stored", "looking for it in OVN", "looking for its groups in OVN", "while it was put in its group"])
 def test_a_port_that_failed_leaves_nothing(api, fails):
     api.down = lambda args: fails in args
 
