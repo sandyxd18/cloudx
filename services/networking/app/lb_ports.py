@@ -128,7 +128,7 @@ def set_ingress(db: Session, port: Port, rules: list[tuple[str, int, str]]) -> N
         db.add_all(new)
         group.updated_at = now()
         db.flush()
-        _replace_acls(group, new)
+        ovn_cli.write_acls(group, new)
     if parse_id_list(port.security_group_ids) != ids:
         port.security_group_ids = format_id_list(ids)
         ovn_cli.refresh_port_group_membership(db, port)
@@ -140,16 +140,6 @@ def set_chassis(port: Port, chassis: str | None) -> None:
         ovn_cli.ovn("set", "Logical_Switch_Port", port.ovn_name, f'options:requested-chassis="{chassis}"')
     else:
         ovn_cli.ovn("--if-exists", "remove", "Logical_Switch_Port", port.ovn_name, "options", "requested-chassis")
-
-
-def _replace_acls(group: SecurityGroup, rules: list[SecurityGroupRule]) -> None:
-    """In one transaction: there is no moment without rules, and a listener with many addresses takes one call."""
-    pg = ovn_cli.ensure_security_group_port_group(group)
-    args = ["--type=port-group", "acl-del", pg]
-    acls = [(ovn_cli.acl_priority(r), ovn_cli.acl_match(group.id, r), "allow-related") for r in rules]
-    for priority, match, action in [*acls, *(("1001", f"outport == @{pg} && {ip}", "drop") for ip in ("ip4", "ip6"))]:
-        args += ["--", "--type=port-group", "--may-exist", "acl-add", pg, "to-lport", priority, match, action]
-    ovn_cli.ovn(*args)
 
 
 def forget(db: Session, port: Port) -> None:
