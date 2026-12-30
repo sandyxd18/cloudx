@@ -1,3 +1,5 @@
+from urllib.parse import quote
+
 import click
 
 from cloudx_cli.app import cli
@@ -13,19 +15,50 @@ def scaling_group(ctx):
     """Auto-scaling group orchestration"""
 
 
+def _url(ref: str = "", *more: str) -> str:
+    """Of a group, by its id or name."""
+    return "/".join([f"{DEFAULT_URLS['orchestration']}/scaling-groups", *([quote(ref, safe="")] if ref else []), *more])
+
+
+_FROM = [
+    click.option("--extra-network", "extra_network_ids", multiple=True, help="One more network of its servers (repeatable)"),
+    click.option("--security-group", "security_groups", multiple=True, help="Repeatable"),
+    click.option("--key", "key_name", help="Your key pair; the group keeps its public key"),
+    click.option("--user-data", type=click.File(), help="A file for cloud-init"),
+    click.option("--volume-size", type=int, help="GB of the root volume"),
+    click.option("--volume-type"),
+    click.option("--zone", "zones", multiple=True, help="Spread the servers over these availability zones (repeatable)"),
+    click.option("--drain", "drain_seconds", type=int, help="Seconds that a server has to finish its connections before it leaves the pool"),
+]
+_CLEAR = {"key": ("key_name", None), "user-data": ("user_data", None), "volume-size": ("volume_size", None), "volume-type": ("volume_type", None),
+          "security-groups": ("security_groups", []), "extra-networks": ("extra_network_ids", []), "zones": ("zones", [])}
+
+
+def _made_from(command):
+    for option in reversed(_FROM):
+        command = option(command)
+    return command
+
+
+def _given(options: dict) -> dict:
+    """The body for the options that were used."""
+    if options.get("user_data"):
+        options["user_data"] = options["user_data"].read()
+    return {k: list(v) if isinstance(v, tuple) else v for k, v in options.items() if v is not None and v != ()}
+
+
 @scaling_group.command("list")
 @click.pass_context
 def scaling_group_list(ctx):
-    data = _api("get", f"{DEFAULT_URLS['orchestration']}/scaling-groups", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"], ["id", "name", "min_instances", "max_instances", "target_cpu_percent", "status"])
+    data = _api("get", _url(), ctx.obj["profile"])
+    _output(data, ctx.obj["fmt"], ["id", "name", "desired_instances", "server_count", "min_instances", "max_instances", "target_cpu_percent", "status", "problem"])
 
 
 @scaling_group.command("show")
-@click.argument("group_id")
+@click.argument("group")
 @click.pass_context
-def scaling_group_show(ctx, group_id):
-    data = _api("get", f"{DEFAULT_URLS['orchestration']}/scaling-groups/{group_id}", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"])
+def scaling_group_show(ctx, group):
+    _output(_api("get", _url(group), ctx.obj["profile"]), ctx.obj["fmt"])
 
 
 @scaling_group.command("create")
@@ -33,99 +66,117 @@ def scaling_group_show(ctx, group_id):
 @click.option("--image", "image_id", required=True)
 @click.option("--flavor", "flavor_id", required=True)
 @click.option("--network", "network_id", required=True)
-@click.option("--min-instances", type=int, default=1, show_default=True, help="The group makes these by itself")
+@click.option("--min-instances", type=int, default=1, show_default=True, help="The group never has fewer")
 @click.option("--max-instances", type=int, default=5, show_default=True)
+@click.option("--desired", "desired_instances", type=int, help="The number to begin with [default: the minimum]")
 @click.option("--target-cpu", "target_cpu_percent", type=int, default=70, show_default=True)
-@click.option("--no-target-cpu", is_flag=True, help="Only alarms and scale-out/scale-in change it")
-@click.option("--cooldown", "cooldown_seconds", type=int, default=300)
-@click.option("--scale-in-cooldown", "scale_in_cooldown_seconds", type=int, default=600)
-@click.option("--description", default=None)
+@click.option("--no-target-cpu", is_flag=True, help="Only alarms and users change its number")
+@click.option("--cooldown", "cooldown_seconds", type=int, default=300, show_default=True)
+@click.option("--scale-in-cooldown", "scale_in_cooldown_seconds", type=int, default=600, show_default=True)
+@click.option("--pool", "load_balancer_pool_id", help="Id of the load balancer pool that its servers go into")
+@click.option("--port", "load_balancer_port", type=int, help="Port of the servers in the pool [default: that of the pool]")
+@click.option("--description")
+@_made_from
 @click.pass_context
-def scaling_group_create(ctx, name, image_id, flavor_id, network_id, min_instances,
-                         max_instances, target_cpu_percent, no_target_cpu, cooldown_seconds, scale_in_cooldown_seconds, description):
-    payload = {
-        "name": name,
-        "image_id": image_id,
-        "flavor_id": flavor_id,
-        "network_id": network_id,
-        "min_instances": min_instances,
-        "max_instances": max_instances,
-        "target_cpu_percent": None if no_target_cpu else target_cpu_percent,
-        "cooldown_seconds": cooldown_seconds,
-        "scale_in_cooldown_seconds": scale_in_cooldown_seconds,
-    }
-    if description: payload["description"] = description
-    data = _api("post", f"{DEFAULT_URLS['orchestration']}/scaling-groups", ctx.obj["profile"], json=payload)
-    _output(data, ctx.obj["fmt"])
+def scaling_group_create(ctx, no_target_cpu, **options):
+    """Create a group, and its first servers."""
+    payload = {**_given(options), **({"target_cpu_percent": None} if no_target_cpu else {})}
+    _output(_api("post", _url(), ctx.obj["profile"], json=payload), ctx.obj["fmt"])
 
 
 @scaling_group.command("update")
-@click.argument("group_id")
-@click.option("--min-instances", type=int, default=None)
-@click.option("--max-instances", type=int, default=None)
-@click.option("--target-cpu", "target_cpu_percent", type=int, default=None)
-@click.option("--no-target-cpu", is_flag=True, help="Only alarms and scale-out/scale-in change it")
-@click.option("--cooldown", "cooldown_seconds", type=int, default=None)
-@click.option("--scale-in-cooldown", "scale_in_cooldown_seconds", type=int, default=None)
+@click.argument("group")
+@click.option("--name")
+@click.option("--description")
+@click.option("--image", "image_id")
+@click.option("--flavor", "flavor_id")
+@click.option("--network", "network_id")
+@click.option("--min-instances", type=int)
+@click.option("--max-instances", type=int)
+@click.option("--target-cpu", "target_cpu_percent", type=int)
+@click.option("--no-target-cpu", is_flag=True, help="Only alarms and users change its number")
+@click.option("--cooldown", "cooldown_seconds", type=int)
+@click.option("--scale-in-cooldown", "scale_in_cooldown_seconds", type=int)
+@click.option("--clear", multiple=True, type=click.Choice(list(_CLEAR)), help="Take this away from new servers (repeatable)")
+@_made_from
 @click.pass_context
-def scaling_group_update(ctx, group_id, min_instances, max_instances, target_cpu_percent, no_target_cpu, cooldown_seconds, scale_in_cooldown_seconds):
-    payload = {}
-    if min_instances is not None:      payload["min_instances"] = min_instances
-    if max_instances is not None:      payload["max_instances"] = max_instances
-    if target_cpu_percent is not None: payload["target_cpu_percent"] = target_cpu_percent
-    if no_target_cpu:                  payload["target_cpu_percent"] = None
-    if cooldown_seconds is not None:   payload["cooldown_seconds"] = cooldown_seconds
-    if scale_in_cooldown_seconds is not None: payload["scale_in_cooldown_seconds"] = scale_in_cooldown_seconds
+def scaling_group_update(ctx, group, no_target_cpu, clear, **options):
+    """Change a group. What its servers are made from (image, flavor, network, key and so on) holds for new servers."""
+    payload = _given(options)
+    for what in clear:
+        field, empty = _CLEAR[what]
+        if field in payload:
+            raise click.UsageError(f"--clear {what} and a new value for it do not go together")
+        payload[field] = empty
+    if no_target_cpu:
+        payload["target_cpu_percent"] = None
     if not payload:
         click.echo("Nothing to update.")
         return
-    data = _api("patch", f"{DEFAULT_URLS['orchestration']}/scaling-groups/{group_id}", ctx.obj["profile"], json=payload)
-    _output(data, ctx.obj["fmt"])
+    _output(_api("patch", _url(group), ctx.obj["profile"], json=payload), ctx.obj["fmt"])
 
 
 @scaling_group.command("delete")
-@click.argument("group_id")
+@click.argument("group")
 @click.option("--keep-servers", is_flag=True, help="Its servers stay, and are ordinary servers from then on")
 @click.option("--yes", "-y", is_flag=True, help="Do not ask")
 @click.pass_context
-def scaling_group_delete(ctx, group_id, keep_servers, yes):
+def scaling_group_delete(ctx, group, keep_servers, yes):
     """Delete a group and its servers."""
-    url = f"{DEFAULT_URLS['orchestration']}/scaling-groups/{group_id}"
     if not (yes or keep_servers):
-        servers = len(_api("get", f"{url}/instances", ctx.obj["profile"]))
+        servers = len(_api("get", _url(group, "instances"), ctx.obj["profile"]))
         if servers:
             click.confirm(f"Its {servers} server{'s are' if servers > 1 else ' is'} deleted with it (--keep-servers leaves them). Go on?", abort=True, err=True)
-    _api("delete", url, ctx.obj["profile"], **({"params": {"keep_servers": "true"}} if keep_servers else {}))
-    click.echo(f"✓ Scaling group {group_id} deleted")
+    _api("delete", _url(group), ctx.obj["profile"], **({"params": {"keep_servers": "true"}} if keep_servers else {}))
+    click.echo(f"✓ Scaling group {group} deleted")
+
+
+@scaling_group.command("scale")
+@click.argument("group")
+@click.argument("servers", type=click.IntRange(min=0))
+@click.pass_context
+def scaling_group_scale(ctx, group, servers):
+    """Give a group this number of servers. They are made or deleted one after the other; `show` names the problem if that does not work."""
+    _output(_api("post", _url(group, "scale"), ctx.obj["profile"], json={"desired_instances": servers}), ctx.obj["fmt"])
 
 
 @scaling_group.command("scale-out")
-@click.argument("group_id")
+@click.argument("group")
 @click.pass_context
-def scaling_group_scale_out(ctx, group_id):
-    data = _api("post", f"{DEFAULT_URLS['orchestration']}/scaling-groups/{group_id}/scale-out", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"])
+def scaling_group_scale_out(ctx, group):
+    """One server more."""
+    _output(_api("post", _url(group, "scale-out"), ctx.obj["profile"]), ctx.obj["fmt"])
 
 
 @scaling_group.command("scale-in")
-@click.argument("group_id")
+@click.argument("group")
 @click.pass_context
-def scaling_group_scale_in(ctx, group_id):
-    data = _api("post", f"{DEFAULT_URLS['orchestration']}/scaling-groups/{group_id}/scale-in", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"])
+def scaling_group_scale_in(ctx, group):
+    """One server less."""
+    _output(_api("post", _url(group, "scale-in"), ctx.obj["profile"]), ctx.obj["fmt"])
+
+
+@scaling_group.command("template-list")
+@click.argument("group")
+@click.pass_context
+def scaling_group_template_list(ctx, group):
+    """What the servers were made from, the newest version first. New servers get that one."""
+    _output(_api("get", _url(group, "templates"), ctx.obj["profile"]), ctx.obj["fmt"],
+            ["version", "image_id", "flavor_id", "network_id", "extra_network_ids", "security_group_ids", "key_name", "volume_size", "volume_type", "created_at"])
 
 
 @scaling_group.command("instance-list")
-@click.argument("group_id")
+@click.argument("group")
 @click.pass_context
-def scaling_group_instance_list(ctx, group_id):
-    data = _api("get", f"{DEFAULT_URLS['orchestration']}/scaling-groups/{group_id}/instances", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"], ["id", "server_id", "server_name", "status", "created_at"])
+def scaling_group_instance_list(ctx, group):
+    _output(_api("get", _url(group, "instances"), ctx.obj["profile"]), ctx.obj["fmt"],
+            ["server_id", "server_name", "status", "ip_address", "zone", "template_version", "created_at"])
 
 
 @scaling_group.command("history")
-@click.argument("group_id")
+@click.argument("group")
 @click.pass_context
-def scaling_group_history(ctx, group_id):
-    data = _api("get", f"{DEFAULT_URLS['orchestration']}/scaling-groups/{group_id}/history", ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"], ["id", "action", "reason", "server_id", "avg_cpu_before", "instance_count_after", "created_at"])
+def scaling_group_history(ctx, group):
+    """The newest first."""
+    _output(_api("get", _url(group, "history"), ctx.obj["profile"]), ctx.obj["fmt"],
+            ["id", "action", "reason", "server_id", "avg_cpu_before", "instance_count_after", "created_at"])
