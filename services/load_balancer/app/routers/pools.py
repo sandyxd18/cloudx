@@ -23,7 +23,7 @@ def _add(db, lb: LoadBalancer, pool: Pool, have: list[Member], values: dict) -> 
     if any((m.address, m.protocol_port) == (values["address"], values["protocol_port"]) for m in have):
         raise HTTPException(409, f"{values['address']}:{values['protocol_port']} is a member of the pool already")
     quota.check_room(len(have), 1, quota.MEMBERS, "members in a pool")
-    m = Member(pool_id=pool.id, **values)
+    m = Member(pool_id=pool.id, operating_status="OFFLINE" if state.monitor_of(db, pool.id) else "ONLINE", **values)   # until a check has passed
     db.add(m)
     have.append(m)
     return m
@@ -65,7 +65,7 @@ def find_pools(current: Service("pool:list"), db: DB, name: str | None = None, l
 
 
 @router.get("/pools/{ref}")
-def show_pool(ref: str, current: Caller("pool:show"), db: DB):
+def show_pool(ref: str, current: Service("pool:show"), db: DB):
     return _view(db, pool_of(db, current, ref)[0])
 
 

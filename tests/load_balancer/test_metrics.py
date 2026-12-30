@@ -25,6 +25,12 @@ def rows(tmp_path, monkeypatch, *lines):
     return lbw.read_stats("lb1")
 
 
+def test_who_was_not_checked_yet_is_neither_healthy_nor_broken():
+    row = lambda i, status, check: {"svname": f"m_{i}", "status": status, "check_status": check}   # noqa: E731
+    assert lbw.member_status([row("a", "UP", "INI"), row("b", "UP", "UNK"), row("c", "UP", "L7OK"), row("d", "UP 1/3", "* L4TOUT"), row("e", "DOWN", "INI"), row("f", "no check", "")]) == {
+        "c": "ONLINE", "d": "ONLINE", "e": "OFFLINE", "f": "ONLINE"}
+
+
 def test_an_alb(tmp_path, monkeypatch):
     got = []
     monkeypatch.setattr(lbw, "rates", lbw.Rates())

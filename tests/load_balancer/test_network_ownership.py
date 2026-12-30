@@ -3,6 +3,8 @@ import pytest
 from shared.internal import on_behalf_headers
 from tests.networking_peer import INTERNAL, OTHER, net_floating_ips, net_ports
 
+from .test_nlb import pool
+
 TOKEN = "s3cret"
 
 
@@ -123,3 +125,13 @@ def test_a_caller_identity_that_does_not_fit_is_a_400(env):
 
     assert r.status_code == 400 and r.json() == {"detail": "caller identity cannot be sent to a peer service"}
     assert_nothing_left(env)
+
+
+def test_a_scaling_group_sees_how_the_members_of_its_pool_are(lbs):
+    """orchestration-api asks on behalf of the project, without a token of a user, and sees no pool of another project."""
+    from shared.auth_middleware import require_auth
+    _, p = pool(lbs, lbs.nlb())
+    lbs.m.app.dependency_overrides.pop(require_auth)
+    ask = lambda project: lbs.client.get(f"/pools/{p['id']}", headers=on_behalf_headers({"sub": "u", "role": "member", "project_id": project}))   # noqa: E731
+    assert ask("p2").json()["members"][0]["operating_status"] == "ONLINE" and ask("p1").status_code == 404
+    assert lbs.client.get(f"/pools/{p['id']}").status_code == 401

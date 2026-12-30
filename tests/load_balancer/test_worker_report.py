@@ -146,6 +146,25 @@ def test_who_was_down_is_still_down_after_a_reload(node, monkeypatch):
     assert kept.read_text() == HEAD + "3 be_p 2 m_b 10.0.0.2 0 0 8080 -\n"   # the port of the check is the new one, not what haproxy had; c has no check any more: nothing would bring it back
 
 
+def test_a_new_member_next_to_others_gets_nothing_until_its_check_passes(node, monkeypatch):
+    """haproxy starts everybody as healthy, so a server that was still booting got requests."""
+    monkeypatch.setattr(w, "ask", lambda i, command: STATE)
+    member = lambda i, n: {"id": i, "address": f"10.0.0.{n}", "protocol_port": 80, "weight": 1}   # noqa: E731
+    monitor = {"type": "TCP", "delay": 5, "timeout": 5, "max_retries": 3, "url_path": "/"}
+    pool = {"id": "p", "lb_algorithm": "ROUND_ROBIN", "members": [member("a", 1), member("b", 2)], "health_monitor": monitor}
+    first = {"id": "r", "lb_algorithm": "ROUND_ROBIN", "members": [member("y", 8), member("z", 9)], "health_monitor": monitor}
+    node.want((lb(), [{**LS, "pools": [pool]}]))
+    w.tick()
+    pool["members"].append(member("n", 7) | {"monitor_port": 9090, "monitor_address": "10.0.0.77"})
+    node.want((lb(revision=2), [{**LS, "pools": [pool, first]}]))
+    w.tick()
+    names = HEAD.splitlines()[1].removeprefix("# ").split()
+    rows = {r["srv_name"]: r for r in (dict(zip(names, line.split())) for line in (node.root / "lb1" / "servers.state").read_text().splitlines()[2:])}
+    assert set(rows) == {"m_b", "m_n"}   # in a pool that is new altogether somebody has to begin
+    assert {k: rows["m_n"][k] for k in ("be_name", "srv_addr", "srv_op_state", "srv_check_port", "srv_check_addr")} == {
+        "be_name": "be_p", "srv_addr": "10.0.0.7", "srv_op_state": "0", "srv_check_port": "9090", "srv_check_addr": "10.0.0.77"}
+
+
 def test_a_haproxy_that_does_not_answer_is_replaced_all_the_same(node, monkeypatch):
     def ask(*a):
         raise TimeoutError("timed out")
