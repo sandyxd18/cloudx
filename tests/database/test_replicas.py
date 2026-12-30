@@ -160,12 +160,16 @@ def c(db, monkeypatch, tmp_path):  # noqa: F811
                 if method == "GET":
                     return {"load_balancers": [x for x in db.lbs.values() if f"name={x['name']}" in path]}
                 n = f"lb{len(db.lbs) + 1}"
-                db.lbs[n] = {"id": n, "name": body["name"], "vip_address": "10.0.0.9"}
+                db.lbs[n] = {"id": n, "name": body["name"], "vip_address": "10.0.0.9", "provisioning_status": "ACTIVE"}
                 return db.lbs[n]
             if parts[0] == "load-balancers" and len(parts) == 2 and method == "DELETE":
                 db.lbs.pop(parts[1])
                 return {}
             if parts[-1] == "listeners":
+                if parts[1] not in db.lbs:
+                    if 404 in ok:
+                        return None
+                    raise RuntimeError("404 load balancer not found")
                 return {"listeners": []} if method == "GET" else {"id": f"ls{body['protocol_port']}"}
             if parts[-1] == "pools":
                 pid = parts[1].replace("ls", "pool")
@@ -471,6 +475,36 @@ def test_the_load_balancer_that_cannot_be_made_is_told(c):
     c.fail.clear()
     c.m.tend_groups()
     assert get(c, c.a)["host"] == "10.0.0.9" and get(c, c.a)["address_error"] is None
+
+
+def its_name(c):
+    return f"db-{c.a[:8]}"
+
+
+def test_a_load_balancer_that_is_not_there_yet_or_goes_is_not_taken(c):
+    """The load balancer was slow, and the database had stopped waiting: what it finds by the name has no address."""
+    c.lbs["old"] = {"id": "old", "name": its_name(c), "vip_address": None, "provisioning_status": "PENDING_DELETE"}
+    c.lbs["new"] = {"id": "new", "name": its_name(c), "vip_address": None, "provisioning_status": "PENDING_CREATE"}
+    replica(c)
+    rounds(c)
+    c.m.tend_groups()
+    p = get(c, c.a)
+    assert p["host"] == "10.0.0.50" and "is being made" in p["address_error"] and set(c.lbs) == {"old", "new"}
+    c.lbs["new"].update(vip_address="10.0.0.8", provisioning_status="ACTIVE")
+    c.m.tend_groups()
+    assert get(c, c.a)["host"] == "10.0.0.8" and get(c, c.a)["address_error"] is None
+
+
+def test_a_load_balancer_that_went_before_it_had_listeners(c):
+    c.fail["POST lb/load-balancers/lb1/listeners"] = "503"
+    replica(c)
+    rounds(c)
+    c.m.tend_groups()
+    c.fail.clear()
+    c.lbs.clear()
+    c.m.tend_groups()
+    c.m.tend_groups()
+    assert get(c, c.a)["host"] == "10.0.0.9" and get(c, c.a)["address_error"] is None and len(c.lbs) == 1
 
 
 def test_a_copy_that_fails(c):

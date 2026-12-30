@@ -365,6 +365,9 @@ def _save(m, hid: str, **kw) -> None:
         db.commit()
 
 
+GONE = "its load balancer was deleted; another one is made"
+
+
 def _tend(m, hid: str) -> None:
     with m.SessionLocal() as db:
         head = db.get(m.Instance, hid)
@@ -390,13 +393,17 @@ def _tend(m, hid: str) -> None:
         return
     if not b.get("lb"):
         its = f"db-{hid[:8]}"
-        lb = next(iter(api.call("lb", "GET", f"/load-balancers?name={its}")["load_balancers"]), None) or \
+        lb = next((x for x in api.call("lb", "GET", f"/load-balancers?name={its}")["load_balancers"] if x["provisioning_status"] != "PENDING_DELETE"), None) or \
             api.call("lb", "POST", "/load-balancers", {"name": its, "lb_type": "NLB", "vip_network_id": network})
+        if not lb["vip_address"]:   # asked for before, and nobody waited for the answer
+            raise RuntimeError("its load balancer is being made")
         b = {"lb": lb["id"], "vip": lb["vip_address"], "pools": {}, "members": {}, "error": b.get("error")}
         _save(m, hid, **b)
     for kind, at in (("write", port), ("read", port + 1)):
         if kind not in b["pools"]:
-            ls = next((x for x in api.call("lb", "GET", f"/load-balancers/{b['lb']}/listeners")["listeners"] if x["protocol_port"] == at), None) or \
+            if (there := api.call("lb", "GET", f"/load-balancers/{b['lb']}/listeners", ok=(200, 404))) is None:
+                return _save(m, hid, lb=None, vip=None, error=GONE)
+            ls = next((x for x in there["listeners"] if x["protocol_port"] == at), None) or \
                 api.call("lb", "POST", f"/load-balancers/{b['lb']}/listeners", {"name": kind, "protocol": "TCP", "protocol_port": at})
             pool = ls.get("default_pool_id") or api.call("lb", "POST", f"/listeners/{ls['id']}/pools", {"name": kind, "protocol_port": port})["id"]
             b["pools"] = {**b["pools"], kind: pool}
@@ -405,7 +412,7 @@ def _tend(m, hid: str) -> None:
         have = dict(b["members"].get(kind, {}))
         for srv in want.keys() - have.keys():
             if api.call("lb", "POST", f"/pools/{b['pools'][kind]}/members", {"address": want[srv], "protocol_port": port, "instance_id": srv}, ok=(200, 201, 404)) is None:
-                return _save(m, hid, lb=None, vip=None, error="its load balancer was deleted; another one is made")
+                return _save(m, hid, lb=None, vip=None, error=GONE)
             have[srv] = want[srv]
             b["members"] = {**b["members"], kind: dict(have)}
             _save(m, hid, members=b["members"])
