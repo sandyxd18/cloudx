@@ -138,8 +138,11 @@ cloudx scaling-group scale $GROUP 2           # this many VMs
 cloudx scaling-group scale-out $GROUP         # add one VM now (up to max)
 cloudx scaling-group scale-in $GROUP          # remove one VM now
 cloudx scaling-group update --help            # change min, max, target, the cooldowns, or what new VMs are made from
+cloudx scaling-group refresh $GROUP           # replace the VMs that were made from an older template
 cloudx scaling-group show $GROUP              # `problem` says why a VM cannot be made
 ```
+
+A VM of the group that is deleted, or that goes into `ERROR`, is replaced by a new one. Try it: `cloudx server delete NAME`, and look at the history half a minute later.
 
 ## Clean up
 
