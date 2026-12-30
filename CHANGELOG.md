@@ -4,6 +4,12 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.47 (2026-12-30)
+
+Scaling groups: one reason makes one server, also with several workers or users, and a group knows which of its servers still exist. No schema change. See `docs/releases/v1.0.47.md`.
+
+- Scaling by hand keeps the load balancer pool right, and no server is removed while the CPU of another one is not known.
+
 ## 1.0.46 (2026-12-30)
 
 Security groups: ports are made and deleted much faster on a cloud with many groups, and the rules in OVN stay those of the database. No schema change. See `docs/releases/v1.0.46.md`.
