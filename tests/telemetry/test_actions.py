@@ -109,6 +109,21 @@ def test_a_scaling_group_every_period_while_it_lasts(tm, peers):
     assert [body["action"] for *_, body in peers.sent] == ["scale_out"] * 3 + ["scale_in"] and {body["project_id"] for *_, body in peers.sent} == {"p1"}
 
 
+def test_a_group_changes_by_several_servers_and_goes_by_its_name(tm, peers):
+    peers.groups["g1"], peers.names["web"], peers.answer = ("p1", ["s1"]), "g1", (202, {})
+    a = make(tm, {"on": "alarm", "type": "scaling_group", "group_id": "web", "change": "add", "amount": 50, "unit": "percent"},
+             {"on": "ok", "type": "scaling_group", "group_id": "g1", "change": "remove"})
+    assert [(x["group_id"], x["change"], x["amount"], x["unit"]) for x in a["actions"]] == [("g1", "add", 50, "percent"), ("g1", "remove", 1, "servers")]
+    periods(tm, 90)
+    evaluate(tm)
+    tm.m.actions.run_once()
+    service, path, project, body = peers.sent[0]
+    assert (path, body["action"], body["amount"], body["unit"]) == ("/internal/scaling-groups/g1/scale", "scale_out", 50, "percent")
+    a = make(tm, name="other", target="group", group_id="web")
+    assert a["group_id"] == "g1"
+    assert tm.patch(f"/telemetry/alarms/{a['id']}", json={"threshold": 3, "group_id": "web"}).json()["group_id"] == "g1"
+
+
 def test_a_group_that_cannot_grow_now(tm, peers):
     peers.groups["g1"] = ("p1", ["s1"])
     peers.answer = (409, {"detail": "The group has 3 servers, its maximum"})
@@ -151,6 +166,8 @@ def test_changing_actions_keeps_their_secrets(tm, hook):
     ({"on": "alarm", "type": "webhook", "url": "http://169.254.169.254/"}, 422), ({"on": "alarm", "type": "topic"}, 422), ({"on": "alarm", "type": "topic", "topic": "none"}, 404),
     ({"on": "alarm", "type": "topic", "topic": "../queues/x"}, 422), ({"on": "alarm", "type": "scaling_group", "group_id": "g1"}, 422),
     ({"on": "alarm", "type": "scaling_group", "group_id": "g2", "change": "add"}, 404), ({"on": "alarm", "type": "scaling_group", "group_id": "../g1", "change": "add"}, 422),
+    ({"on": "alarm", "type": "scaling_group", "group_id": "g1", "change": "add", "amount": 0}, 422), ({"on": "alarm", "type": "topic", "topic": "news", "amount": 2}, 422),
+    ({"on": "alarm", "type": "scaling_group", "group_id": "g1", "change": "remove", "amount": 101, "unit": "percent"}, 422),
     ({"on": "alarm", "type": "topic", "topic": "news", "repeat": True}, 422), ({"on": "alarm", "type": "topic", "topic": "news", "id": "of-another"}, 404),
 ])
 def test_what_is_refused(tm, peers, action, status):

@@ -43,7 +43,9 @@ class ActionIn(BaseModel):
     url: str | None = Field(None, max_length=512)
     topic: str | None = Field(None, pattern=REF, description="Name or id")
     group_id: str | None = Field(None, pattern=REF)
-    change: Literal["add", "remove"] | None = Field(None, description="One server")
+    change: Literal["add", "remove"] | None = Field(None, description="Servers of the group: `amount` of them")
+    amount: int | None = Field(None, ge=1, le=1000, description="1 when it is not given")
+    unit: Literal["servers", "percent"] | None = Field(None, description="servers when it is not given; percent of those that the group has, at least one")
     repeat: bool | None = Field(None, description="Every period while the state lasts (default for scaling groups)")
 
     @model_validator(mode="after")
@@ -54,13 +56,17 @@ class ActionIn(BaseModel):
             raise ValueError(f"an action of type {self.type} has {' and '.join(sorted(needs))}")
         if self.type != "scaling_group" and self.repeat:
             raise ValueError("only the action of a scaling group can be repeated")
+        if self.type != "scaling_group" and (self.amount is not None or self.unit):
+            raise ValueError("amount and unit are for the action of a scaling group")
+        if self.change == "remove" and self.unit == "percent" and (self.amount or 1) > 100:
+            raise ValueError("no more than 100 percent can be removed")
         return self
 
 
 def view(a: AlarmAction) -> dict:
     d = {"id": a.id, "on": a.on_state, "type": a.type}
     return d | {"webhook": lambda: {"url": a.url}, "topic": lambda: {"topic": a.topic, "topic_id": a.topic_id},
-                "scaling_group": lambda: {"group_id": a.group_id, "change": a.change, "repeat": a.repeat}}[a.type]()
+                "scaling_group": lambda: {"group_id": a.group_id, "change": a.change, "amount": a.amount, "unit": a.unit, "repeat": a.repeat}}[a.type]()
 
 
 def prepare(project: str, wanted: list[ActionIn], have: dict[str, AlarmAction]) -> list[dict]:
@@ -70,7 +76,7 @@ def prepare(project: str, wanted: list[ActionIn], have: dict[str, AlarmAction]) 
         old = have.get(w.id) if w.id else None
         if w.id and not old:
             raise HTTPException(404, f"The alarm has no action {w.id}")
-        c = {"id": old.id if old else new_id(), "on_state": w.on, "type": w.type, "url": w.url, "group_id": w.group_id, "change": w.change,
+        c = {"id": old.id if old else new_id(), "on_state": w.on, "type": w.type, "url": w.url, "group_id": w.group_id, "change": w.change, "amount": w.amount or 1, "unit": w.unit or "servers",
              "topic": None, "topic_id": None, "secret": None, "repeat": w.type == "scaling_group" and w.repeat is not False}
         try:
             if w.type == "webhook":
@@ -81,7 +87,9 @@ def prepare(project: str, wanted: list[ActionIn], have: dict[str, AlarmAction]) 
                 if not (t := targets.topic(project, w.topic)):
                     raise HTTPException(404, f"The project has no topic {w.topic}")
                 c.update(topic=t["name"], topic_id=t["id"])
-            elif targets.group_servers(project, w.group_id) is None:
+            elif group := targets.group(project, w.group_id):
+                c["group_id"] = group["id"]
+            else:
                 raise HTTPException(404, f"The project has no scaling group {w.group_id}")
         except ValueError as exc:
             raise HTTPException(422, f"url: {exc}") from None
@@ -147,6 +155,8 @@ class Job:
     topic_id: str | None
     group_id: str | None
     change: str | None
+    amount: int
+    unit: str
     body: dict
 
 
@@ -177,7 +187,7 @@ def pick(room: int) -> list[Job]:
         for d, a in db.execute(select(AlarmDelivery, AlarmAction).join(AlarmAction, AlarmAction.id == AlarmDelivery.action_id)
                                .where(AlarmDelivery.id.in_(chosen)).with_for_update(of=AlarmDelivery, skip_locked=True)):
             d.holder, d.next_retry_at = new_id(), t + timedelta(seconds=LEASE)
-            jobs.append(Job(d.id, d.holder, d.alarm_id, d.project_id, a.type, a.on_state, a.url, a.secret, a.topic_id, a.group_id, a.change, d.body))
+            jobs.append(Job(d.id, d.holder, d.alarm_id, d.project_id, a.type, a.on_state, a.url, a.secret, a.topic_id, a.group_id, a.change, a.amount, a.unit, d.body))
         db.commit()
         return jobs
 
@@ -215,7 +225,7 @@ def _scale(job: Job) -> Result:
         state = db.scalar(select(TelemetryAlarm.state).where(TelemetryAlarm.id == job.alarm_id, TelemetryAlarm.enabled.is_(True)))
     if state != job.on_state:
         return "skipped", None, "The alarm is no longer in this state"
-    return _peer(targets.scale, job.project_id, job.group_id, "scale_out" if job.change == "add" else "scale_in", f"Alarm {job.body['name']}: {job.body['reason']}"[:255])
+    return _peer(targets.scale, job.project_id, job.group_id, "scale_out" if job.change == "add" else "scale_in", f"Alarm {job.body['name']}: {job.body['reason']}"[:255], job.amount, job.unit)
 
 
 def finish(job: Job, result: str, status: int | None, error: str | None) -> None:
