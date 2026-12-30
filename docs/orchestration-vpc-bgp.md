@@ -35,29 +35,56 @@ cloudx placement usage
 
 ## 2. Auto-Scaling Group Orchestration (`orchestration-api` - Port 8013)
 
-A VM cluster orchestrator that automatically adds (*scale-out*) or removes (*scale-in*) VM instances based on the average telemetry load (for example: target CPU > 70%).
+A scaling group keeps a number of equal VMs, `desired_instances`, between its minimum and its maximum. Users, alarms and the CPU target change only that number; `orchestration-api` then makes or deletes VMs until it is right.
+
+### How it works
+
+- **The number.** `scale` sets it, `scale-out` and `scale-in` make it one more or one less, and so do an alarm ([telemetry-billing-events.md](telemetry-billing-events.md#alarms)) and the CPU target. The cooldowns hold for alarms and the CPU target, the limits for everybody. The answer comes at once, the VMs follow one after the other. `server_count` says how many there are, without those that are leaving.
+- **What does not work** is in the field `problem` of the group: a full quota, no node with room, a locked VM. A VM that could not be made is tried again after 30 s, 1 min and so on up to 15 min, and at once after a change of the group. The first failure is also the event `scaling_group.error`.
+- **The upkeep.** `orchestration-worker` looks at every group every 30 seconds: it finishes what a restart interrupted, and notices VMs that are gone (`lost` in the history) or broken (`error`). A VM that somebody deleted makes the wanted number one smaller, not below the minimum. The workers may run on every controller; one of them at a time works on a group. When a controller dies while it changes a group, another one goes on within two minutes.
+- **The template.** Image, flavor, networks, security groups, key pair, user data and root volume are the template of the group. Changing one of them makes a new version for new VMs; the VMs that are there stay as they are. Each VM says which version it was made from. Versions in use and the newest 20 are kept.
+- **The key pair** belongs to a user, so the group keeps a copy of its public key: the group goes on when the key pair or the user is deleted.
+- **Where the VMs go.** With `zones` a new VM goes to the zone with the fewest VMs of the group, and to the next one when that is full. Inside a zone it goes to another node than the others while one has room. When one has to go, broken ones go first, then the newest one of the fullest zone and node. A locked VM is left alone.
+- **Load balancer.** With `load_balancer_pool_id` every VM goes into the pool, on `load_balancer_port` or the usual port of the pool. Before a VM is deleted it gets no new connections for `drain_seconds` (30).
+- **Deleting a group** deletes its VMs too; `keep_servers=true` leaves them. A group whose VMs cannot all go now is `deleting` until they are gone.
 
 ### Main API Endpoints
-- `GET /scaling-groups` & `POST /scaling-groups` — Create and list Auto-Scaling Groups.
-- `GET /scaling-groups/{id}` & `PATCH /scaling-groups/{id}` — Details & capacity updates (min_instances, max_instances, target_cpu_percent, cooldown_seconds). `target_cpu_percent: null` turns the CPU target off: only alarms ([telemetry-billing-events.md](telemetry-billing-events.md#alarms)) and the two routes below change the group then.
-- `DELETE /scaling-groups/{id}` — Deletes the group and its VMs; `?keep_servers=true` leaves the VMs. A group whose VMs cannot all go now is `deleting` until they are gone.
-- `POST /scaling-groups/{id}/scale-out` — Manually trigger a scale-out (add 1 VM instance).
-- `POST /scaling-groups/{id}/scale-in` — Manually trigger a scale-in (terminate 1 VM instance).
-- `GET /scaling-groups/{id}/instances` — The VMs of the ASG: `creating`, `joining` (not in its pool yet), `active`, `error` or `deleting`.
-- `GET /scaling-groups/{id}/history` — Audit trail of automatic/manual scaling activity. `lost`: a VM that was deleted outside the group.
 
-The group is kept at `min_instances` by itself, also a group from before 2.0: after the upgrade an empty group with a minimum of 1 makes a server.
-Image, flavor, network and pool are looked up when a group is created, by id or name.
+`{id}` is the id or the name of the group.
+
+| Route | |
+|---|---|
+| `GET /scaling-groups`, `POST /scaling-groups` | `POST` needs `name`, `image_id`, `flavor_id` and `network_id` (each an id or a name). Also: `min_instances` (1), `max_instances` (10), `desired_instances` (the minimum), `target_cpu_percent` (70; `null` for none), `cooldown_seconds` (300), `scale_in_cooldown_seconds` (600), `zones`, `load_balancer_pool_id`, `load_balancer_port`, `drain_seconds` (30), `extra_network_ids`, `security_groups`, `key_name`, `user_data`, `volume_size`, `volume_type`, `description` |
+| `GET`, `PATCH`, `DELETE /scaling-groups/{id}` | `PATCH` changes what is given, except the pool. A new minimum or maximum moves the wanted number along |
+| `POST /scaling-groups/{id}/scale` | `{"desired_instances": 5}` |
+| `POST /scaling-groups/{id}/scale-out`, `/scale-in` | One VM more or less |
+| `GET /scaling-groups/{id}/instances` | `creating`, `joining` (not in the pool yet), `active`, `error`, `draining` or `deleting`, with zone and template version |
+| `GET /scaling-groups/{id}/templates` | The versions of the template, the newest first |
+| `GET /scaling-groups/{id}/history` | What was added, removed and lost, the newest first (`limit`, 200) |
+
+`max_scaling_groups` (10) is a quota of the project, and of the domain. The VMs of a group count as servers. The actions are `scaling-group:*`, see [policy.md](policy.md).
 
 ### CLI Usage
 ```bash
+cloudx scaling-group create web --image ubuntu --flavor small --network app --min-instances 2 --max-instances 8 --target-cpu 70 \
+    --key laptop --security-group web --user-data init.yaml --zone rack1 --zone rack2 --pool <pool_id> --port 8080
 cloudx scaling-group list
-cloudx scaling-group create my-asg --image <image_id> --flavor <flavor_id> --network <net_id> --min-instances 1 --max-instances 5 --target-cpu 70
-cloudx scaling-group scale-out <asg_id>
-cloudx scaling-group scale-in <asg_id>
-cloudx scaling-group instance-list <asg_id>
-cloudx scaling-group history <asg_id>
+cloudx scaling-group scale web 5
+cloudx scaling-group scale-out web
+cloudx scaling-group update web --image ubuntu-new          # new VMs get it
+cloudx scaling-group update web --clear user-data --max-instances 10
+cloudx scaling-group show web                                # `problem` says what does not work
+cloudx scaling-group instance-list web
+cloudx scaling-group template-list web
+cloudx scaling-group history web
+cloudx scaling-group delete web --keep-servers
 ```
+
+### From 1.0 to 2.0
+
+- The group is kept at its minimum by itself: after the upgrade an empty group with a minimum of 1 makes a VM.
+- An old group gets version 1 of a template from its image, flavor and network, and the number of VMs that it has as its wanted number.
+- `scale-out` and `scale-in` answer with the group before the VM is there; they used to wait for it.
 
 ---
 

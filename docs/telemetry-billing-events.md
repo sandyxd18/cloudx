@@ -163,7 +163,7 @@ An action has `on` (`alarm`, `ok` or `insufficient_data`) and `type`:
 |---|---|---|
 | `webhook` | `url` | A POST with the change as JSON. Its header `X-CloudX-Signature` is `sha256=` and the HMAC-SHA256 of the body with the `secret` that the answer to the create shows, once. The address must be public or allowed by the operator, as for the webhooks of events. Tried 5 times (after 10 s, 1, 5 and 30 minutes). |
 | `topic` | `topic` | The same JSON is published to a topic of the project ([messaging.md](messaging.md)). Tried as often. |
-| `scaling_group` | `group_id`, `change` (`add` or `remove`), `repeat` (default `true`) | One server more or less. The minimum, the maximum and the cooldown of the group hold. With `repeat` it happens again every period while the state lasts. orchestration-worker does it within 30 seconds. |
+| `scaling_group` | `group_id`, `change` (`add` or `remove`), `repeat` (default `true`) | One server more or less. The minimum, the maximum and the cooldown of the group hold. With `repeat` it happens again every period while the state lasts. |
 
 An action arrives at least once: a receiver finds doubles by `delivery_id`. In a change, an action that is sent with its `id` keeps its secret.
 
@@ -426,6 +426,11 @@ cloudx billing summary [project_id]
 | `lease.before_end` | lease | A lease ends within an hour; `on_end` says whether its servers are deleted then, `used` how many there are. Sent again when the lease gets another end |
 | `lease.end` | lease | A lease ended; `servers` are the ones that run on |
 | `lease.delete` | lease | A lease was deleted; its servers run on |
+| `scaling_group.create` | scaling_group | A scaling group was made |
+| `scaling_group.update` | scaling_group | The limits, the template or another setting of a scaling group were changed; `change` says which |
+| `scaling_group.scale` | scaling_group | A scaling group is to have another number of servers: `desired_instances`, `before` and `reason` |
+| `scaling_group.error` | scaling_group | A scaling group is not as it should be, a server cannot be made for example; the reason is in the payload, and it is tried again |
+| `scaling_group.delete` | scaling_group | A scaling group is deleted, with its servers unless `keep_servers` is true |
 | `cluster.create` | cluster | A Kubernetes cluster is being made |
 | `cluster.update` | cluster | `change` is `active` when a cluster is ready to use, also after a scale, `workers` when a user gave it another `worker_count`, and `autoscale` when the autoscaler did |
 | `cluster.error` | cluster | A Kubernetes cluster could not be made or scaled; `reason` says why. After a scale it has the workers that joined |
