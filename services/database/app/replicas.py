@@ -447,9 +447,12 @@ def dissolve(sf, Inst, iid: str, api) -> None:
     """The address goes with the last of a group."""
     with sf() as db:
         b = db.get(Inst, iid).balancer or {}
-    if b.get("lb"):
-        api.call("lb", "DELETE", f"/load-balancers/{b['lb']}", ok=(200, 202, 204, 404))
-        _upd(sf, Inst, iid, balancer=None)
+    if not b:
+        return
+    # without an id: it was asked for, and nobody waited for the answer
+    for lb in [b["lb"]] if b.get("lb") else [x["id"] for x in api.call("lb", "GET", f"/load-balancers?name=db-{iid[:8]}")["load_balancers"]]:
+        api.call("lb", "DELETE", f"/load-balancers/{lb}", ok=(200, 202, 204, 404))
+    _upd(sf, Inst, iid, balancer=None)
 
 
 def told(i, head, said: dict, now: datetime) -> dict:

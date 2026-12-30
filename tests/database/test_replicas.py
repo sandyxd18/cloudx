@@ -495,6 +495,18 @@ def test_a_load_balancer_that_is_not_there_yet_or_goes_is_not_taken(c):
     assert get(c, c.a)["host"] == "10.0.0.8" and get(c, c.a)["address_error"] is None
 
 
+def test_a_load_balancer_whose_making_was_not_answered_goes_with_the_instance(c):
+    c.fail["POST lb/load-balancers"] = "timed out"
+    b = replica(c)
+    rounds(c)
+    c.m.tend_groups()
+    c.lbs["late"] = {"id": "late", "name": its_name(c), "vip_address": "10.0.0.8", "provisioning_status": "ACTIVE"}
+    c.lbs["other"] = {"id": "other", "name": "db-another", "vip_address": "10.0.0.7", "provisioning_status": "ACTIVE"}
+    for iid in (b, c.a):
+        assert c.delete(f"/instances/{iid}").status_code in (200, 202, 204)
+    assert set(c.lbs) == {"other"}
+
+
 def test_a_load_balancer_that_went_before_it_had_listeners(c):
     c.fail["POST lb/load-balancers/lb1/listeners"] = "503"
     replica(c)
