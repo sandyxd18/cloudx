@@ -244,8 +244,19 @@ def test_taking_the_leader_lock_refreshes_last_seen_and_a_follower_does_not(ha):
     assert m.is_leader() is False and held.closed     # lock connection died, another instance holds the lock
     m._lock_conn = None
 
+def test_which_hosts_are_silent(ha):
+    """A host is there as long as its compute-worker or its watchdog is heard."""
+    long_ago = datetime.utcnow() - timedelta(minutes=5)
+    with ha.m.SessionLocal() as db:
+        db.add_all([ha.m.Host(host="gone", last_seen=long_ago, state="up", fails=0),
+                    ha.m.Host(host="stopped", last_seen=long_ago, watchdog_at=datetime.utcnow(), state="up", fails=0),
+                    ha.m.Host(host="works", last_seen=datetime.utcnow(), state="up", fails=0)])
+        db.commit()
+    assert ha.get("/internal/hosts", headers=HB).json() == {"hosts": [{"host": "gone", "silent": True}, {"host": "stopped", "silent": False}, {"host": "works", "silent": False}]}
+
+
 def test_watchdog_endpoints(ha):
-    for u in ("/internal/protected-domains/h1", "/internal/hosts/h1"):
+    for u in ("/internal/protected-domains/h1", "/internal/hosts/h1", "/internal/hosts"):
         assert ha.get(u).status_code in (401, 403)
     assert ha.post("/internal/watchdog/h1").status_code in (401, 403)
     ha.put("/protected/s1")
