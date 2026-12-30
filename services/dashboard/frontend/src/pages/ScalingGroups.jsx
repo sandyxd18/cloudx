@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import Box from '@cloudscape-design/components/box'
 import Button from '@cloudscape-design/components/button'
+import Checkbox from '@cloudscape-design/components/checkbox'
 import ContentLayout from '@cloudscape-design/components/content-layout'
 import FormField from '@cloudscape-design/components/form-field'
 import Header from '@cloudscape-design/components/header'
@@ -16,6 +17,9 @@ import { api } from '../api.js'
 import { useToast } from '../context.jsx'
 import { ResourceStatus, TableEmpty, TableNoMatch, counterText } from '../components/common.jsx'
 import DeleteModal from '../components/DeleteModal.jsx'
+
+// zero is a number that somebody may want
+const whole = (text, otherwise) => { const n = parseInt(text, 10); return Number.isNaN(n) ? otherwise : n }
 
 export default function ScalingGroupsPage() {
   const toast = useToast()
@@ -50,6 +54,7 @@ export default function ScalingGroupsPage() {
   // Delete modal
   const [deleteModal, setDeleteModal] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [keepServers, setKeepServers] = useState(false)
 
   // Aux data
   const [images, setImages] = useState([])
@@ -94,10 +99,10 @@ export default function ScalingGroupsPage() {
         image_id: form.image.value,
         flavor_id: form.flavor.value,
         network_id: form.network.value,
-        min_instances: parseInt(form.min_instances, 10) || 1,
+        min_instances: whole(form.min_instances, 1),
         max_instances: parseInt(form.max_instances, 10) || 5,
         target_cpu_percent: form.cpu_target ? parseInt(form.target_cpu_percent, 10) || 70 : null,
-        cooldown_seconds: parseInt(form.cooldown_seconds, 10) || 300,
+        cooldown_seconds: whole(form.cooldown_seconds, 300),
         scale_in_cooldown_seconds: 600,
       })
       toast('Auto-scaling group created successfully', 'success')
@@ -166,13 +171,14 @@ export default function ScalingGroupsPage() {
   const handleDelete = async () => {
     if (!selected.length) return
     setDeleting(true)
+    let done = 0
     for (const g of selected) {
-      try { await api.deleteScalingGroup(g.id) } catch (e) { toast(e.message, 'error') }
+      try { await api.deleteScalingGroup(g.id, keepServers); done++ } catch (e) { toast(e.message, 'error') }
     }
     setDeleting(false)
     setDeleteModal(false)
     setSelected([])
-    toast(`${selected.length} scaling group(s) deleted`, 'success')
+    if (done) toast(`${done} scaling group(s) deleted`, 'success')
     load()
   }
 
@@ -191,7 +197,7 @@ export default function ScalingGroupsPage() {
           actions={
             <SpaceBetween direction="horizontal" size="xs">
               <Button iconName="refresh" onClick={load} ariaLabel="Refresh scaling groups" />
-              <Button disabled={!selected.length} onClick={() => setDeleteModal(true)}>
+              <Button disabled={!selected.length} onClick={() => { setKeepServers(false); setDeleteModal(true) }}>
                 Delete
               </Button>
               <Button variant="primary" onClick={() => setShowCreate(true)}>
@@ -412,7 +418,12 @@ export default function ScalingGroupsPage() {
           loading={deleting}
           onDismiss={() => setDeleteModal(false)}
           onConfirm={handleDelete}
-        />
+        >
+          <SpaceBetween size="s">
+            <Box>{keepServers ? 'The servers stay, and are ordinary servers from then on.' : 'All servers of the group are deleted with it.'}</Box>
+            <Checkbox checked={keepServers} onChange={({ detail }) => setKeepServers(detail.checked)} data-testid="asg-keep-servers">Keep the servers</Checkbox>
+          </SpaceBetween>
+        </DeleteModal>
       )}
     </ContentLayout>
   )

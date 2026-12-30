@@ -24,7 +24,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import (
     Boolean, DateTime, ForeignKey, Integer, String, select
 )
@@ -33,6 +33,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, rela
 from shared.auth_middleware import AdminOrInternal, CurrentUser, UserOrInternal
 from shared.schema import require_schema
 
+from shared.refs import path_ref
 from shared.request_id_middleware import RequestIDMiddleware
 from shared.catalog_http import install_catalog_error_handler
 from shared.cors import cors_origins
@@ -104,7 +105,7 @@ class ScalingHistory(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     group_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    action: Mapped[str] = mapped_column(String(16), nullable=False)  # scale_out, scale_in
+    action: Mapped[str] = mapped_column(String(16), nullable=False)  # scale_out, scale_in, lost
     reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     server_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     avg_cpu_before: Mapped[float | None] = mapped_column(nullable=True)
@@ -161,19 +162,24 @@ def on_shutdown():
 
 # ── Pydantic models ───────────────────────────────────────────────────────────
 
+GroupName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[^\x00-\x1f\x7f]+$")]
+Pause = Annotated[int, Field(ge=0, le=7 * 86400)]
+MAX_SERVERS = 1000
+
+
 class ScalingGroupIn(BaseModel):
-    name: str
-    description: str | None = None
+    name: GroupName
+    description: str | None = Field(None, max_length=255)
     min_instances: int = Field(1, ge=0)
-    max_instances: int = Field(10, ge=1)
-    target_cpu_percent: int | None = 70   # null: no CPU target
-    cooldown_seconds: int = 300
-    scale_in_cooldown_seconds: int = 600
-    launch_template_id: str = "default"
+    max_instances: int = Field(10, ge=1, le=MAX_SERVERS)
+    target_cpu_percent: int | None = Field(70, ge=1, le=100)   # null: no CPU target
+    cooldown_seconds: Pause = 300
+    scale_in_cooldown_seconds: Pause = 600
+    launch_template_id: Literal["default"] = "default"   # there are no others
     image_id: str
     flavor_id: str
     network_id: str
-    subnet_id: str | None = None
+    subnet_id: None = None   # a server is put on a network, compute chooses the subnet
     load_balancer_pool_id: str | None = None
 
     @model_validator(mode="after")
@@ -184,13 +190,13 @@ class ScalingGroupIn(BaseModel):
 
 
 class ScalingGroupUpdate(BaseModel):
-    name: str | None = None
-    description: str | None = None
+    name: GroupName | None = None
+    description: str | None = Field(None, max_length=255)
     min_instances: int | None = Field(None, ge=0)
-    max_instances: int | None = Field(None, ge=1)
-    target_cpu_percent: int | None = None
-    cooldown_seconds: int | None = None
-    scale_in_cooldown_seconds: int | None = None
+    max_instances: int | None = Field(None, ge=1, le=MAX_SERVERS)
+    target_cpu_percent: int | None = Field(None, ge=1, le=100)
+    cooldown_seconds: Pause | None = None
+    scale_in_cooldown_seconds: Pause | None = None
 
 
 class ScalingGroupInstanceOut(BaseModel):
@@ -254,16 +260,42 @@ class ScalingHistoryOut(BaseModel):
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 
-def _compute(request: Request | None, method: str, path: str, body: dict | None = None) -> dict:
-    """Call compute-api as the caller, so a manual scale really creates or deletes the VM."""
-    from .engine import Api, ResourceFailure, caller_authorization
-    authorization = caller_authorization(request.headers) if request is not None else None
+def _headers(request: Request) -> dict:
+    from .engine import caller_authorization
+    authorization = caller_authorization(request.headers)
     if not authorization:
         raise HTTPException(status_code=401, detail="Authorization header required")
+    return {"Authorization": authorization}
+
+
+def _as_whom(request: Request, user: dict, group: ScalingGroup) -> dict:
+    """The caller, so that their roles and the policy hold. Someone of another project (an admin) scales as the group: as themself
+    they would make the server in their own project."""
+    return _headers(request) if user.get("project_id") == group.project_id else scaling.as_group(group.id, group.project_id)
+
+
+def _scaled(change, *args, **kw):
     try:
-        return Api(authorization).call("compute", method, path, body, ok=(200, 201, 202, 204, *((404,) if method == "DELETE" else ())))
-    except ResourceFailure as exc:
+        return change(*args, **kw)
+    except scaling.Refused as exc:
+        raise HTTPException(status_code=400 if exc.limit else 409, detail=str(exc)) from exc
+    except scaling.Failed as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+def _things(request: Request, data: ScalingGroupIn) -> dict:
+    """The ids of what the servers are made of, looked up as the caller, who may give names."""
+    found = {}
+    for field, service, path, what in (("image_id", "image", "/images/", "image"), ("flavor_id", "compute", "/flavors/", "flavor"),
+                                       ("network_id", "network", "/networks/", "network"), ("load_balancer_pool_id", "load-balancer", "/pools/", "pool")):
+        ref = getattr(data, field)
+        if ref is None:
+            continue
+        thing = _scaled(scaling._ask, _headers(request), "GET", service, path + path_ref(ref))
+        if not thing:
+            raise HTTPException(status_code=400, detail=f"{what} '{ref}' not found")
+        found[field] = thing.get("id") or ref
+    return found
 
 
 def _own_group(db, user, group_id: str) -> ScalingGroup:
@@ -275,11 +307,11 @@ def _own_group(db, user, group_id: str) -> ScalingGroup:
 
 @app.post("/scaling-groups", response_model=ScalingGroupOut, status_code=status.HTTP_201_CREATED)
 @app.post("/orchestration/scaling-groups", response_model=ScalingGroupOut, status_code=status.HTTP_201_CREATED)
-def create_scaling_group(user: CurrentUser, data: ScalingGroupIn, db: DB):
+def create_scaling_group(user: CurrentUser, data: ScalingGroupIn, db: DB, request: Request):
     pid = user.get("project_id") if isinstance(user, dict) else getattr(user, "project_id", "")
     group = ScalingGroup(
         project_id=pid or "",   # a domain token has no project: the create is refused
-        **data.model_dump(),
+        **{**data.model_dump(), **_things(request, data)},
     )
     db.add(group)
     db.commit()
@@ -311,6 +343,8 @@ def get_scaling_group(user: CurrentUser, group_id: str, db: DB):
 @app.patch("/orchestration/scaling-groups/{group_id}", response_model=ScalingGroupOut)
 def update_scaling_group(user: CurrentUser, group_id: str, data: ScalingGroupUpdate, db: DB):
     group = _own_group(db, user, group_id)
+    if group.status == "deleting":
+        raise HTTPException(status_code=409, detail="The scaling group is being deleted")
     for field, val in data.model_dump(exclude_unset=True).items():
         if val is not None or field == "target_cpu_percent":
             setattr(group, field, val)
@@ -323,75 +357,30 @@ def update_scaling_group(user: CurrentUser, group_id: str, data: ScalingGroupUpd
 
 @app.delete("/scaling-groups/{group_id}", status_code=status.HTTP_204_NO_CONTENT)
 @app.delete("/orchestration/scaling-groups/{group_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_scaling_group(user: CurrentUser, group_id: str, db: DB):
+def delete_scaling_group(user: CurrentUser, group_id: str, db: DB, request: Request, keep_servers: bool = False):
+    """Its servers go with it, unless they are kept. What cannot go now is deleted by the upkeep; until then the group is `deleting`."""
     group = _own_group(db, user, group_id)
-    db.delete(group)
-    db.commit()
-    return None
+    headers = {} if keep_servers else _as_whom(request, user, group)
+    db.rollback()
+    scaling.delete_group(group_id, headers, keep_servers)
 
 
 @app.post("/scaling-groups/{group_id}/scale-out", response_model=ScalingGroupInstanceOut)
 @app.post("/orchestration/scaling-groups/{group_id}/scale-out", response_model=ScalingGroupInstanceOut)
-def manual_scale_out(user: CurrentUser, group_id: str, db: DB, request: Request = None):
-    group = _own_group(db, user, group_id)
-
-    count_before = len(group.instances)
-    if count_before >= group.max_instances:
-        raise HTTPException(status_code=400, detail="Scaling group already at max_instances limit")
-
-    server_name = f"{group.name}-asg-{count_before + 1}"
-    server_id = _compute(request, "POST", "/servers", {"name": server_name, "image": group.image_id,
-                                                      "flavor": group.flavor_id, "network": group.network_id})["id"]
-    inst = ScalingGroupInstance(
-        group_id=group.id,
-        server_id=server_id,
-        server_name=server_name,
-        status="active",
-    )
-    group.last_scale_out_at = datetime.now(timezone.utc)
-    db.add(inst)
-
-    history = ScalingHistory(
-        group_id=group.id,
-        action="scale_out",
-        reason="Manual scale-out requested",
-        server_id=server_id,
-        instance_count_before=count_before,
-        instance_count_after=count_before + 1,
-    )
-    db.add(history)
-    db.commit()
-    db.refresh(inst)
-    return inst
+def manual_scale_out(user: CurrentUser, group_id: str, db: DB, request: Request):
+    headers = _as_whom(request, user, _own_group(db, user, group_id))
+    db.rollback()
+    member = _scaled(scaling.add, group_id, headers, "Manual scale-out requested")
+    return db.get(ScalingGroupInstance, member)
 
 
 @app.post("/scaling-groups/{group_id}/scale-in", status_code=status.HTTP_200_OK)
 @app.post("/orchestration/scaling-groups/{group_id}/scale-in", status_code=status.HTTP_200_OK)
-def manual_scale_in(user: CurrentUser, group_id: str, db: DB, request: Request = None):
-    group = _own_group(db, user, group_id)
-
-    count_before = len(group.instances)
-    if count_before <= group.min_instances:
-        raise HTTPException(status_code=400, detail="Scaling group already at min_instances limit")
-
-    inst_to_remove = group.instances[-1]
-    server_id = inst_to_remove.server_id
-    _compute(request, "DELETE", f"/servers/{server_id}")
-    db.delete(inst_to_remove)
-
-    group.last_scale_in_at = datetime.now(timezone.utc)
-
-    history = ScalingHistory(
-        group_id=group.id,
-        action="scale_in",
-        reason="Manual scale-in requested",
-        server_id=server_id,
-        instance_count_before=count_before,
-        instance_count_after=count_before - 1,
-    )
-    db.add(history)
-    db.commit()
-    return {"message": f"Scaled in server {server_id}", "remaining_instances": count_before - 1}
+def manual_scale_in(user: CurrentUser, group_id: str, db: DB, request: Request):
+    headers = _as_whom(request, user, _own_group(db, user, group_id))
+    db.rollback()
+    server_id, left = _scaled(scaling.remove, group_id, headers, "Manual scale-in requested")
+    return {"message": f"Scaled in server {server_id}", "remaining_instances": left}
 
 
 @app.get("/scaling-groups/{group_id}/instances", response_model=list[ScalingGroupInstanceOut])
@@ -422,7 +411,7 @@ class ScalingEventIn(BaseModel):
 @app.post("/scaling-groups/{group_id}/history", status_code=status.HTTP_201_CREATED)
 @app.post("/orchestration/scaling-groups/{group_id}/history", status_code=status.HTTP_201_CREATED)
 def record_scaling_event(admin: UserOrInternal, group_id: str, data: ScalingEventIn, db: DB):
-    """Called by orchestration-worker after it scaled: logs history, syncs instances and cooldown timestamps.
+    """Called by an orchestration-worker from before 2.0 after it scaled, as during an upgrade: logs history, syncs instances and cooldown timestamps.
 
     Only the worker (the internal token without a stated caller) records; users scale through the manual routes.
     """
@@ -456,10 +445,6 @@ class ScaleRequest(BaseModel):
 REQUEST_LIVES = 180   # seconds; orchestration-worker looks every 30, and does nothing that is older
 
 
-def _seconds_since(t: datetime | None) -> float:
-    return (datetime.now(timezone.utc) - (t if t.tzinfo else t.replace(tzinfo=timezone.utc))).total_seconds() if t else float("inf")
-
-
 @app.post("/internal/scaling-groups/{group_id}/scale", status_code=status.HTTP_202_ACCEPTED)
 def request_scaling(admin: AdminOrInternal, group_id: str, data: ScaleRequest, db: DB):
     """An alarm of the project wants one server more or less. 409 when the group does not change now, with the reason."""
@@ -469,15 +454,17 @@ def request_scaling(admin: AdminOrInternal, group_id: str, data: ScaleRequest, d
     out, count = data.action == "scale_out", len(group.instances)
     last, pause = (group.last_scale_out_at, group.cooldown_seconds) if out else (group.last_scale_in_at, group.scale_in_cooldown_seconds)
     why = None
-    if not group.is_active:
+    if group.status == "deleting":
+        why = "The group is being deleted"
+    elif not group.is_active:
         why = "The group is not active"
     elif out and count >= group.max_instances:
         why = f"The group has {count} servers, its maximum"
     elif not out and count <= group.min_instances:
         why = f"The group has {count} servers, its minimum"
-    elif _seconds_since(last) < pause:
+    elif scaling.since(last) < pause:
         why = f"The last {data.action.replace('_', '-')} was less than {pause} s ago"
-    elif group.requested_action and _seconds_since(group.requested_at) < REQUEST_LIVES:
+    elif group.requested_action and scaling.since(group.requested_at) < REQUEST_LIVES:
         why = f"A {group.requested_action.replace('_', '-')} is being done already"
     if why:
         raise HTTPException(status_code=409, detail=why)
@@ -486,7 +473,36 @@ def request_scaling(admin: AdminOrInternal, group_id: str, data: ScaleRequest, d
     return {"status": "requested"}
 
 
-from . import stacks  # noqa: E402  (stacks imports Base/DB from here, so it must come last)
+class Change(BaseModel):
+    action: Literal["scale_out", "scale_in"]
+    reason: str = Field(max_length=255)
+    count: int   # the servers of the group that the worker saw
+    asked: bool = False   # by an alarm
+    avg_cpu: float | None = None
+
+
+@app.post("/internal/scaling-groups/{group_id}/change")
+def change_group(admin: AdminOrInternal, group_id: str, data: Change, db: DB):
+    """What orchestration-worker decided. 409 when the group is no longer as the worker saw it."""
+    group = _own_group(db, admin, group_id)
+    headers = _scaled(scaling.as_group, group.id, group.project_id)
+    db.rollback()
+    do = scaling.add if data.action == "scale_out" else scaling.remove
+    _scaled(do, group_id, headers, data.reason, data.avg_cpu, (data.count, data.asked))
+    return {"status": "done"}
+
+
+@app.post("/internal/scaling-groups/{group_id}/tend")
+def tend_group(admin: AdminOrInternal, group_id: str, db: DB):
+    """The upkeep of one group, and how it is afterwards."""
+    _scaled(scaling.tend, group_id)
+    group = db.get(ScalingGroup, group_id)
+    if not group or group.status == "deleting":
+        return {"group": None, "instances": []}
+    return {"group": ScalingGroupOut.model_validate(group), "instances": [ScalingGroupInstanceOut.model_validate(i) for i in group.instances]}
+
+
+from . import scaling, stacks  # noqa: E402  (they import Base/DB from here, so they must come last)
 app.include_router(stacks.router)
 
 try:
