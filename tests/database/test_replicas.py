@@ -477,6 +477,15 @@ def test_the_load_balancer_that_cannot_be_made_is_told(c):
     assert get(c, c.a)["host"] == "10.0.0.9" and get(c, c.a)["address_error"] is None
 
 
+def test_a_replica_that_is_still_made_says_so(c):
+    b = replica(c)
+    with c.m.SessionLocal() as db:
+        db.get(c.m.Instance, b).status, db.get(c.m.Instance, b).agent_hash = "building", None
+        db.commit()
+    r = c.post(f"/instances/{b}/promote")
+    assert r.status_code == 409 and r.json()["detail"] == "Instance is building"
+
+
 def its_name(c):
     return f"db-{c.a[:8]}"
 

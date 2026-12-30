@@ -835,6 +835,8 @@ def _guest(db: Session, iid: str, current: dict, write: bool = False, own: bool 
         _no_replica(i)
     if write:
         _settled(db, i)
+    if not i.agent_hash and i.status == "building":
+        raise HTTPException(409, "Instance is building")
     if not i.agent_hash:
         raise HTTPException(409, "This instance has no agent: only one on a vm that was made by CloudX 2.0 has. A backup of a vm can be restored into a new instance")
     if write and _health(i) != "up":
