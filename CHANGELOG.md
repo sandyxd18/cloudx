@@ -4,6 +4,12 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.46 (2026-12-30)
+
+Security groups: ports are made and deleted much faster on a cloud with many groups, and the rules in OVN stay those of the database. No schema change. See `docs/releases/v1.0.46.md`.
+
+- A port only touches its own groups, the rules of a group are replaced in one transaction, and a rule that OVN does not take is not stored.
+
 ## 1.0.45 (2026-12-29)
 
 Fixes for ports and volumes that stayed behind when something failed or was deleted midway. No schema change. See `docs/releases/v1.0.45.md`.
