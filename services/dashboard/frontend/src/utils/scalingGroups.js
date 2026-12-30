@@ -22,6 +22,11 @@ export function ruleFields({ zones = [], pools = [], group } = {}) {
       { key: 'load_balancer_port', label: 'Port of the servers', kind: 'number', when: v => Boolean(v.load_balancer_pool_id), hint: 'Empty: the port of the pool.' },
     ]),
     { key: 'drain_seconds', label: 'Seconds to finish connections', kind: 'number', when: v => Boolean((group || v).load_balancer_pool_id), hint: 'Before a server leaves the pool. Empty: 30.' },
+    { key: 'replace_broken', label: 'Replace broken servers', kind: 'bool', start: true, hint: 'The disk of a broken server goes with it, so keep data that matters elsewhere.' },
+    { key: 'health_check', label: 'A server is broken when', kind: 'select', start: 'server', when: v => Boolean((group || v).load_balancer_pool_id), options: [
+      { value: 'server', label: 'it is gone, in ERROR, or on a node that is down' },
+      { value: 'load-balancer', label: 'it also fails the health check of the pool' }] },
+    { key: 'grace_seconds', label: 'Seconds that a new server has to get ready', kind: 'number', start: '300', required: true },
   ]
 }
 
@@ -56,6 +61,15 @@ export function groupBody(fields, values, row) {
 }
 
 export const numbersOf = g => (g.server_count === g.desired_instances ? String(g.server_count) : `${g.server_count} of ${g.desired_instances}`)
+
+/** A refresh of a group in one line, or null when there was none. */
+export function refreshLine(g) {
+  const r = g.refresh
+  if (!r) return null
+  if (r.status === 'running') return `${g.outdated_count} server${g.outdated_count === 1 ? '' : 's'} still to be renewed, ${r.at_once} at a time`
+  if (r.status === 'done' && r.message) return r.message
+  return [{ done: 'All servers were renewed', failed: 'It stopped', cancelled: 'It was cancelled' }[r.status], r.message].filter(Boolean).join('. ')
+}
 
 /** What is wrong with another number of servers, or ''. */
 export function numberProblem(g, text) {
