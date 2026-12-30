@@ -25,7 +25,7 @@ def test_calls_go_to_the_catalog_hosts(monkeypatch):
     monkeypatch.setattr(w.requests, "get", lambda url, **kw: seen.append(url) or SimpleNamespace(
         status_code=200, json=lambda: [{"value": 7.0}]))
     w._get_scaling_groups()
-    assert w._get_instance_cpu(["s1"]) == [7.0]
+    assert w._get_instance_cpu([{"server_id": "s1"}]) == [7.0]
     monkeypatch.setattr(w.requests, "post", lambda url, **kw: seen.append(url) or SimpleNamespace(status_code=200, json=lambda: {}))
     w._tend("g1")
     w._change({"id": "g1"}, "scale_out", "hot", 1, 95.0)
@@ -49,7 +49,7 @@ def test_unresolvable_peers_behave_like_unreachable_ones(monkeypatch, caplog):
     _hosts(monkeypatch)
     monkeypatch.setattr(w.requests, "get", lambda *a, **k: pytest.fail("no request without a resolved URL"))
     assert w._get_scaling_groups() == []
-    assert w._get_instance_cpu(["s1", "s2"]) == []
+    assert w._get_instance_cpu([{"server_id": "s1"}, {"server_id": "s2"}]) == []
     assert "cannot resolve service 'orchestration'" in caplog.text
 
 

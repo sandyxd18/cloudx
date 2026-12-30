@@ -15,6 +15,7 @@ def test_scaling_group_is_project_scoped(monkeypatch, tmp_path):
     importlib.reload(m.stacks)  # re-register its tables on the fresh Base
     m.Base.metadata.create_all(bind=m.engine)
     monkeypatch.setattr(m, "_things", lambda request, given: given)
+    monkeypatch.setattr(m.scaling, "run_async", lambda do, *args: None)   # else it works on into the next test
     with m.SessionLocal() as db:
         g = m.create_scaling_group(A, m.ScalingGroupIn(name="g", image_id="i", flavor_id="f", network_id="n"), db, None)
         for call in (

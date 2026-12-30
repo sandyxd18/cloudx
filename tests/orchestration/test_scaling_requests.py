@@ -65,7 +65,7 @@ TWO = [{"status": "active", "server_id": f"s{n}"} for n in range(2)]
 def did(monkeypatch):
     got = []
     monkeypatch.setattr(w, "_get_instance_cpu", lambda ids: [95.0] * len(ids))
-    monkeypatch.setattr(w, "_change", lambda g, action, reason, count, avg_cpu: got.append((action, count)))
+    monkeypatch.setattr(w, "_change", lambda g, action, reason, count, avg_cpu, amount=1: got.append((action, count)))
     return got
 
 
@@ -93,6 +93,9 @@ def test_what_the_cpu_target_needs(did, monkeypatch, group, instances, cpu, expe
 def test_the_cooldown_holds_with_what_the_api_answers(env, did, monkeypatch):  # noqa: F811
     monkeypatch.setattr(env.m.scaling, "tend", lambda *a: None)
     env.client.patch("/scaling-groups/g1", json={"target_cpu_percent": 50})
+    with env.m.SessionLocal() as db:
+        db.query(env.m.ScalingGroupInstance).update({"ready_at": datetime.now(timezone.utc)})
+        db.commit()
     tended = lambda: env.client.post("/internal/scaling-groups/g1/tend", json={}, headers=INTERNAL).json()   # noqa: E731
     now = tended()
     w._check_group(now["group"], now["instances"])
