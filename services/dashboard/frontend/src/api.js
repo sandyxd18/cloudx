@@ -640,7 +640,7 @@ export const api = {
   getScalingGroups: () => request('GET', '/orchestration/scaling-groups'),
   getScalingGroup: (id) => request('GET', `/orchestration/scaling-groups/${id}`),
   createScalingGroup: (b) => request('POST', '/orchestration/scaling-groups', b),
-  deleteScalingGroup: (id) => request('DELETE', `/orchestration/scaling-groups/${id}`),
+  deleteScalingGroup: (id, keepServers) => request('DELETE', `/orchestration/scaling-groups/${id}${keepServers ? '?keep_servers=true' : ''}`),
   scaleOutGroup: (id) => request('POST', `/orchestration/scaling-groups/${id}/scale-out`, {}),
   scaleInGroup: (id) => request('POST', `/orchestration/scaling-groups/${id}/scale-in`, {}),
   getScalingGroupInstances: (id) => request('GET', `/orchestration/scaling-groups/${id}/instances`),

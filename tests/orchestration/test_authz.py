@@ -14,14 +14,15 @@ def test_scaling_group_is_project_scoped(monkeypatch, tmp_path):
     m = importlib.reload(m)
     importlib.reload(m.stacks)  # re-register its tables on the fresh Base
     m.Base.metadata.create_all(bind=m.engine)
+    monkeypatch.setattr(m, "_things", lambda request, data: {})
     with m.SessionLocal() as db:
-        g = m.create_scaling_group(A, m.ScalingGroupIn(name="g", image_id="i", flavor_id="f", network_id="n"), db)
+        g = m.create_scaling_group(A, m.ScalingGroupIn(name="g", image_id="i", flavor_id="f", network_id="n"), db, None)
         for call in (
             lambda: m.get_scaling_group(B, g.id, db),
             lambda: m.update_scaling_group(B, g.id, m.ScalingGroupUpdate(name="x"), db),
-            lambda: m.delete_scaling_group(B, g.id, db),
-            lambda: m.manual_scale_out(B, g.id, db),
-            lambda: m.manual_scale_in(B, g.id, db),
+            lambda: m.delete_scaling_group(B, g.id, db, None),
+            lambda: m.manual_scale_out(B, g.id, db, None),
+            lambda: m.manual_scale_in(B, g.id, db, None),
             lambda: m.list_group_instances(B, g.id, db),
             lambda: m.get_scaling_history(B, g.id, db),
         ):

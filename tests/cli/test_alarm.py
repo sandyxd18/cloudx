@@ -62,3 +62,19 @@ def test_a_group_without_a_cpu_target(run):
     run("scaling-group", "update", "g1", "--no-target-cpu")
     run("scaling-group", "update", "g1", "--scale-in-cooldown", "60")
     assert run.calls[0][2]["target_cpu_percent"] is None and [c[2] for c in run.calls[1:]] == [{"target_cpu_percent": None}, {"scale_in_cooldown_seconds": 60}]
+
+
+def test_deleting_a_group_says_how_many_servers_go(run, monkeypatch):
+    sent = []
+
+    def api(method, url, profile="default", **kw):
+        sent.append((method, url.split("/scaling-groups/")[1], kw.get("params")))
+        return [{"server_id": "a"}, {"server_id": "b"}] if url.endswith("/instances") else {}
+    monkeypatch.setattr(orch, "_api", api)
+    r = CliRunner().invoke(cli, ["scaling-group", "delete", "g1"], input="n\n")
+    assert r.exit_code != 0 and "2 servers" in r.output and [s[0] for s in sent] == ["get"]
+    assert CliRunner().invoke(cli, ["scaling-group", "delete", "g1"], input="y\n").exit_code == 0 and sent[-1] == ("delete", "g1", None)
+    sent.clear()
+    run("scaling-group", "delete", "g1", "--yes")
+    run("scaling-group", "delete", "g1", "--keep-servers")
+    assert sent == [("delete", "g1", None), ("delete", "g1", {"keep_servers": "true"})]

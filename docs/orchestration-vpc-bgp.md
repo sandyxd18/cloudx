@@ -40,10 +40,14 @@ A VM cluster orchestrator that automatically adds (*scale-out*) or removes (*sca
 ### Main API Endpoints
 - `GET /scaling-groups` & `POST /scaling-groups` — Create and list Auto-Scaling Groups.
 - `GET /scaling-groups/{id}` & `PATCH /scaling-groups/{id}` — Details & capacity updates (min_instances, max_instances, target_cpu_percent, cooldown_seconds). `target_cpu_percent: null` turns the CPU target off: only alarms ([telemetry-billing-events.md](telemetry-billing-events.md#alarms)) and the two routes below change the group then.
+- `DELETE /scaling-groups/{id}` — Deletes the group and its VMs; `?keep_servers=true` leaves the VMs. A group whose VMs cannot all go now is `deleting` until they are gone.
 - `POST /scaling-groups/{id}/scale-out` — Manually trigger a scale-out (add 1 VM instance).
 - `POST /scaling-groups/{id}/scale-in` — Manually trigger a scale-in (terminate 1 VM instance).
-- `GET /scaling-groups/{id}/instances` — List of active VMs that belong to the ASG.
-- `GET /scaling-groups/{id}/history` — Audit trail of automatic/manual scaling activity.
+- `GET /scaling-groups/{id}/instances` — The VMs of the ASG: `creating`, `joining` (not in its pool yet), `active`, `error` or `deleting`.
+- `GET /scaling-groups/{id}/history` — Audit trail of automatic/manual scaling activity. `lost`: a VM that was deleted outside the group.
+
+The group is kept at `min_instances` by itself, also a group from before 2.0: after the upgrade an empty group with a minimum of 1 makes a server.
+Image, flavor, network and pool are looked up when a group is created, by id or name.
 
 ### CLI Usage
 ```bash

@@ -22,7 +22,7 @@ def _get(service: str, path: str, project: str):
 
 def group_servers(project: str, group_id: str) -> list[str] | None:
     found = _get("orchestration", f"/scaling-groups/{group_id}/instances", project)
-    return None if found is None else [i["server_id"] for i in found]
+    return None if found is None else [i["server_id"] for i in found if i["server_id"]]   # one that is being made has none yet
 
 
 def topic(project: str, ref: str) -> dict | None:

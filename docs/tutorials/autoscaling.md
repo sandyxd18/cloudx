@@ -9,11 +9,13 @@ You will create a scaling group, start its first VM, load that VM's CPU until th
 - `orchestration-api` stores the scaling groups. `orchestration-worker` (controller) wakes up every 30 seconds, and for each group takes the latest CPU sample of every VM in it from `telemetry-api`.
 - `telemetry-worker` (every compute node) samples each VM's CPU, memory, disk and network every 30 seconds and posts the samples to `telemetry-api`.
 - **Scale out** when the average CPU of the group is above `--target-cpu`, one VM at a time, up to `--max-instances`, and not more often than every `--cooldown` seconds.
-- **Scale in** when the average is below half of `--target-cpu` and the group has more than `--min-instances` VMs: the newest VM is deleted, not more often than every `--scale-in-cooldown` seconds.
+- **Scale in** when the average is below half of `--target-cpu` and the group has more than `--min-instances` VMs: the newest VM is deleted (one that is in `ERROR` before it), not more often than every `--scale-in-cooldown` seconds. The CPU of every VM of the group has to be known for that.
+- **Upkeep**, also every 30 seconds: VMs are made until the group has its `--min-instances`; a VM that somebody deleted leaves the group (`lost` in the history) and its pool; a change that a restart interrupted is finished.
 
-Two things that surprise people:
+`orchestration-api` makes every change, one at a time per group, so the worker can run on every controller.
 
-- A new group is **empty**. `--min-instances` is the floor for scale-in; nothing starts the first VM for you. Start it with `scale-out`. With no VM there is no CPU sample, and the worker does nothing.
+One thing that surprises people:
+
 - The group's VMs are created with the group's image, flavor and network only: no key pair, no user data, and no security group is named, so the compute API's default applies.
 
 ## 1. What has to be running
@@ -67,24 +69,27 @@ cloudx scaling-group create web-asg \
 
 Note the group `id` it prints (the commands below take the id, not the name). The cooldowns are short so the tutorial moves along; use minutes in real life.
 
-## 3. Start the first VM
+## 3. Wait for the first VM
+
+The worker makes it, because the minimum is 1:
 
 ```bash
 GROUP=<group id>
-cloudx scaling-group scale-out $GROUP
-sleep 60
+sleep 90
 cloudx scaling-group instance-list $GROUP
 cloudx server list
 ```
 
-The VM is named `<group>-asg-1`. Wait until its status is `ACTIVE`. `cloudx scaling-group history $GROUP` shows one entry, `scale_out`, reason `Manual scale-out requested`.
+The VM is named after the group and a part of a random id, `web-asg-asg-3f9c1a07` for example. Wait until its status is `ACTIVE`. `cloudx scaling-group history $GROUP` shows one entry, `scale_out`, reason `The group has 0 servers, its minimum is 1`.
+
+> The outputs below are from the run of 2026-10-26, when the first VM was started by hand and the names were made in another way.
 
 ## 4. Load the CPU
 
 Log in to the VM and keep its CPU busy. CirrOS has user `cirros` and password `gocubsgo`; the serial console works without a floating IP:
 
 ```bash
-cloudx server console web-asg-asg-1          # press Ctrl+] to leave
+cloudx server console <server name>          # press Ctrl+] to leave
 ```
 
 Inside the VM start two busy loops:
@@ -109,7 +114,7 @@ $ cloudx server list | grep asg
 | e7cb4631-... | tut-asg-asg-1792995438-0 | ACTIVE | tiny | 10.10.0.6 |
 ```
 
-The second VM is named after the group and a timestamp. The group is now at `--max-instances`; the worker logs `already at max instances (2)` every 30 seconds while the load stays.
+The group is now at `--max-instances` and stays there while the load lasts.
 
 ## 5. Remove the load
 
@@ -139,16 +144,17 @@ cloudx scaling-group show $GROUP
 
 ## Clean up
 
-Deleting a group does **not** delete its VMs. Delete the group, then the VMs:
+Deleting a group deletes its VMs too, after a question that names their number (`--yes` skips it):
 
 ```bash
 cloudx scaling-group delete $GROUP
-cloudx server list | grep asg                 # delete what is left with `cloudx server delete <name>`
 ```
+
+`--keep-servers` deletes the group alone. When a VM cannot be deleted now, for example because it is locked, the group stays as `deleting` and the worker tries again every 30 seconds.
 
 ## Limits
 
 - A group changes by one VM at a time. For other metrics, or other limits than the target CPU and half of it, let alarms change the group: create it with `--no-target-cpu` and see [Alarms](../telemetry-billing-events.md#alarms).
 - The worker looks at the latest sample of each VM, so a short spike can trigger a scale-out; use the cooldown to damp it.
-- Group VMs are not attached to a load balancer from the CLI (the API has a pool field; see [../user-guide-cli.md](../user-guide-cli.md) for the load-balancer commands).
+- The CLI does not put a group into a load balancer; the API does, with `load_balancer_pool_id`. The VMs then go into the pool and leave it by themselves.
 - Lab size: the nodes have 3.7 GB RAM, so the group was kept to two `tiny` VMs.

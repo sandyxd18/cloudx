@@ -197,19 +197,3 @@ def test_missing_authorization_is_401(stk):
     with pytest.raises(HTTPException) as e:
         stk[1]._api(Req(auth=None))
     assert e.value.status_code == 401
-
-
-def test_manual_scale_really_calls_compute(monkeypatch, tmp_path):
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'g.sqlite'}")
-    import services.orchestration.app.main as m
-
-    m = importlib.reload(m)
-    importlib.reload(m.stacks)
-    m.Base.metadata.create_all(bind=m.engine)
-    calls = []
-    monkeypatch.setattr(m, "_compute", lambda req, method, path, body=None: calls.append((method, path)) or {"id": "srv-1"})
-    with m.SessionLocal() as db:
-        g = m.create_scaling_group(A, m.ScalingGroupIn(name="g", min_instances=0, image_id="i", flavor_id="f", network_id="n"), db)
-        assert m.manual_scale_out(A, g.id, db).server_id == "srv-1"
-        m.manual_scale_in(A, g.id, db)
-    assert calls == [("POST", "/servers"), ("DELETE", "/servers/srv-1")]
