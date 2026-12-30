@@ -8,7 +8,6 @@ from shared.catalog import CatalogError
 from shared.events import about
 from shared.internal import internal_headers
 from shared.refs import path_ref
-from sqlalchemy import select
 
 from .. import clients
 from ..config import (
@@ -20,7 +19,7 @@ from ..config import (
 )
 from ..db import DB
 from ..lookups import get_flavor, refuse_encrypted_root, refuse_while_root_moves, require_flavor, require_server, require_settled_server, require_unlocked_server
-from ..models import Server, ServerGroup
+from ..models import ServerGroup
 from ..schemas import (
     ServerPasswordIn,
     ServerPortIn,
@@ -33,7 +32,7 @@ from ..schemas import (
     VolumeAttachIn,
 )
 from ..serializers import obj_to_dict
-from ..service import (check_resize_quota, claim_size, comma_list, format_comma_list, release_allocation, require_reach, segment_hosts, server_worker_payload,
+from ..service import (bind_port, check_resize_quota, claim_size, comma_list, format_comma_list, free_port, release_allocation, require_reach, segment_hosts, server_worker_payload,
                        trusted_certificates)
 
 router = APIRouter()
@@ -364,16 +363,11 @@ def add_server_port(ref: str, payload: ServerPortIn, current: Annotated[dict, De
     server = require_unlocked_server(db, ref, current)
     if server.status != "ACTIVE":
         raise HTTPException(status_code=409, detail=f"server must be ACTIVE to add a port; current status is {server.status}")
-    port = clients.api_get(f"{networking_api_url()}/ports/{path_ref(payload.port)}", caller=current)
-    if port.get("device_id") and port["device_id"] != server.id:
-        raise HTTPException(status_code=409, detail="port is in use")
+    port = free_port(db, payload.port, current, server.project_id, server.id)
     if port["id"] in [server.port_id, *comma_list(server.extra_port_ids)]:
         raise HTTPException(status_code=409, detail="port is already attached to server metadata")
-    # A secondary port carries no device_id: look for it among the ports of the other live servers.
-    for other in db.scalars(select(Server).where(Server.id != server.id, Server.status != "DELETED")):
-        if port["id"] == other.port_id or port["id"] in comma_list(other.extra_port_ids):
-            raise HTTPException(status_code=409, detail="port is in use")
     require_reach(segment_hosts(port_ids=[port["id"]]), server.host)
+    port = bind_port(port["id"], server.id, server.project_id, payload.keep)
     # Update DB immediately, cast hotplug to worker
     server.extra_port_ids = format_comma_list([*comma_list(server.extra_port_ids), port["id"]])
     db.commit()
@@ -391,7 +385,7 @@ def remove_server_port(ref: str, port_ref: str, current: Annotated[dict, Depends
         raise HTTPException(status_code=404, detail="port is not an attached secondary port")
     server.extra_port_ids = format_comma_list([item for item in extra if item != port["id"]])
     db.commit()
-    clients.cast_to_worker("detach_port", {**server_worker_payload(server), "port": port})
+    clients.cast_to_worker("detach_port", {**server_worker_payload(server), "port": port, "_networking_url": networking_api_url()})
     db.refresh(server)
     return {"status": "detaching", "server_id": server.id, "port_id": port["id"]}
 

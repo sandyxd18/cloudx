@@ -21,8 +21,10 @@ def server(ctx):
 @click.argument("name")
 @click.option("--image", required=True)
 @click.option("--flavor", default="tiny")
-@click.option("--network", "networks", multiple=True, required=True,
+@click.option("--network", "networks", multiple=True,
               help="Network to attach; repeat it for more NICs. The first one is the primary network")
+@click.option("--port", "ports", multiple=True,
+              help="Attach a port that is there already, with its addresses and security groups; repeatable, after the networks. It stays when the server is deleted")
 @click.option("--key-name")
 @click.option("--security-group", "security_groups", multiple=True)
 @click.option("--user-data", type=click.Path())
@@ -37,7 +39,7 @@ def server(ctx):
 @click.option("--trusted-image-certificate", "trusted", multiple=True, metavar="CERT_ID",
               help="A key-manager certificate the image's signer must chain to, repeatable (the image must be signed)")
 @click.pass_context
-def server_create(ctx, name, image, flavor, networks, key_name, security_groups, user_data, volume_size, ipv6, volume_type,
+def server_create(ctx, name, image, flavor, networks, ports, key_name, security_groups, user_data, volume_size, ipv6, volume_type,
                   encrypted_root, count, min_count, max_count, lease, trusted):
     if count is not None:
         if min_count is not None or max_count is not None:
@@ -47,8 +49,11 @@ def server_create(ctx, name, image, flavor, networks, key_name, security_groups,
     if repeated:
         # the API drops a repeated network without a word: the server would get fewer NICs than asked for
         raise click.UsageError(f"network {repeated[0]} is given twice; each --network adds one NIC on a different network")
-    payload = {"name": name, "image": image, "flavor": flavor, "network": networks[0]}
-    if len(networks) > 1: payload["networks"] = list(networks[1:])
+    if not networks and not ports:
+        raise click.UsageError("give a --network or a --port")
+    payload = {"name": name, "image": image, "flavor": flavor}
+    if networks:          payload["network"] = networks[0]
+    if more := [*networks[1:], *({"port": p} for p in ports)]: payload["networks"] = more
     if key_name:          payload["key_name"] = key_name
     if security_groups:   payload["security_groups"] = list(security_groups)
     if volume_size:       payload["volume_size"] = volume_size
@@ -372,7 +377,7 @@ def server_port_add(ctx, server_ref, network, port_ref, subnet):
         port_ref = _api("post", f"{DEFAULT_URLS['network']}/ports", ctx.obj["profile"], json=body)["id"]
     try:
         data = _api("post", f"{DEFAULT_URLS['compute']}/servers/{server_ref}/ports",
-                    ctx.obj["profile"], json={"port": port_ref})
+                    ctx.obj["profile"], json={"port": port_ref, **({"keep": False} if network else {})})   # one made here goes with the server
     except SystemExit:
         if network:  # not deleted here: a failed answer does not prove the server did not take it; `port delete` checks
             click.echo(f"Port {port_ref} was made but the attach failed. Remove it with: cloudx port delete {port_ref}",

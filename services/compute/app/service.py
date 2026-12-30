@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 import requests
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from . import clients
@@ -20,6 +20,7 @@ from shared import key_client
 from shared.catalog import CatalogError
 from shared.domain import can_see
 from shared.internal import internal_headers
+from shared.refs import path_ref
 from .config import (
     AUTH_API_URL,
     COMPUTE_BACKEND,
@@ -102,6 +103,24 @@ def segment_hosts(network_ids=(), port_ids=()) -> set[str] | None:
         return None
     reached = {h.split(".")[0] for h in body["hosts"]}   # chassis and compute host names may differ in the domain part
     return {h for h in compute_hosts() if h.split(".")[0] in reached}
+
+
+def free_port(db: Session, ref: str, current: dict, project_id: str | None, server_id: str | None = None) -> dict:
+    """A port that is there already, for a server of this project; 404 or 409 when it cannot have it."""
+    port = clients.api_get(f"{networking_api_url()}/ports/{path_ref(ref)}", caller=current)
+    if port.get("device_id") and port["device_id"] != server_id:
+        raise HTTPException(status_code=409, detail="port is in use")
+    if port.get("project_id") and project_id and port["project_id"] != project_id:
+        raise HTTPException(status_code=409, detail=f"port {port['id']} belongs to another project than the server")
+    # one added to a server by a release before 2.0 carries no device_id: look for it among the ports of the live servers
+    for other in db.scalars(select(Server).where(Server.id != (server_id or ""), Server.status != "DELETED", or_(Server.port_id == port["id"], Server.extra_port_ids.contains(port["id"])))):
+        if port["id"] in server_port_ids(other):
+            raise HTTPException(status_code=409, detail="port is in use")
+    return port
+
+
+def bind_port(port_id: str, server_id: str, project_id: str | None, keep: bool = True) -> dict:
+    return clients.api_put(f"{networking_api_url()}/internal/ports/{port_id}/binding", {"device_id": server_id, "project_id": project_id, "keep": keep})
 
 
 def server_port_ids(server: Server) -> list[str]:

@@ -58,3 +58,15 @@ def test_the_queue_does_not_wait_for_it(net, monkeypatch):
     free.set()
     thread.join(5)
     assert len(net.asked) == 2
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_detached_port_is_let_go_of(net, monkeypatch, fails):
+    def detach(data):
+        assert net.asked == []   # first the interface, then the port
+        if fails:
+            raise RuntimeError("no domain")
+    monkeypatch.setattr(main.worker, "detach_port", detach)
+    net.answers = [200]
+    main.handle_detach_port({"id": "s1", "port": {"id": "p1"}, "_networking_url": "http://net"})
+    assert net.asked == ["http://net/internal/ports/p1/binding?device_id=s1"]

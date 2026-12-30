@@ -7,13 +7,25 @@ MAX_SERVERS_PER_REQUEST = 20
 MAX_TRUSTED_CERTIFICATES = 50   # as in Nova   # they are made one after another within the request: ports, root volumes, host claims
 
 
+class NicIn(BaseModel):
+    network: str | None = None
+    port: str | None = None
+
+    @model_validator(mode="after")
+    def _one(self):
+        if bool(self.network) == bool(self.port):
+            raise ValueError("an interface is a network or a port")
+        return self
+
+
 class ServerIn(BaseModel):
     name: str
     image: str | None = None
     boot_volume: str | None = None
     flavor: str
-    network: str
-    networks: list[str] = Field(default_factory=list)
+    # the interfaces: `network`, then each of `networks`, which is a network or a port that is there already, {"port": id or name}
+    network: str | None = None
+    networks: list[str | NicIn] = Field(default_factory=list, max_length=64)
     key_name: str | None = None
     keypair: str | None = None          # frontend alias for key_name
     public_key: str | None = Field(default=None, max_length=16384)   # the key itself, for who has no key pair here (a scaling group); key_name is then only its label
@@ -42,6 +54,20 @@ class ServerIn(BaseModel):
                 raise ValueError("public_key must be one line in OpenSSH authorized_keys format")
             if not (self.key_name or self.keypair):
                 raise ValueError("public_key needs a key_name")
+        return self
+
+    @property
+    def nics(self) -> list[tuple[str, str]]:
+        """("network" or "port", reference) of every interface, each once."""
+        given = [n if isinstance(n, NicIn) else NicIn(network=n) for n in [self.network, *self.networks] if n]
+        return list(dict.fromkeys(("port", n.port) if n.port else ("network", n.network) for n in given))
+
+    @model_validator(mode="after")
+    def _interfaces(self):
+        if not self.nics:
+            raise ValueError("a server needs a network or a port")
+        if (self.max_count or self.min_count) > 1 and any(kind == "port" for kind, _ in self.nics):
+            raise ValueError("a port is for one server; create several servers from networks")
         return self
 
     @model_validator(mode="after")
@@ -142,6 +168,7 @@ class ServerSnapshotIn(BaseModel):
 
 class ServerPortIn(BaseModel):
     port: str
+    keep: bool = True   # false: the port goes with the server
 
 
 class AggregateIn(BaseModel):
