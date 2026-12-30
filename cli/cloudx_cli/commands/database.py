@@ -271,10 +271,11 @@ def replica():
 @click.argument("instance")
 @click.argument("name")
 @click.option("--flavor", default=None, help="Default: that of the primary")
+@click.option("--image", default=None, help="Default: that of the primary. Another one has to have the same version of the engine")
 @click.pass_context
-def replica_create(ctx, instance, name, flavor):
+def replica_create(ctx, instance, name, **kw):
     """Three at most. With the first one the database gets an address that stays when the primary changes; see `database show`."""
-    body = {"name": name, **({"flavor": flavor} if flavor else {})}
+    body = {"name": name, **{k: v for k, v in kw.items() if v}}
     _output(_api("post", _u(f"/instances/{instance}/replicas"), ctx.obj["profile"], json=body), ctx.obj["fmt"])
 
 @replica.command("list")
@@ -287,14 +288,15 @@ def replica_list(ctx, instance):
 
 @replica.command("rebuild")
 @click.argument("ref")
-@click.option("--flavor", default=None)
+@click.option("--flavor", default=None, help="Default: the one it has")
+@click.option("--image", default=None, help="Default: that of the primary")
 @click.option("--yes", is_flag=True, help="Do not ask")
 @click.pass_context
-def replica_rebuild(ctx, ref, flavor, yes):
+def replica_rebuild(ctx, ref, yes, **kw):
     """A new copy of the primary in the place of a replica that cannot follow any more, such as a primary that was replaced while it was dead"""
     if not yes:
         click.confirm("Its server and its volume are deleted, with the changes that only it has. Go on?", abort=True)
-    _output(_api("post", _u(f"/instances/{ref}/rebuild"), ctx.obj["profile"], json={"flavor": flavor} if flavor else {}), ctx.obj["fmt"])
+    _output(_api("post", _u(f"/instances/{ref}/rebuild"), ctx.obj["profile"], json={k: v for k, v in kw.items() if v}), ctx.obj["fmt"])
 
 @database.command("promote")
 @click.argument("ref")

@@ -1287,9 +1287,13 @@ def restore_to_time(iid: str, body: RestoreToTimeIn, request: Request, current: 
 
 # ── replicas: see replicas.py ──
 
-class ReplicaIn(BaseModel):
-    name: str
+class RebuildIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     flavor: str | None = Field(None, min_length=1, max_length=255)
+    image: str | None = Field(None, min_length=1, max_length=255)   # when that of the primary is gone; the version of the engine has to be the same
+
+class ReplicaIn(RebuildIn):
+    name: str
 
     @field_validator("name")
     @classmethod
@@ -1313,7 +1317,7 @@ def create_replica(iid: str, body: ReplicaIn, request: Request, current: Caller(
     _no_replica(p)
     if len(replicas.of(here, db, p)) >= replicas.MOST:
         raise HTTPException(409, f"A database has {replicas.MOST} replicas at most")
-    i = Instance(name=body.name, project_id=p.project_id, engine=p.engine, backend="vm", storage="block", network_id=p.network_id, size_gb=p.size_gb, image=p.image,
+    i = Instance(name=body.name, project_id=p.project_id, engine=p.engine, backend="vm", storage="block", network_id=p.network_id, size_gb=p.size_gb, image=body.image or p.image,
                  flavor=body.flavor or p.flavor, allowed_cidr=p.allowed_cidr, primary_id=p.id)
     db.add(i)
     try:
@@ -1350,10 +1354,6 @@ def promote_replica(iid: str, request: Request, current: Caller("replica:promote
     db.expire_all()
     return _out(i)
 
-class RebuildIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    flavor: str | None = Field(None, min_length=1, max_length=255)
-
 @app.post("/instances/{iid}/rebuild", status_code=202)
 def rebuild_replica(iid: str, request: Request, current: Caller("replica:rebuild"), db: DB, body: RebuildIn | None = None):
     """A new server with a new copy of the primary, in the place of a replica that cannot follow any more. What only it had is lost."""
@@ -1364,7 +1364,7 @@ def rebuild_replica(iid: str, request: Request, current: Caller("replica:rebuild
     p, headers = db.get(Instance, i.primary_id), _auth_headers(request)
     if not db.execute(update(Instance).where(Instance.id == iid, Instance.status.in_(("active", "stopped", "error")), Instance.worker.is_(None)).values(
             status="building", error=None, agent_hash=None, agent_seen_at=None, agent_error=None, seen=None, member=None, synced_at=None, fenced=False,
-            size_gb=max(i.size_gb, p.size_gb), flavor=body and body.flavor or i.flavor, image=p.image, beat_at=datetime.utcnow())).rowcount:
+            size_gb=max(i.size_gb, p.size_gb), flavor=body and body.flavor or i.flavor, image=body and body.image or p.image, beat_at=datetime.utcnow())).rowcount:
         raise HTTPException(409, f"Instance is {i.status}, or something is done to it")
     db.commit()
     db.refresh(i)

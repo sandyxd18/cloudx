@@ -498,3 +498,14 @@ def test_a_point_in_time_goes_on_with_the_new_primary(c, monkeypatch):
         assert s.get(c.m.Backup, backup).instance_id == b
         assert {x.instance_id for x in s.query(c.m.LogSeries)} == {b} and s.query(c.m.LogSeries).count() == 2
     assert node(c, b).on and not node(c, c.a).on
+
+
+def test_the_image_of_the_primary_can_be_gone(c):
+    """Another one with the same version of the engine takes its place, and the replicas of this one begin with it."""
+    replica(c, image="db-new")
+    d = replica(c, "r2")
+    rounds(c)
+    assert c.post(f"/instances/{d}/rebuild", json={"image": "db-new"}).status_code == 202
+    rounds(c)
+    images = [x[3]["image"] for x in c.fake.calls if x[1:3] == ("POST", "/servers")]
+    assert images[-3:] == ["db-new", images[0], "db-new"] and images[0] != "db-new"

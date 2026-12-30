@@ -40,6 +40,7 @@ def test_the_times_that_can_be_restored(monkeypatch):
 def test_replicas(monkeypatch):
     assert run(monkeypatch, ["replica", "create", "i1", "r1", "--flavor", "small"]) == [("post", "/instances/i1/replicas", {"name": "r1", "flavor": "small"})]
     assert run(monkeypatch, ["replica", "list", "i1"]) == [("get", "/instances/i1/replicas", None)]
+    assert run(monkeypatch, ["replica", "rebuild", "r1", "--yes", "--image", "u2"]) == [("post", "/instances/r1/rebuild", {"image": "u2"})]
     assert run(monkeypatch, ["replica", "rebuild", "r1", "--yes"]) == [("post", "/instances/r1/rebuild", {})]
 
 def promote(monkeypatch, lose, args=(), answer=""):

@@ -177,7 +177,7 @@ cloudx database promote <replica>
 cloudx database replica rebuild <replica>
 ```
 
-- A primary has three replicas at most. Each is a server and a volume like those of the primary (`--flavor` gives it another flavor), on another compute node while one has room. It counts in `max_databases` and in the quotas of servers and volumes.
+- A primary has three replicas at most. Each is a server and a volume like those of the primary (`--flavor` gives it another flavor, `--image` another image when that of the primary is gone; the version of the engine has to be the same), on another compute node while one has room. It counts in `max_databases` and in the quotas of servers and volumes.
 - The copy is a backup of the volume, so it takes as long as one. The primary goes on meanwhile. MariaDB restarts once for its first replica, unless [logs are kept](#a-point-in-time) already.
 - Replication is asynchronous: a change is there first on the primary, and on the replicas a moment later. `replica list` shows `lag`, the seconds that a replica is behind, and `replication`: `ok`, `connecting`, `promoting`, `error`, `rebuild` (it cannot follow any more) or `unknown` (its agent is silent).
 - Nobody can write to a replica, the administrator neither. Users, databases, passwords, backups and a point in time are those of the primary, and are refused with `409` on a replica. Settings, size and restart are its own; it begins with the settings of the primary.
