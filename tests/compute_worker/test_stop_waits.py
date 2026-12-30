@@ -6,12 +6,19 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from services.compute_worker.app import libvirt_driver  # noqa: E402
+from services.compute_worker.app import libvirt_driver, worker  # noqa: E402
 
 
 class FakeDomain:
     def __init__(self, events, active=True, off_after_polls=3):
-        self.events, self._active, self._polls_left = events, active, off_after_polls
+        self.events, self._active, self._polls_left, self.paused = events, active, off_after_polls, None
+
+    def state(self):
+        return (3 if self.paused else 1), 0
+
+    def resume(self):
+        self.events.append("resume")
+        self.paused = self.paused == "for good"
 
     def isActive(self):
         if self._active and self._polls_left is not None:
@@ -22,6 +29,8 @@ class FakeDomain:
         return self._active
 
     def shutdown(self):
+        if self.paused:
+            raise libvirt_driver.libvirt.libvirtError("Requested operation is not valid: domain is not running")
         self.events.append("shutdown")
 
     def destroy(self):
@@ -88,3 +97,27 @@ def test_a_domain_that_is_already_off_is_left_alone(host):
     libvirt_driver.stop("mini-os-vm-1")
 
     assert events == []
+
+
+@pytest.mark.parametrize("paused, done", [("by a user", ["resume", "shutdown"]), ("for good", ["resume", "destroy"])])
+def test_a_paused_domain_can_be_stopped(host, paused, done):
+    """libvirt refuses to shut it down, and the server went to ERROR. It goes on first; one that cannot (its disk is full) is powered off."""
+    events, use = host
+    domain = FakeDomain(events, off_after_polls=2)
+    domain.paused = paused
+    use(domain)
+
+    libvirt_driver.stop("mini-os-vm-1")
+
+    assert [e for e in events if isinstance(e, str)] == done and domain._active is False
+
+
+def test_a_forced_stop_asks_nobody(host):
+    events, use = host
+    domain = FakeDomain(events, off_after_polls=None)
+    domain.paused = "by a user"
+    use(domain)
+
+    worker.stop_server({"libvirt_domain_name": "mini-os-vm-1", "force": True})
+
+    assert events == ["destroy"]

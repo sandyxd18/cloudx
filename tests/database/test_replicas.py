@@ -383,7 +383,7 @@ def test_the_primary_is_dead(c):
     assert r.status_code == 409 and "seconds" in r.text and "accept_loss" in r.text
     r = promote(c, b, accept_loss=True)
     assert r.status_code == 202, r.text
-    assert c.servers[_srv(c, c.a)]["status"] == "SHUTOFF"
+    assert c.servers[_srv(c, c.a)]["status"] == "SHUTOFF" and [x[3] for x in c.fake.calls if x[2].endswith("/stop")] == [{"force": True}]
     rounds(c, 5)
     assert get(c, b)["role"] == "primary" and get(c, d)["primary_id"] == b and get(c, d)["replication"] == "ok"
     old = get(c, c.a)

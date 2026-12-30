@@ -772,13 +772,14 @@ def hard_reboot(name: str) -> bool:
 STOP_SHUTDOWN_WAIT = int(os.getenv("STOP_SHUTDOWN_WAIT", "60"))
 
 
-def stop(name: str) -> None:
+def stop(name: str, force: bool = False) -> None:
     """Power the guest off and return when the domain is off. Returning earlier let the power-state loop see a running
-    domain under a SHUTOFF record, set ACTIVE, and have auto-recovery start the domain the user had just stopped."""
+    domain under a SHUTOFF record, set ACTIVE, and have auto-recovery start the domain the user had just stopped.
+    With `force` the guest is not asked."""
     conn, domain = lookup(name)
     try:
         if domain.isActive():
-            _shut_down(domain, STOP_SHUTDOWN_WAIT)
+            domain.destroy() if force else _shut_down(domain, STOP_SHUTDOWN_WAIT)
     finally:
         conn.close()
 
@@ -1339,7 +1340,14 @@ def _redefine_with_limits(conn, domain, root: ET.Element, new_vcpus: int | None,
 
 
 def _shut_down(domain, wait: int) -> None:
-    """Ask the guest to power off and wait for it, up to `wait` seconds; destroy it when it does not answer."""
+    """Ask the guest to power off and wait for it, up to `wait` seconds; destroy it when it does not answer. One that is paused hears
+    nothing: it goes on first, and when it cannot (its disk gives errors), it is destroyed."""
+    if domain.state()[0] == 3:   # VIR_DOMAIN_PAUSED
+        domain.resume()
+        if domain.state()[0] == 3:
+            log.warning("the guest is paused and cannot go on, destroying it")
+            domain.destroy()
+            return
     domain.shutdown()
     deadline = time.monotonic() + wait
     while domain.isActive() and time.monotonic() < deadline:

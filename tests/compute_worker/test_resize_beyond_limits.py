@@ -32,6 +32,9 @@ class FakeDomain:
         self.max_vcpus = int(ET.fromstring(xml).findtext("vcpu"))
         self.max_kib = int(ET.fromstring(xml).findtext("memory"))
 
+    def state(self):
+        return 1, 0
+
     def isActive(self):
         return self._active
 

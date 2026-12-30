@@ -203,6 +203,8 @@ With its first replica the database gets a network load balancer (it counts in t
 
 The backup schedule, the backups and the kept logs go to the new primary. For a point in time a new range begins with its next backup, so there is a gap between the last log that the primary of before had sent and that backup.
 
+A connection to a server that was powered off is not closed by anybody: the client waits for an answer until its own timeout. Give it one (`connect_timeout` and `tcp_user_timeout` in PostgreSQL clients, a read timeout in those of MariaDB).
+
 A program that keeps its connections open has to test them: one that was made to a replica before it became the primary stays read-only in MariaDB.
 
 ## Automatic cleanup

@@ -73,7 +73,7 @@ cloudx server show web-1
 cloudx server console web-1                     # serial console, Ctrl+] to leave
 cloudx server console-url web-1                 # VNC info and the browser console link (console.md)
 cloudx server logs web-1
-cloudx server stop web-1
+cloudx server stop web-1                        # --force cuts the power
 cloudx server start web-1
 cloudx server reboot web-1
 cloudx server resize web-1 --flavor medium       # the server then waits in VERIFY_RESIZE

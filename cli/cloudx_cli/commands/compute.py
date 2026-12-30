@@ -115,9 +115,10 @@ def server_start(ctx, ref):
 
 @server.command("stop")
 @click.argument("ref")
+@click.option("--force", is_flag=True, help="Cut the power: the guest is not asked to shut down, and what it has not written is lost")
 @click.pass_context
-def server_stop(ctx, ref):
-    _api("post", f"{DEFAULT_URLS['compute']}/servers/{ref}/stop", ctx.obj["profile"])
+def server_stop(ctx, ref, force):
+    _api("post", f"{DEFAULT_URLS['compute']}/servers/{ref}/stop", ctx.obj["profile"], **({"json": {"force": True}} if force else {}))
     click.echo(f"✓ Server {ref} stopped")
 
 

@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 MAX_SERVERS_PER_REQUEST = 20
@@ -61,6 +61,11 @@ class ServerPasswordIn(BaseModel):
 
 class ServerRebootIn(BaseModel):
     type: str = "soft"  # soft | hard
+
+
+class ServerStopIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    force: bool = False     # the power is cut: the guest is not asked to shut down
 
 
 class ServerGroupIn(BaseModel):
