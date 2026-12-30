@@ -445,11 +445,17 @@ def tend_groups(m) -> None:
 
 def dissolve(sf, Inst, iid: str, api) -> None:
     """The address goes with the last of a group."""
-    with sf() as db:
-        b = db.get(Inst, iid).balancer or {}
-    if not b:
+    def rest():
+        """What the thread that sets up the network noted; it does not begin again, as the instance is being deleted."""
+        with sf() as db:
+            i = db.get(Inst, iid)
+            if i.tended_at and i.tended_at > datetime.utcnow() - TENDING:
+                return None
+            return i.balancer or {}, i.tended_at
+    b, lost = provision.wait(rest, TENDING.total_seconds() + 10, "the network of its group to be set up")
+    if not b and not lost:
         return
-    # without an id: it was asked for, and nobody waited for the answer
+    # without an id: it was asked for, and nobody waited for the answer, or that thread went with its controller
     for lb in [b["lb"]] if b.get("lb") else [x["id"] for x in api.call("lb", "GET", f"/load-balancers?name=db-{iid[:8]}")["load_balancers"]]:
         api.call("lb", "DELETE", f"/load-balancers/{lb}", ok=(200, 202, 204, 404))
     _upd(sf, Inst, iid, balancer=None)
