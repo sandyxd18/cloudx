@@ -42,21 +42,6 @@ def test_stack_and_scaling_calls_accept_an_x_auth_token_only_request(orch):
         orch.stacks._api(Req())
     assert e.value.status_code == 401
     with pytest.raises(HTTPException) as e:
-        orch._compute(Req(), "POST", "/servers", {})
+        orch._headers(Req())
     assert e.value.status_code == 401
-
-
-def test_manual_scale_calls_compute_with_the_callers_token(orch, monkeypatch):
-    seen = {}
-
-    class FakeApi:
-        def __init__(self, authorization):
-            seen["authorization"] = authorization
-
-        def call(self, service, method, path, body=None, ok=()):
-            seen["call"] = (service, method, path)
-            return {"id": "srv-1"}
-
-    monkeypatch.setattr(eng(), "Api", FakeApi)
-    assert orch._compute(Req(**{"X-Auth-Token": "abc"}), "POST", "/servers", {"name": "x"}) == {"id": "srv-1"}
-    assert seen == {"authorization": "Bearer abc", "call": ("compute", "POST", "/servers")}
+    assert orch._headers(Req(**{"X-Auth-Token": "abc"})) == {"Authorization": "Bearer abc"}

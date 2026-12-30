@@ -9,7 +9,8 @@ You will create a scaling group, start its first VM, load that VM's CPU until th
 - `orchestration-api` stores the scaling groups. `orchestration-worker` (controller) wakes up every 30 seconds, and for each group takes the latest CPU sample of every VM in it from `telemetry-api`.
 - `telemetry-worker` (every compute node) samples each VM's CPU, memory, disk and network every 30 seconds and posts the samples to `telemetry-api`.
 - **Scale out** when the average CPU of the group is above `--target-cpu`, one VM at a time, up to `--max-instances`, and not more often than every `--cooldown` seconds.
-- **Scale in** when the average is below half of `--target-cpu` and the group has more than `--min-instances` VMs: the newest VM is deleted, not more often than every `--scale-in-cooldown` seconds.
+- **Scale in** when the average is below half of `--target-cpu` and the group has more than `--min-instances` VMs: the newest VM is deleted (one that is in `ERROR` before it), not more often than every `--scale-in-cooldown` seconds. The CPU of every VM of the group has to be known for that.
+- **Upkeep**, also every 30 seconds: a VM that somebody deleted leaves the group (`lost` in the history) and its pool, and a change that a restart interrupted is finished.
 
 Two things that surprise people:
 
@@ -77,14 +78,14 @@ cloudx scaling-group instance-list $GROUP
 cloudx server list
 ```
 
-The VM is named `<group>-asg-1`. Wait until its status is `ACTIVE`. `cloudx scaling-group history $GROUP` shows one entry, `scale_out`, reason `Manual scale-out requested`.
+The VM is named after the group and a part of a random id, `web-asg-asg-3f9c1a07` for example (the outputs below are from an older version, with other names). Wait until its status is `ACTIVE`. `cloudx scaling-group history $GROUP` shows one entry, `scale_out`, reason `Manual scale-out requested`.
 
 ## 4. Load the CPU
 
 Log in to the VM and keep its CPU busy. CirrOS has user `cirros` and password `gocubsgo`; the serial console works without a floating IP:
 
 ```bash
-cloudx server console web-asg-asg-1          # press Ctrl+] to leave
+cloudx server console <server name>          # press Ctrl+] to leave
 ```
 
 Inside the VM start two busy loops:
@@ -109,7 +110,7 @@ $ cloudx server list | grep asg
 | e7cb4631-... | tut-asg-asg-1792995438-0 | ACTIVE | tiny | 10.10.0.6 |
 ```
 
-The second VM is named after the group and a timestamp. The group is now at `--max-instances`; the worker logs `already at max instances (2)` every 30 seconds while the load stays.
+The group is now at `--max-instances` and stays there while the load lasts.
 
 ## 5. Remove the load
 

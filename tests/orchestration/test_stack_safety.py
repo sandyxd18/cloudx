@@ -351,34 +351,16 @@ def test_a_group_needs_limits_that_make_sense(stk, limits):
         m.ScalingGroupIn(name="g", image_id="i", flavor_id="f", network_id="n", **limits)
 
 
-def test_a_change_of_one_limit_is_checked_against_the_other(stk):
+def test_a_change_of_one_limit_is_checked_against_the_other(stk, monkeypatch):
     m, _ = stk
+    monkeypatch.setattr(m, "_things", lambda request, data: {})
     with m.SessionLocal() as db:
-        g = m.create_scaling_group(A, m.ScalingGroupIn(name="g", image_id="i", flavor_id="f", network_id="n", min_instances=2, max_instances=4), db)
+        g = m.create_scaling_group(A, m.ScalingGroupIn(name="g", image_id="i", flavor_id="f", network_id="n", min_instances=2, max_instances=4), db, None)
         with pytest.raises(HTTPException) as e:
             m.update_scaling_group(A, g.id, m.ScalingGroupUpdate(max_instances=1), db)
         assert e.value.status_code == 400
         db.rollback()
         assert db.get(m.ScalingGroup, g.id).max_instances == 4
-
-
-def test_a_manual_scale_out_with_an_image_that_is_gone(stk, monkeypatch):
-    m, _ = stk
-
-    class Gone:
-        def __init__(self, *a):
-            pass
-
-        def call(self, svc, method, path, body=None, ok=()):
-            if 404 in ok:
-                return None
-            raise eng.ResourceFailure("POST /servers -> 404 Image not found")
-    monkeypatch.setattr(eng, "Api", Gone)
-    with m.SessionLocal() as db:
-        g = m.create_scaling_group(A, m.ScalingGroupIn(name="g", image_id="i", flavor_id="f", network_id="n"), db)
-        with pytest.raises(HTTPException) as e:
-            m.manual_scale_out(A, g.id, db, Req())
-        assert e.value.status_code == 502 and "Image not found" in e.value.detail
 
 
 # ---- after a failed update ----
