@@ -390,3 +390,37 @@ def test_an_address_that_cannot_be_used_is_given_back(two, monkeypatch, fixed, c
         return got
     monkeypatch.setattr(two.m.peers, "net", net)
     assert why in new(two, code)["detail"] and len(made) == 1 and net_ports(two.net) == {}
+
+
+@pytest.mark.parametrize("answer", ["none", "504"])
+def test_a_port_whose_making_was_not_answered_is_given_back(two, monkeypatch, answer):
+    """Networking was slower than the load balancer waited, or than the proxy between them: it made the port, and nobody knew its id."""
+    real, asked = two.m.peers.net, []
+
+    def net(method, path, *a, **k):
+        got = real(method, path, *a, **k)
+        if method == "POST" and path == "/ports":
+            asked.append(k.get("timeout"))
+            if answer == "none":
+                raise two.m.requests.ReadTimeout("read timed out")
+            response = two.m.requests.Response()
+            response.status_code = 504
+            raise two.m.requests.HTTPError("504", response=response)
+        return got
+    monkeypatch.setattr(two.m.peers, "net", net)
+    assert "VIP allocation failed" in new(two, 502)["detail"]
+    assert net_ports(two.net) == {} and asked == [60]
+
+
+def test_a_port_that_was_refused_is_not_looked_for(two, monkeypatch):
+    real, calls = two.m.peers.net, []
+
+    def net(method, path, *a, **k):
+        calls.append(method)
+        if method == "POST" and path == "/ports":
+            response = two.m.requests.Response()
+            response.status_code, response._content = 413, b'{"detail": "quota"}'
+            raise two.m.requests.HTTPError("413", response=response)
+        return real(method, path, *a, **k)
+    monkeypatch.setattr(two.m.peers, "net", net)
+    assert new(two, 413)["detail"] == "quota" and "DELETE" not in calls

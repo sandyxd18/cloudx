@@ -20,5 +20,6 @@ def test_apply_acls_clears_the_port_group_with_an_acl_del_that_ovn_accepts(monke
 
     ovn_cli.apply_security_group_acls(FakeDb(), SimpleNamespace(id="sg-id"))
 
-    assert calls[0] == (("--type=port-group", "acl-del", "pg_x"), True)
+    (args, checked), = calls   # one transaction: the old rules go when the new ones are there
+    assert args[:4] == ("--type=port-group", "acl-del", "pg_x", "--") and checked
     assert not any("--if-exists" in args for args, _ in calls)

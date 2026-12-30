@@ -42,9 +42,10 @@ def create_security_group(payload: SecurityGroupIn, current: Annotated[dict, Dep
     check_quota(db, current.get("project_id"), SecurityGroup, "security_groups")
     group = SecurityGroup(name=payload.name, description=payload.description, project_id=current.get("project_id"))
     db.add(group)
+    db.flush()
+    apply_security_group_acls(db, group)   # before the commit, here and below: what OVN does not take is not stored
     db.commit()
     db.refresh(group)
-    apply_security_group_acls(db, group)
     return obj_to_dict(group)
 
 PRESET_SECURITY_GROUPS = {
@@ -117,8 +118,9 @@ def apply_security_group_preset(ref: str, payload: dict, current: CurrentUser, d
         created_rules.append(rule)
 
     group.updated_at = now()
-    db.commit()
+    db.flush()
     apply_security_group_acls(db, group)
+    db.commit()
     return {"status": "applied", "preset": preset_key, "rules_added": len(created_rules)}
 
 @router.get("/security-groups")
@@ -180,9 +182,10 @@ def create_security_group_rule(ref: str, payload: SecurityGroupRuleIn, current: 
     )
     db.add(rule)
     group.updated_at = now()
+    db.flush()
+    apply_security_group_acls(db, group)
     db.commit()
     db.refresh(rule)
-    apply_security_group_acls(db, group)
     return obj_to_dict(rule)
 
 @router.get("/security-groups/{ref}/rules")
@@ -201,9 +204,9 @@ def delete_security_group_rule(rule_id: str, current: Annotated[dict, Depends(po
     db.delete(rule)
     if group:
         group.updated_at = now()
-    db.commit()
-    if group:
+        db.flush()
         apply_security_group_acls(db, group)
+    db.commit()
     return {"status": "deleted", "id": rule_id}
 
 @router.get("/security-groups/{ref}/ovn")
