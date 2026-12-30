@@ -11,6 +11,9 @@ from pathlib import Path
 import pytest
 
 AGENT = Path(__file__).parents[2] / "services/database/app/agent.py"
+_text = (AGENT.parent / "replicas.py").read_text()   # only the one function: the module needs the whole service
+exec(_text[_text.index("def _place"):_text.index("def answers")], _own := {})
+place = _own["_place"]
 IMAGE = "cloudx-test-db"
 PORT = {"postgresql": 5432, "mariadb": 3306}
 CLIENT = {"postgresql": "runuser -u postgres -- psql -XAtq -v ON_ERROR_STOP=1", "mariadb": "mariadb -N"}
@@ -154,6 +157,13 @@ def test_a_change_of_roles_loses_nothing(g):
     said = b.tell(g.replica(b, a))
     assert said["role"] == "replica" and said["lag"] == 0 and said["position"] and not said["error"], said
     assert a.tell(g.primary(a, [b]))["users"] == []                              # the user of the replica is none of the project
+    # the positions of both can be compared: so it is known up to when a replica has everything
+    first = place(a.tell(g.primary(a, [b]))["position"])
+    g.until(lambda: place(b.tell(g.replica(b, a))["position"]) >= first > 0, a, b)
+    a.sql(f"INSERT INTO {a.table} VALUES (0)")
+    assert place(a.tell(g.primary(a, [b]))["position"]) > first
+    a.sql(f"DELETE FROM {a.table} WHERE n = 0")
+    same(g, b, a)
     before = b.rows()
     b.sql(f"INSERT INTO {b.table} VALUES (-1)", check=False)                     # as the admin, whom read_only would not stop
     b.sql("CREATE DATABASE wrong", check=False)

@@ -621,7 +621,7 @@ def agent_sync(body: Report, i: Agent, db: DB):
         _measure(i, body)
     db.execute(update(Instance).where(Instance.id == i.id).values(**new), execution_options={"synchronize_session": False})
     if body.member:
-        new = replicas.told(i, body.member.model_dump(exclude_none=True), now)
+        new = replicas.told(i, i.primary_id and db.get(Instance, i.primary_id), body.member.model_dump(exclude_none=True), now)
         db.execute(update(Instance).where(Instance.id == i.id).values(**new), execution_options={"synchronize_session": False})
     if body.seen and (not i.primary_id or body.member and body.member.connected):   # the first time: it is ready
         first = db.execute(update(Instance).where(Instance.id == i.id, Instance.status == "building").values(status="active", ready_at=now), execution_options={"synchronize_session": False}).rowcount

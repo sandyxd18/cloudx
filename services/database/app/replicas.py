@@ -105,6 +105,8 @@ def heard(m, db, i) -> bool:
     mine = said.get("turn") == turn["id"]
     if turn["stage"] == "ready" and turn["to"] == i.id:
         head.turn = {**turn, "stage": "freeze", "at": datetime.utcnow().isoformat()}
+    elif turn["stage"] == "freeze" and turn["to"] == i.id and not heard_of(head) and head.agent_seen_at < datetime.fromisoformat(turn["at"]):
+        give_up(m, db, head, "the primary does not answer any more; ask again to go on without it")
     elif turn["stage"] == "freeze" and i is head and mine and said.get("role") == "frozen":
         head.turn = {**turn, "stage": "lead", "after": said.get("position"), "at": datetime.utcnow().isoformat()}
     elif mine and said.get("refused") and (i is head or turn["to"] == i.id):
@@ -436,9 +438,15 @@ def dissolve(sf, Inst, iid: str, api) -> None:
         _upd(sf, Inst, iid, balancer=None)
 
 
-def told(i, said: dict, now: datetime) -> dict:
-    """What an agent said, as it is kept: when, and for a replica up to when it had every change."""
+def told(i, head, said: dict, now: datetime) -> dict:
+    """What an agent said, as it is kept: when, and for a replica up to when it has every change for certain. A replica does not notice at once
+    that its primary hangs, so its own word is not enough: it has to have what the primary said last."""
     new = {"member": {**said, "at": now.isoformat()}}
-    if i.primary_id and said.get("connected") and said.get("lag") is not None:
-        new["synced_at"] = now - timedelta(seconds=said["lag"])
+    last = head and head.member or {}
+    if last.get("position") and said.get("position"):
+        at = datetime.fromisoformat(last["at"])
+        if _place(said["position"]) < _place(last["position"]):
+            at = min(at, now - timedelta(seconds=said["lag"])) if said.get("lag") else None
+        if at and (i.synced_at is None or at > i.synced_at):
+            new["synced_at"] = at
     return new

@@ -44,6 +44,9 @@ class Node(Logs):
         assert self.part != "primary", "a primary with changes of its own"
         self.part, self.of, self.name, self.running = "replica", group["host"], group["name"], True
 
+    def reached(self):
+        return f"0/{self.changes:X}"
+
     def standing(self):
         if s := self._source():
             self.changes = s.changes
@@ -509,3 +512,37 @@ def test_the_image_of_the_primary_can_be_gone(c):
     rounds(c)
     images = [x[3]["image"] for x in c.fake.calls if x[1:3] == ("POST", "/servers")]
     assert images[-3:] == ["db-new", images[0], "db-new"] and images[0] != "db-new"
+
+
+def test_a_replica_does_not_notice_that_the_primary_hangs(c):
+    """Its connection is still there. What it has is only certain up to the last word of the primary."""
+    b = replica(c)
+    rounds(c)
+    dies(c, c.a)
+    with c.m.SessionLocal() as s:
+        s.get(c.m.Instance, b).synced_at = None      # it was 300 seconds ago too
+        s.commit()
+    rounds(c)
+    row, = c.get(f"/instances/{c.a}/replicas").json()["items"]
+    assert row["lag"] == 0 and 5 <= row["may_lose"] <= 20
+    node(c, b).changes -= 1       # and it is known that something is missing
+    with c.m.SessionLocal() as s:
+        s.get(c.m.Instance, b).synced_at = None
+        s.commit()
+    node(c, b).net = {}
+    rounds(c)
+    assert c.get(f"/instances/{c.a}/replicas").json()["items"][0]["may_lose"] is None
+
+
+def test_the_primary_stops_answering_while_it_is_asked_to_stop(c):
+    b = replica(c)
+    rounds(c)
+    c.silent.add(c.a)
+    assert promote(c, b).status_code == 202      # it was heard some seconds ago
+    rounds(c)
+    assert get(c, b)["replication"] == "promoting"
+    dies(c, c.a, ago=61)
+    rounds(c)
+    i = get(c, b)
+    assert "does not answer" in i["error"] and i["replication"] != "promoting" and i["role"] == "replica"
+    assert "accept_loss" in promote(c, b).text   # the next time it is said what that costs

@@ -509,6 +509,10 @@ class PostgreSQL(Engine):
         remove(self.member_path())
         self.sql("SELECT pg_reload_conf()")
 
+    def reached(self):
+        """Up to where a primary has changes."""
+        return self.sql("SELECT pg_current_wal_lsn()")[0][0]
+
     def serve(self, replicas, group):
         """As the primary: a user and a slot for each replica, and nothing for others."""
         want = {replica(x["name"]): x["hash"] for x in replicas}
@@ -794,6 +798,9 @@ class MariaDB(Engine):
         write(self.member_path(), self.member(group, False))
         self.sql("SET GLOBAL read_only = 0; SET GLOBAL tx_read_only = 0")
 
+    def reached(self):
+        return self.sql("SELECT @@gtid_binlog_pos")[0][0]
+
     def serve(self, replicas, group):
         want = {replica(x["name"]): x["hash"] for x in replicas}
         if want and read(self.member_path()) != (conf := self.member(group, False)):
@@ -981,7 +988,7 @@ class Agent:
         if not self.group and role == "primary":
             return None
         try:
-            now = self.db.standing() if seen and role == "replica" else {}
+            now = {} if not seen or role == "frozen" else self.db.standing() if role == "replica" else {"position": self.db.reached()}
         except Exception as exc:
             now = {"error": str(exc)}
         now = {"role": role, "hash": own_secret(self.db.engine)["hash"], **now, **self.part}
