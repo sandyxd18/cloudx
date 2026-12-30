@@ -2,7 +2,7 @@ import secrets
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -144,6 +144,7 @@ class Port(Base):
     status: Mapped[str] = mapped_column(String, default="ACTIVE")
     project_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    keep: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)  # was there before its server, and stays after it
 
 class FloatingIP(Base):
     __tablename__ = "networking_floating_ips"

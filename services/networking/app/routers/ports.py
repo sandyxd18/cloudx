@@ -19,7 +19,7 @@ from ..quota import check_quota
 from ..events import _publish_net_event
 from ..metadata_port import META_OWNER
 from ..ipam import allocate_eui64_address, allocate_fixed_ip, format_id_list, parse_id_list, uses_eui64
-from ..models import FloatingIP, Network, Port, QosPolicy, Router, SecurityGroup, Subnet, mac, new_id
+from ..models import FloatingIP, Network, Port, QosPolicy, Router, SecurityGroup, Subnet, TrunkSubPort, mac, new_id
 from .. import lb_ports, port_dns, port_security, qos_ovn, routed
 from ..ovn_cli import apply_security_groups, port_group_name
 from ..router_nat import announce
@@ -386,10 +386,68 @@ def _delete_port_record(db: Session, port: Port) -> dict:
     return deleted
 
 @router.delete("/internal/ports/{ref}", status_code=200, dependencies=[InternalAuth])
-def delete_port_internal(ref: str, db: DB):
-    """Service-to-service port deletion — used by compute-worker on instance teardown."""
-    port = require_by_ref(db, Port, ref, "port")
+def delete_port_internal(ref: str, db: DB, device_id: str | None = None):
+    """The port of a server that goes away (`device_id`). One that was there before the server stays, for the next one."""
+    port = _locked(db, ref)
+    if device_id and port.device_id != device_id:   # it is free already (asked twice), or another server has it by now
+        return {"status": "unchanged", "id": port.id, "name": port.name}
+    if port.keep:
+        return _release(db, port)
     return _delete_port_record(db, port)
+
+
+class PortBindingIn(BaseModel):
+    """A server that takes a port which is there already."""
+    device_id: str = Field(min_length=1, max_length=64)
+    project_id: str | None = None   # of the server
+    keep: bool = True               # false: the port goes with the server
+
+
+def _locked(db: Session, ref: str) -> Port:
+    port = require_by_ref(db, Port, ref, "port")
+    return db.scalar(select(Port).where(Port.id == port.id).with_for_update().execution_options(populate_existing=True)) or require_by_ref(db, Port, ref, "port")
+
+
+def _tell_device(db: Session, port: Port) -> None:
+    """OVN and the floating IPs of the port know the server too."""
+    if port.device_id:
+        ovn_cli.ovn("set", "logical_switch_port", port.ovn_name, f"external_ids:device_id={port.device_id}", f"external_ids:device_owner={port.device_owner}")
+    else:
+        for key in ("device_id", "device_owner"):
+            ovn_cli.ovn("--if-exists", "remove", "logical_switch_port", port.ovn_name, "external_ids", key, check=False)
+    for fip in db.scalars(select(FloatingIP).where(or_(FloatingIP.port_id == port.id, FloatingIP.fixed_port_id == port.id))):
+        fip.server_id = port.device_id
+
+
+def _release(db: Session, port: Port) -> dict:
+    port.device_id, port.device_owner, port.keep = None, None, False
+    _tell_device(db, port)
+    db.commit()
+    return {"status": "released", "id": port.id, "name": port.name}
+
+
+@router.put("/internal/ports/{ref}/binding", dependencies=[InternalAuth])
+def bind_port(ref: str, payload: PortBindingIn, db: DB):
+    """compute-api: this port is now the server's. One port is for one server, also when two ask at the same time."""
+    port = _locked(db, ref)
+    if port.project_id and payload.project_id and port.project_id != payload.project_id:
+        raise HTTPException(status_code=409, detail=f"port {port.id} belongs to another project than the server")
+    if (port.device_owner or "").startswith(("network:", "cloudx:")) or (port.device_id and port.device_id != payload.device_id):
+        raise HTTPException(status_code=409, detail="port is in use")
+    if db.scalar(select(TrunkSubPort.id).where(TrunkSubPort.port_id == port.id).limit(1)):
+        raise HTTPException(status_code=409, detail="port is a subport of a trunk; give the server the parent port")
+    port.device_id, port.device_owner, port.keep = payload.device_id, "compute:instance", payload.keep
+    _tell_device(db, port)   # before the commit: when OVN refuses, nothing is stored
+    db.commit()
+    db.refresh(port)
+    return port_to_dict(db, port)
+
+
+@router.delete("/internal/ports/{ref}/binding", dependencies=[InternalAuth])
+def unbind_port(ref: str, db: DB, device_id: str):
+    """The server let go of the port: it is free, whoever made it."""
+    port = _locked(db, ref)
+    return _release(db, port) if port.device_id == device_id else {"status": "unchanged", "id": port.id, "name": port.name}
 
 class PortMigrationIn(BaseModel):
     """The two chassis a server's port is bound to while its guest moves: the source, then the target."""
@@ -452,8 +510,9 @@ def purge_orphaned_ports(db: DB):
         ).first()
         if not live:
             try:
-                _delete_port_record(db, port)
-                deleted.append({"id": port.id, "name": port.name, "device_id": port.device_id})
+                gone = {"id": port.id, "name": port.name, "device_id": port.device_id}
+                _release(db, port) if port.keep else _delete_port_record(db, port)
+                deleted.append(gone)
             except Exception as exc:
                 log.warning("could not purge orphaned port %s: %s", port.id, exc)
                 continue
