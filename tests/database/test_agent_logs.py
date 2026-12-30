@@ -45,6 +45,7 @@ class Box:
             db.closed = lambda: sorted(self.sh("ls /srv/dbdata/cloudx-logs").split())
         db.starting = lambda options: self.start(options)
         db.stopping = self.stop
+        db.room_for_logs = lambda: 10 ** 9   # its disk is in the container
         self.on = agent.logs_conf(engine, db.spool())
 
     def sh(self, text):
