@@ -45,6 +45,10 @@ def _database(description: str, **kw) -> EventType:
     return EventType("database", "database_id", description, **kw)
 
 
+def _scaling_group(description: str, **kw) -> EventType:
+    return EventType("scaling_group", "scaling_group_id", description, **kw)
+
+
 def _share(description: str, **kw) -> EventType:
     return EventType("share", "share_id", description, **kw)
 
@@ -102,6 +106,11 @@ TYPES: dict[str, EventType] = {
     "lease.before_end": _lease("A lease ends within an hour; `on_end` says whether its servers are deleted then"),
     "lease.end": _lease("A lease ended; `servers` are those that run on", ends_resource=True),
     "lease.delete": _lease("A lease was deleted; its servers run on", ends_resource=True),
+    "scaling_group.create": _scaling_group("A scaling group was made"),
+    "scaling_group.update": _scaling_group("The limits, the template or another setting of a scaling group were changed; `change` says which"),
+    "scaling_group.scale": _scaling_group("A scaling group is to have another number of servers: `desired_instances`, `before` and `reason`"),
+    "scaling_group.error": _scaling_group("A scaling group is not as it should be, a server cannot be made for example; the reason is in the payload, and it is tried again"),
+    "scaling_group.delete": _scaling_group("A scaling group is deleted, with its servers unless `keep_servers` is true", ends_resource=True),
     "cluster.create": _cluster("A Kubernetes cluster is being made"),
     "cluster.update": _cluster("A Kubernetes cluster is ready to use, or its number of workers was changed; `change` says which"),
     "cluster.error": _cluster("A Kubernetes cluster could not be made or scaled; the reason is in the payload"),

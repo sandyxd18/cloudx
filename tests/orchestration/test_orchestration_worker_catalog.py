@@ -28,7 +28,7 @@ def test_calls_go_to_the_catalog_hosts(monkeypatch):
     assert w._get_instance_cpu(["s1"]) == [7.0]
     monkeypatch.setattr(w.requests, "post", lambda url, **kw: seen.append(url) or SimpleNamespace(status_code=200, json=lambda: {}))
     w._tend("g1")
-    w._change({"id": "g1"}, "scale_out", "hot", 1)
+    w._change({"id": "g1"}, "scale_out", "hot", 1, 95.0)
     assert seen[0] == "http://o:8013/scaling-groups?active_only=true"
     assert seen[1].startswith("http://t:8010/telemetry/metrics?instance_id=s1")
     assert "&since=20" in seen[1] and "%2B00%3A00" in seen[1]   # the last five minutes: an old value says nothing about now

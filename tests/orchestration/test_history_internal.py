@@ -28,9 +28,12 @@ def env(monkeypatch, tmp_path):
     importlib.reload(m.stacks)
     m.Base.metadata.create_all(bind=m.engine)
     with m.SessionLocal() as db:
-        db.add(m.ScalingGroup(id="g1", project_id="p1", name="web", launch_template_id="default", image_id="i", flavor_id="f", network_id="n"))
+        db.add(m.ScalingGroup(id="g1", project_id="p1", name="web", launch_template_id="default", image_id="i", flavor_id="f", network_id="n", desired_instances=1))
+        db.add(m.GroupTemplate(group_id="g1", version=1, image_id="i", flavor_id="f", network_id="n"))
         db.add(m.ScalingGroupInstance(group_id="g1", server_id="srv-old", server_name="old", status="active"))
         db.commit()
+    monkeypatch.setattr(m.scaling, "run_async", lambda do, *args: None)
+    monkeypatch.setattr(m.scaling, "publish_event", lambda *a: None)
     who = {}
     m.app.dependency_overrides[require_auth] = lambda: dict(who)
 

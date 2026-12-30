@@ -362,6 +362,16 @@ _PROJECT_USER_ACTIONS = (
     "reservation:lease:update",
     "reservation:lease:delete",
     "reservation:capacity:show",
+    # orchestration
+    "scaling-group:group:create",
+    "scaling-group:group:list",
+    "scaling-group:group:show",
+    "scaling-group:group:update",
+    "scaling-group:group:scale",
+    "scaling-group:group:delete",
+    "scaling-group:template:list",
+    "scaling-group:server:list",
+    "scaling-group:history:list",
     # k8s-engine
     "k8s:template:create",
     "k8s:template:list",

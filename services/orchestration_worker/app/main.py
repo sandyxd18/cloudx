@@ -7,8 +7,7 @@ cloudx Orchestration Worker — Auto-Scaling Group Monitor
 
 Background worker service (Phase 6.2) that:
   • Monitors the average CPU of instances in a scaling group
-  • Decides on a scale-out or a scale-in; orchestration-api does it (app/scaling.py)
-  • Passes on what alarms ask for (a scaling request in orchestration-api)
+  • Decides that a group needs one server more or less; orchestration-api does it (app/scaling.py)
   • Asks orchestration-api for the upkeep of every group
 
 Database: cloudx_orchestration
@@ -18,6 +17,7 @@ Database: cloudx_orchestration
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -32,7 +32,7 @@ log = logging.getLogger("orchestration-worker")
 AUTH_API_URL = os.getenv("AUTH_API_URL", "http://auth-api:8000").rstrip("/")
 
 MONITOR_INTERVAL = int(os.getenv("MONITOR_INTERVAL", "30"))  # seconds
-REQUEST_LIVES = 180   # seconds that a request of an alarm is worth, see orchestration-api
+AT_ONCE = 8   # groups; one with a slow upkeep does not keep the others waiting
 
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
@@ -103,11 +103,11 @@ def _get_instance_cpu(server_ids: list[str]) -> list[float]:
 
 # ── Scaling Logic ─────────────────────────────────────────────────────────────
 
-def _change(group: dict, action: str, reason: str, count: int, avg_cpu: float | None = None, asked: bool = False) -> None:
+def _change(group: dict, action: str, reason: str, count: int, avg_cpu: float) -> None:
     """orchestration-api does it, once, however many workers ask."""
     log.info("Group %s: %s with %d servers (%s)", group["id"], action, count, reason)
     r = requests.post(f"{_peer('orchestration')}/internal/scaling-groups/{group['id']}/change", headers=_api_headers(), timeout=120,
-                      json={"action": action, "reason": reason, "count": count, "avg_cpu": avg_cpu, "asked": asked})
+                      json={"action": action, "reason": reason, "count": count, "avg_cpu": avg_cpu})
     if r.status_code in (400, 409):
         log.info("Group %s: no %s: %s", group["id"], action, r.text[:200])
     elif r.status_code != 200:
@@ -123,12 +123,9 @@ def _seconds_since(t: str | None, now: datetime) -> float:
 
 
 def _check_group(group: dict, instances: list[dict]) -> None:
-    """Evaluate and execute scaling for a single group: what an alarm asked for, else what the CPU target needs."""
-    group_id, now, count = group["id"], datetime.now(timezone.utc), len(instances)
-    asked, target = group.get("requested_action"), group.get("target_cpu_percent")
-    if asked and _seconds_since(group.get("requested_at"), now) < REQUEST_LIVES:   # orchestration-api checked the cooldown when it took the request
-        _change(group, asked, group.get("requested_reason") or "An alarm asked for it", count, asked=True)
-        return
+    """One server more or less, if the CPU target needs that."""
+    group_id, now, count, target = group["id"], datetime.now(timezone.utc), len(instances), group.get("target_cpu_percent")
+    here = group["server_count"]
     active = [i["server_id"] for i in instances if i.get("status") == "active"]
     if target is None or not active:
         return
@@ -138,26 +135,31 @@ def _check_group(group: dict, instances: list[dict]) -> None:
     avg_cpu = sum(known) / len(known)
     log.debug("Group %s: %d instances, avg CPU %s of %d", group_id, count, avg_cpu, len(known))
     if avg_cpu > target:
-        if count >= group["max_instances"] or _seconds_since(group.get("last_scale_out_at"), now) < group["cooldown_seconds"]:
+        if here < group["desired_instances"] or here >= group["max_instances"] or _seconds_since(group.get("last_scale_out_at"), now) < group["cooldown_seconds"]:
             return
         _change(group, "scale_out", f"High CPU usage: {avg_cpu:.1f}%", count, avg_cpu)
     elif avg_cpu < target * 0.5:   # below half of the target
         if len(known) < len(active):   # the others may be busy
             log.info("Group %s: the CPU of %d of %d servers is not known, none is removed", group_id, len(active) - len(known), len(active))
             return
-        if count <= group["min_instances"] or _seconds_since(group.get("last_scale_in_at"), now) < group["scale_in_cooldown_seconds"]:
+        if here > group["desired_instances"] or here <= group["min_instances"] or _seconds_since(group.get("last_scale_in_at"), now) < group["scale_in_cooldown_seconds"]:
             return
         _change(group, "scale_in", f"Low CPU usage: {avg_cpu:.1f}%", count, avg_cpu)
 
 
+def _look_after(group: dict) -> None:
+    try:
+        now = _tend(group["id"])
+        if now and now["group"]:
+            _check_group(now["group"], now["instances"])
+    except Exception as e:
+        log.exception("Error checking group %s: %s", group.get("id"), e)
+
+
 def one_round() -> None:
-    for group in _get_scaling_groups():
-        try:
-            now = _tend(group["id"])
-            if now and now["group"]:
-                _check_group(now["group"], now["instances"])
-        except Exception as e:
-            log.exception("Error checking group %s: %s", group.get("id"), e)
+    groups = _get_scaling_groups()
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        list(pool.map(_look_after, groups))
 
 
 def main_loop():
