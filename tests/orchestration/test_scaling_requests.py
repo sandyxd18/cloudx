@@ -95,11 +95,12 @@ def test_without_a_target_and_a_request_nothing_happens(did):
 
 
 @pytest.mark.parametrize("group, instances, cpu, expected", [
-    ({}, TWO, [95, 95], "scale_out"), ({}, TWO, [95], "scale_out"), ({"max_instances": 2}, TWO, [95, 95], None), ({"last_scale_out_at": when(10)}, TWO, [95, 95], None),
-    ({}, TWO, [2, 2], "scale_in"), ({}, TWO, [2], None), ({"min_instances": 2}, TWO, [2, 2], None), ({"last_scale_in_at": when(10)}, TWO, [2, 2], None),
+    ({}, TWO, [95, 95], "scale_out"), ({}, TWO, [95], "scale_out"), ({"max_instances": 2}, TWO, [95, 95], None), ({"last_scale_out_at": 10}, TWO, [95, 95], None),
+    ({}, TWO, [2, 2], "scale_in"), ({}, TWO, [2], None), ({"min_instances": 2}, TWO, [2, 2], None), ({"last_scale_in_at": 10}, TWO, [2, 2], None),
     ({}, TWO, [40, 40], None), ({}, TWO, [], None), ({}, [], [], None), ({}, [{"status": "creating", "server_id": ""}], [95], None)])
 def test_what_the_cpu_target_needs(did, monkeypatch, group, instances, cpu, expected):
     monkeypatch.setattr(w, "_get_instance_cpu", lambda ids: cpu)
+    group = {k: when(v) if k.startswith("last_") else v for k, v in group.items()}   # now: the parameters are made long before the test runs
     w._check_group({**GROUP, "target_cpu_percent": 50, **group}, instances)
     assert [d[0] for d in did] == ([expected] if expected else [])
 
