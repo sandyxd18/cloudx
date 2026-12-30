@@ -22,6 +22,8 @@ class Answer:
         self.ok = status < 400
 
     def json(self):
+        if self.body is None:
+            raise ValueError("not JSON")
         return self.body
 
 
@@ -273,6 +275,18 @@ def test_a_server_whose_making_was_not_answered_is_found_by_its_name(cloud):
     assert [(m["server_id"], m["status"]) for m in cloud.members(g)] == [("srv1", "active")] and len(cloud.history(g)) == 1
 
 
+def test_an_error_of_a_proxy_does_not_say_that_there_is_no_server(cloud, monkeypatch):
+    g, real = cloud.make_group(), cloud.request
+
+    def proxy(method, service, path, **k):
+        r = real(method, service, path, **k)
+        return Answer(504, None) if method == "POST" and service == "compute" else r   # <html>504 Gateway Time-out</html>
+    monkeypatch.setattr(cloud.s.catalog, "request", proxy)
+    assert cloud.do(g, "scale-out").status_code == 502 and len(cloud.servers) == 1
+    cloud.rounds()
+    assert [m["server_id"] for m in cloud.members(g)] == ["srv1"]
+
+
 def test_the_place_of_a_server_that_never_came_is_free_after_ten_minutes(cloud):
     g = cloud.make_group()
     cloud.fail[("POST", "compute")] = requests.ReadTimeout("60 s")
@@ -322,6 +336,18 @@ def test_a_pool_that_does_not_answer_is_asked_again(cloud):
     cloud.fail.clear()
     cloud.rounds()
     assert cloud.pool == ["srv1"] and cloud.members(g)[0]["status"] == "active"
+
+
+def test_a_server_that_goes_while_it_comes_into_the_pool_does_not_stay_there(cloud):
+    g = cloud.make_group(load_balancer_pool_id="p")
+
+    def gone(method, service, path):
+        if method == "POST" and service == "load-balancer":
+            cloud.before = None
+            assert cloud.do(g, "scale-in").status_code == 200
+    cloud.before = gone
+    assert cloud.do(g, "scale-out").status_code == 409
+    assert (cloud.pool, cloud.servers, cloud.members(g)) == ([], {}, [])
 
 
 @pytest.mark.parametrize("service", ["load-balancer", "compute"])

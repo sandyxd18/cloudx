@@ -371,7 +371,10 @@ def manual_scale_out(user: CurrentUser, group_id: str, db: DB, request: Request)
     headers = _as_whom(request, user, _own_group(db, user, group_id))
     db.rollback()
     member = _scaled(scaling.add, group_id, headers, "Manual scale-out requested")
-    return db.get(ScalingGroupInstance, member)
+    made = db.get(ScalingGroupInstance, member)
+    if not made:
+        raise HTTPException(status_code=409, detail="The new server was removed from the group meanwhile")
+    return made
 
 
 @app.post("/scaling-groups/{group_id}/scale-in", status_code=status.HTTP_200_OK)

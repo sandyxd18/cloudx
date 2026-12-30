@@ -69,6 +69,14 @@ def as_group(group_id: str, project_id: str) -> dict:
                               "project_id": project_id, "scope_type": "project"})
 
 
+def _is_ours(r) -> bool:
+    """The error comes from the service itself, which says what is wrong in JSON. A proxy before it does not, and the service may still be at work."""
+    try:
+        return isinstance(r.json(), dict)
+    except ValueError:
+        return False
+
+
 def _ask(headers: dict, method: str, service: str, path: str, body: dict | None = None, timeout: int = 30) -> dict | None:
     """The answer; None for a 404 to anything but a POST."""
     try:
@@ -80,7 +88,7 @@ def _ask(headers: dict, method: str, service: str, path: str, body: dict | None 
     if r.status_code == 404 and method != "POST":
         return None
     if r.status_code >= 400:
-        raise Failed(f"{method} {path} -> {r.status_code} {r.text[:150]}")
+        raise Failed(f"{method} {path} -> {r.status_code} {r.text[:150]}", answered=r.status_code < 500 or _is_ours(r))
     return r.json() if r.content and r.status_code != 204 else {}
 
 
@@ -213,6 +221,12 @@ def _join(group_id: str, member_id: str, headers: dict) -> None:
         if m and m.status == "joining":
             m.status, m.ip_address = "active", address
             db.commit()
+        going = not m or m.status == "deleting"
+    if going:   # it was removed just now, and its way out of the pool may have been before its way in
+        try:
+            _ask(headers, "DELETE", "load-balancer", f"/pools/{path_ref(pool)}/members/{path_ref(server_id)}")
+        except Failed as exc:
+            log.warning("Scaling group %s: the deleted server %s is still in pool %s: %s", group_id, server_id, pool, exc)
 
 
 # ---- one server less ----
