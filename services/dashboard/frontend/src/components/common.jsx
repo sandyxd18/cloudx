@@ -59,6 +59,7 @@ const RESOURCE_STATUS = {
   ready: 'success',
   not_ready: 'error',
   draining: 'in-progress',
+  joining: 'in-progress',
   unknown: 'pending',
 }
 

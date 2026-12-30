@@ -68,6 +68,8 @@ import VolumeTypeCreatePage from './pages/VolumeTypeCreate.jsx'
 import BucketTypesPage from './pages/BucketTypes.jsx'
 import K8sEnginePage from './pages/K8sEngine.jsx'
 import ScalingGroupsPage from './pages/ScalingGroups.jsx'
+import ScalingGroupCreatePage from './pages/ScalingGroupCreate.jsx'
+import ScalingGroupDetailPage from './pages/ScalingGroupDetail.jsx'
 import SecretsPage from './pages/Secrets.jsx'
 import VpcPeeringPage from './pages/VpcPeering.jsx'
 import VpnGatewaysPage from './pages/VpnGateways.jsx'
@@ -208,6 +210,8 @@ function AppRoutes() {
           <Route path="server-groups/create" element={<ServerGroupCreatePage />} />
           <Route path="server-groups/:id" element={<ServerGroupDetailPage />} />
           <Route path="scaling-groups" element={<ScalingGroupsPage />} />
+          <Route path="scaling-groups/create" element={<ScalingGroupCreatePage />} />
+          <Route path="scaling-groups/:id" element={<ScalingGroupDetailPage />} />
           <Route path="k8s-engine" element={<K8sEnginePage />} />
           <Route path="secrets" element={<SecretsPage />} />
           <Route path="vpc-peering" element={<VpcPeeringPage />} />
