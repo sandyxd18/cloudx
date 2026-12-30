@@ -244,6 +244,19 @@ def test_two_users_at_once_do_not_pass_the_maximum(cloud):
     assert inner[1].status_code == 400 and "max" in inner[1].json()["detail"] and len(cloud.servers) == 1
 
 
+def test_the_history_counts_the_servers_that_are_there(cloud):
+    g = cloud.make_group()
+
+    def second(method, service, path):   # it is made, and there, before the first one
+        if method == "POST" and service == "compute":
+            cloud.before = None
+            cloud.do(g, "scale-out")
+    cloud.before = second
+    cloud.do(g, "scale-out")
+    cloud.do(g, "scale-in")
+    assert [(h["instance_count_before"], h["instance_count_after"]) for h in sorted(cloud.history(g), key=lambda h: h["id"])] == [(0, 1), (1, 2), (2, 1)]
+
+
 def test_the_minimum_holds_while_another_server_is_going(cloud):
     g = cloud.make_group(min_instances=1)
     for _ in range(2):

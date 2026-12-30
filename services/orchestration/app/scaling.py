@@ -123,6 +123,11 @@ def _record(db, group_id: str, action: str, reason: str, server_id: str | None, 
                           instance_count_before=before, instance_count_after=after))
 
 
+def _there(g: own.ScalingGroup) -> int:
+    """The servers of the group, without those that compute is still asked for."""
+    return sum(bool(m.server_id) for m in g.instances)
+
+
 def _worker_may(g: own.ScalingGroup, action: str, count: int, asked: bool) -> None:
     """What a worker saw can be old: another one may have done it since."""
     if len(g.instances) != count:
@@ -190,10 +195,10 @@ def _arrived(group_id: str, member_id: str, server: dict, headers: dict, reason:
         g = _locked(db, group_id)
         m = db.get(own.ScalingGroupInstance, member_id) if g else None
         if m and m.status == "creating":   # else another upkeep was here first
-            count = len(g.instances)
+            count = _there(g)
             m.server_id, m.ip_address, m.port_id = server["id"], server.get("ip_address"), server.get("port_id")
             m.status = "deleting" if g.status == "deleting" else "joining" if g.load_balancer_pool_id else "active"
-            _record(db, group_id, "scale_out", reason, server["id"], count - 1, count, cpu)
+            _record(db, group_id, "scale_out", reason, server["id"], count, count + 1, cpu)
             db.commit()
     if not m:
         _ask(headers, "DELETE", "compute", f"/servers/{path_ref(server['id'])}")
@@ -275,7 +280,7 @@ def _leave(group_id: str, member_id: str, headers: dict, reason: str, cpu: float
         _ask(headers, "DELETE", "compute", f"/servers/{path_ref(server_id)}")
     with own.SessionLocal() as db:
         g = _locked(db, group_id)
-        count = len(g.instances) if g else 0
+        count = _there(g) if g else 0
         if db.execute(delete(own.ScalingGroupInstance).where(own.ScalingGroupInstance.id == member_id)).rowcount and g:
             _record(db, group_id, "lost" if gone else "scale_in", reason, server_id, count, count - 1, cpu)
         db.commit()
@@ -359,7 +364,7 @@ def _tend_member(group_id, project, headers, ending, servers, member_id, server_
     if status == "creating":
         found = next((s for s in (servers or {}).values() if s["name"] == name and s["project_id"] == project), None)
         if found:
-            _arrived(group_id, member_id, found, headers, "Compute answered late")
+            _arrived(group_id, member_id, found, headers, "A creation that was interrupted")
         elif servers is not None and age > MAKING:
             with own.SessionLocal() as db:
                 db.execute(delete(own.ScalingGroupInstance).where(own.ScalingGroupInstance.id == member_id, own.ScalingGroupInstance.status == "creating"))
