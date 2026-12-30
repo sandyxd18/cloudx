@@ -60,6 +60,43 @@ export function groupBody(fields, values, row) {
   return body
 }
 
+const plain = ['UTC', ...(Intl.supportedValuesOf?.('timeZone') || [])]
+const ZONES = [...new Set(plain)].map(z => ({ value: z, label: z }))
+
+/** Other limits at certain times. `zone`: that of the user. */
+export function scheduleFields(zone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  return [
+    { key: 'cron', label: 'When', required: true, hint: 'Minute, hour, day of the month, month, day of the week. "0 8 * * 1-5" is 8:00 from Monday to Friday.' },
+    { key: 'timezone', label: 'Time zone', kind: 'select', options: ZONES, start: ZONES.some(z => z.value === zone) ? zone : 'UTC', required: true },
+    { key: 'min_instances', label: 'Minimum from then on', kind: 'number', hint: 'Empty: it stays as it is.' },
+    { key: 'max_instances', label: 'Maximum from then on', kind: 'number', hint: 'Empty: it stays as it is.' },
+    { key: 'desired_instances', label: 'Servers at that time', kind: 'number', hint: 'Empty: as many as before, within the limits.' },
+  ]
+}
+
+export function scheduleText(s) {
+  const parts = [s.min_instances !== null && `minimum ${s.min_instances}`, s.max_instances !== null && `maximum ${s.max_instances}`,
+    s.desired_instances !== null && `${s.desired_instances} server${s.desired_instances === 1 ? '' : 's'}`].filter(Boolean).join(', ')
+  return parts.charAt(0).toUpperCase() + parts.slice(1)
+}
+
+export const UNITS = [{ value: 'servers', label: 'servers' }, { value: 'percent', label: 'percent of the servers' }]
+
+/** An address that changes a group. */
+export function webhookFields() {
+  return [
+    { key: 'name', label: 'Name', hint: 'For you, and for the history of the group.' },
+    { key: 'change', label: 'A call', kind: 'select', start: 'add', required: true, options: [{ value: 'add', label: 'adds' }, { value: 'remove', label: 'removes' }] },
+    { key: 'amount', label: 'How many', kind: 'number', start: '1', required: true },
+    { key: 'unit', label: 'Of what', kind: 'select', start: 'servers', required: true, options: UNITS },
+  ]
+}
+
+/** A change of a group by an alarm or a webhook in words. */
+export function stepText({ change, amount = 1, unit = 'servers' }) {
+  return `${change === 'add' ? 'Add' : 'Remove'} ${unit === 'percent' ? `${amount}% of the servers` : `${amount} server${Number(amount) === 1 ? '' : 's'}`}`
+}
+
 export const numbersOf = g => (g.server_count === g.desired_instances ? String(g.server_count) : `${g.server_count} of ${g.desired_instances}`)
 
 /** A refresh of a group in one line, or null when there was none. */

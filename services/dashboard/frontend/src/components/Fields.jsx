@@ -16,7 +16,7 @@ function Control({ field, value, onChange }) {
   const id = `field-${field.key}`
   const set = ({ detail }) => onChange(detail.value)
   if (field.kind === 'select') {
-    return <Select controlId={id} selectedOption={field.options.find(o => o.value === value) || (value ? { value, label: value } : null)} options={field.options} onChange={({ detail }) => onChange(detail.selectedOption.value)} />
+    return <Select controlId={id} selectedOption={field.options.find(o => o.value === value) || (value ? { value, label: value } : null)} options={field.options} filteringType={field.options.length > 20 ? 'auto' : 'none'} onChange={({ detail }) => onChange(detail.selectedOption.value)} />
   }
   if (field.kind === 'many') {
     return <Multiselect controlId={id} selectedOptions={value.map(v => field.options.find(o => o.value === v) || { value: v, label: v })} options={field.options}

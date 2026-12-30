@@ -14,13 +14,14 @@ import SpaceBetween from '@cloudscape-design/components/space-between'
 import { api } from '../../api.js'
 import ActionModal from '../ActionModal.jsx'
 import { optionsOf } from '../telemetry/useResources.js'
+import { UNITS } from '../../utils/scalingGroups.js'
 import { MAX_ACTIONS, RESOURCES, STATES, STATISTICS, alarmBody, alarmErrors, alarmForm, newAction, ruleText } from '../../utils/alarms.js'
 
 const entries = (o, label = (v) => v) => Object.entries(o).map(([value, v]) => ({ value, label: label(v) }))
 const COMPARISONS = entries({ '>': 'above', '>=': 'at least', '<': 'below', '<=': 'at most' })
 const ON = entries(STATES, v => v[1])
 const DOES = entries({ webhook: 'Call a webhook', topic: 'Publish to a topic', scaling_group: 'Change a scaling group' })
-const CHANGES = entries({ add: 'Add a server', remove: 'Remove a server' })
+const CHANGES = entries({ add: 'Add servers', remove: 'Remove servers' })
 
 /** A Select over plain values. */
 function Pick({ value, options, onChange, ...rest }) {
@@ -56,6 +57,8 @@ function ActionRow({ action, index, found, set, remove }) {
                 <Pick value={action.group_id} options={optionsOf(found.group)} onChange={group_id => set({ group_id })} placeholder="Choose a group" empty="The project has no scaling groups"
                   data-testid={`action-group-${index}`} />
               </FormField>
+              <FormField label="How many"><Input type="number" value={action.amount} onChange={({ detail }) => set({ amount: detail.value })} controlId={`action-amount-${index}`} /></FormField>
+              <FormField label="Of what"><Pick value={action.unit} options={UNITS} onChange={unit => set({ unit })} data-testid={`action-unit-${index}`} /></FormField>
             </ColumnLayout>
             <Checkbox checked={action.repeat} onChange={({ detail }) => set({ repeat: detail.checked })} description="The limits and the cooldown of the group hold.">
               Again every period while the state lasts

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { initial, missing } from '../loadBalancers.js'
-import { groupBody, numberProblem, numbersOf, refreshLine, ruleFields, templateFields, templateRow } from '../scalingGroups.js'
+import { groupBody, numberProblem, numbersOf, refreshLine, ruleFields, templateFields, templateRow, scheduleFields, scheduleText, stepText, webhookFields } from '../scalingGroups.js'
 
 const things = {
   images: [{ id: 'img', name: 'cirros' }], flavors: [{ id: 'f1', name: 'tiny', vcpus: 1, ram_mb: 512 }], networks: [{ id: 'n1', name: 'net' }, { id: 'n2', name: 'back' }],
@@ -87,4 +87,24 @@ test('a refresh in one line', () => {
   assert.equal(refreshLine({ refresh: { status: 'done', message: null } }), 'All servers were renewed')
   assert.equal(refreshLine({ refresh: { status: 'done', message: 'There was nothing to renew' } }), 'There was nothing to renew')
   assert.equal(refreshLine({ refresh: { status: 'failed', message: 'The new server x does not work' } }), 'It stopped. The new server x does not work')
+})
+
+test('a schedule sends what it changes', () => {
+  const fields = scheduleFields('Asia/Jakarta')
+  const start = initial(fields)
+  assert.equal(start.timezone, 'Asia/Jakarta')
+  assert.deepEqual(groupBody(fields, { ...start, cron: ' 0 8 * * 1-5 ', min_instances: '4' }), { cron: '0 8 * * 1-5', timezone: 'Asia/Jakarta', min_instances: 4 })
+  assert.equal(scheduleFields('Nowhere/Else').find(f => f.key === 'timezone').options[0].value, 'UTC')
+})
+
+test('what a schedule sets', () => {
+  assert.equal(scheduleText({ min_instances: 4, max_instances: null, desired_instances: null }), 'Minimum 4')
+  assert.equal(scheduleText({ min_instances: 0, max_instances: 2, desired_instances: 1 }), 'Minimum 0, maximum 2, 1 server')
+})
+
+test('what a webhook does', () => {
+  const fields = webhookFields()
+  assert.deepEqual(groupBody(fields, { ...initial(fields), amount: '50', unit: 'percent', change: 'remove' }), { change: 'remove', amount: 50, unit: 'percent' })
+  assert.equal(stepText({ change: 'add', amount: 2, unit: 'servers' }), 'Add 2 servers')
+  assert.equal(stepText({ change: 'remove', amount: 25, unit: 'percent' }), 'Remove 25% of the servers')
 })

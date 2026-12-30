@@ -152,7 +152,7 @@ export function initial(fields, row = {}) {
     if (f.kind === 'bool') return [f.key, has ?? f.start ?? false]
     if (f.kind === 'many') return [f.key, has || []]
     if (f.kind === 'lines') return [f.key, (has || []).join('\n')]
-    if (f.kind === 'select') return [f.key, has ?? f.options[0]?.value ?? '']
+    if (f.kind === 'select') return [f.key, has ?? f.start ?? f.options[0]?.value ?? '']
     return [f.key, has === null || has === undefined ? (Object.keys(row).length ? '' : f.start || '') : String(has)]
   }))
 }
