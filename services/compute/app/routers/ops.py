@@ -377,7 +377,7 @@ def restore_source_claim(db, server) -> None:
     r = requests.post(f"{placement_api_url()}/internal/claim", headers=internal_headers(), timeout=10, json={
         "consumer_uuid": server.id, "project_id": server.project_id,
         "resources": {"VCPU": flavor.vcpus, "MEMORY_MB": flavor.ram_mb},
-        "exclude_hosts": [], "only_hosts": [server.host]})
+        "exclude_hosts": [], "only_hosts": [server.host], "at_home": True})
     if r.status_code >= 400:
         raise RuntimeError(f"placement answered {r.status_code}: {response_detail(r)}")
 

@@ -43,6 +43,14 @@ curl -s -H "X-Auth-Token: $TOKEN" -H "OpenStack-API-Version: placement 1.22" \
   "http://placement.example:8006/allocation_candidates?resources=VCPU:2,MEMORY_MB:2048&forbidden=HW_CPU_X86_AVX2"
 ```
 
+## Which nodes are there
+
+Every compute-worker reports to placement every 10 seconds: running VMs, CPU and memory of the node. A node that is silent for 60 seconds (`placement_node_down_seconds` in `placement-api.conf`) is `down` in `GET /compute_nodes`, in `cloudx hypervisor list` and on the Hypervisors page, and it gets no new servers, no moved ones and no new places of a lease until it reports again. A worker whose libvirt does not answer sends no report. What is on the node stays as it is: only [instance HA](ha.md) or an operator moves servers away.
+
+- When no node is left, creating a server answers `409 No valid host`, with the number of nodes that do not answer. After an outage of the whole control plane that can last some 10 seconds, until the nodes have reported again.
+- A resize where the server is, and the return of a claim after a failed live migration, do not need an answer of the node.
+- `unknown` is a node that never reported: its compute-worker is older than 2.0. It is used as before, so the controllers can be upgraded first.
+
 ## Who may call what
 
 Every route is gated by the central policy (`docs/policy.md`, section placement):

@@ -258,7 +258,7 @@ def claim_size(server: Server, vcpus: int, ram_mb: int) -> None:
     try:
         r = requests.post(f"{placement_api_url()}/internal/claim", headers=internal_headers(), timeout=10, json={
             "consumer_uuid": server.id, "project_id": server.project_id, "resources": {"VCPU": vcpus, "MEMORY_MB": ram_mb},
-            "exclude_hosts": [], "only_hosts": [server.host], **({"lease_id": server.lease_id} if server.lease_id else {})})
+            "exclude_hosts": [], "only_hosts": [server.host], "at_home": True, **({"lease_id": server.lease_id} if server.lease_id else {})})
     except (requests.RequestException, CatalogError) as exc:
         log.warning("placement unreachable (%s): the size of %s there stays as it was", exc, server.id)
         return

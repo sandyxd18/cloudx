@@ -26,7 +26,7 @@ def test_the_nodes_come_from_placement_with_the_internal_token_and_the_own_host_
 
     def fake_get(url, headers=None, timeout=None):
         seen["url"], seen["headers"] = url, headers
-        return Answer(200, {"compute_nodes": [{"host": "node-1"}, {"host": "node-2"}]})
+        return Answer(200, {"compute_nodes": [{"host": "node-1"}, {"host": "node-2"}, {"host": "node-3", "status": "down"}]})
 
     monkeypatch.setattr(actions.requests, "get", fake_get)
 

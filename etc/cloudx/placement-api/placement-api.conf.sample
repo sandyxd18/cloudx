@@ -4,3 +4,5 @@
 # placement_total_vcpu = 8
 # placement_total_ram_mb = 14336
 # placement_total_disk_gb = 60
+# A compute node that has not reported for this long gets no new servers (compute-worker reports every 10 seconds)
+# placement_node_down_seconds = 60

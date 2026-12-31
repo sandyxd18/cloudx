@@ -150,17 +150,10 @@ VirtualBox Host-Only Network subnet (`vboxnet0`): **`192.168.10.0/24`**
 Run this on VM 1 (control plane) or from the host laptop:
 
 ```bash
-cloudx placement provider list
+cloudx hypervisor list
 ```
 
-**Expected result**:
-```text
-+-------------------+--------------------------------------+
-| Name              | UUID                                 |
-+-------------------+--------------------------------------+
-| cloudx-compute-01 | a1b2c3d4-e5f6-7890-abcd-1234567890ab |
-+-------------------+--------------------------------------+
-```
+Every compute node has the status `active`. `down` means that its compute-worker has not reported for a minute.
 
 ---
 

@@ -42,6 +42,7 @@ export default function HypervisorsPage() {
     } catch (e) { toast(e.message, 'error') }
   }
 
+  const down = nodes.filter(n => n.status === 'down').length
   const totalVms = nodes.reduce((acc, n) => acc + (n.running_vms || 0), 0)
   const totalRamMb = nodes.reduce((acc, n) => acc + (n.memory_mb_total || 0), 0)
   const usedRamMb = nodes.reduce((acc, n) => acc + (n.memory_mb_used || 0), 0)
@@ -70,9 +71,9 @@ export default function HypervisorsPage() {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
           <Container header={<Header variant="h3">Compute Nodes</Header>}>
             <Box fontSize="display-l" fontWeight="bold">
-              {nodes.length}
+              {down ? `${nodes.length - down} / ${nodes.length}` : nodes.length}
             </Box>
-            <Box color="text-status-inactive">Active libvirt/KVM hosts</Box>
+            <Box color="text-status-inactive">{down ? `${down} not reporting: no new servers there` : 'Active libvirt/KVM hosts'}</Box>
           </Container>
           <Container header={<Header variant="h3">Running VMs</Header>}>
             <Box fontSize="display-l" fontWeight="bold">
