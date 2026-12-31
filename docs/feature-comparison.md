@@ -384,7 +384,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 #### OVN Diagnostics
 | Feature | Endpoint | Status |
 |---|---|:---:|
-| Show the whole OVN topology | `GET /ovn/show` | ✅ |
+| Show the whole OVN topology (admins) | `GET /ovn/show` | ✅ |
 
 ### ❌ Missing Features (vs. the real Networking service)
 | Feature | Notes |

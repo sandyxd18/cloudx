@@ -1,7 +1,7 @@
 import ipaddress
 
 from fastapi import APIRouter, HTTPException
-from shared.auth_middleware import CurrentUser, UserOrInternal
+from shared.auth_middleware import AdminOrInternal, CurrentUser, UserOrInternal
 from sqlalchemy import select
 
 from .. import ovn_cli
@@ -212,5 +212,6 @@ def security_group_ovn_show(ref: str, current: CurrentUser, db: DB):
     return {"security_group": obj_to_dict(group), "port_group": pg, "member_ports": members, "translated_rules": translated}
 
 @router.get("/ovn/show")
-def ovn_show():
+def ovn_show(_: AdminOrInternal):
+    """The switches, routers, ports and addresses of every project."""
     return {"output": ovn_cli.ovn("show")}
