@@ -120,3 +120,30 @@ def test_bad_choices_are_rejected_before_any_request(calls):
                  ["rbac", "create", "--qos-policy", "q", "--action", "access_as_external", "--target-project", "p"]):
         assert CliRunner().invoke(cli, args).exit_code != 0
     assert calls == []
+
+
+@pytest.mark.parametrize("args, body", [
+    (["--address", "10.0.0.5"], {"internal_ip_address": "10.0.0.5"}),
+    (["--port", "p1"], {"internal_port_id": "p1"}),
+    (["--server", "web"], {"internal_port_id": "port-of-web"}),
+])
+def test_port_forwarding(monkeypatch, args, body):
+    seen = []
+
+    def api(method, url, profile="default", **kw):
+        if url == "http://compute.test/servers/web":
+            return {"port_id": "port-of-web"}
+        seen.append((method, url, kw.get("json")))
+        return {"port_forwardings": []}
+    monkeypatch.setattr(network, "_api", api)
+    monkeypatch.setattr(network, "DEFAULT_URLS", {"network": NET, "compute": "http://compute.test"})
+    at = f"{NET}/floatingips/203.0.113.10/port_forwardings"
+    _run("floating-ip", "port-forwarding", "create", "203.0.113.10", "--external-port", "8022", "--internal-port", "22", *args)
+    _run("floating-ip", "port-forwarding", "list", "203.0.113.10")
+    _run("floating-ip", "port-forwarding", "delete", "203.0.113.10", "pf1")
+    assert seen == [("post", at, {"protocol": "tcp", "external_port": 8022, "internal_port": 22, **body}), ("get", at, None), ("delete", f"{at}/pf1", None)]
+
+
+def test_port_forwarding_leads_to_one_place(calls):
+    res = CliRunner().invoke(cli, ["floating-ip", "port-forwarding", "create", "203.0.113.10", "--external-port", "1", "--internal-port", "1"])
+    assert res.exit_code == 2 and "one of" in res.output and calls == []

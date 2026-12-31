@@ -740,6 +740,56 @@ def fip_clear_qos_policy(ctx, ref):
     click.echo(f"✓ QoS policy removed from a floating IP {ref}")
 
 
+@floating_ip.group("port-forwarding")
+@click.pass_context
+def port_forwarding(ctx):
+    """Ports of one floating IP that lead to ports of different servers"""
+
+
+@port_forwarding.command("create")
+@click.argument("ip")
+@click.option("--external-port", type=click.IntRange(1, 65535), required=True, help="Port of the floating IP")
+@click.option("--internal-port", type=click.IntRange(1, 65535), required=True, help="Port of the server")
+@click.option("--protocol", type=click.Choice(["tcp", "udp"]), default="tcp", show_default=True)
+@click.option("--server", help="Name or id of the server")
+@click.option("--port", help="Port (network interface) of the server, when it has several")
+@click.option("--address", help="Address of the server")
+@click.option("--description")
+@click.pass_context
+def port_forwarding_create(ctx, ip, external_port, internal_port, protocol, server, port, address, description):
+    """Lead a port of a floating IP, one without a server, to a port of a server. The security groups of the server still decide who may
+    come in."""
+    if sum(map(bool, (server, port, address))) != 1:
+        raise click.UsageError("give one of --server, --port and --address")
+    if server:
+        port = _api("get", f"{DEFAULT_URLS['compute']}/servers/{server}", ctx.obj["profile"]).get("port_id")
+        if not port:
+            click.echo(f"❌ No port found for server '{server}'", err=True)
+            sys.exit(1)
+    body = {"protocol": protocol, "external_port": external_port, "internal_port": internal_port, "internal_port_id": port,
+            "internal_ip_address": address, "description": description}
+    data = _api("post", f"{DEFAULT_URLS['network']}/floatingips/{ip}/port_forwardings", ctx.obj["profile"],
+                json={k: v for k, v in body.items() if v is not None})
+    _output(data, ctx.obj["fmt"])
+
+
+@port_forwarding.command("list")
+@click.argument("ip")
+@click.pass_context
+def port_forwarding_list(ctx, ip):
+    data = _api("get", f"{DEFAULT_URLS['network']}/floatingips/{ip}/port_forwardings", ctx.obj["profile"])
+    _output(data.get("port_forwardings", []), ctx.obj["fmt"], ["id", "protocol", "external_port", "internal_ip_address", "internal_port", "description"])
+
+
+@port_forwarding.command("delete")
+@click.argument("ip")
+@click.argument("rule_id")
+@click.pass_context
+def port_forwarding_delete(ctx, ip, rule_id):
+    _api("delete", f"{DEFAULT_URLS['network']}/floatingips/{ip}/port_forwardings/{rule_id}", ctx.obj["profile"])
+    click.echo(f"✓ Port forwarding {rule_id} deleted")
+
+
 @floating_ip.command("delete")
 @click.argument("ip")
 @click.pass_context

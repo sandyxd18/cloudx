@@ -52,6 +52,29 @@ Laptop host -> 192.168.56.100 -> OVN NAT -> 10.10.0.5
 
 The floating IP is not configured inside the VM.
 
+## Port forwarding: one address for several servers
+
+A floating IP without a server can lead its ports to ports of different servers of the project:
+
+```bash
+cloudx floating-ip port-forwarding create 192.168.56.101 --external-port 8022 --internal-port 22 --server vm1
+cloudx floating-ip port-forwarding create 192.168.56.101 --external-port 80 --internal-port 8080 --server vm2
+cloudx floating-ip port-forwarding list 192.168.56.101
+cloudx floating-ip port-forwarding delete 192.168.56.101 <rule id>
+```
+
+- The API is `/floatingips/{ip}/port_forwardings`, with `protocol` (`tcp` or `udp`), `external_port`, `internal_port` and
+  `internal_port_id` or `internal_ip_address`. An address that two networks of the project have needs the port (409).
+- The servers see the address of the client, and their security groups decide who may come in: open the *internal* port there.
+- All servers of one floating IP are behind one router, the one that leads to its external network, as for an association. While
+  there are rules, the router keeps its gateway and its interface to the servers (409).
+- A floating IP has a server or rules, not both (409). A rule goes when its server or its floating IP is deleted.
+- In OVN it is a load balancer for each protocol, `pf-<floating ip id>-tcp`, on the router and on the switches of the servers.
+  networking-api writes them again when it starts.
+
+Up to 1.0 the rules were stored and did nothing. After the upgrade those of a floating IP without a server start to work: look at
+them first (`port-forwarding list`) and delete what you do not want. networking-api names the ones that lead nowhere in its journal.
+
 ## Router gateway address
 
 `router set-gateway` gives the router an address of its own from the external network's allocation pool, the pool

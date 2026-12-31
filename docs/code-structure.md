@@ -104,6 +104,5 @@ All services run commands (lvm, qemu-img, rbd, ovn-nbctl, virsh, mc, ...) throug
 - `succeeds([...])` is for probes (`lvdisplay`, `ovs-vsctl br-exists`, ...): `True`/`False`, and it raises
   `CommandError` if the probe itself cannot run. That outcome means "unknown", not "does not exist".
 - `secrets=[...]` masks secret values in logs and error messages (error messages are also stored in API fields).
-  MinIO credentials are passed through the environment (`MC_HOST_cloudx`), not as command arguments.
 - Exceptions: the dashboard's interactive shell (`asyncio.create_subprocess_exec` with a PTY). The `cloudx` CLI is
   standalone (no `shared`), so it uses `subprocess.run` with an argument list and validates service names.

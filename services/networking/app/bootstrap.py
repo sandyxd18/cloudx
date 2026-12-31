@@ -5,7 +5,7 @@ from .config import DEFAULT_SECURITY_GROUP_ALLOW_ICMP, DEFAULT_SECURITY_GROUP_AL
 from .db import SessionLocal
 from .ipam import routers_for_port
 from .models import FloatingIP, Network, Port, Router, RouterInterface, SecurityGroup, SecurityGroupRule, Subnet, now
-from . import ovn_cli
+from . import ovn_cli, port_forwards
 from .ovn_cli import apply_security_group_acls, ensure_router_port_ra, ensure_security_group_port_group, exempt_metadata_from_nat
 from .router_nat import announce, snat_cidrs
 from .serializers import get_by_ref, network_mtu
@@ -107,6 +107,11 @@ def bootstrap_announcements() -> None:
     with SessionLocal() as db:
         for router in db.scalars(select(Router).where(Router.id.in_(select(FloatingIP.router_id)))).all():
             announce(db, router)
+
+
+def bootstrap_port_forwardings() -> None:
+    with SessionLocal() as db:
+        port_forwards.repair(db)
 
 
 def report_misplaced_floating_ips() -> None:

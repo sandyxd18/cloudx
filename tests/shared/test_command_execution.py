@@ -81,20 +81,6 @@ def test_nfs_driver_passes_argument_lists_with_time_limits(monkeypatch, tmp_path
     with pytest.raises(RuntimeError, match="qemu-img failed"):
         nfs.create("vol-c", 1)
 
-def test_minio_secret_never_appears_on_a_command_line_or_in_errors(monkeypatch):
-    from services.block_store_worker.app import main as worker
-
-    monkeypatch.setattr(worker, "MINIO_ENDPOINT", "minio.lab:9000")
-    monkeypatch.setattr(worker, "MINIO_ACCESS_KEY", "ak")
-    monkeypatch.setattr(worker, "MINIO_SECRET_KEY", "s3/cr:et@!")
-    seen = fake_run(monkeypatch, rc=1, stderr="mc: <ERROR> unable to connect with s3/cr:et@!")
-    with pytest.raises(CommandError) as exc:
-        worker._mc(["cp", "/tmp/x", "cloudx/backups/obj"])
-    argv, kwargs = seen[0]
-    assert argv[:2] == ["mc", "cp"] and not any("s3/cr" in a for a in argv)
-    assert kwargs["env"]["MC_HOST_cloudx"] == "http://ak:s3%2Fcr%3Aet%40%21@minio.lab:9000"
-    assert "s3/cr:et@!" not in str(exc.value) and "s3%2Fcr" not in str(exc.value)
-
 def test_ovn_helper_maps_command_failures_to_http_errors(monkeypatch):
     from services.networking.app import ovn_cli
 

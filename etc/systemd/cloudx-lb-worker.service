@@ -9,6 +9,7 @@ User=root
 Group=root
 WorkingDirectory=/opt/cloudx/services/lb_worker
 ExecStart=/opt/cloudx/venv/bin/python -m app.main
+KillMode=process
 Restart=always
 RestartSec=5s
 

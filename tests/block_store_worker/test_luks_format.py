@@ -190,8 +190,7 @@ def test_a_failed_encrypted_extend_marks_the_volume_in_error(extending, monkeypa
 def test_a_backup_of_an_encrypted_volume_is_an_export_of_the_container_and_reads_no_key(monkeypatch, key):
     seen = []
     monkeypatch.setattr(key_client, "fetch_passphrase", lambda key_id: pytest.fail("a backup must not read the key"))
-    monkeypatch.setattr(w, "_mc_alias", lambda: None)
-    monkeypatch.setattr(w, "_mc", lambda *a, **k: seen.append("upload"))
+    monkeypatch.setattr(w.backup_store, "put", lambda source, key: seen.append("upload"))
     monkeypatch.setattr(w, "conductor_update_backup", lambda *a: seen.append("ok"))
     monkeypatch.setattr(w, "conductor_mark_backup_error", lambda *a: seen.append("err"))
     monkeypatch.setattr(w.lvm, "snapshot", lambda lv, snap, gb: f"/dev/vg/{snap}")
@@ -205,8 +204,7 @@ def test_restoring_an_encrypted_ceph_backup_does_not_shrink_the_image(monkeypatc
     """qemu-img makes the RBD image of an encrypted volume `size + LUKS header` big: shrinking it to size_gb would cut the end of
     the container (and the guest's last sectors)."""
     seen = []
-    monkeypatch.setattr(w, "_mc_alias", lambda: None)
-    monkeypatch.setattr(w, "_mc", lambda *a, **k: None)
+    monkeypatch.setattr(w.backup_store, "get", lambda key, target: None)
     monkeypatch.setattr(w.ceph, "_rbd", lambda *a, **k: seen.append(("rbd", a)) or "")
     monkeypatch.setattr(w.ceph, "run", lambda argv, **k: seen.append(("run", argv)))
     monkeypatch.setattr(w, "conductor_update_volume", lambda vid, f: seen.append(("update", f["status"])))

@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 from shared import policy
-from shared.auth_middleware import CurrentUser
+from shared.auth_middleware import AdminOrInternal, UserOrInternal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -50,14 +50,14 @@ def create_aggregate(payload: AggregateIn, _: Annotated[dict, Depends(policy.req
 
 
 @router.get("/os-aggregates")
-def list_aggregates(_: CurrentUser, db: DB):
+def list_aggregates(_: AdminOrInternal, db: DB):
     """List all host aggregates."""
     aggs = db.scalars(select(Aggregate).order_by(Aggregate.created_at)).all()
     return {"aggregates": [_aggregate_to_dict(db, a) for a in aggs]}
 
 
 @router.get("/os-aggregates/{agg_ref}")
-def show_aggregate(agg_ref: str, _: CurrentUser, db: DB):
+def show_aggregate(agg_ref: str, _: AdminOrInternal, db: DB):
     """Get details of a specific host aggregate."""
     agg = db.get(Aggregate, agg_ref) or db.scalar(select(Aggregate).where(Aggregate.name == agg_ref))
     if not agg:
@@ -155,10 +155,11 @@ def aggregate_action(agg_ref: str, payload: dict, _: Annotated[dict, Depends(pol
 
 
 @router.get("/os-availability-zone")
-def availability_zones(_: CurrentUser, db: DB):
+def availability_zones(current: UserOrInternal, db: DB):
+    """The names are for everybody; which nodes are in a zone is for admins."""
     zones = {}
     for a in db.scalars(select(Aggregate).where(Aggregate.availability_zone.is_not(None))):
         zones.setdefault(a.availability_zone, set()).update(
             h for (h,) in db.execute(select(AggregateHost.host).where(AggregateHost.aggregate_id == a.id)))
-    return {"availabilityZoneInfo": [{"zoneName": z, "zoneState": {"available": True}, "hosts": sorted(h)}
+    return {"availabilityZoneInfo": [{"zoneName": z, "zoneState": {"available": True}, "hosts": sorted(h) if current.get("role") == "admin" else None}
                                      for z, h in sorted(zones.items())]}

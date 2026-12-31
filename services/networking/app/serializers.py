@@ -316,7 +316,7 @@ def fip_to_os_dict(db: Session, fip: FloatingIP, current: dict | None = None) ->
         "qos_policy_id": fip.qos_policy_id,
         "revision_number": 0,
         "router_id": fip.router_id,
-        "status": "ACTIVE" if (fip.port_id or fip.fixed_port_id or fip.fixed_ip_address or fip.server_id) else "DOWN",
+        "status": "ACTIVE" if (fip.port_id or fip.fixed_port_id or fip.fixed_ip_address or fip.server_id or fip.router_id) else "DOWN",   # a router alone: port forwarding
         "tags": [],
         "updated_at": _fmt_ts(fip.created_at),
         # Kept for backward compat

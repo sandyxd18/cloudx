@@ -436,6 +436,8 @@ sudo apt install -o Dpkg::Options::=--force-confold cloudx-image-api
 sudo apt upgrade -o Dpkg::Options::=--force-confold
 ```
 
+From 1.0 to 2.0: [upgrade-2.0.md](upgrade-2.0.md).
+
 Version upgrades: the package restarts its own units. If the new version brings migrations, services refuse to start until `sudo cloudx-manage db sync` is run on the controller; after that `sudo systemctl restart 'cloudx-*'`.
 
 Installing a new API reloads nginx automatically; if `nginx -t` fails, the package is still installed and the error is printed. Fix the config, then `sudo systemctl reload nginx`.

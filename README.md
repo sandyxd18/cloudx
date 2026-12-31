@@ -4,7 +4,7 @@ CloudX is a private cloud platform for Ubuntu 24.04. It runs VMs on **libvirt + 
 
 The APIs follow the shape of OpenStack's (an identity service, compute, networking, block storage, images, orchestration and so on) without being compatible with them. The [feature comparison](docs/feature-comparison.md) says where CloudX matches OpenStack, where it differs and what it leaves out.
 
-> **Status.** CloudX is heading to version 1.0.0. It is built and run by one maintainer, and it has been tested on a six-node lab and on single machines, not on production workloads. Read [Known limitations](docs/quickstart.md#known-limitations) before relying on it, and see [SECURITY.md](SECURITY.md) for how to report a problem.
+> **Status.** CloudX is built and run by one maintainer, and it has been tested on a six-node lab and on single machines, not on production workloads. Read [Known limitations](docs/quickstart.md#known-limitations) before relying on it, and see [SECURITY.md](SECURITY.md) for how to report a problem.
 
 ## What you need
 
@@ -63,10 +63,12 @@ cloudx server --help                            # options of one group
 `cloudx --help` lists the command groups:
 
 ```
-alarm  auth  backup  bgp-peer  cluster  container  database  dns  event  file-store  flavor  floating-ip  ha
-host  hypervisor  image  k8s-template  keypair  load-balancer  network  object-store  placement  port  queue
+address-scope  alarm  auth  backup  bgp-peer  billing  cluster  container  database  dns  event  file-store
+flavor  floating-ip  group-snapshot  group-type  ha  host  hypervisor  image  k8s-template  keypair
+load-balancer  network  network-segment  object-store  order  placement  port  qos-policy  queue  rbac
 reservation  role-assignment  router  scaling-group  secret  secret-container  security-group  server
-server-group  service  snapshot  stack  subnet  telemetry  volume  volume-type  vpc-peering  vpn
+server-group  service  snapshot  stack  subnet  subnet-pool  telemetry  topic  volume  volume-group
+volume-type  vpc-peering  vpn
 ```
 
 Output is a table by default; `-o json` prints JSON. The full guide is [docs/user-guide-cli.md](docs/user-guide-cli.md).

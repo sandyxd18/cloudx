@@ -403,6 +403,8 @@ cloudx billing summary [project_id]
 | `network.floating_ip.create` | floating_ip | A floating IP was allocated |
 | `network.floating_ip.associate` | floating_ip | A floating IP was associated with a port |
 | `network.floating_ip.disassociate` | floating_ip | A floating IP was disassociated |
+| `network.port_forwarding.create` | floating_ip | A port of a floating IP leads to a server |
+| `network.port_forwarding.delete` | floating_ip | A port of a floating IP leads nowhere again |
 | `network.floating_ip.delete` | floating_ip | A floating IP was released |
 | `image.upload.end` | image | An image was uploaded |
 | `load_balancer.create` | load_balancer | A load balancer was requested |

@@ -15,7 +15,7 @@ Operations notes for multi-node deployment, high availability, backups, monitori
 | Volume backup to object storage | Supported | block-store API, see section 3 |
 | Metrics endpoint on every API | Supported | `/metrics`, bearer token `metrics_token` |
 | Prometheus and Grafana | Not provided | scrape `/metrics` from your own Prometheus; see section 4 |
-| Internal TLS between services | Not supported | no service terminates TLS |
+| Internal TLS between services | Supported, off until you turn it on | one internal CA and HTTPS on the API ports, RabbitMQ and PostgreSQL, with `cloudx-manage tls`: [internal-tls.md](internal-tls.md) |
 | Database migrations | Supported | section 5 |
 
 ## 2. Node topology and principles
@@ -45,7 +45,7 @@ POST   /backups/{id}/restore     → restore into a new volume
 DELETE /backups/{id}             → delete the backup + object
 ```
 
-The worker exports the volume (LVM via `qemu-img`, Ceph via `rbd export`) and uploads it with `mc` to `cloudx-backups/volumes/`. This needs a MinIO (see [image-storage.md](image-storage.md)). Database instances use the same mechanism with a schedule: [database.md](database.md).
+The worker exports the volume (LVM via `qemu-img`, Ceph via `rbd export`) and uploads it to `cloudx-backups/volumes/`. This needs a MinIO or another S3 store (see [snapshot.md](snapshot.md)). Database instances use the same mechanism with a schedule: [database.md](database.md).
 
 ## 4. Monitoring
 

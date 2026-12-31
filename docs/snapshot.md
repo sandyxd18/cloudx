@@ -42,6 +42,19 @@ CloudX backs up block storage volumes:
 - It exports the full volume (`qemu-img` / `rbd export`) and uploads the file (raw; qcow2 for an NFS volume) to the MinIO bucket `cloudx-backups`.
 - It survives even a total failure of the physical storage node.
 
+CloudX does not install the object store. Run MinIO (or use another S3 store) and tell every storage node where it is, in
+`/etc/cloudx/block-store-worker/block-store-worker.conf` (mode 640, `root:cloudx`), then restart `cloudx-block-store-worker`:
+
+```ini
+[DEFAULT]
+minio_endpoint = http://10.0.0.5:9000
+minio_access_key = <key>
+minio_secret_key = <secret>
+# backup_bucket = cloudx-backups     # made at the first backup when the key may do that
+```
+
+Before 2.0 this also needed the program `mc` on the storage node. It is not used any more.
+
 ```bash
 cloudx volume backup vol1 --name backup-20260831
 cloudx backup list

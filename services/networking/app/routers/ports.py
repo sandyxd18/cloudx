@@ -20,7 +20,7 @@ from ..events import _publish_net_event
 from ..metadata_port import META_OWNER
 from ..ipam import allocate_eui64_address, allocate_fixed_ip, format_id_list, parse_id_list, uses_eui64
 from ..models import FloatingIP, Network, Port, QosPolicy, Router, SecurityGroup, Subnet, TrunkSubPort, mac, new_id
-from .. import lb_ports, port_dns, port_security, qos_ovn, routed
+from .. import lb_ports, port_dns, port_forwards, port_security, qos_ovn, routed
 from ..ovn_cli import apply_security_groups, port_group_name
 from ..router_nat import announce
 from ..schemas import PortIn, PortSecurityGroupsIn, PortUpdate
@@ -368,6 +368,7 @@ def _disassociate_floating_ips_for_port(db: Session, port: Port) -> list[str]:
     return released
 
 def _delete_port_record(db: Session, port: Port) -> dict:
+    port_forwards.forget_port(db, port)
     _disassociate_floating_ips_for_port(db, port)
     port.security_group_ids = None
     apply_security_groups(db, port)
