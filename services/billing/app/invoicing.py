@@ -255,7 +255,7 @@ def get_invoice(user: CurrentUser, invoice_id: int, db: DB):
 PAGE = Environment(autoescape=True).from_string((Path(__file__).parent / "invoice.html").read_text())   # names are what users typed
 
 
-PDF_LINES = 1000   # about 3 seconds and 100 MB; three times as many take three times that of both
+PDF_LINES = 500   # some 8 seconds on a small controller, and 130 MB; both grow with the number of lines
 
 
 @router.post("/billing/invoices/{invoice_id}/pdf")
