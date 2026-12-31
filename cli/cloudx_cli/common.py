@@ -305,6 +305,23 @@ def _output(data, fmt: str, headers: list | None = None):
             click.echo(str(data))
 
 
+PAGE = 200
+
+
+def _all_pages(api, url: str, profile: str, params: dict | None = None) -> list[dict]:
+    """Every item of a list that the API gives page by page, read with `api` (the caller's _api). Lists in {"items": ...} go on after
+    a `marker`, the bare lists of key-manager after an `offset`."""
+    items, more = [], {}
+    while True:
+        page = api("get", url, profile, params={**(params or {}), "limit": PAGE, **more})
+        bare = isinstance(page, list)
+        page = page if bare else page["items"]
+        items += page
+        if len(page) < PAGE:
+            return items
+        more = {"offset": len(items)} if bare else {"marker": items[-1]["id"]}
+
+
 def _api(method: str, url: str, profile: str = "default", timeout: int = 30, text: bool = False, **kwargs):
     """The JSON of an answer, or with `text` the answer as it is."""
     h = _headers(profile)
