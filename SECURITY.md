@@ -2,7 +2,8 @@
 
 ## Supported versions
 
-Only the latest release gets security fixes: the newest 1.x tag.
+The newest 2.x release gets security fixes. The newest 1.0.x release gets them too while clouds are moving to 2.0; the
+upgrade is described in `docs/upgrade-2.0.md`.
 
 ## Reporting a vulnerability
 

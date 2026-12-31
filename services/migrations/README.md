@@ -38,7 +38,7 @@ works for new installs and for existing ones, with no manual `stamp` step.
 
 3. Commit the model change and the revision together, then `sudo make migrate`.
 
-`tests/test_migrations.py` fails if a service's migrations and its models disagree, so a model change without a
+`tests/shared/test_migrations.py` fails if a service's migrations and its models disagree, so a model change without a
 revision cannot be merged by accident.
 
 ## Rules for zero-downtime

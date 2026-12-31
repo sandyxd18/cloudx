@@ -69,7 +69,7 @@ test-live:
 	pytest -q --live tests/live
 
 lint:
-	ruff check services cli tests --select F401,F811,F821 --exclude "node_modules,migrations/versions"
+	ruff check services cli tests --select F401,F811,F821,F841 --exclude "node_modules,migrations/versions"
 
 test-real-vm:
 	./scripts/test-real-vm.sh

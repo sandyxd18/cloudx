@@ -79,4 +79,4 @@ Output is a table by default; `-o json` prints JSON. The full guide is [docs/use
 
 ## Contributing and license
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to help. CloudX is released under the [MIT license](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md) to help; coding agents read [AGENTS.md](AGENTS.md). What is not built yet, above all what needs hardware that the project does not have, is in [docs/future-work.md](docs/future-work.md). CloudX is released under the [MIT license](LICENSE).

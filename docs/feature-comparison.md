@@ -26,7 +26,7 @@
 
 The services below have no percentage because they are partial re-implementations, "not 1:1" with their counterparts.
 Section 9 says what each one covers: Heat, Swift, Barbican, Octavia, Ceilometer/Aodh, CloudKitty, Panko, Designate,
-Manila, Zun, Magnum, Masakari, Trove, Blazar and Zaqar. Ironic and Senlin (as a separate service) do not exist.
+Manila, Zun, Magnum, Masakari, Trove, Blazar and Zaqar. Ironic, Cyborg and Senlin (as a separate service) do not exist.
 
 ### Production Readiness (cross-service)
 
@@ -553,7 +553,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | **Online volume migration** | Partly: a volume of a running server, root disk included, moves between LVM, Ceph and NFS with libvirt blockCopy and a pivot (`cloudx volume migrate --backend`), see docs/storage-backends.md; LVM <-> Ceph lab-tested on a running guest in both directions, local and over iSCSI. An attached LVM volume, root disks included, can also move to the LVM of another storage node (`--node`; lab-tested). A running online move can be cancelled before the switch (`cloudx volume migrate-cancel`), and a cold move of a detached volume (between LVM, Ceph and NFS, encrypted ones included, or to another node) before its copy is done. Snapshots stay restorable on the storage the volume leaves. Not done: volumes with replication |
 | **Volume replication** | Partly: a replica on the LVM of another node, on Ceph or on NFS, synced by changed chunks, by hand or on a schedule; failover of a detached volume, back to the last good sync after a failed one. Not done: replication of NFS volumes, group replication, failover of an attached volume, replicating to another cloud |
 | **Generic volume groups** | Partly: group types, groups, group snapshots, groups from a group snapshot or another group. Not done: group replication, a consistent snapshot of a multi-attach volume in use, and quiescing guest file systems (the guests are paused, as after a power cut) |
-| **FC backend** | LVM (with iSCSI), Ceph and NFS only |
+| **FC backend** | LVM (with iSCSI), Ceph and NFS only; see [future-work.md](future-work.md) |
 | **QoS limits that follow a type change** | `PATCH /volume-types/{ref}` with a new `max_iops` / `max_throughput` reaches the volumes of that type that are attached now: an LVM or NFS disk (the root disk too) is re-throttled by libvirt on the node that runs the server, live and in the saved definition; the limits of a Ceph image are replaced by the block-store worker. The message is a cast: if the broker is down or the server has no host yet, the volume takes the limits at its next attach. A Ceph image already open by a guest may keep its old limit until the guest reopens it (librbd reads the image config when it opens the image). The limit is one total for reads and writes together; there are no separate read and write limits |
 
 **Estimated Block Storage similarity: ~82%**
@@ -800,7 +800,8 @@ The linked page for each says what is and is not covered.
 
 | Cloud service | Function | Notes |
 |---|---|---|
-| **Ironic** | Bare-metal provisioning | VMs only |
+| **Ironic** | Bare-metal provisioning | VMs only; needs servers with IPMI or Redfish, see [future-work.md](future-work.md) |
+| **Cyborg** | GPUs, FPGAs and other accelerators | Needs the hardware, see [future-work.md](future-work.md) |
 | **Senlin** | Clustering service | Not a service of its own: the scaling groups in `orchestration-api`, with a wanted number, template versions, zones, load balancer pools, replacement of broken servers, rolling renewal, a CPU target, schedules, webhooks and a stack resource; docs/orchestration-vpc-bgp.md |
 
 ---

@@ -14,7 +14,11 @@ services/dashboard/app/static/
 dist/
 build/
 
-# Local assistant tooling
-.claude/
+# Local assistant tooling; the skills in .claude/skills/cloudx-* are shared with everybody
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/cloudx-*/
+CLAUDE.local.md
 .mcp.json
 graphify-out/

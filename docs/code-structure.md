@@ -21,8 +21,10 @@ etc/                     systemd units and sample configuration
 scripts/                 installers and lab test scripts
 ```
 
-## Split API services (auth, compute, block_store, networking)
+## Split API services
 
+auth, block_store, compute and networking are split as in the table. dns, file_store, key_manager, load_balancer and
+object_store have `routers/` too, with only the modules that they need.
 Each `app/main.py` only creates the FastAPI app, middleware, startup events, health check, and mounts the routers.
 
 | Module | Contents |
@@ -40,8 +42,8 @@ Rules to keep in mind:
 
 - Names that tests patch, or whose value is replaced at runtime (for example `clients._rpc`, `clients.api_get`,
   `ovn_cli.ovn`), are called through their module (`clients.api_get(...)`) and not imported by name.
-- The other services (image, placement, billing, and so on) are still a single `main.py`; the same pattern applies if
-  they are split later.
+- The other services (image, placement, database, and so on) have their routes in `main.py`, some with modules beside it;
+  the same pattern applies if they are split later.
 
 ## Host-addressed RPC (multi-node)
 
@@ -63,12 +65,11 @@ Only Alembic creates or alters tables; services refuse to start if the schema ha
 tests/
   conftest.py        required env, --live option, per-test os.environ isolation, `networking` and `cloudx` fixtures
   stack.py           fresh_service(): re-imports one service on top of a temporary sqlite database
-  <service>/         unit tests per service (auth, compute, compute_worker, networking, block_store, image,
-                     key_manager, k8s_engine, load_balancer, placement, metadata, cli, scripts, shared)
+  <service>/         unit tests per service, and cli, docs, packaging, scripts, shared
   live/              API tests against a running lab; only run with --live
 ```
 
-- `pytest` (or `make test`): unit tests only, no lab needed, about a minute. This is what CI runs
+- `pytest` (or `make test`): unit tests only, no lab needed, 10 to 45 minutes; one folder takes seconds to a few minutes. This is what CI runs
   (`.github/workflows/tests.yml`, together with `make lint`). Dependencies: `pip install -r requirements-dev.txt`.
 - `pytest --live tests/live` (or `make test-live`): API tests against the lab. Needs `AUTH_ADMIN_PASSWORD` and
   `AUTH_SECRET_KEY` (see `/etc/cloudx/cloudx.conf` on the controller); service URLs can be overridden with
@@ -84,7 +85,7 @@ tests/
 
 - Do not swallow errors silently. An `except Exception:` must log (`log.warning(...)`), narrow the exception type, or,
   if it really is best-effort, state the reason on the `except` line (`# best-effort: <reason>`).
-  `tests/test_error_handling.py` fails on new silent handlers that have no reason.
+  `tests/shared/test_error_handling.py` fails on new silent handlers that have no reason.
 - Reconcilers (block_store_worker, networking, image_worker) act on what they observe. A failed existence check
   returns `None` (unknown) and the record is skipped; only `False` means "does not exist".
   A volume that stays `creating` for more than `VOLUME_CREATING_TIMEOUT_SECONDS` (default 3600) with no backend object is
@@ -95,7 +96,7 @@ tests/
 ## Running external commands
 
 All services run commands (lvm, qemu-img, rbd, ovn-nbctl, virsh, mc, ...) through `shared.proc`, never through
-`subprocess`/`os.system` directly (`tests/test_proc.py` fails on direct use):
+`subprocess`/`os.system` directly (`tests/shared/test_proc.py` fails on direct use):
 
 - `run([...])` always takes a **list** (strings are rejected, there is no shell), has a **timeout** (default 60 seconds;
   `timeout=None` is allowed but must be explicit, for example when copying a whole image), and raises `CommandError`
