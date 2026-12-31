@@ -4,6 +4,16 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 2.0.0 (not released yet)
+
+The services that 1.0 had only in part are finished: single sign-on, encrypted disks, load balancers on two nodes, Kubernetes with three masters, databases with replicas, stacks that can be taken back, bills with budgets, and much more. Go to the newest 1.0.x first and read `docs/upgrade-2.0.md`; the list of what is new is in `docs/releases/v2.0.0.md`.
+
+- Root volumes count in `max_volume_gb`, and there are new limits for each project.
+- Port forwarding of floating IPs works, also for rules that 1.0 stored without effect.
+- Scaling groups are kept at their minimum, and leases are billed.
+- What shows the nodes and networks of the whole cloud is for admins.
+- Volume backups no longer need the program `mc` on the storage node.
+
 ## 1.0.49 (2026-12-31)
 
 Security: `GET /ovn/show` of networking-api answered without a login and showed the networks and addresses of every project; it needs an admin now. No schema change. See `docs/releases/v1.0.49.md`.

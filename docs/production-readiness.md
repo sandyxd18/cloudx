@@ -15,7 +15,7 @@ Operations notes for multi-node deployment, high availability, backups, monitori
 | Volume backup to object storage | Supported | block-store API, see section 3 |
 | Metrics endpoint on every API | Supported | `/metrics`, bearer token `metrics_token` |
 | Prometheus and Grafana | Not provided | scrape `/metrics` from your own Prometheus; see section 4 |
-| Internal TLS between services | Not supported | no service terminates TLS |
+| Internal TLS between services | Supported, off until you turn it on | one internal CA and HTTPS on the API ports, RabbitMQ and PostgreSQL, with `cloudx-manage tls`: [internal-tls.md](internal-tls.md) |
 | Database migrations | Supported | section 5 |
 
 ## 2. Node topology and principles
