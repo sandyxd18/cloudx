@@ -52,3 +52,27 @@ def test_a_volume_that_may_be_there_is_kept(env, make, answer):
     env.answer = answer
     make()
     assert env.removed == [] and env.updates == ["available"]
+
+
+@pytest.fixture
+def upload(env, monkeypatch):
+    env.objects = []
+    monkeypatch.setattr(w, "_upload_backup", lambda args, target: env.objects.append(target))
+    monkeypatch.setattr(w, "_mc", lambda cmd, **k: env.objects.remove(cmd[1]) if cmd[0] == "rm" else None)
+    monkeypatch.setattr(w, "conductor_update_backup", lambda bid, f: env.updates.append(f["status"]))
+    return env
+
+
+@pytest.mark.parametrize("answer", [(404, {"detail": "backup 'b' not found"}), (200, {"status": "deleting"})], ids=["gone", "deleting"])
+def test_the_object_of_a_backup_that_was_deleted_meanwhile_is_removed(upload, answer):
+    upload.answer = answer
+    w.handle_backup_volume({"backup_id": "b", "volume_id": "abc", "object_key": "k"})
+    assert upload.objects == [] and upload.updates == []
+
+
+@pytest.mark.parametrize("answer", [(200, {"status": "creating"}), (404, {"detail": "Not Found"}), w.requests.ConnectionError("down")],
+                         ids=["there", "another 404", "no answer"])
+def test_the_object_of_a_backup_that_may_be_there_is_kept(upload, answer):
+    upload.answer = answer
+    w.handle_backup_volume({"backup_id": "b", "volume_id": "abc", "object_key": "k"})
+    assert len(upload.objects) == 1 and upload.updates == ["available"]

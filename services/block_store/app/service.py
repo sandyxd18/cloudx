@@ -27,7 +27,7 @@ from .serializers import obj_to_dict
 
 
 def _check_auth_volume_quota(project_id: str, size: int, db: Session, grows: Volume | None = None):
-    others = (Volume.status.not_in(["deleting", "error"]), *([Volume.id != grows.id] if grows else []))
+    others = (Volume.counted(), *([Volume.id != grows.id] if grows else []))
     try:
         quota_resp = requests.get(f"{AUTH_API_URL}/internal/projects/{project_id}/quota", headers=internal_headers(), timeout=5)
         if quota_resp.status_code == 200:
@@ -59,7 +59,7 @@ def check_volume_quota(db: Session, project_id: str | None, count: int, size_gb:
     if not quota:
         return
     lock_domain(db, f"block-store:{project_id}")   # also when auth-api did not answer
-    current_vols = db.scalars(select(Volume).where(Volume.project_id == project_id, Volume.status.not_in(["deleting", "error"]),
+    current_vols = db.scalars(select(Volume).where(Volume.project_id == project_id, Volume.counted(),
                                                    *([Volume.id != grows.id] if grows else []))).all()
     if len(current_vols) + count > quota.volumes:
         raise HTTPException(status_code=413, detail=f"Volume quota exceeded: {len(current_vols)}/{quota.volumes} volumes used")

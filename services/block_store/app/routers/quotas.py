@@ -18,7 +18,7 @@ def _quota_usage(db: Session, project_id: str) -> dict:
     vols = db.scalars(
         select(Volume).where(
             Volume.project_id == project_id,
-            Volume.status.not_in(["deleting", "error"]),
+            Volume.counted(),
         )
     ).all()
     return {
