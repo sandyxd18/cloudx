@@ -32,9 +32,11 @@ def block(monkeypatch, tmp_path):
     svc.casts = []
     monkeypatch.setattr(svc.clients, "cast_to_worker", lambda *a, **k: svc.casts.append(a))
     monkeypatch.setattr(svc.service, "internal_headers", lambda: {})
+    monkeypatch.setattr(svc.lookups, "STORAGE_LVM_DRIVER", True)
     svc.limit = lambda *a: monkeypatch.setattr(svc.service.requests, "get", lambda *x, **k: Limits(*a))
     svc.limit(10)
     with svc.SessionLocal() as db:
+        db.add(svc.VolumeType(name="fast", backend="lvm"))
         for name, size, status in (("a", 2, "available"), ("b", 2, "available"), ("broken", 1, "error"), ("busy", 1, "extending")):
             db.add(svc.Volume(id=f"v-{name}", name=name, size_gb=size, status=status, project_id="p1"))
         db.commit()
@@ -50,17 +52,17 @@ def volume(svc, name):
 
 @pytest.mark.parametrize("route", EXTEND)
 def test_a_volume_does_not_grow_past_the_quota(block, route):
-    r = EXTEND[route](block.client, "a", 8)   # 5 GB in use, 6 more
-    assert r.status_code == 413 and "11/10 GB" in r.json()["detail"], r.text
+    r = EXTEND[route](block.client, "a", 8)   # 6 GB in use, 6 more
+    assert r.status_code == 413 and "12/10 GB" in r.json()["detail"], r.text
     assert volume(block, "a") == ("available", 2) and not block.casts
-    assert EXTEND[route](block.client, "a", 7).status_code == 200
-    assert block.casts[0][0] == "extend_volume" and block.casts[0][1]["new_size_gb"] == 7 and block.casts[0][1]["old_size_gb"] == 2
+    assert EXTEND[route](block.client, "a", 6).status_code == 200
+    assert block.casts[0][0] == "extend_volume" and block.casts[0][1]["new_size_gb"] == 6 and block.casts[0][1]["old_size_gb"] == 2
 
 
 @pytest.mark.parametrize("route", EXTEND)
 def test_what_a_volume_grows_by_counts_before_the_worker_has_done_it(block, route):
-    assert EXTEND[route](block.client, "a", 6).status_code == 200
-    assert volume(block, "a") == ("extending", 6)
+    assert EXTEND[route](block.client, "a", 5).status_code == 200
+    assert volume(block, "a") == ("extending", 5)
     assert EXTEND[route](block.client, "b", 4).status_code == 413
     assert EXTEND[route](block.client, "b", 3).status_code == 200
 
@@ -73,7 +75,7 @@ def test_a_volume_in_error_counts_as_a_whole_when_it_grows(block, route):
 
 @pytest.mark.parametrize("route", EXTEND)
 def test_the_domain_has_a_say_in_it_too(block, route):
-    block.limit(100, {"domain_id": "d", "project_ids": ["p1"], "caps": {"max_volume_gb": 6}})
+    block.limit(100, {"domain_id": "d", "project_ids": ["p1"], "caps": {"max_volume_gb": 7}})
     assert EXTEND[route](block.client, "a", 4).status_code == 413
     assert EXTEND[route](block.client, "a", 3).status_code == 200
 
@@ -93,6 +95,37 @@ def test_a_volume_has_its_size_back_when_no_worker_can_be_asked(block, monkeypat
     monkeypatch.setattr(block.clients, "cast_to_worker", away)
     assert EXTEND[route](block.client, "a", 5).status_code == 502
     assert volume(block, "a") == ("available", 2)
+
+
+def create(svc, name, **kw):
+    return svc.client.post("/volumes", json={"name": name, "size_gb": 1, **kw})
+
+
+def test_a_volume_in_error_counts_until_it_is_deleted(block):
+    """It may have its place on the storage; otherwise a project makes as many as it likes of a kind that fails."""
+    block.limit(7)
+    assert create(block, "new").status_code == 201      # 2 + 2 + 1 in error + 1 extending + this one
+    assert create(block, "more").status_code == 413
+    assert block.client.get("/os-quota-sets/p1?usage=true").json()["usage"]["gigabytes"] == 7
+    assert block.client.delete("/volumes/v-broken").status_code < 300
+    assert create(block, "more").status_code == 201
+
+
+def test_a_volume_in_error_counts_in_the_number_of_volumes_too(block):
+    with block.SessionLocal() as db:
+        db.add(block.VolumeQuota(project_id="p1", volumes=4, gigabytes=1000, snapshots=1, groups=1))
+        db.commit()
+    assert create(block, "new").status_code == 413
+
+
+def test_the_root_disk_of_a_server_counts(block, monkeypatch):
+    """compute-api has it made with the token of the services, so nobody had looked at the quota."""
+    monkeypatch.setenv("INTERNAL_TOKEN", "t")
+    ask = lambda size, project="p1": block.client.post("/internal/volumes", headers={"X-Internal-Token": "t"},   # noqa: E731
+                                                       json={"name": f"root-{size}", "size_gb": size, "project_id": project})
+    r = ask(5)
+    assert r.status_code == 413 and "11/10 GB" in r.json()["detail"], r.text
+    assert ask(4).status_code == 201
 
 
 def test_volumes_of_a_group_are_counted_one_by_one(block, monkeypatch):

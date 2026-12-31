@@ -68,11 +68,12 @@ const qs = (p) => {
 
 const PAGE = 200
 
-/** Every item of a list that the API gives page by page. */
+/** Every item of a list that the API gives page by page: `get` has the id of the last item and the number of items so far. */
 export async function allPages(get) {
   const items = []
   for (;;) {
-    const page = (await get(items.at(-1)?.id)).items
+    const answer = await get(items.at(-1)?.id, items.length)
+    const page = answer.items || answer   // key-manager gives the list itself
     items.push(...page)
     if (page.length < PAGE) return { items }
   }
@@ -111,10 +112,10 @@ export const api = {
   deleteWebauthnKey: (id) => request('DELETE', `/auth/auth/mfa/webauthn/credentials/${id}`),
   updateProject: (id, b) => request('PUT', `/auth/projects/${id}`, b),
   updateDomain: (id, b) => request('PATCH', `/auth/v3/domains/${id}`, b),
-  getProjects: () => request('GET', '/auth/projects'),
+  getProjects: () => allPages(marker => request('GET', `/auth/projects${qs({ limit: PAGE, marker })}`)),
   createProject: (b) => request('POST', '/auth/projects', b),
   deleteProject: (id) => request('DELETE', `/auth/projects/${id}`),
-  getUsers: () => request('GET', '/auth/users'),
+  getUsers: () => allPages(marker => request('GET', `/auth/users${qs({ limit: PAGE, marker })}`)),
   createUser: (b) => request('POST', '/auth/users', b),
   updateUser: (id, b) => request('PUT', `/auth/users/${id}`, b),
   deleteUser: (id) => request('DELETE', `/auth/users/${id}`),
@@ -664,7 +665,7 @@ export const api = {
   getScalingGroupHistory: (id) => request('GET', `/orchestration/scaling-groups/${id}/history`),
 
   // Key Manager / Secrets Vault
-  getSecrets: () => request('GET', '/key-manager/secrets'),
+  getSecrets: () => allPages((_, offset) => request('GET', `/key-manager/secrets${qs({ limit: PAGE, offset })}`)),
   getSecret: (id) => request('GET', `/key-manager/secrets/${id}`),
   createSecret: (b) => request('POST', '/key-manager/secrets', b),
   setSecretPayload: (id, b) => request('PUT', `/key-manager/secrets/${id}`, b),
@@ -675,7 +676,7 @@ export const api = {
   deleteSecretAcl: (id) => request('DELETE', `/key-manager/secrets/${id}/acl`),
   getSecretConsumers: (id) => request('GET', `/key-manager/secrets/${id}/consumers`),
   createOrder: (b) => request('POST', '/key-manager/orders', b),
-  getSecretContainers: () => request('GET', '/key-manager/containers'),
+  getSecretContainers: () => allPages((_, offset) => request('GET', `/key-manager/containers${qs({ limit: PAGE, offset })}`)),
   createSecretContainer: (b) => request('POST', '/key-manager/containers', b),
   deleteSecretContainer: (id, force = false) => request('DELETE', `/key-manager/containers/${id}${force ? '?force=true' : ''}`),
   getContainerAcl: (id) => request('GET', `/key-manager/containers/${id}/acl`),

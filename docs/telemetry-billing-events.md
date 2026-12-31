@@ -211,7 +211,7 @@ cloudx alarm delivery-list <id>
 | `POST /billing/invoices/run` (admin) | Make the invoices that finished months miss, for every project that has usage, until `year` + `month` or the last month. Replies `{"created": n, "updated": n}`; safe to repeat. billing-worker calls it. |
 | `GET /billing/invoices`, `GET /billing/invoices/{id}` | List and detail (detail includes `items`). |
 | `POST /billing/invoices/{id}/issue`, `/pay`, `/void` (admin) | See [states](#states-of-an-invoice). |
-| `POST /billing/invoices/{id}/pdf` | Base64 PDF when WeasyPrint is installed, else an HTML page that is made for printing. The packages do not bring WeasyPrint. |
+| `POST /billing/invoices/{id}/pdf` | Base64 PDF. An HTML page that is made for printing when the invoice has more than 500 lines, or when Pango is missing (`libpangoft2-1.0-0` and `libharfbuzz-subset0`, which `cloudx-billing-api` recommends). `note` says why. |
 | `GET /billing/invoices/{id}/csv` | The lines as CSV, without the tax. |
 | `GET /billing/costs` | What a month costs: until now, the forecast, per day, type, project and resource. See [costs](#costs-of-a-month). |
 | `POST /billing/budgets`, `GET /billing/budgets`, `GET`, `PATCH`, `DELETE /billing/budgets/{id}`, `GET /billing/budgets/{id}/deliveries` | See [budgets](#budgets). At most 20 per project or domain. |

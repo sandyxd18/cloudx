@@ -246,8 +246,7 @@ def _power_off(api, inner, srv: str) -> None:
     if any(short(s["host"]) == short(host) and s["forced_down"] for s in inner.call("compute", "GET", "/os-services")["services"]):
         return   # CloudX or an operator made sure that this node is off
     try:
-        fresh = (datetime.utcnow() - timedelta(seconds=60)).isoformat()
-        there = {short(n["host"]) for n in inner.call("placement", "GET", "/compute_nodes")["compute_nodes"] if (n["last_seen"] or "") > fresh}
+        there = {short(n["host"]) for n in inner.call("placement", "GET", "/compute_nodes")["compute_nodes"] if n.get("status") != "down"}
     except Failure as exc:
         log.warning("nobody knows which nodes are there: %s", exc)
         there = {short(host)}

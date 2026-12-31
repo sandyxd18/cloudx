@@ -31,6 +31,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+import psutil
 import requests
 
 # Append parent so shared/ is importable
@@ -458,6 +459,26 @@ def send_heartbeat() -> None:
 def heartbeat_loop() -> None:
     while True:
         send_heartbeat()
+        time.sleep(10)
+
+
+def report_to_placement() -> None:
+    """Tell placement that this node takes servers and how busy it is; it chooses no node that stopped telling. A node whose libvirt
+    does not answer says nothing: it could not start a server. Never raises."""
+    try:
+        running = sum(state == "RUNNING" for state in libvirt_driver.get_all_domain_states().values())
+        memory = psutil.virtual_memory()
+        requests.post(f"{catalog.url('placement').rstrip('/')}/internal/resource_providers/{COMPUTE_HOST}/heartbeat", headers=internal_headers(), timeout=5, json={
+            "host": COMPUTE_HOST, "running_vms": running, "cpu_percent_used": psutil.cpu_percent(),
+            "memory_mb_total": memory.total >> 20, "memory_mb_used": (memory.total - memory.available) >> 20})
+    except Exception as exc:  # best-effort: tried again in a few seconds
+        log.debug("report to placement failed: %s", exc)
+
+
+def placement_report_loop() -> None:
+    """Apart from the heartbeat to ha-api: neither waits for the other."""
+    while True:
+        report_to_placement()
         time.sleep(10)
 
 
@@ -1468,6 +1489,7 @@ def main():
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     threading.Thread(target=collect_metrics_loop, daemon=True).start()
     threading.Thread(target=placement_registration_loop, daemon=True).start()
+    threading.Thread(target=placement_report_loop, daemon=True).start()
 
     # Own queue for what the API addresses to this node + the shared queue (messages for servers without a known host)
     consumer = RPCConsumer(

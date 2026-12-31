@@ -9,6 +9,8 @@ compute server create vm1 --image cirros --flavor tiny --network private-net
 compute server show vm1
 ```
 
+It counts in the volume quota of the project (`max_volume_gb`, 100 GB by default) like every other volume: a server whose root volume does not fit is refused with `413`. So do volumes in `error`, until they are deleted. Both were not checked before 2.0, so look at the limit of projects that are close to it before the upgrade.
+
 The root volume is created in block-store with this metadata:
 
 - `bootable=true`

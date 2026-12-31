@@ -72,6 +72,8 @@ def create_volume(payload: VolumeIn, current: Annotated[dict, Depends(policy.req
 
 @router.post("/internal/volumes", status_code=201, dependencies=[InternalAuth])
 def create_volume_internal(payload: VolumeInternalIn, db: DB):
+    """The root volume of a server. It counts like a volume that somebody makes by hand."""
+    check_volume_quota(db, payload.project_id, 1, payload.size_gb)
     return _create_volume_record(db, payload, project_id=payload.project_id)
 
 

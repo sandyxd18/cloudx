@@ -5,7 +5,7 @@ import click
 import requests
 
 from cloudx_cli.app import cli
-from cloudx_cli.common import DEFAULT_URLS, _api, _headers, _output
+from cloudx_cli.common import DEFAULT_URLS, _all_pages, _api, _headers, _output
 
 
 def _url(path: str = "") -> str:
@@ -29,7 +29,8 @@ def secret(ctx):
 @click.pass_context
 def secret_list(ctx, name, secret_type, limit, offset):
     params = {k: v for k, v in (("name", name), ("secret_type", secret_type), ("limit", limit), ("offset", offset)) if v is not None}
-    data = _api("get", _url("/secrets"), ctx.obj["profile"], params=params or None)
+    paged = limit is not None or offset is not None
+    data = _api("get", _url("/secrets"), ctx.obj["profile"], params=params) if paged else _all_pages(_api, _url("/secrets"), ctx.obj["profile"], params)
     _output(data, ctx.obj["fmt"], ["id", "name", "secret_type", "algorithm", "bit_length", "expiration", "project_id"])
 
 
@@ -200,8 +201,7 @@ def order_create_asymmetric(ctx, name, bit_length, pass_phrase):
 @order.command("list")
 @click.pass_context
 def order_list(ctx):
-    data = _api("get", _url("/orders"), ctx.obj["profile"])
-    _output(data, ctx.obj["fmt"], ["id", "type", "status", "secret_ref", "container_ref", "project_id"])
+    _output(_all_pages(_api, _url("/orders"), ctx.obj["profile"]), ctx.obj["fmt"], ["id", "type", "status", "secret_ref", "container_ref", "project_id"])
 
 
 @order.command("show")
@@ -237,7 +237,8 @@ def secret_container(ctx):
 @click.pass_context
 def secret_container_list(ctx, name, container_type, limit, offset):
     params = {k: v for k, v in (("name", name), ("type", container_type), ("limit", limit), ("offset", offset)) if v is not None}
-    data = _api("get", _url("/containers"), ctx.obj["profile"], params=params or None)
+    paged = limit is not None or offset is not None
+    data = _api("get", _url("/containers"), ctx.obj["profile"], params=params) if paged else _all_pages(_api, _url("/containers"), ctx.obj["profile"], params)
     _output(data, ctx.obj["fmt"], ["id", "name", "container_type", "secret_refs", "project_id"])
 
 

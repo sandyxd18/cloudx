@@ -48,6 +48,8 @@ cloudx backup list
 cloudx backup restore <backup_id>    # restore into a new volume
 ```
 
+A restored volume counts in the quota like any new volume, and its name must be free in the project (`restore-<backup>` without a name). A backup cannot be deleted while a volume is being made from it (`409` names the volume); deleting that volume ends the wait.
+
 ## Server Snapshot
 
 ```bash

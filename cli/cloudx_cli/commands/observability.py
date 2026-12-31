@@ -370,7 +370,7 @@ def billing_invoice_pdf(ctx, invoice_id, out):
         out_file = out or f"invoice-{invoice_id}.html"
         with open(out_file, "w") as f:
             f.write(data["html"])
-        click.echo(f"✓ Invoice HTML saved to {out_file} (WeasyPrint not installed on server)")
+        click.echo(f"✓ Invoice HTML saved to {out_file} ({data.get('note', 'no PDF')})")
     else:
         _output(data, ctx.obj["fmt"])
 

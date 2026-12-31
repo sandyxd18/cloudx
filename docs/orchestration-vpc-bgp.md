@@ -21,7 +21,7 @@ Lets a CloudX cluster manage many compute nodes (hypervisors), monitor node heal
 
 ### Main API Endpoints
 - `POST /resource_providers/{rp_uuid}/heartbeat` — Compute node heartbeat pings.
-- `GET /compute_nodes` — List of all connected hypervisors / compute nodes with their CPU, memory, and disk capacity.
+- `GET /compute_nodes` — List of all compute nodes with their status, CPU and memory (see [placement.md](placement.md#which-nodes-are-there)).
 - `GET /allocation_candidates` — Search for compute nodes that satisfy a VM flavor's criteria.
 - `POST /scheduler/select_destination` — Algorithm that selects the best compute node based on load and resource availability.
 

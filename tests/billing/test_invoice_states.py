@@ -1,4 +1,5 @@
 """draft -> issued -> paid, or void; who may do it, which periods there are, and what is handed out."""
+import base64
 import csv
 import io
 from datetime import timedelta
@@ -138,6 +139,29 @@ def test_the_document_escapes_names_and_shows_the_status(named, monkeypatch):
     assert "<img" not in html and "&lt;img" in html and "DRAFT" in html and "IDR 222.00" in html and "11%" in html
     named.do("issue")
     assert "DRAFT" not in named.client.post(f"/billing/invoices/{named.draft['id']}/pdf", headers=token()).json()["html"]
+
+
+def test_the_pdf(named, monkeypatch):
+    if not named.invoicing.WEASYPRINT_AVAILABLE:
+        pytest.skip("WeasyPrint or Pango is not there")
+    url = f"/billing/invoices/{named.draft['id']}/pdf"
+    made = named.client.post(url, headers=token()).json()
+    assert base64.b64decode(made["pdf_base64"]).startswith(b"%PDF-")
+    monkeypatch.setattr(named.invoicing, "PDF_LINES", 0)   # one that is too long for the time of a request
+    long = named.client.post(url, headers=token()).json()
+    assert "pdf_base64" not in long and "<html" in long["html"] and "more than" in long["note"]
+
+
+def test_the_pdf_loads_nothing_from_anywhere(named, monkeypatch, tmp_path):
+    """Also when a page would ask for it: not a file of the server and not an address that only the server reaches."""
+    if not named.invoicing.WEASYPRINT_AVAILABLE:
+        pytest.skip("WeasyPrint or Pango is not there")
+    asked = []
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", lambda self, *a, **k: asked.append(a))
+    page = named.invoicing.Environment().from_string('<img src="file:///etc/hostname"><img src="http://169.254.169.254/"><link rel=stylesheet href="http://x/">')
+    monkeypatch.setattr(named.invoicing, "PAGE", page)
+    assert "pdf_base64" in named.client.post(f"/billing/invoices/{named.draft['id']}/pdf", headers=token()).json()
+    assert asked == []
 
 
 def test_amounts_are_whole_cents_that_add_up(inv):

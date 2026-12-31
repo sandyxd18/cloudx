@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query
 from shared.auth_middleware import InternalAuth
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import Session
 
 from ..config import ADMIN_PROJECT
@@ -42,9 +42,9 @@ def list_projects(
     marker: str | None = None,
 ):
     if current.get("role") == "admin":
-        q = select(Project).order_by(Project.created_at)
+        q = select(Project)
     elif current.get("domain_admin"):
-        q = select(Project).where(Project.domain_id == scope_domain(current)).order_by(Project.created_at)
+        q = select(Project).where(Project.domain_id == scope_domain(current))
     else:
         user = db.get(User, current["sub"])
         project_ids = set()
@@ -58,13 +58,13 @@ def list_projects(
         project_ids.update(group_pids)
         if not project_ids:
             return {"items": []}
-        q = select(Project).where(Project.id.in_(project_ids)).order_by(Project.created_at)
+        q = select(Project).where(Project.id.in_(project_ids))
 
     if marker:
         ref = db.get(Project, marker)
         if ref:
-            q = q.where(Project.created_at > ref.created_at)
-    q = q.limit(limit)
+            q = q.where(or_(Project.created_at > ref.created_at, and_(Project.created_at == ref.created_at, Project.id > ref.id)))
+    q = q.order_by(Project.created_at, Project.id).limit(limit)
     return {"items": [_project_to_dict(p) for p in db.scalars(q).all()]}
 
 

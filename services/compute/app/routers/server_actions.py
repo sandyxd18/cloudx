@@ -328,7 +328,7 @@ def list_migration_candidates(ref: str, current: CurrentUser, db: DB):
             nodes = r.json().get("compute_nodes", [])
             # Exclude current host
             current_host = server.host or "single-node"
-            candidates = [n for n in nodes if n.get("host") != current_host]
+            candidates = [n for n in nodes if n.get("host") != current_host and n.get("status") != "down"]
             return {"current_host": current_host, "candidates": candidates}
     except Exception as e:
         log.warning("Failed to get migration candidates: %s", e)

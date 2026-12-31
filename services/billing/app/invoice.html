@@ -11,7 +11,7 @@
   thead { display: table-header-group; } tr { page-break-inside: avoid; }
   th, td { text-align: left; padding: 4pt 6pt; border-bottom: .5pt solid #d5dbdb; vertical-align: top; overflow-wrap: anywhere; }
   .n { text-align: right; white-space: nowrap; }
-  tfoot td { border: 0; } .total td { font-weight: bold; border-top: 1pt solid #16191f; }
+  tfoot { display: table-row-group; } tfoot td { border: 0; } .total td { font-weight: bold; border-top: 1pt solid #16191f; }
 </style></head><body>
 {% if invoice.status in ("draft", "paid", "void") %}<div class="status">{{ invoice.status | upper }}</div>{% endif %}
 <h1>Invoice {{ invoice.invoice_number }}</h1>

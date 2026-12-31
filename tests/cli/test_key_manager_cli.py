@@ -20,6 +20,8 @@ def api(monkeypatch):
 
     def fake(method, url, profile="default", **kw):
         calls.append((method, url, kw.get("json"), kw.get("params")))
+        if method == "get" and url in (f"{BASE}/secrets", f"{BASE}/orders", f"{BASE}/containers"):
+            return []
         return {"id": "sec-1", "name": "n"}
 
     monkeypatch.setattr(key_manager, "_api", fake)

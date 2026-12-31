@@ -39,7 +39,7 @@ def volume_to_os_dict(volume: Volume) -> dict:
     return {
         "attachments": attachments,
         "availability_zone": "default",
-        "backup_id": None,
+        "backup_id": volume.backup_id,
         "bootable": str(volume.bootable).lower() == "true" or volume.bootable is True,
         "cluster_name": None,
         "consumes_quota": True,

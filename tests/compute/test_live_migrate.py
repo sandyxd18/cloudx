@@ -313,4 +313,4 @@ def test_restore_source_claim_asks_placement_for_the_source_only_even_when_it_is
     (url, body), = sent
     assert url.endswith("/internal/claim")
     assert body == {"consumer_uuid": "srv1", "project_id": "p1", "resources": {"VCPU": 1, "MEMORY_MB": 512},
-                    "exclude_hosts": [], "only_hosts": ["node-1"]}
+                    "exclude_hosts": [], "only_hosts": ["node-1"], "at_home": True}

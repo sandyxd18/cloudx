@@ -11,6 +11,7 @@ from cloudx_cli.common import (
     CONFIG_FILE,
     CREDS_FILE,
     DEFAULT_URLS,
+    _all_pages,
     _api,
     _load_config,
     _load_creds,
@@ -344,8 +345,7 @@ def project_create(ctx, name, description, domain):
 @auth_project.command("list")
 @click.pass_context
 def project_list(ctx):
-    data = _api("get", f"{DEFAULT_URLS['auth']}/projects", ctx.obj["profile"])
-    _output(data["items"], ctx.obj["fmt"], ["id", "name", "domain_id", "description", "enabled", "mfa_required"])
+    _output(_all_pages(_api, f"{DEFAULT_URLS['auth']}/projects", ctx.obj["profile"]), ctx.obj["fmt"], ["id", "name", "domain_id", "description", "enabled", "mfa_required"])
 
 
 @auth_project.command("show")
@@ -628,8 +628,7 @@ def user_create(ctx, username, email, password, project, role, domain_admin):
 @auth_user.command("list")
 @click.pass_context
 def user_list(ctx):
-    data = _api("get", f"{DEFAULT_URLS['auth']}/users", ctx.obj["profile"])
-    _output(data["items"], ctx.obj["fmt"], ["id", "username", "email", "role", "domain_id", "is_domain_admin", "enabled"])
+    _output(_all_pages(_api, f"{DEFAULT_URLS['auth']}/users", ctx.obj["profile"]), ctx.obj["fmt"], ["id", "username", "email", "role", "domain_id", "is_domain_admin", "enabled"])
 
 
 @auth_user.command("show")

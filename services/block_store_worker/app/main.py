@@ -172,15 +172,16 @@ def _fill_out(backend: str, lv: str, size_gb: int, key_id: str | None) -> None:
         driver.extend(lv, size_gb)
 
 
-def _deleted_meanwhile(volume_id: str) -> bool:
-    """Whether block-store says that the volume was deleted while it was being made. Not when it only cannot be asked."""
+def _deleted_meanwhile(ref: str, kind: str = "volume") -> bool:
+    """Whether block-store says that the volume or `backup` was deleted while it was being made. Not when it only cannot be asked."""
+    path = "backups" if kind == "backup" else "internal/volumes"
     try:
-        r = requests.get(f"{catalog.url('volume').rstrip('/')}/internal/volumes/{volume_id}", headers=internal_headers(), timeout=10)
+        r = requests.get(f"{catalog.url('volume').rstrip('/')}/{path}/{ref}", headers=internal_headers(), timeout=10)
         if r.status_code == 404:
-            return r.json().get("detail") == f"volume '{volume_id}' not found"   # not the 404 of a proxy or a wrong address
+            return r.json().get("detail") == f"{kind} '{ref}' not found"   # not the 404 of a proxy or a wrong address
         return r.status_code == 200 and r.json().get("status") == "deleting"
     except Exception as exc:
-        log.warning("Cannot ask whether volume %s is still wanted: %s", volume_id, exc)
+        log.warning("Cannot ask whether %s %s is still wanted: %s", kind, ref, exc)
         return False
 
 
@@ -1001,6 +1002,9 @@ def handle_backup_volume(args: dict) -> None:
     log.info("Backing up volume %s (%s) → %s/%s", args.get("volume_id"), backend, BACKUP_BUCKET, object_key)
     try:
         _upload_backup(args, f"cloudx/{BACKUP_BUCKET}/{object_key}")
+        if _deleted_meanwhile(backup_id, "backup"):   # that delete came before there was an object to remove
+            _mc(["rm", f"cloudx/{BACKUP_BUCKET}/{object_key}"], check=False)
+            return
         # only now, without the snapshot: a volume may be deleted or moved once its backup is done
         conductor_update_backup(backup_id, {"status": "available", "object_key": object_key})
         log.info("Backup %s uploaded to %s/%s", backup_id, BACKUP_BUCKET, object_key)

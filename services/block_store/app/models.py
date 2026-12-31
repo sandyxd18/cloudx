@@ -53,6 +53,7 @@ class Volume(Base):
     image_id:              Mapped[str|None] = mapped_column(String, nullable=True)
     snapshot_id:           Mapped[str|None] = mapped_column(String, nullable=True)
     source_volume_id:      Mapped[str|None] = mapped_column(String, nullable=True)
+    backup_id:             Mapped[str|None] = mapped_column(String, nullable=True)  # restored from this backup, which may be gone by now
     source_type:           Mapped[str|None] = mapped_column(String, nullable=True)
     target_device:         Mapped[str|None] = mapped_column(String, nullable=True)
     project_id:            Mapped[str|None] = mapped_column(String, nullable=True, index=True)
@@ -74,6 +75,11 @@ class Volume(Base):
     # a cold move (os-migrate_volume of a detached volume) was asked to stop; the copying worker reads it every few seconds
     migration_cancel_requested_at: Mapped[datetime|None] = mapped_column(DateTime, nullable=True)
     created_at:            Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    @classmethod
+    def counted(cls):
+        """What counts for a quota. Also a volume in error: it may have its place on the storage until it is deleted."""
+        return cls.status != "deleting"
 
     @validates("attached_to_server_id")
     def _a_server_has_it(self, _, server_id):

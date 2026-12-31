@@ -5,7 +5,7 @@ import sys
 import click
 
 from cloudx_cli.app import cli
-from cloudx_cli.common import DEFAULT_URLS, _api, _output
+from cloudx_cli.common import DEFAULT_URLS, _all_pages, _api, _output
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -78,19 +78,11 @@ def server_create(ctx, name, image, flavor, networks, ports, key_name, security_
         _output(data, ctx.obj["fmt"])
 
 
-PAGE = 200
-
-
 @server.command("list")
 @click.pass_context
 def server_list(ctx):
     """List servers"""
-    items, page = [], None
-    while page is None or len(page) == PAGE:   # the API gives them page by page
-        params = {"limit": PAGE, **({"marker": items[-1]["id"]} if items else {})}
-        page = _api("get", f"{DEFAULT_URLS['compute']}/servers", ctx.obj["profile"], params=params)["items"]
-        items += page
-    _output(items, ctx.obj["fmt"],
+    _output(_all_pages(_api, f"{DEFAULT_URLS['compute']}/servers", ctx.obj["profile"]), ctx.obj["fmt"],
             ["id", "name", "status", "flavor", "ip_address", "floating_ip"])
 
 

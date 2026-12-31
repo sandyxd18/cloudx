@@ -1,4 +1,5 @@
 import logging
+import os
 from shared.db import get_db_url, make_engine
 from shared.config import load_service_config
 load_service_config("placement-api")
@@ -228,39 +229,21 @@ def _bootstrap():
 
 # ── Multi-node Compute Scheduling Helpers ─────────────────────────────────────
 
-def _get_active_compute_nodes(db: Session) -> list[ComputeNodeHeartbeat]:
-    """Return compute nodes that have sent heartbeat in the last 60 seconds."""
-    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=60)
-    hbs = db.scalars(
-        select(ComputeNodeHeartbeat).where(
-            ComputeNodeHeartbeat.status == "active",
-            ComputeNodeHeartbeat.last_seen >= cutoff,
-        )
-    ).all()
-    if hbs:
-        return list(hbs)
-    # Fallback to registered resource providers so compute nodes remain visible
-    rps = db.scalars(select(ResourceProvider)).all()
-    res = []
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-    for rp in rps:
-        hb = db.get(ComputeNodeHeartbeat, rp.uuid)
-        if not hb:
-            hb = ComputeNodeHeartbeat(
-                resource_provider_id=rp.uuid,
-                host=rp.name,
-                status="active",
-                last_seen=now,
-            )
-            db.add(hb)
-            db.commit()
-            db.refresh(hb)
-        elif hb.status == "active":
-            hb.last_seen = now
-            db.commit()
-            db.refresh(hb)
-        res.append(hb)
-    return res
+SILENT_AFTER = int(os.getenv("PLACEMENT_NODE_DOWN_SECONDS", "60"))   # compute-worker reports every 10 seconds
+
+
+def _reports(db: Session) -> dict[str, ComputeNodeHeartbeat]:
+    """The last report of every node that reports, by provider. A row without memory is no report: placement 1.x made such rows up."""
+    return {hb.resource_provider_id: hb for hb in db.scalars(select(ComputeNodeHeartbeat).where(ComputeNodeHeartbeat.memory_mb_total.is_not(None)))}
+
+
+def _silent(hb: ComputeNodeHeartbeat | None) -> bool:
+    """Whether the node reported once and does not any more. One that never did has a compute-worker from before 2.0, or is no node."""
+    return hb is not None and hb.last_seen < utcnow() - timedelta(seconds=SILENT_AFTER)
+
+
+def _node_status(hb: ComputeNodeHeartbeat | None) -> str:
+    return "unknown" if hb is None else "down" if _silent(hb) else hb.status
 
 
 def _get_node_available_resources(db: Session, rp_id: str) -> dict[str, int]:
@@ -436,6 +419,12 @@ class HeartbeatIn(BaseModel):
     capabilities: dict | None = None
 
 
+@app.post("/internal/resource_providers/{name}/heartbeat", dependencies=[InternalAuth])
+def heartbeat_internal(name: str, payload: HeartbeatIn, db: DB):
+    """The report of a compute-worker about its node."""
+    return heartbeat(name, payload, None, db)
+
+
 @app.post("/resource_providers/{rp_uuid}/heartbeat", status_code=200)
 def heartbeat(rp_uuid: str, payload: HeartbeatIn, _: Gate("placement:resource-provider:heartbeat"), db: DB):
     """Receive heartbeat from a compute node worker."""
@@ -475,7 +464,7 @@ def get_heartbeat(rp_uuid: str, _: Gate("placement:resource-provider:show"), db:
     return {
         "resource_provider_uuid": rp.uuid,
         "host": hb.host,
-        "status": hb.status,
+        "status": _node_status(hb if hb.memory_mb_total is not None else None),
         "cpu_percent_used": hb.cpu_percent_used,
         "memory_mb_used": hb.memory_mb_used,
         "memory_mb_total": hb.memory_mb_total,
@@ -489,23 +478,21 @@ def get_heartbeat(rp_uuid: str, _: Gate("placement:resource-provider:show"), db:
 
 @app.get("/compute_nodes")
 def list_compute_nodes(_: Gate("placement:compute-node:list"), db: DB):
-    """List all active compute nodes with their current status."""
-    nodes = _get_active_compute_nodes(db)
-    result = []
-    for hb in nodes:
-        rp = db.get(ResourceProvider, hb.resource_provider_id)
-        available = _get_node_available_resources(db, hb.resource_provider_id)
+    """Every compute node with its last report. `status`: active, down (it stopped reporting) or unknown (it never reported)."""
+    result, reports = [], _reports(db)
+    for rp in db.scalars(select(ResourceProvider).order_by(ResourceProvider.name)):
+        hb = reports.get(rp.uuid)
         result.append({
-            "resource_provider_uuid": hb.resource_provider_id,
-            "name": rp.name if rp else None,
-            "host": hb.host,
-            "status": hb.status,
-            "cpu_percent_used": hb.cpu_percent_used,
-            "memory_mb_used": hb.memory_mb_used,
-            "memory_mb_total": hb.memory_mb_total,
-            "available_resources": available,
-            "running_vms": hb.running_vms,
-            "last_seen": hb.last_seen.isoformat() if hb.last_seen else None,
+            "resource_provider_uuid": rp.uuid,
+            "name": rp.name,
+            "host": hb.host if hb else rp.name,
+            "status": _node_status(hb),
+            "cpu_percent_used": hb and hb.cpu_percent_used,
+            "memory_mb_used": hb and hb.memory_mb_used,
+            "memory_mb_total": hb and hb.memory_mb_total,
+            "available_resources": _get_node_available_resources(db, rp.uuid),
+            "running_vms": hb.running_vms if hb else 0,
+            "last_seen": hb.last_seen.isoformat() if hb else None,
         })
     return {"compute_nodes": result}
 
@@ -791,21 +778,23 @@ class ClaimIn(BaseModel):
     only_hosts: list[str] | None = None
     lease_id: str | None = None      # take a slot of this lease if there is one
     lease_only: bool = False         # and nothing else
+    at_home: bool = False            # the server is there already (another size, a move that failed): a node that does not answer will do
 
 
 def _allowed(name: str, exclude: list[str], only: list[str] | None) -> bool:
     return name not in exclude and (only is None or name in only)
 
 
-def _free(db, exclude: list[str], only: list[str] | None) -> tuple[dict[str, dict[str, int]], bool]:
-    """({provider uuid: what is free on it by resource class} of the allowed nodes, whether any node reports inventory)."""
+def _free(db, exclude: list[str], only: list[str] | None, out=()) -> tuple[dict[str, dict[str, int]], bool]:
+    """({provider uuid: what is free on it by resource class} of the allowed nodes, whether any node reports inventory). `out`: uuids
+    of the nodes that do not answer."""
     free, seen_inventory = {}, False
     for rp in db.scalars(select(ResourceProvider).order_by(ResourceProvider.name)):
         inv = db.scalars(select(Inventory).where(Inventory.resource_provider_id == rp.uuid)).all()
         if not inv:
             continue
         seen_inventory = True  # before the host filters: a node that anti-affinity excluded still reported inventory
-        if _allowed(rp.name, exclude, only):
+        if _allowed(rp.name, exclude, only) and rp.uuid not in out:
             free[rp.uuid] = {i.resource_class: int((i.total - i.reserved) * i.allocation_ratio) - _get_used(db, rp.uuid, i.resource_class)
                              for i in inv}
     return free, seen_inventory
@@ -838,13 +827,17 @@ def _let_go(db, rows: list[Allocation]) -> None:
             db.delete(a)
 
 
-def _slot_of(db, lease_id: str, payload: ClaimIn) -> list[Allocation] | None:
+def _silent_nodes(db) -> set[str]:
+    return {uuid for uuid, hb in _reports(db).items() if _silent(hb)}
+
+
+def _slot_of(db, lease_id: str, payload: ClaimIn, out=()) -> list[Allocation] | None:
     """A slot of the lease that this consumer can have, on a node that will do."""
     names = {rp.uuid: rp.name for rp in db.scalars(select(ResourceProvider))}
     rows = db.scalars(select(Allocation).where(Allocation.lease_id == lease_id, Allocation.lease_slot, Allocation.lease_until > utcnow(),
                                                Allocation.project_id == payload.project_id).order_by(Allocation.consumer_uuid))
     for slot in _by_consumer(rows).values():
-        if _resources(slot) == payload.resources and _allowed(names[slot[0].resource_provider_id], payload.exclude_hosts, payload.only_hosts):
+        if _resources(slot) == payload.resources and slot[0].resource_provider_id not in out and _allowed(names[slot[0].resource_provider_id], payload.exclude_hosts, payload.only_hosts):
             return slot
     return None
 
@@ -861,12 +854,13 @@ def claim(payload: ClaimIn, db: DB):
     lease = payload.lease_id or next((a.lease_id for a in mine if a.lease_id), None)
     leased = bool(mine and mine[0].lease_id)
     same = bool(mine) and _resources(mine) == payload.resources
-    slot = _slot_of(db, lease, payload) if lease and (payload.lease_only or not leased) else None
+    out = set() if payload.at_home else _silent_nodes(db)
+    slot = _slot_of(db, lease, payload, out) if lease and (payload.lease_only or not leased) else None
     if slot is None and payload.lease_only:
         raise HTTPException(status_code=409, detail="No valid host: the lease has no free place on a node that will do")
     target = None
     if slot is None:
-        free, seen_inventory = _free(db, payload.exclude_hosts, payload.only_hosts)
+        free, seen_inventory = _free(db, payload.exclude_hosts, payload.only_hosts, out)
         if same or not leased:   # what it has on a node it can use again there; a lease would keep it
             for a in mine:
                 room = free.get(a.resource_provider_id, {})
@@ -874,10 +868,11 @@ def claim(payload: ClaimIn, db: DB):
                     room[a.resource_class] = max(room[a.resource_class] + a.used, a.used)   # it can shrink where there is too much
         target = _roomiest(free, payload.resources)
         if target is None and leased:
-            slot = _slot_of(db, lease, payload)
+            slot = _slot_of(db, lease, payload, out)
         if target is None and slot is None:
             # 503 = nothing reports inventory yet (caller falls back); 409 = real capacity/filter failure
-            raise HTTPException(status_code=409 if seen_inventory else 503, detail="No valid host: insufficient resources or filtered out")
+            away = f"; {len(out)} node{' does' if len(out) == 1 else 's do'} not answer" if out else ""   # no names: a member reads this
+            raise HTTPException(status_code=409 if seen_inventory else 503, detail=f"No valid host: insufficient resources or filtered out{away}")
     if slot is not None:
         target = slot[0].resource_provider_id
         _let_go(db, mine)
@@ -946,7 +941,7 @@ def hold_lease(lease_id: str, payload: LeaseHoldIn, db: DB):
         for a in held.pop(consumer):
             db.delete(a)
     db.flush()
-    free, _ = _free(db, payload.exclude_hosts, payload.only_hosts)
+    free, _ = _free(db, payload.exclude_hosts, payload.only_hosts, _silent_nodes(db))
     for _n in range(payload.amount - len(held)):
         target = _roomiest(free, payload.resources)
         if target is None:
@@ -1223,9 +1218,9 @@ class ScheduleRequest(BaseModel):
 @app.post("/scheduler/select_destination")
 def select_destination(payload: ScheduleRequest, _: Gate("placement:scheduler:select"), db: DB):
     """Select best compute node for a new server based on scheduling strategy."""
-    nodes = _get_active_compute_nodes(db)
-    if not nodes:
-        # Fallback to default RP if no heartbeats registered
+    providers, reports = db.scalars(select(ResourceProvider)).all(), _reports(db)
+    if not providers:
+        # Fallback to default RP if no node is registered
         default_rp = _get_or_create_default_rp(db)
         return {
             "selected_host": default_rp.name,
@@ -1234,11 +1229,11 @@ def select_destination(payload: ScheduleRequest, _: Gate("placement:scheduler:se
         }
     
     candidates = []
-    for hb in nodes:
-        rp = db.get(ResourceProvider, hb.resource_provider_id)
-        if not rp:
+    for rp in providers:
+        hb = reports.get(rp.uuid)
+        if _silent(hb):
             continue
-        
+
         # Trait filtering
         if payload.required_traits or payload.forbidden_traits:
             rp_traits = {
@@ -1262,7 +1257,8 @@ def select_destination(payload: ScheduleRequest, _: Gate("placement:scheduler:se
         
         candidates.append({
             "rp": rp,
-            "hb": hb,
+            "host": hb.host if hb else rp.name,
+            "running_vms": hb.running_vms if hb else 0,
             "available": available,
         })
     
@@ -1277,20 +1273,20 @@ def select_destination(payload: ScheduleRequest, _: Gate("placement:scheduler:se
         candidates.sort(key=lambda c: c["available"].get("VCPU", 0))
     elif strategy == "spread":
         # Prefer node with fewest running VMs
-        candidates.sort(key=lambda c: c["hb"].running_vms)
+        candidates.sort(key=lambda c: c["running_vms"])
     elif strategy == "packed":
         # Prefer node with most used resources (fill up first)
-        candidates.sort(key=lambda c: c["hb"].running_vms, reverse=True)
+        candidates.sort(key=lambda c: c["running_vms"], reverse=True)
     else:
         # Default: memory weighted
         candidates.sort(key=lambda c: c["available"].get("MEMORY_MB", 0))
     
     selected = candidates[0]
     return {
-        "selected_host": selected["hb"].host,
+        "selected_host": selected["host"],
         "resource_provider_uuid": selected["rp"].uuid,
         "available_resources": selected["available"],
-        "running_vms": selected["hb"].running_vms,
+        "running_vms": selected["running_vms"],
         "strategy": strategy,
     }
 

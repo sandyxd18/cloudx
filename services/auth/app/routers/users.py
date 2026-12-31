@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select
 
 from ..config import ADMIN_USERNAME
 from ..db import DB
@@ -45,14 +45,14 @@ def list_users(
     limit: int = Query(default=100, ge=1, le=1000),
     marker: str | None = None,
 ):
-    q = select(User).order_by(User.created_at)
+    q = select(User)
     if scope_domain(current) is not None:
         q = q.where(User.domain_id == scope_domain(current))
     if marker:
         ref = db.get(User, marker)
         if ref:
-            q = q.where(User.created_at > ref.created_at)
-    q = q.limit(limit)
+            q = q.where(or_(User.created_at > ref.created_at, and_(User.created_at == ref.created_at, User.id > ref.id)))
+    q = q.order_by(User.created_at, User.id).limit(limit)
     return {"items": [_user_to_dict(u) for u in db.scalars(q).all()]}
 
 

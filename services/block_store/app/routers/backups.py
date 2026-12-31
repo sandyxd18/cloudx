@@ -6,11 +6,11 @@ from sqlalchemy import select
 
 from .. import clients, keys
 from ..db import DB
-from ..lookups import can_access, require_volume
+from ..lookups import can_access, name_taken, require_volume
 from ..models import Volume, VolumeBackup, new_id
 from ..schemas import BackupIn, RestoreIn
 from ..serializers import obj_to_dict
-from ..service import pick_lvm_host, refuse_while_moving, snapshot_server
+from ..service import check_volume_quota, pick_lvm_host, refuse_while_moving, snapshot_server
 
 router = APIRouter()
 
@@ -88,11 +88,19 @@ def show_backup(backup_id: str, current: UserOrInternal, db: DB):
     return _backup_to_dict(b)
 
 
-@router.delete("/backups/{backup_id}", status_code=202)
-def delete_backup(backup_id: str, current: Annotated[dict, Depends(policy.require("block-store:backup:delete"))], db: DB):
-    b = db.get(VolumeBackup, backup_id)
+def _backup(db, backup_id: str, current: dict) -> VolumeBackup:
+    """The backup, which no other request deletes or restores until the commit."""
+    b = db.get(VolumeBackup, backup_id, with_for_update=True)
     if not b or not can_access(b.project_id, current):
         raise HTTPException(status_code=404, detail=f"backup '{backup_id}' not found")
+    return b
+
+
+@router.delete("/backups/{backup_id}", status_code=202)
+def delete_backup(backup_id: str, current: Annotated[dict, Depends(policy.require("block-store:backup:delete"))], db: DB):
+    b = _backup(db, backup_id, current)
+    if name := db.scalar(select(Volume.name).where(Volume.backup_id == b.id, Volume.status == "creating").order_by(Volume.created_at).limit(1)):
+        raise HTTPException(status_code=409, detail=f"volume '{name}' is being made from the backup; wait for it, or delete it")
     b.status = "deleting"
     db.commit()
     keys.release(db, b.encryption_key_id, backup_id=b.id)  # a volume, snapshot or other backup may still need the key
@@ -106,22 +114,25 @@ def delete_backup(backup_id: str, current: Annotated[dict, Depends(policy.requir
 @router.post("/backups/{backup_id}/restore", status_code=202)
 def restore_backup(backup_id: str, payload: RestoreIn, current: Annotated[dict, Depends(policy.require("block-store:backup:restore"))], db: DB):
     """Restore a backup into a new volume."""
-    b = db.get(VolumeBackup, backup_id)
-    if not b or not can_access(b.project_id, current):
-        raise HTTPException(status_code=404, detail=f"backup '{backup_id}' not found")
+    b = _backup(db, backup_id, current)
     if b.status != "available":
         raise HTTPException(status_code=409, detail=f"backup not available (status={b.status})")
+    name, project_id = payload.name or f"restore-{b.name}", current.get("project_id")
+    if name_taken(db, Volume, name, project_id):
+        raise HTTPException(status_code=409, detail=f"volume '{name}' already exists")
+    check_volume_quota(db, project_id, 1, b.size_gb)
 
     new_vol_id = new_id()
     vol = Volume(
         id=new_vol_id,
-        name=payload.name or f"restore-{b.name}",
+        name=name,
+        backup_id=b.id,
         size_gb=b.size_gb,
         status="creating",
         backend=b.backend,
         host=pick_lvm_host(db) if b.backend == "lvm" else None,
         volume_type=payload.volume_type,
-        project_id=current.get("project_id"),
+        project_id=project_id,
         encryption_key_id=b.encryption_key_id,  # the same container, so the same key
         bootable=bool(b.bootable),  # NULL: a backup made before it kept the flag (os-set_bootable sets it)
         image_id=b.image_id,
