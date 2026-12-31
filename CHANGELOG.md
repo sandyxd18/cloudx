@@ -4,6 +4,10 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.49 (2026-12-31)
+
+Security: `GET /ovn/show` of networking-api answered without a login and showed the networks and addresses of every project; it needs an admin now. No schema change. See `docs/releases/v1.0.49.md`.
+
 ## 1.0.48 (2026-12-30)
 
 ED25519 private keys that CloudX makes work with every version of OpenSSH that knows this type; many refused them. No schema change. Keys that you have already can be converted: see `docs/releases/v1.0.48.md`.
