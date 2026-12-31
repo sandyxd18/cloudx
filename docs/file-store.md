@@ -142,7 +142,7 @@ cloudx file-store snapshot delete monday
 
 ### Smaller
 
-`cloudx file-store share shrink data 2` checks the file system, makes it smaller, and cuts the disk. The clients wait meanwhile: seconds for a small share, longer for one with many files. When the files do not fit, the share stays as it was and says so in `status_reason`.
+`cloudx file-store share shrink data 2` checks the file system, makes it smaller, and cuts the disk. The clients wait meanwhile: seconds for a small share, longer for one with many files. A file that is open stays open, but a lock on it is lost: the program that held it gets `Input/output error` for that file and has to open it again. Growing, copying and snapshots keep locks. When the files do not fit, the share stays as it was and says so in `status_reason`.
 
 ### Quotas
 

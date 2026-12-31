@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, delete, false, func, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from shared.db import database_away
 from shared.domain import owns, visible_projects
 from shared.auth_middleware import CurrentUser
 from shared.internal import internal_headers
@@ -293,6 +294,8 @@ def _job(sid: str, run_id: str, api=None):
                 return
             except Exception as exc:  # best-effort: the reason goes to the owner
                 log.exception("stack %s", sid)
+                if database_away(exc):   # the run goes on where it was, when it has been silent for a while: recover_stuck_stacks
+                    return
                 db.rollback()
                 if s := db.get(Stack, sid):
                     _done(db, s, f"{verb}_FAILED", str(exc) or type(exc).__name__)

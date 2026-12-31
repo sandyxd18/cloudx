@@ -40,7 +40,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from shared.db import make_engine
+from shared.db import database_away, make_engine
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
@@ -650,6 +650,7 @@ def main():
         queue_name="conductor",
         handlers=HANDLERS,
         rabbitmq_url=RABBITMQ_URL,
+        again=database_away,
     )
     consumer.run()
 
