@@ -24,6 +24,9 @@ jobs:
       # Zones are signed and checked with the tools of BIND; without them those tests skip
       - name: Install bind9-utils
         run: sudo apt-get install -y bind9-utils
+      # Invoices are printed with Pango; without it those tests skip
+      - name: Install Pango
+        run: sudo apt-get install -y libpangoft2-1.0-0 libharfbuzz-subset0
       - name: Lint (undefined names, unused and redefined imports)
         run: ruff check services cli tests --select F401,F811,F821,F841 --exclude "node_modules,migrations/versions"
       # Unit tests only: tests/live needs a running CloudX lab and is skipped without --live.

@@ -28,6 +28,7 @@ frontend = "nginx"
 user = "cloudx"
 catalog = "billing"
 roles = ["controller"]
+recommends = ["libpangoft2-1.0-0", "libharfbuzz-subset0", "fonts-dejavu-core"]   # invoices as PDF; without them they are HTML
 
 [[unit]]
 name = "billing-worker"

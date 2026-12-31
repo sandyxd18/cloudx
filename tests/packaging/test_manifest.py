@@ -97,7 +97,8 @@ def test_tools_of_optional_features_are_recommendations(units):
     by = _by_name(units)
     assert by["auth-api"].recommends == ("xmlsec1",) and by["auth-api"].depends == ()
     assert by["compute-worker"].recommends == ("dosfstools", "mtools")   # a vfat config drive
-    assert all(u.recommends == () for u in units if u.name not in ("auth-api", "compute-worker"))
+    assert by["billing-api"].recommends == ("libpangoft2-1.0-0", "libharfbuzz-subset0", "fonts-dejavu-core")   # WeasyPrint loads them
+    assert all(u.recommends == () for u in units if u.name not in ("auth-api", "compute-worker", "billing-api"))
 
 
 def test_package_and_unit_file_names(units):

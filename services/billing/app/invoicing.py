@@ -23,6 +23,7 @@ from .models import Invoice, InvoiceItem, now, utc
 
 try:
     from weasyprint import HTML
+    from weasyprint.urls import URLFetcher
     WEASYPRINT_AVAILABLE = True
 except (ImportError, OSError):
     WEASYPRINT_AVAILABLE = False
@@ -254,18 +255,19 @@ def get_invoice(user: CurrentUser, invoice_id: int, db: DB):
 PAGE = Environment(autoescape=True).from_string((Path(__file__).parent / "invoice.html").read_text())   # names are what users typed
 
 
-def _no_fetch(url: str, *_, **__):
-    raise ValueError("an invoice loads nothing")
+PDF_LINES = 1000   # about 3 seconds and 100 MB; three times as many take three times that of both
 
 
 @router.post("/billing/invoices/{invoice_id}/pdf")
 def generate_invoice_pdf(user: CurrentUser, invoice_id: int, db: DB):
     inv = _own_invoice(db, user, invoice_id)
     html = PAGE.render(invoice=inv, money=lambda n: f"{inv.currency} {n:,.2f}", number=lambda n: f"{n:,.4f}".rstrip("0").rstrip("."))
-    if WEASYPRINT_AVAILABLE:
-        pdf_bytes = HTML(string=html, url_fetcher=_no_fetch).write_pdf()
-        return {"invoice_id": invoice_id, "pdf_base64": base64.b64encode(pdf_bytes).decode()}
-    return {"invoice_id": invoice_id, "html": html, "note": "weasyprint not available, returning HTML"}
+    if not WEASYPRINT_AVAILABLE:
+        return {"invoice_id": invoice_id, "html": html, "note": "weasyprint not available, returning HTML"}
+    if len(inv.items) > PDF_LINES:
+        return {"invoice_id": invoice_id, "html": html, "note": f"more than {PDF_LINES} lines, returning HTML"}
+    pdf_bytes = HTML(string=html, url_fetcher=URLFetcher(allowed_protocols=())).write_pdf()   # an invoice loads nothing
+    return {"invoice_id": invoice_id, "pdf_base64": base64.b64encode(pdf_bytes).decode()}
 
 
 @router.get("/billing/invoices/{invoice_id}/csv")
