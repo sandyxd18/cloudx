@@ -2,7 +2,7 @@
 
 This page takes a running 1.0 cloud to 2.0.0: what to look at first, the steps, and what is different afterwards. What is new is in [releases/v2.0.0.md](releases/v2.0.0.md).
 
-Servers, their networks and network load balancers go on during the upgrade. The APIs and the dashboard are away for about a minute on a single machine. There is no way back but the backup of step 2.
+Servers, their networks and load balancers go on during the upgrade. The APIs and the dashboard are away for about a minute on a single machine; with several controllers the others answer meanwhile. There is no way back but the backup of step 2.
 
 ## Before you start
 
@@ -58,6 +58,28 @@ SQL
    Services that need the new schema stop and start again until `db sync` has run; that is expected. `db sync` runs once for the whole cloud.
 
 4. **The other controllers**, one after the other and without a pause: the same without `db sync`. A controller that still runs 1.0 does not find objects that a new one stored, and does not know the new schema.
+
+   **Behind HAProxy** (steps 3 and 4), take a controller out before you install on it, and let it back in when all its services answer:
+
+   ```bash
+   sudo systemctl stop nginx        # HAProxy sends the requests to the others after 9 seconds
+   sleep 10
+   # ... install, "db sync" on the first one, systemctl restart 'cloudx-*' ...
+   for s in /run/cloudx/*.sock; do
+     until curl -fsS -m 5 -o /dev/null --unix-socket "$s" http://x/health; do sleep 2; done 2>/dev/null; echo "$s"
+   done
+   sudo systemctl start nginx
+   ```
+
+   The dashboard, the object store and the metadata API do not go through nginx. An HAProxy file that was made with 1.0 looks only at whether their port is open, and does not try a second controller when the first one cannot answer. Make the file again with `cloudx-manage ha render` and copy `conf.d/api.cfg` to the controllers before the upgrade, or add these lines to each `listen` block with `mode http`, then `sudo systemctl reload haproxy`:
+
+   ```
+       option httpchk GET /health
+       http-check expect status 200
+       option redispatch 1
+       http-request disable-l7-retry unless METH_GET
+       retry-on conn-failure empty-response 502
+   ```
 
 5. **The compute and storage nodes**, one after the other: the same without `db sync`. Until then `cloudx hypervisor list` shows them as `unknown`; they are used as before. The servers on them keep running.
 
@@ -151,4 +173,16 @@ On 2026-12-31, twice, on one machine with everything on it, filled with 1.0.48: 
 
 All rows and all answers of the APIs were compared before and after: nothing was lost, and what differs is in the tables above. Afterwards servers were made, started and restarted, volumes restored from a snapshot and from a backup of 1.0, the encrypted volume was moved to another server, and every page of the dashboard was opened as a member and as an admin.
 
-Single parts of 2.0 were also upgraded one controller at a time on a lab with three controllers and two compute nodes while 2.0 was made. **Not tried:** the whole upgrade on such a cloud, and with a running Kubernetes cluster, a file share, a VPN tunnel or a database instance.
+The same day a cloud with three controllers and two compute nodes was upgraded node by node, with a Kubernetes cluster, a PostgreSQL instance, a share that an NFS client wrote to, load balancers of both kinds and servers running on it. It came from a development version of 2.0, so the packages, the restarts and the order were tried there, and the step from 1.0 only on the single machine.
+
+| | Measured |
+|---|---|
+| The whole upgrade | 19 minutes: 2 to 3 for each controller, 1 to 2 for each compute node |
+| Servers | the same QEMU processes; 6178 pings to a floating IP, none lost |
+| Load balancers | 14144 requests, none failed; longest pause 0.4 seconds |
+| Kubernetes API of the cluster | 2455 requests, none failed |
+| The share | 3975 writes, no error |
+| APIs, through HAProxy | 4 to 12 of about 2350 requests failed for each API, nearly all while the first controller was upgraded with the HAProxy file of before and with nginx running. With the lines above: no more `502`, 15 requests that took 10 to 23 seconds. With nginx stopped too: one |
+| Dashboard | away for 41 seconds with the first controller; not with the other two |
+
+**Not tried:** a cloud with several controllers that comes from 1.0, and a VPN tunnel during the upgrade.

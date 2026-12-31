@@ -376,13 +376,14 @@ def _node_port(inv: Inventory, port: int) -> int:
 def _api_listeners(inv: Inventory) -> str:
     blocks = []
     for unit in sorted(inv.apis, key=lambda u: APIS[u][1]):
-        _, port, _, frontend = APIS[unit]
+        port = APIS[unit][1]
         body = [f"bind {inv.vip}:{port}", "mode http", "option httplog", "option forwardfor",
                 "timeout client 1h", "timeout server 1h"]
         if unit == "dashboard":
             body.append("balance source")   # a session lives in the memcached of the controller that served the login
-        if frontend == "nginx":
-            body += ["option httpchk GET /health", "http-check expect status 200"]
+        body += ["option httpchk GET /health", "http-check expect status 200",
+                 # a controller that is being upgraded answers 502 or refuses, until the checks notice: another one takes the request
+                 "option redispatch 1", "http-request disable-l7-retry unless METH_GET", "retry-on conn-failure empty-response 502"]
         body += ["default-server inter 3s fall 3 rise 2", *_servers(inv, _node_port(inv, port))]
         blocks.append(_listen(f"api_{port}_{unit.removesuffix('-api').replace('-', '_')}", body))
     return _HEAD + "\n".join(blocks)

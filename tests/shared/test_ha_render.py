@@ -207,8 +207,16 @@ def test_the_api_listeners_follow_the_frontend_of_each_unit(split):
     assert "bind 172.20.0.170:8005" in auth and "option httpchk GET /health" in auth
     assert "server ctl02 172.20.0.172:8005 check" in auth      # API backends stay on the management network
     assert "balance source" in blocks["api_8080_dashboard"]
-    assert not any("httpchk" in line for line in blocks["api_8080_dashboard"] + blocks["api_8775_metadata"])
+    # a port that listens while the program behind it still starts is not a healthy one, with or without nginx in front
+    assert all("option httpchk GET /health" in b and "http-check expect status 200" in b for b in blocks.values())
     assert list(blocks) == sorted(blocks, key=lambda n: int(n.split("_")[1]))
+
+
+def test_a_request_that_one_controller_cannot_take_goes_to_another(split):
+    """While a controller is upgraded nginx answers 502 for each API that restarts, and HAProxy sees that only after some seconds."""
+    for name, block in listeners(split, "ctl01/etc/haproxy/conf.d/api.cfg").items():
+        assert "option redispatch 1" in block and "retry-on conn-failure empty-response 502" in block, name
+        assert "http-request disable-l7-retry unless METH_GET" in block, name   # anything else may have been done already
 
 
 def test_haproxy_reads_the_conf_d_directory(files):
