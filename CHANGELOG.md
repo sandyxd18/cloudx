@@ -4,6 +4,234 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
+## 1.0.49 (2026-12-31)
+
+Security: `GET /ovn/show` of networking-api answered without a login and showed the networks and addresses of every project; it needs an admin now. No schema change. See `docs/releases/v1.0.49.md`.
+
+## 1.0.48 (2026-12-30)
+
+ED25519 private keys that CloudX makes work with every version of OpenSSH that knows this type; many refused them. No schema change. Keys that you have already can be converted: see `docs/releases/v1.0.48.md`.
+
+## 1.0.47 (2026-12-30)
+
+Scaling groups: one reason makes one server, also with several workers or users, and a group knows which of its servers still exist. No schema change. See `docs/releases/v1.0.47.md`.
+
+- Scaling by hand keeps the load balancer pool right, and no server is removed while the CPU of another one is not known.
+
+## 1.0.46 (2026-12-30)
+
+Security groups: ports are made and deleted much faster on a cloud with many groups, and the rules in OVN stay those of the database. No schema change. See `docs/releases/v1.0.46.md`.
+
+- A port only touches its own groups, the rules of a group are replaced in one transaction, and a rule that OVN does not take is not stored.
+
+## 1.0.45 (2026-12-29)
+
+Fixes for ports and volumes that stayed behind when something failed or was deleted midway. No schema change. See `docs/releases/v1.0.45.md`.
+
+- A port that OVN could not finish, the port of a deleted server when networking was slow, and a volume that was deleted while it was still being made.
+
+## 1.0.44 (2026-12-29)
+
+Fixes for database instances, one of them a security fix. No schema change. Change the admin password of existing instances: see `docs/releases/v1.0.44.md`.
+
+- The admin password could be read by every member of the project in the container or the user data of the server.
+- Slow servers and large restores, a backup that is being restored, a restart during a backup, servers that stopped or died, the first login to MariaDB, and names.
+
+## 1.0.43 (2026-12-29)
+
+A security fix for network load balancers. No schema change. See `docs/releases/v1.0.43.md`.
+
+- A router could answer on its external network for the private address of a network load balancer.
+
+## 1.0.42 (2026-12-26)
+
+Fixes Kubernetes clusters, the quota and room for a resize, the size of volume copies, and idle database connections. Contains 1.0.41, which was tagged but never published.
+Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate k8s_engine`) for `k8s_engine` (0003) before the new service handles requests. See `docs/releases/v1.0.42.md`.
+
+### Fixed
+- A Kubernetes cluster that was made smaller could not grow again, and stayed in `SCALING`.
+- The servers of a Kubernetes cluster did not start K3s again after a reboot. Clusters made before have to be made again.
+- The dashboard could not make a Kubernetes cluster.
+- A cluster whose nodes were ready after the timeout stayed in `ERROR`.
+- A cluster accepted a number of masters other than one, names that no server can have, and the template of another project.
+- A resize was checked against neither the quota nor the room on the node, and unshelving a server was not checked against the quota.
+- A volume made from a snapshot or another volume with a larger size kept the size of its source on Ceph and NFS.
+- The services kept so many idle connections that three controllers with all services came close to the limit of PostgreSQL.
+
+## 1.0.40 (2026-12-25)
+
+Fixes project quotas. No schema change. See `docs/releases/v1.0.40.md`.
+
+### Fixed
+- Making a volume larger was not checked against the quota.
+- Requests at the same moment could all get the last place of a project: servers, volumes, networks and what belongs to them, zones and recordsets.
+- A volume has its old size back when it cannot be extended, and does not stay in `extending` when no worker can be asked.
+
+## 1.0.39 (2026-12-25)
+
+Fixes instance HA, stacks, scaling groups, containers, databases and Kubernetes clusters. Upgrade first if you use instance HA or stacks: both could lose data.
+Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate database`) for `database` (0005) before the new service handles requests. See
+`docs/releases/v1.0.39.md`.
+
+### Fixed
+- An ha-api that was cut off from the network took every compute node for dead; a recovery that was interrupted was never finished.
+- An update of a stack could delete a volume or a server with its data. It is refused now.
+- Failed stacks, scaling groups and databases left servers and volumes behind, and a scaling group could grow without end.
+- A restart of one orchestration-api or database-api failed the work of the others.
+- Servers created at the same moment could be given the same free memory of a node.
+- One image pull held up every container of the node, containers that end were restarted without end, and their output had no limit.
+- A short outage ended the creation of a Kubernetes cluster, and a refused scale stayed in `SCALING`.
+- With two access rules for one address of a share, the wide one could win.
+
+## 1.0.38 (2026-12-24)
+
+Fixes the file store: a share could stop working because of another share. Schema change: run `cloudx-manage db sync` (or
+`cloudx-db-migrate file_store`) for `file_store` (0003) before the new service handles requests. See `docs/releases/v1.0.38.md`.
+
+### Fixed
+- Adding or deleting a share could renumber the others: VMs that had one mounted got `Stale file handle`, and the new share was not served.
+- One failed listing of the disks took all shares of the node away for a few seconds.
+- A share that did not mount held up the changes of its share network, deleted access rules included.
+- A share that could not grow was no longer served.
+- A share is `available` only once NFS-Ganesha exports it, and one in `error` recovers by itself.
+
+## 1.0.37 (2026-12-24)
+
+A security release for clouds that run the DNS service. Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate dns`) for `dns` (0002)
+before the new service handles requests. Zones that exist keep being served; an admin should look at them once, see `docs/releases/v1.0.37.md`.
+
+### Security
+- The resolver of the platform, which all VMs ask, served every zone that anybody made. It now needs to know that the name is its project's.
+- A zone could be made above or below a zone of another project. Now 409; reverse zones and domains above the platform's are for admins.
+- Every user could list the names and private addresses of all projects in the platform's zones.
+
+### Added
+- `cloudx dns zone verify`, `cloudx dns zone trust` and `cloudx dns zone list --proof`.
+
+## 1.0.36 (2026-12-24)
+
+A security release for clouds that use load balancers. No schema change. A listener that uses the certificate of another load balancer is not served
+any more; see `docs/releases/v1.0.36.md` for how to find them.
+
+### Security
+- `SSL_DN_FIELD` rules of a listener with optional client certificates also looked at certificates that its CA had not signed.
+- A new CRL, CA or certificate did not take effect until haproxy was loaded again for another reason.
+- A listener accepted a certificate of another load balancer, also of another project.
+- OVN's health checks of an NLB could go to a server of another project with the same address. Existing NLBs are corrected after the upgrade.
+
+### Fixed
+- `pool sync` emptied the pool when compute-api did not answer, and set the port of every member to 80.
+- An HTTPS listener of an ALB without a certificate answered plain HTTP. It is now refused (400).
+
+## 1.0.35 (2026-12-23)
+
+For clouds that use billing: the monthly invoices were never made, and usage was deleted after 90 days although it was on no invoice. After the
+upgrade the invoices of past months appear. No schema change, see `docs/releases/v1.0.35.md`.
+
+### Fixed
+- billing-worker made no monthly invoices. They are now made for every project that has usage, and months that were missed are made up for.
+- Usage records are deleted in whole months, and only after the invoices of those months were made.
+- An invoice made during its month kept the real one from being made. A month that is not over is now refused (422), and drafts that were made
+  too early are completed.
+- When a service did not answer, the usage of that hour was lost. The worker tries again after a minute and bills the hours that it missed.
+
+### Changed
+- An invoice has one line per resource and rate, not one per hour.
+
+## 1.0.34 (2026-12-23)
+
+For clouds that use scaling groups: their cooldowns did not hold. No schema change, see `docs/releases/v1.0.34.md`.
+
+### Fixed
+- A scaling group grew or shrank by a server every 30 seconds until its maximum or minimum, whatever its cooldowns were, because
+  orchestration-worker did not learn when the group was scaled last.
+
+## 1.0.33 (2026-12-23)
+
+For clouds with more than 200 servers: volumes that a running server uses could be marked as available, and then be deleted or attached
+elsewhere. Upgrade before anybody deletes or attaches volumes, and check your volumes as in `docs/releases/v1.0.33.md`. No schema change.
+
+### Fixed
+- block-store-api took the volumes of all but the 200 oldest servers for orphans, whenever somebody listed volumes, and marked them available.
+- billing-worker and telemetry-worker saw only the 200 oldest servers, and dns-worker the 1000 oldest: the others were not billed, had no
+  metrics and no DNS name.
+- `cloudx server list` and the dashboard show all servers of a user, not the 200 oldest.
+
+## 1.0.32 (2026-12-23)
+
+An urgent security release: every user who could log in to the dashboard could get a root shell on the controller. Upgrade the dashboard at
+once, or stop it until you can. No schema change; XShell and XIDE are off after the upgrade, see `docs/releases/v1.0.32.md`.
+
+### Security
+- XShell gave every user root on the controller that serves the dashboard, with the keys of the cloud in its environment. XShell and XIDE are
+  now off unless the operator turns them on (`xshell_enabled`, `xide_enabled`), and for system admins only.
+- The name of an XIDE workspace could be any path, so every user could have the dashboard delete any directory of the controller, as root.
+- The live event feed of the dashboard (`/ws/events`) needed no login and carried the events of every project. It now checks the login and
+  sends a user only the events of the own project.
+
+## 1.0.31 (2026-12-22)
+
+A security release: an uploaded image could bring a file of the compute or storage node with it, and image imports and webhooks could be
+led to addresses inside the cloud. No schema change; read "Before you upgrade" in `docs/releases/v1.0.31.md` if you import images or
+send webhooks inside your own network.
+
+### Security
+- A qcow2 with a backing or data file, or a VMDK that names its extents, made the worker (root) copy the named file of its node into the
+  user's volume or server disk. Such an image is now refused at upload, at import, and on every node that uses it.
+- `POST /v2/tasks` downloaded images from any address the controller can reach. Webhooks were checked when subscribed, but not when
+  sent, and followed redirects. Both now go to public addresses only, checked at the moment of the request, or to the networks in the
+  new setting `outbound_allowed_networks`. Webhooks no longer follow redirects.
+
+## 1.0.30 (2026-12-22)
+
+A security release: a page uploaded to a bucket could act with the dashboard login of whoever opened it. No schema change; see `docs/releases/v1.0.30.md`.
+
+### Security
+- The dashboard showed the objects of a bucket (`/storage/<bucket>/<key>`) as pages of its own, so a script in an uploaded HTML or SVG file could read
+  the login token of a user who opened the link. The dashboard now sends everything under `/storage/` and `/api/`, and object-store every object, with
+  `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`.
+
+## 1.0.29 (2026-12-22)
+
+Adds `anti_spoofing = enforce | audit | off` (default `off`: nothing changes until it is set) so that a guest can only send with its own MAC, fixed IPs and allowed address pairs, and `cloudx-manage networking spoof-audit` to see what `enforce` would drop. No schema change; see `docs/releases/v1.0.29.md` and `docs/anti-spoofing.md`.
+
+### Added
+- OVN `port_security` for server ports (`enforce`), a logging-only mode (`audit`) and the command above. `networking-api` applies the mode at start-up and every five minutes.
+
+## 1.0.28 (2026-12-21)
+
+A security release: keypairs had no owner, a floating IP could be put on another project's server, any
+project could change or delete the external network, and a port could take an address in use on it. Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate compute`) for `compute` (0006) before the new compute-api handles requests; see `docs/releases/v1.0.28.md`.
+
+### Security
+- Every user saw every keypair and any member could delete any of them, so a member could replace another user's `deploy` keypair with
+  their own public key and log in to the victim's next server. A keypair now belongs to the user who made it; other users get 404. Admins
+  name a user with `user_id` (`--user` in the CLI); a domain admin may do so inside its domain. Existing keypairs go to the one user who
+  created servers with them; the others are left to admins.
+- A member could associate a floating IP with another project's server or port, by id or by name, and give it a public address the member
+  controls. The port must now be one the caller can see, and a server name is matched exactly in the caller's project.
+- Every project that saw a network could delete it or make subnets on it: the external network, which everyone sees, and networks shared by an
+  RBAC entry. A subnet on the external network also overwrote its CIDR, gateway and floating IP pool. Now 403 for anyone but the network's
+  project and admins.
+- A port on the external network could be made with the address of another project's floating IP or router gateway, asked for by hand or
+  by accident, because ports and floating IPs were allocated without looking at each other. Every address there has one holder now (409).
+- Any project could set `allowed_address_pairs` on its port in a shared or external network, so that OVN answered for another project's
+  address. Pairs and turning port security off are now for the network's project and admins (403), as in Neutron.
+- `POST /floating-ips` took any `floating_ip` when no network was named, also an address in use. `external_network` is required now.
+
+### Fixed
+- Without `router`, a floating IP went through the oldest router of the cloud instead of the one on the server's subnet; `router` may be left
+  out now, and one that does not serve the port is refused (409). Moving a floating IP left its NAT rule on the old router.
+
+## 1.0.27 (2026-12-17)
+
+A data-loss fix for clouds that keep images on CephFS (or another shared file system) and upload with `convert_to=raw`. No schema change; see `docs/releases/v1.0.27.md`.
+
+### Fixed
+- `convert_to=raw` (`cloudx image upload --convert-to raw`, `POST /images`, `POST /images/import-path`): qemu-img wrote the raw file into the
+  image store, and on CephFS the data next to its holes read back as zeros once the page cache was dropped. The raw file is now written in
+  `IMAGE_CONVERT_DIR` (default `/var/lib/cloudx/image-convert`) on the image-api node and copied into the store byte by byte.
+
 ## 1.0.26 (2026-12-08)
 
 A security release for clouds that run the object store or event webhooks. Schema change: run `cloudx-manage db sync` (or `cloudx-db-migrate object_store`) for `object_store` (0002) before the new service handles requests; see `docs/releases/v1.0.26.md`.
