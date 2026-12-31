@@ -46,6 +46,17 @@ def api_post(url: str, payload: dict, caller: dict | None = None):
     return response.json()
 
 
+def api_put(url: str, payload: dict):
+    """PUT to a peer service as the internal caller."""
+    try:
+        response = requests.put(url, json=payload, headers={"Content-Type": "application/json", **internal_headers()}, timeout=30)
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if response.status_code >= 400:
+        raise HTTPException(status_code=response.status_code, detail=response_detail(response))
+    return response.json()
+
+
 def api_delete(url: str, payload: dict | None = None):
     try:
         requests.delete(url, json=payload, headers={"Content-Type": "application/json", **internal_headers()}, timeout=20)

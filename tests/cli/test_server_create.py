@@ -89,3 +89,13 @@ def test_ipv6_and_several_networks_go_together(monkeypatch):
     res = _create("net-a", "net-b", extra=("--ipv6",))
     assert res.exit_code == 0, res.output
     assert calls[0][2]["ipv6"] is True and calls[0][2]["networks"] == ["net-b"]
+
+
+def test_ports_that_are_there_already(monkeypatch):
+    calls = _capture(monkeypatch)
+    args = ["server", "create", "vm", "--image", "i"]
+    assert CliRunner().invoke(cli, [*args, "--port", "p1", "--port", "p2"]).exit_code == 0
+    assert CliRunner().invoke(cli, [*args, "--port", "p1", "--network", "a", "--network", "b"]).exit_code == 0
+    assert [(c[2].get("network"), c[2]["networks"]) for c in calls] == [(None, [{"port": "p1"}, {"port": "p2"}]), ("a", ["b", {"port": "p1"}])]
+    res = CliRunner().invoke(cli, args)
+    assert res.exit_code == 2 and "--network or a --port" in res.output and len(calls) == 2

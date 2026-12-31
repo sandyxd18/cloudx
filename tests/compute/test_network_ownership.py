@@ -111,12 +111,17 @@ def env(monkeypatch, tmp_path):
         seen["released"].append(url.rsplit("/", 1)[1])
         return Reply(200, {})
 
+    def fake_put(url, headers=None, json=None, timeout=None, **kw):
+        assert url.startswith(NET_URL), url
+        return to_networking("PUT", url, headers, json)
+
     from importlib import import_module
 
     servers = import_module("services.compute.app.routers.servers")
     monkeypatch.setattr(servers, "_check_project_quota", lambda *a, **k: None)  # asks auth-api, not what is tested here
     monkeypatch.setattr(requests, "get", fake_get)
     monkeypatch.setattr(requests, "post", fake_post)
+    monkeypatch.setattr(requests, "put", fake_put)
     monkeypatch.setattr(requests, "delete", fake_delete)
     monkeypatch.setattr(svc.clients, "block_get", lambda path, caller=None: dict(VOLUME))
     monkeypatch.setattr(svc.clients, "block_delete", lambda path: seen["block_deletes"].append(path))
@@ -130,7 +135,7 @@ def env(monkeypatch, tmp_path):
         who.clear()
         who.update(identity)
 
-    return type("Env", (), {"svc": svc, "net": net, "client": TestClient(svc.app), "seen": seen,
+    return type("Env", (), {"svc": svc, "net": net, "net_client": net_client, "client": TestClient(svc.app), "seen": seen,
                             "as_": staticmethod(as_)})
 
 
@@ -395,11 +400,12 @@ def test_add_server_port_asks_networking_as_the_caller(env):
 
     env.client.post("/servers/srv1/ports", json={"port": "port-free"})
 
-    (_, url, headers), (_, hosts_url, hosts_headers) = env.seen["net_calls"]
+    (_, url, headers), (_, hosts_url, hosts_headers), (bind, bind_url, bind_headers) = env.seen["net_calls"]
     assert url == "/ports/port-free"
     assert headers["X-Caller-Claims"] == on_behalf_headers(OTHER)["X-Caller-Claims"]
     # then, as compute itself, which hosts reach the port's segment
     assert hosts_url.startswith("/internal/segment-hosts") and "X-Caller-Claims" not in hosts_headers
+    assert (bind, bind_url) == ("PUT", "/internal/ports/port-free/binding") and "X-Caller-Claims" not in bind_headers
 
 
 def test_add_server_port_refuses_a_port_another_live_server_lists_as_an_extra_port(env):

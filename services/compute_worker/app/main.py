@@ -930,7 +930,7 @@ def handle_delete_instance(args: dict) -> None:
             port_ids.extend([p for p in extra_port_ids.split(",") if p.strip()])
         for pid in port_ids:
             if pid:
-                _delete_port(f"{networking_url}/internal/ports/{pid}")
+                _delete_port(f"{networking_url}/internal/ports/{pid}?device_id={server_id}")   # one that was there before the server stays
 
         # 4. Update status via conductor
         conductor_update_server(server_id, {
@@ -1310,6 +1310,8 @@ def handle_detach_port(args: dict) -> None:
         log.info("port detached from %s", server_id)
     except Exception as exc:
         log.error("detach_port %s failed: %s", server_id, exc, exc_info=True)
+    if (url := args.get("_networking_url")) and (pid := (args.get("port") or {}).get("id")):   # now another server can have it
+        _delete_port(f"{url}/internal/ports/{pid}/binding?device_id={server_id}")
 
 
 def handle_shelve(args: dict) -> None:

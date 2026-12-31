@@ -217,7 +217,7 @@ def resolve_association_port(db: Session, current: dict, payload: FloatingIPAsso
         return require_owned(current, db, Port, payload.port, "port")
     if not payload.server:
         raise HTTPException(status_code=400, detail="floating IP association requires --server or --port")
-    seen = scope(select(Port), Port, current).order_by(Port.created_at)
+    seen = scope(select(Port), Port, current).order_by(Port.keep, Port.created_at)   # one made for the server, before one that it was given
     port = db.scalar(seen.where(Port.device_id == payload.server))
     if port:
         return port

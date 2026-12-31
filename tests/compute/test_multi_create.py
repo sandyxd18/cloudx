@@ -68,7 +68,7 @@ def cloud(env, monkeypatch):
     monkeypatch.setattr(servers, "_check_project_quota", quota)
     monkeypatch.setattr(svc.clients, "api_get", get)
     monkeypatch.setattr(svc.clients, "api_post", post)
-    monkeypatch.setattr(svc.clients, "api_delete", lambda url, payload=None: c.ports.pop(url.rsplit("/", 1)[1], None))
+    monkeypatch.setattr(svc.clients, "api_delete", lambda url, payload=None: c.ports.pop(url.rsplit("/", 1)[1].split("?")[0], None))
     monkeypatch.setattr(svc.clients, "block_post", block_post)
     monkeypatch.setattr(svc.clients, "block_delete", lambda path: c.volumes.pop(path.rsplit("/", 1)[1], None))
     monkeypatch.setattr(svc.clients, "cast_to_worker", cast)

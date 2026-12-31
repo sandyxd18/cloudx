@@ -184,8 +184,9 @@ def test_a_named_target_that_does_not_reach_is_refused_and_nothing_changes(movin
 
 
 @pytest.mark.parametrize("reach,status", [(["node-2"], 409), (["node-1"], 200), (None, 200)])
-def test_a_port_is_attached_only_where_the_servers_host_reaches_it(moving, reach, status):
+def test_a_port_is_attached_only_where_the_servers_host_reaches_it(moving, reach, status, monkeypatch):
     svc, client, state, _ = moving
+    monkeypatch.setattr(svc.clients, "api_put", lambda url, body: {"id": "extra", **body})
     state["reach"] = reach
     test_live_migrate._server(svc)
 

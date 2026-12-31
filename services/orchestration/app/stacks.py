@@ -7,6 +7,7 @@ auth-api, through a trust that lives as long as the run.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -15,11 +16,12 @@ import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Any
 
 import requests
 from fastapi import APIRouter, Body, HTTPException, Request
-from pydantic import BaseModel, Field
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, delete, false, func, select, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -28,6 +30,7 @@ from shared.auth_middleware import CurrentUser
 from shared.internal import internal_headers
 
 from . import engine as eng
+from . import signals
 from .main import DB, Base, SessionLocal
 
 router = APIRouter()
@@ -86,6 +89,24 @@ class StackEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class Handle(Base):   # an address that a server calls, see signals.py
+    __tablename__ = "orchestration_signal_handles"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+
+
+class Signal(Base):
+    __tablename__ = "orchestration_signals"
+    handle_id: Mapped[str] = mapped_column(String(64), ForeignKey("orchestration_signal_handles.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    data: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+
+
 class StackIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     template: dict | str
@@ -99,7 +120,7 @@ class StackUpdate(BaseModel):
     rollback: bool = True   # an update that fails is taken back
 
 
-MASK = "******"   # what is shown of a hidden parameter; sent back, it means the value that it has
+MASK = eng.MASK   # what is shown of a hidden parameter; sent back, it means the value that it has
 
 
 def _run(fn):  # tests replace this with an inline call
@@ -154,12 +175,25 @@ class Run:
             raise Taken
         return row.run_cancel
 
-    def call(self, *a, **k):
+    def go_on(self) -> None:
+        """Raises when the run is to end."""
         if STOPPING.is_set():   # not in check_mine: what was done just now is still recorded
             raise Taken
         if self.check_mine() and self.cancellable:
             raise eng.ResourceFailure("cancelled by a user")
+
+    def call(self, *a, **k):
+        self.go_on()
         return self.inner.call(*a, **k)
+
+    @contextmanager
+    def part(self, halt: threading.Event):
+        """For one of several resources that are worked on at the same time: a session and notes of its own. `halt` is set when
+        another one failed, for what may wait long."""
+        with SessionLocal() as db:
+            mine = copy.copy(self)
+            mine.db, mine.halt = db, halt
+            yield mine
 
 
 def _auth(method: str, path: str, **kw) -> dict:
@@ -177,6 +211,10 @@ def _trust(authorization: str) -> str | None:
     except Exception as exc:  # best-effort: the run goes on without, and ends with this process
         log.warning("no trust for the run of a stack: %s", exc)
         return None
+
+
+def _renewed(trust_id: str) -> str:
+    return "Bearer " + _auth("POST", f"/internal/trusts/{trust_id}/token", json=SERVICE, headers=internal_headers())["token"]
 
 
 def _end_trust(trust_id: str | None) -> None:
@@ -241,12 +279,13 @@ def _job(sid: str, run_id: str, api=None):
                     inner = api
                 else:
                     try:
-                        inner = eng.Api("Bearer " + _auth("POST", f"/internal/trusts/{trust_id}/token", json=SERVICE, headers=internal_headers())["token"])
+                        inner = eng.Api(_renewed(trust_id))
                     except Refused as exc:
                         raise Refused(f"interrupted by service restart, and not continued: {exc}") from exc
                     except requests.RequestException as exc:
                         log.warning("stack %s: no token to go on with, tried again later: %s", sid, exc)
                         return
+                inner.renew = lambda: _renewed(trust_id) if trust_id else inner.headers["Authorization"]
                 WORK[verb](db, s, Run(inner, db, s))
             except Taken:
                 db.rollback()
@@ -308,7 +347,13 @@ def _pid(r: StackResource) -> str:
 
 
 def _recorder(db, stack_id, run: Run | None = None):
-    def record(name, rtype, status, reason=None, pid=None, props=None, attrs=None):
+    lock = threading.Lock()   # several resources at the same time write with one session
+
+    def record(*a, **k):
+        with lock:
+            write(*a, **k)
+
+    def write(name, rtype, status, reason=None, pid=None, props=None, attrs=None):
         if mine := getattr(run, "check_mine", None):
             mine()
         r = db.scalar(select(StackResource).where(StackResource.stack_id == stack_id, StackResource.name == name))
@@ -393,7 +438,7 @@ def _create(db, s, run):
     s.run_input = eng.dumps({**asked, "failed": err})
     db.commit()
     run.cancellable = False
-    eng.destroy(_made_by(db, s), run, rec)
+    eng.destroy(_made_by(db, s), run, rec, eng.effective(t, p))
     _done(db, s, "ROLLBACK_FAILED" if _made_by(db, s) else "ROLLBACK_COMPLETE", err)
 
 
@@ -423,7 +468,8 @@ def _update(db, s, run):
 
 
 def _delete(db, s, run):
-    if failed := eng.destroy(_made_by(db, s), run, _recorder(db, s.id, run)):
+    t = eng.effective(json.loads(s.template), _full(json.loads(s.parameters), s))
+    if failed := eng.destroy(_made_by(db, s), run, _recorder(db, s.id, run), t):
         return _done(db, s, "DELETE_FAILED", "; ".join(failed))
     _forget(db, s.id)
 
@@ -504,6 +550,36 @@ def stack_events(user: CurrentUser, ref: str, db: DB):
     rows = db.scalars(select(StackEvent).where(StackEvent.stack_id == s.id).order_by(StackEvent.id)).all()
     return {"events": [{"id": e.id, "resource_name": e.resource_name or s.name, "resource_status": e.status,
                         "resource_status_reason": e.reason, "event_time": e.created_at} for e in rows]}
+
+
+class SignalIn(BaseModel):
+    status: str = Field(default="SUCCESS", pattern="^(SUCCESS|FAILURE)$")
+    reason: str | None = None
+    data: Any = None
+    id: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+@router.post("/stack-signals/{token}")
+async def signal_stack(token: str, request: Request):
+    """Without a login: the address is the secret. No body means SUCCESS."""
+    raw = b""
+    async for piece in request.stream():
+        raw += piece
+        if len(raw) > 2 * signals.MAX_DATA:
+            raise HTTPException(status_code=413, detail="the signal is too large")
+    try:   # curl sends JSON as a form when nobody tells it the type, so the type does not count
+        given = SignalIn.model_validate_json(raw.replace(b"\\u0000", b"")) if raw.strip() else SignalIn()   # PostgreSQL has no NUL in a text
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail='a signal is JSON: {"status": "SUCCESS" or "FAILURE", "reason": text, "data": anything, "id": text}') from exc
+    if given.data is not None and len(eng.dumps(given.data)) > signals.MAX_DATA:
+        raise HTTPException(status_code=413, detail=f"data has at most {signals.MAX_DATA} characters")
+    try:
+        await run_in_threadpool(signals.give, token, given.status, given.reason, given.data, given.id)
+    except signals.Unknown:
+        raise HTTPException(status_code=404, detail="Not found") from None
+    except signals.Full:
+        raise HTTPException(status_code=409, detail=f"there are {signals.MAX} signals already") from None
+    return {"status": "received"}
 
 
 def recover_stuck_stacks(db: Session) -> int:

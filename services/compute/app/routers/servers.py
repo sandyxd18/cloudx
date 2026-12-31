@@ -25,6 +25,8 @@ from ..schemas import ServerIn, ServerUserDataIn
 from ..serializers import obj_to_dict, server_to_dict
 from ..service import (
     Apart,
+    bind_port,
+    free_port,
     segment_hosts,
     _check_project_quota,
     claim_host,
@@ -63,7 +65,7 @@ class _Launch:
     flavor: object
     keypair: object | None
     group: object | None
-    networks: list[dict]                   # the first one is the primary network
+    nics: list[tuple[str, dict]]           # ("network" or "port", what networking says of it); the first one is the primary interface
     ipv6_fixed_ips: dict[str, list[dict]]  # by network id
     reach: set[str] | None
     trusted: list[str] | None = None       # trusted image certificates, for the worker that makes the root volume
@@ -84,8 +86,8 @@ class _Made:
 def _remove_resources(made: _Made) -> None:
     if made.claimed:
         release_allocation(made.server_id)
-    for port in made.ports:
-        clients.api_delete(f"{networking_api_url()}/ports/{port['id']}")
+    for port in made.ports:   # one that was there before stays
+        clients.api_delete(f"{networking_api_url()}/internal/ports/{port['id']}?device_id={made.server_id}")
     if made.own_root and made.root_volume:
         clients.block_delete(f"/volumes/{made.root_volume['id']}")
 
@@ -144,25 +146,23 @@ def create_server(payload: ServerIn, current: Annotated[dict, Depends(policy.req
     block_store_api_url()
     if payload.image:
         image_api_url()
-    for ref in (payload.network, *payload.networks, payload.image, payload.boot_volume):
+    for ref in (*(ref for _, ref in payload.nics), payload.image, payload.boot_volume):
         if ref:
             path_ref(ref)  # refused here, before a host is claimed or anything is created
-    network = clients.api_get(f"{networking_url}/networks/{path_ref(payload.network)}", caller=current)
+    # Every network and port is looked up first: on a routed network only some nodes will do, and that is asked before a claim.
+    nics: list[tuple[str, dict]] = []
+    for kind, ref in payload.nics:
+        nics.append((kind, free_port(db, ref, current, project_id) if kind == "port"
+                     else clients.api_get(f"{networking_url}/networks/{path_ref(ref)}", caller=current)))
+    ports = [p["id"] for kind, p in nics if kind == "port"]
+    if len(set(ports)) < len(ports):
+        raise HTTPException(status_code=400, detail="a port is named twice")
+    network_ids = list(dict.fromkeys(n["id"] for kind, n in nics if kind == "network"))
     # IPv6 is opt-in on a dual-stack network. Look the subnets up now, before a root volume is created from the image.
-    ipv6_fixed_ips: dict[str, list[dict]] = {}
-    if payload.ipv6:
-        for network_ref in dict.fromkeys([payload.network, *payload.networks]):
-            net = network if network_ref == payload.network else clients.api_get(
-                f"{networking_url}/networks/{path_ref(network_ref)}", caller=current)
-            ipv6_fixed_ips[net["id"]] = ipv6_fixed_ips_of(networking_url, net)
-    # Every network is looked up first: on a routed network only some nodes will do, and that is asked before a claim.
-    networks = {payload.network: network}
-    for network_ref in payload.networks:
-        if network_ref and network_ref not in networks:
-            networks[network_ref] = clients.api_get(f"{networking_url}/networks/{path_ref(network_ref)}", caller=current)
-    reach = segment_hosts(network_ids=list(dict.fromkeys(n["id"] for n in networks.values())))
+    ipv6_fixed_ips = {n["id"]: ipv6_fixed_ips_of(networking_url, n) for kind, n in nics if kind == "network"} if payload.ipv6 else {}
+    reach = segment_hosts(network_ids=network_ids, port_ids=ports)
     launch = _Launch(payload=payload, current=current, reservation_id=f"r-{new_id()[:8]}", backend=backend, flavor=flavor,
-                     keypair=keypair, group=group, networks=list(networks.values()), ipv6_fixed_ips=ipv6_fixed_ips, reach=reach,
+                     keypair=keypair, group=group, nics=nics, ipv6_fixed_ips=ipv6_fixed_ips, reach=reach,
                      trusted=trusted, lease=lease)
 
     # First make everything the servers need, and tell the compute workers only when there are enough of them: until then
@@ -246,7 +246,10 @@ def _prepare_server(db, launch: _Launch, name: str, index: int) -> _Made:
             boot_source = "volume"
         made.root_volume = root_volume
 
-        for nic, net in enumerate(launch.networks):
+        for nic, (kind, net) in enumerate(launch.nics):
+            if kind == "port":   # with the addresses and the security groups that it has
+                made.ports.append(bind_port(net["id"], server_id, project_id))
+                continue
             made.ports.append(clients.api_post(
                 f"{networking_url}/ports",
                 {
@@ -278,7 +281,7 @@ def _prepare_server(db, launch: _Launch, name: str, index: int) -> _Made:
             vcpus=snapshot["vcpus"],
             ram_mb=snapshot["ram_mb"],
             disk_gb=root_volume.get("size_gb") or snapshot["disk_gb"],
-            network_id=launch.networks[0]["id"],
+            network_id=port.get("network_id") or launch.nics[0][1]["id"],
             port_id=port["id"],
             extra_port_ids=format_comma_list([p["id"] for p in made.ports[1:]]),
             hostname=name,

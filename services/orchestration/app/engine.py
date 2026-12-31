@@ -8,10 +8,12 @@ from __future__ import annotations
 import graphlib
 import ipaddress
 import json
+import queue
 import re
 import secrets
 import string
 import sys
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -23,8 +25,10 @@ from shared import catalog, proc
 from shared.refs import path_ref
 
 POLL = 3  # seconds between status polls (tests set 0)
+WIDTH = 5   # resources of one stack that are worked on at the same time; those of a nested stack one after another
 SERVICES = {"net": "network", "compute": "compute", "block": "volume", "lb": "load-balancer", "dns": "dns", "messaging": "messaging", "object": "object-store",
-            "share": "file-store", "container": "container", "reservation": "reservation", "scaling": "orchestration"}
+            "share": "file-store", "container": "container", "reservation": "reservation", "scaling": "orchestration",
+            "secret": "key-manager"}
 
 
 class TemplateError(ValueError):
@@ -44,18 +48,32 @@ def caller_authorization(headers) -> str | None:
     return f"Bearer {token}" if token else None
 
 
+def _refusal(r) -> str:
+    """Why a request was refused, without the values in it, which FastAPI repeats."""
+    try:
+        why = r.json()["detail"]
+        return why if isinstance(why, str) else "; ".join(f"{'.'.join(map(str, e['loc'][1:]))}: {e['msg']}" for e in why)
+    except (ValueError, KeyError, TypeError):
+        return ""
+
+
 class Api:
     """The caller's own token is forwarded, so stacks obey the caller's project and quota."""
 
     def __init__(self, authorization: str):
         self.headers = {"Authorization": authorization}
+        self.renew = None   # gives another Authorization: a long run outlives the token that began it
 
     def call(self, svc, method, path, body=None, ok=(200, 201, 202, 204)):
-        r = requests.request(method, catalog.url(SERVICES[svc]) + path, headers=self.headers, json=body, timeout=60)
+        ask = lambda: requests.request(method, catalog.url(SERVICES[svc]) + path, headers=self.headers, json=body, timeout=60)  # noqa: E731
+        r = ask()
+        if r.status_code == 401 and self.renew:
+            self.headers = {"Authorization": self.renew()}
+            r = ask()
         if r.status_code == 404 and 404 in ok:
             return None
         if r.status_code not in ok:
-            raise ResourceFailure(f"{method} {path} -> {r.status_code} {r.text[:150]}")
+            raise ResourceFailure(f"{method} {path} -> {r.status_code} {(_refusal(r) if svc == 'secret' else r.text)[:150]}")
         return r.json() if r.content else {}
 
 
@@ -182,6 +200,10 @@ def load(template) -> dict:
         _check_refs(props, f"resource '{name}'")
         if wrong := _fits(res["type"], props):
             raise TemplateError(f"resource '{name}': {wrong}")
+        for k in PRIVATE.get(res["type"], ()):
+            if not _private(props.get(k), _mapping(template.get("parameters"), "parameters")):
+                raise TemplateError(f"resource '{name}': {k} comes from a parameter with 'hidden: true' or from another resource. In the template everybody "
+                                    "who sees the stack could read it")
         after = res.get("depends_on") or []
         if not isinstance(after, (str, list)) or not all(isinstance(x, str) for x in after):
             raise TemplateError(f"resource '{name}': depends_on must be a name or a list of names")
@@ -190,6 +212,24 @@ def load(template) -> dict:
         for name, spec in _mapping(template.get(section), section).items():
             _check_refs(_mapping(spec, f"{section}: '{name}'"), f"{section}: '{name}'")
     return template
+
+
+PRIVATE = {"OS::Barbican::Secret": ("payload",)}   # what the stack passes on, but does not write down and does not show
+MASK = "******"
+
+
+def _private(v, parameters: dict) -> bool:
+    """Whether a value holds something that the template does not tell."""
+    if isinstance(v, dict):
+        if "get_param" in v:
+            name = v["get_param"][0] if isinstance(v["get_param"], list) else v["get_param"]
+            return name in hidden({"parameters": parameters})
+        return "get_attr" in v or any(_private(x, parameters) for x in v.values())
+    return isinstance(v, list) and any(_private(x, parameters) for x in v)
+
+
+def _shown(rtype: str, props: dict) -> dict:
+    return {k: MASK if k in PRIVATE.get(rtype, ()) else v for k, v in props.items()}
 
 
 def _matches(pattern: str, text: str) -> bool:
@@ -282,7 +322,8 @@ def _refs(v) -> set[str]:
     return set()
 
 
-def order(template: dict) -> list[str]:
+def _said(template: dict) -> dict[str, set[str]]:
+    """What each resource needs, as the template says it: references and depends_on."""
     res = template["resources"]
     deps = {}
     for name, r in res.items():
@@ -291,10 +332,73 @@ def order(template: dict) -> list[str]:
         if d - set(res):
             raise TemplateError(f"resource '{name}' refers to unknown resource(s) {sorted(d - set(res))}")
         deps[name] = d
+    return deps
+
+
+def _leaves(v):
+    """The values in a property that can be a name: texts and parameters."""
+    if isinstance(v, str) or isinstance(v, dict) and "get_param" in v:
+        yield dumps(v)
+    elif isinstance(v, (dict, list)):
+        for x in v.values() if isinstance(v, dict) else v:
+            yield from _leaves(x)
+
+
+def _unsaid(template: dict, said: dict[str, set[str]]):
+    """(resource, what it needs too): templates often name a thing instead of referring to it, and seldom say that a network
+    is of use only with its subnets and routers. That went well as long as one resource was made after another."""
+    res = template["resources"]
+    kind = {n: r["type"].removeprefix("OS::Neutron::") for n, r in res.items()}
+    props = {n: r.get("properties") or {} for n, r in res.items()}
+    named: dict[str, list[str]] = {}
+    for n, p in props.items():
+        if p.get("name"):
+            named.setdefault(dumps(p["name"]), []).append(n)
+    uses = {n: set(d) for n, d in said.items()}
+    for n, p in props.items():
+        if named:
+            uses[n] |= {m for k, v in p.items() if k not in ("name", "user_data", "template") for leaf in _leaves(v) for m in named.get(leaf, ()) if m != n}
+            yield from ((n, m) for m in sorted(uses[n] - said[n]))
+    subnets = {n: [s for s in res if kind[s] == "Subnet" and n in uses[s]] for n in res if kind[n] == "Net"}
+    routers = {s: [i for i in res if kind[i] == "RouterInterface" and s in uses[i]] for s in res if kind[s] == "Subnet"}
+    every = [i for i in res if kind[i] == "RouterInterface"]
+    for n in res:
+        if kind[n] in ("Net", "Subnet", "Router", "RouterInterface"):
+            continue
+        for net in sorted(uses[n] & set(subnets)):
+            for s in subnets[net]:
+                yield from ((n, x) for x in (s, *routers[s]))
+        if kind[n] == "FloatingIPAssociation" or props[n].get("floating_network") and kind[n] != "FloatingIP":
+            yield from ((n, i) for i in every)
+
+
+def needed(template: dict) -> dict[str, set[str]]:
+    """What each resource waits for. What the template does not say is left out where it would end in a cycle."""
+    deps = _said(template)
     try:
-        return list(graphlib.TopologicalSorter(deps).static_order())
+        list(graphlib.TopologicalSorter(deps).static_order())
     except graphlib.CycleError as exc:
         raise TemplateError(f"dependency cycle: {exc.args[1]}") from exc
+
+    def leads(a: str, b: str) -> bool:
+        seen, todo = {a}, [a]
+        while todo:
+            for x in deps[todo.pop()]:
+                if x == b:
+                    return True
+                if x not in seen:
+                    seen.add(x)
+                    todo.append(x)
+        return False
+    for n, m in list(_unsaid(template, deps)):
+        if m not in deps[n] and not leads(m, n):
+            deps[n].add(m)
+    return deps
+
+
+def order(template: dict) -> list[str]:
+    place = {n: i for i, n in enumerate(template["resources"])}
+    return list(graphlib.TopologicalSorter({n: sorted(d, key=place.get) for n, d in needed(template).items()}).static_order())
 
 
 def _text(v) -> str:
@@ -375,7 +479,7 @@ def outputs(template: dict, params: dict, state: dict) -> dict:
 def preview(template: dict, params: dict) -> list[dict]:
     template = effective(template, params)
     return [{"name": n, "type": template["resources"][n]["type"],
-             "properties": resolve(template["resources"][n].get("properties") or {}, params, {}, preview=True)}
+             "properties": _shown(template["resources"][n]["type"], resolve(template["resources"][n].get("properties") or {}, params, {}, preview=True))}
             for n in order(template)]
 
 
@@ -527,12 +631,12 @@ def _vol_u(api, pid, old_p, new_p):
 
 
 def _server_c(api, p):
-    nets = [n.get("network") if isinstance(n, dict) else n for n in p.get("networks") or [] if n]
+    nets = [({"port": n["port"]} if n.get("port") else n.get("network")) if isinstance(n, dict) else n for n in p.get("networks") or [] if n]
     nets = nets or ([p["network"]] if p.get("network") else [])
     if not nets:
         raise ResourceFailure("OS::Nova::Server needs 'networks' (or 'network')")
     body = {**_pick(p, "name", "image", "flavor", "key_name", "user_data", "security_groups", "availability_zone",
-                    "volume_size", "server_group", "lease_id"), "network": nets[0], "networks": nets[1:]}
+                    "volume_size", "server_group", "lease_id"), **({"network": nets[0], "networks": nets[1:]} if isinstance(nets[0], str) else {"networks": nets})}
     if group := (p.get("scheduler_hints") or {}).get("group"):
         body.setdefault("server_group", group)
     if lease := (p.get("scheduler_hints") or {}).get("reservation"):   # as with Blazar
@@ -697,7 +801,7 @@ def _nested_stack_d(api, pid):
         from .stacks import Stack, _forget, _made_by, _recorder
         child_stack = db.get(Stack, pid)
         if child_stack:
-            failed = destroy(_made_by(db, child_stack), api, _recorder(db, pid, api))
+            failed = destroy(_made_by(db, child_stack), api, _recorder(db, pid, api), depth=2)
             if failed:   # it stays, with what is left in it, for the next attempt
                 child_stack.status, child_stack.status_reason = "DELETE_FAILED", "; ".join(failed)[:255]
                 db.commit()
@@ -836,6 +940,13 @@ KINDS = {
                                  shows=("endpoint_url",), data="its objects"),
     "OS::Manila::Share": Kind("share", "/shares", {"name": "name", "share_network": "share_network_id", "size": "size_gb", "snapshot": "snapshot_id"}, ("share_network", "size"),
                               shows=("export_location",), ready=("status", "available"), data="its files"),
+    "OS::Neutron::Port": Kind("net", "/ports", {**_same_name("name", "dns_name", "port_security_enabled", "allowed_address_pairs"), "network": "network", "fixed_ips": "fixed_ips",
+                                                "security_groups": "security_group_ids", "qos_policy": "qos_policy_id"},
+                              ("network",), change=("name", "dns_name", "allowed_address_pairs", "qos_policy", "security_groups"), how="PATCH", unset={"allowed_address_pairs": []},
+                              shows=("ip_address", "ipv6_address", "mac_address", "subnet_id"), also={"network_id": "network", "qos_policy_id": "qos_policy"}),
+    "OS::Barbican::Secret": Kind("secret", "/secrets", _same_name("name", "payload", "secret_type", "payload_content_type", "payload_content_encoding", "algorithm", "bit_length", "mode",
+                                                                  "expiration", "metadata"),
+                                 ("payload",), preset=(("secret_type", "opaque"), ("algorithm", None), ("bit_length", None), ("mode", None)), shows=("status",)),
     # it waits for a lease that is due, not for one that starts later
     "OS::Blazar::Lease": Kind("reservation", "/leases", {**_same_name("name", "flavor", "amount", "on_end"), "start_date": "start_at", "end_date": "end_at"}, ("flavor", "end_date"),
                               change=("name", "amount", "end_date", "on_end"), how="PATCH", unset={"amount": 1, "on_end": "keep"},
@@ -881,7 +992,7 @@ def _fits(rtype: str, raw: dict) -> str | None:
 
 def _seen(kind: Kind, r: dict) -> dict:
     """What the service says of the properties, as attributes. Also what a later check compares with."""
-    return {**{k: r[f] for k, f in kind.props.items() if f in r}, **{k: r[k] for k in kind.shows if k in r}}
+    return {**{k: r[f] for k, f in kind.props.items() if f in r and k != "payload"}, **{k: r[k] for k in kind.shows if k in r}}
 
 
 def _kind_c(kind: Kind):
@@ -969,6 +1080,88 @@ def _group_u(api, pid, old_p, new_p):
     return pid, _without_size(attrs)
 
 
+def _port_c(api, p):
+    p = _named(KINDS["OS::Neutron::Port"], p)
+    fixed = [{"subnet_id": f.get("subnet_id") or f.get("subnet"), "ip_address": f.get("ip_address")} for f in p.get("fixed_ips") or []]
+    if any(not f["subnet_id"] for f in fixed):
+        raise ResourceFailure("OS::Neutron::Port: each of 'fixed_ips' has a 'subnet', and may have an 'ip_address'")
+    return _kind_c(KINDS["OS::Neutron::Port"])(api, {**p, "fixed_ips": fixed})
+
+
+def _port_u(api, pid, old_p, new_p):
+    kind = KINDS["OS::Neutron::Port"]
+    old_p, new_p = _named(kind, old_p), _named(kind, new_p)
+    groups, was = new_p.pop("security_groups", None), old_p.pop("security_groups", None)
+    _, attrs = _kind_u(kind)(api, pid, old_p, new_p)
+    if groups != was:
+        attrs = _seen(kind, api.call("net", "POST", f"/ports/{pid}/security-groups", {"security_group_ids": groups or []}))
+    return pid, attrs
+
+
+def _order_c(api, p):
+    """key-manager makes the key, so its text never comes here."""
+    r = api.call("secret", "POST", "/orders", {"type": p.get("type", "key"), "meta": _pick(p, "name", "algorithm", "bit_length", "mode")})
+    _made(api, r["id"])
+    o = api.call("secret", "GET", f"/orders/{r['id']}")
+    parts = {x["name"]: x["secret_ref"] for x in (api.call("secret", "GET", f"/containers/{o['container_ref']}")["secret_refs"] if o.get("container_ref") else ())}
+    return r["id"], {"status": o.get("status"), "secret_ref": o.get("secret_ref"), "container_ref": o.get("container_ref"),
+                     "private_key_ref": parts.get("private_key"), "public_key_ref": parts.get("public_key")}
+
+
+def _order_d(api, pid):
+    """The key goes too. The order is the last: it says what belongs to it."""
+    o = api.call("secret", "GET", f"/orders/{pid}", ok=(200, 404))
+    if not o:
+        return
+    ids = [o.get("secret_ref")]
+    if o.get("container_ref") and (box := api.call("secret", "GET", f"/containers/{o['container_ref']}", ok=(200, 404))):
+        ids += [x["secret_ref"] for x in box["secret_refs"]]
+    for sid in filter(None, ids):
+        api.call("secret", "DELETE", f"/secrets/{sid}", ok=(204, 404))
+    if o.get("container_ref"):
+        api.call("secret", "DELETE", f"/containers/{o['container_ref']}", ok=(204, 404))
+    api.call("secret", "DELETE", f"/orders/{pid}", ok=(204, 404))
+
+
+def _handle_c(api, p):
+    from . import signals
+    hid, url = signals.new(getattr(api, "project_id", None) or "")
+    _made(api, hid)
+    return hid, {"url": url, "endpoint": url, "curl_cli": f"curl -s -X POST -H 'Content-Type: application/json' {url}"}
+
+
+def _handle_d(api, pid):
+    from . import signals
+    signals.drop(pid)
+
+
+def _whole(p: dict, key: str, default: int, most: int) -> int:
+    v = p.get(key, default)
+    if not str(v).isdigit() or not 0 < int(v) <= most:
+        raise ResourceFailure(f"OS::Heat::WaitCondition: {key} is 1 to {most}")
+    return int(v)
+
+
+def _condition_c(api, p):
+    from . import signals
+    seconds, count = _whole(p, "timeout", 3600, 43200), _whole(p, "count", 1, signals.MAX)
+    pid, until, halt = str(uuid.uuid4()), time.monotonic() + seconds, getattr(api, "halt", None)
+    while True:
+        api.go_on()
+        got = signals.received(str(p["handle"]), api.project_id)
+        if got is None:
+            raise ResourceFailure("OS::Heat::WaitCondition: 'handle' is not an OS::Heat::WaitConditionHandle of this project")
+        if bad := next((s for s in got if s.status != "SUCCESS"), None):
+            raise ResourceFailure(f"signal {bad.name} says that it failed: {bad.reason or 'without a reason'}")
+        if len(got) >= count:
+            return pid, {"data": dumps({s.name: s.data for s in got})}
+        if halt and halt.is_set():
+            raise ResourceFailure("not waited for any longer, because another resource failed")
+        if time.monotonic() > until:
+            raise ResourceFailure(f"timed out: {len(got)} of {count} signals came in {seconds} seconds")
+        time.sleep(POLL)
+
+
 def _attach_c(api, p):
     vol = _seg(p["volume_id"])
     api.call("block", "POST", f"/volumes/{vol}/attach", {"server": p["instance_uuid"]})
@@ -1008,36 +1201,98 @@ TYPES = {
     "Cloudx::Stack": (_nested_stack_c, _nested_stack_d, _nested_stack_u),
     "OS::Cinder::VolumeAttachment": (_attach_c, _attach_d, None),
     "OS::Heat::RandomString": (_random_c, lambda api, pid: None, None),
+    "OS::Heat::WaitConditionHandle": (_handle_c, _handle_d, None),
+    "OS::Heat::WaitCondition": (_condition_c, lambda api, pid: None, None),
+    "OS::Barbican::Order": (_order_c, _order_d, None),
     **{t: (_kind_c(k), _kind_d(k), _kind_u(k)) for t, k in KINDS.items()},
 }
 TYPES["OS::Manila::Share"] = (*TYPES["OS::Manila::Share"][:2], _share_u)
+TYPES["OS::Neutron::Port"] = (_port_c, TYPES["OS::Neutron::Port"][1], _port_u)
 TYPES["Cloudx::ScalingGroup"] = (_group_c, _group_d, _group_u)
 NEEDS = {   # (properties that must be there, all that there are). Of the other types nothing is said beforehand
     **{t: (k.needs, {*k.props, *k.parents(), "name"}) for t, k in KINDS.items()},
     "OS::Cinder::VolumeAttachment": (("volume_id", "instance_uuid"), {"volume_id", "instance_uuid", "name"}),
     "OS::Heat::RandomString": ((), {"length", "sequence", "salt", "name"}),
+    "OS::Heat::WaitConditionHandle": ((), {"name"}),
+    "OS::Heat::WaitCondition": (("handle",), {"handle", "timeout", "count", "name"}),
+    "OS::Barbican::Order": ((), {"type", "name", "algorithm", "bit_length", "mode"}),
 }
 
 
 # ---- driver ----------------------------------------------------------------------------------------------------
 
-def destroy(items, api, record) -> list[str]:
-    """Delete (name, type, physical_id) items in the order given. Keeps going on failure, and tries what failed once more when
-    something else went away, which may have been in its way; returns the failures."""
-    items = list(items)
+# Several changes of these at once get in each other's way: they are all about one configuration, or take the next free place of one server
+ALONE = {"OS::Cinder::VolumeAttachment": "attach", "OS::Neutron::RouterInterface": "router", "OS::Designate::RecordSet": "dns",
+         **{f"OS::Octavia::{t}": "lb" for t in ("Listener", "Pool", "PoolMember", "HealthMonitor")}}
+
+
+def _together(names: list[str], after: dict[str, set[str]], types: dict[str, str], do, api, depth: int = 1, go_on: bool = False) -> list[str]:
+    """do(name, api) for all names, each when those in after[name] are done; what is an error it returns. Up to WIDTH at the same
+    time, every one with its own part of `api`. After an error nothing new begins, unless `go_on`; what has begun is waited for."""
+    errors: list[str] = []
+    if WIDTH < 2 or depth > 1 or len(names) < 2 or not hasattr(api, "part"):
+        for n in names:
+            if err := do(n, api):
+                errors.append(err)
+                if not go_on:
+                    break
+        return errors
+    waiting, busy, ended, halt, taken = list(names), {}, queue.SimpleQueue(), threading.Event(), None
+
+    def one(n: str) -> None:
+        try:
+            with api.part(halt) as mine:
+                ended.put((n, do(n, mine), None))
+        except BaseException as exc:   # the run is not ours any more, or a mistake in here: raised again below
+            ended.put((n, None, exc))
     while True:
-        failed = []
-        for name, rtype, pid in items:
-            record(name, rtype, "DELETE_IN_PROGRESS")
-            try:
-                TYPES[rtype][1](api, pid)
-                record(name, rtype, "DELETE_COMPLETE")
-            except Exception as exc:  # best-effort: report each failure, keep tearing down the rest
-                record(name, rtype, "DELETE_FAILED", str(exc)[:250])
-                failed.append(((name, rtype, pid), f"{name}: {exc}"))
-        if not failed or len(failed) == len(items):
-            return [text for _, text in failed]
-        items = [item for item, _ in failed]
+        for n in list(waiting) if not halt.is_set() else ():
+            alone = ALONE.get(types[n])
+            if len(busy) < WIDTH and not after[n] & {*waiting, *busy} and not (alone and alone in busy.values()):
+                waiting.remove(n)
+                busy[n] = alone
+                threading.Thread(target=one, args=(n,), daemon=True).start()
+        if not busy:
+            break
+        n, err, exc = ended.get()
+        del busy[n]
+        taken = taken or exc
+        if err:
+            errors.append(err)
+        if exc or err and not go_on:
+            halt.set()
+    if taken:
+        raise taken
+    return errors
+
+
+def destroy(items, api, record, template: dict | None = None, go_on: bool = True, depth: int = 1, gone=lambda name: None) -> list[str]:
+    """Delete (name, type, physical_id) items in the order given; those that `template` has at the same time, as far as it allows.
+    Keeps going on failure, and tries what failed once more when something else went away, which may have been in its way;
+    returns the failures. Without `go_on` it stops at the first one."""
+    items = {i[0]: i for i in items}
+    needs = needed(template) if template else {}
+
+    def drop(name, api):
+        _, rtype, pid = items[name]
+        record(name, rtype, "DELETE_IN_PROGRESS")
+        try:
+            TYPES[rtype][1](api, pid)
+            record(name, rtype, "DELETE_COMPLETE")
+            gone(name)
+        except Exception as exc:  # best-effort: report each failure, keep tearing down the rest
+            record(name, rtype, "DELETE_FAILED", str(exc)[:250])
+            failed.append(name)
+            return f"{name}: {exc}"
+        return None
+    todo = list(items)
+    while True:
+        failed: list[str] = []
+        after = {n: {m for m in todo[:i] if n not in needs or m not in needs or n in needs[m]} for i, n in enumerate(todo)}
+        errors = _together(todo, after, {n: i[1] for n, i in items.items()}, drop, api, depth, go_on)
+        if not go_on or not failed or len(failed) == len(todo):
+            return errors
+        todo = [n for n in todo if n in failed]
 
 
 def _attempt(api, name, rtype, record, verb: str, fn, done):
@@ -1073,7 +1328,7 @@ def _create_one(api, name, res, params, state, stack_name, record, depth):
 
     def make():
         props = _properties(res, params, state, stack_name, name)
-        record(name, rtype, "CREATE_IN_PROGRESS", props=props)
+        record(name, rtype, "CREATE_IN_PROGRESS", props=_shown(rtype, props))
         return _nested_stack_c(api, props, depth=depth + 1) if rtype in NESTED else TYPES[rtype][0](api, props)
 
     def done(pid, attrs):
@@ -1085,19 +1340,18 @@ def _create_one(api, name, res, params, state, stack_name, record, depth):
 def create(template, params, stack_name, api, record, rollback=True, state=None, depth=1):
     """Create resources in dependency order. Returns (error | None, state). On error, rolls back what was built."""
     template = effective(template, params)
-    state, done = dict(state or {}), []
-    for name in order(template):
-        if name in state:
-            continue
-        res = template["resources"][name]
-        pid, err = _create_one(api, name, res, params, state, stack_name, record, depth)
+    state, done, res = dict(state or {}), {}, template["resources"]
+
+    def make(name, api):
+        pid, err = _create_one(api, name, res[name], params, state, stack_name, record, depth)
         if pid:
-            done.append((name, res["type"], pid))
-        if err:
-            if rollback:
-                destroy(reversed(done), api, record)
-            return err, state
-    return None, state
+            done[name] = (name, res[name]["type"], pid)
+        return err
+    names = [n for n in order(template) if n not in state]
+    errors = _together(names, needed(template), {n: r["type"] for n, r in res.items()}, make, api, depth)
+    if errors and rollback:
+        destroy([done[n] for n in reversed(names) if n in done], api, record, template, depth=depth)
+    return (errors[0] if errors else None), state
 
 
 def dumps(v) -> str:
@@ -1144,6 +1398,9 @@ def _spare_data(name: str, rtype: str, own: set[str], via: set[str]) -> None:
     if rtype in KINDS and KINDS[rtype].data:
         raise TemplateError(f"resource '{name}': a change of {', '.join(sorted(own) or sorted(via))} would replace it and delete {KINDS[rtype].data}. In place it changes: "
                             f"{', '.join(sorted(IN_PLACE[rtype]))}. To replace it, give the resource another name in the template")
+    if rtype == "OS::Barbican::Order":
+        raise TemplateError(f"resource '{name}': a change of {', '.join(sorted(own) or sorted(via))} would replace the key and delete the one that is there. "
+                            "To replace it, give the resource another name in the template")
     if rtype in ("OS::Nova::Server", "Cloudx::AutoScalingGroup"):
         cause = own - IN_PLACE[rtype]
         if not cause:
@@ -1151,6 +1408,18 @@ def _spare_data(name: str, rtype: str, own: set[str], via: set[str]) -> None:
                                 "and delete the data on its disk")
         if cause == {"name"}:
             raise TemplateError(f"resource '{name}': a server is not renamed, and a new one would not have the data on its disk")
+
+
+def _told(res: dict | None, old: dict, params: dict, state: dict) -> dict:
+    """The properties that a resource has, with those that were not written down."""
+    was = old["properties"]
+    for k in PRIVATE.get(old["type"], ()):
+        if was.get(k) == MASK and res:
+            try:
+                was = {**was, k: resolve((res.get("properties") or {}).get(k), params, state)}
+            except (KeyError, ResourceFailure, TemplateError):   # what it came from is gone
+                was = {**was, k: UNKNOWN}
+    return was
 
 
 UNKNOWN = {"unknown": True}   # what a property may be now, after a change of it that did not end
@@ -1184,7 +1453,7 @@ def plan(old_template: dict, old_params: dict, new_template: dict, new_params: d
             moved.add(n)
             continue
         old = made.get(n) or {"type": rtype, "properties": {}}
-        was = olds[n] = old["properties"]
+        was = olds[n] = _told(old_template["resources"].get(n), old, old_params, state)
         via = {k: _refs(v) & moved for k, v in raw.items()}
         new = shown[n] if any(via.values()) else resolve(raw, new_params, state)
         if "name" in was:
@@ -1222,25 +1491,23 @@ def update(old_template: dict, old_params: dict, new_template: dict, new_params:
     was = {n: old_template["resources"][n]["type"] for n in old_order} | {n: r["type"] for n, r in (made or {}).items()}
     old_order = [*old_order, *[n for n in state if n not in old_order]]
     last = _last(old_template, new_template, new_params, stack_name, how, state, was, made or {})
-    for n in reversed(old_order):
-        if n in state and how.get(n, "replace") == "replace" and n not in last:
-            if failed := destroy([(n, was[n], state[n]["id"])], api, record):
-                return failed[0], state
-            del state[n]
 
-    for n in order(new_template):
+    def drop(names) -> list[str]:
+        return destroy([(n, was[n], state[n]["id"]) for n in reversed(old_order) if n in names], api, record, old_template, go_on=False, depth=depth, gone=state.pop)
+    if failed := drop({n for n in state if how.get(n, "replace") == "replace" and n not in last}):
+        return failed[0], state
+
+    def step(n, api):
         res = new_template["resources"][n]
-        rtype = res["type"]
+        rtype, err = res["type"], None
         if n not in state:
             _, err = _create_one(api, n, res, new_params, state, stack_name, record, depth)
-            if err:
-                return err, state
         elif how[n] == "update":
             pid, props = state[n]["id"], {}
 
             def change(n=n, res=res, rtype=rtype, pid=pid, was=olds[n]):
                 new_p = _properties(res, new_params, state, stack_name, n)
-                record(n, rtype, "UPDATE_IN_PROGRESS", props={**was, **{k: UNKNOWN for k in changes[n] - ONE_STEP}})
+                record(n, rtype, "UPDATE_IN_PROGRESS", props={**_shown(rtype, was), **{k: UNKNOWN for k in changes[n] - ONE_STEP}})
                 props.update(new_p)
                 if rtype in NESTED:
                     return _nested_stack_u(api, pid, was, new_p, depth=depth + 1)
@@ -1251,14 +1518,12 @@ def update(old_template: dict, old_params: dict, new_template: dict, new_params:
                 state[n] = {**state[n], **attrs, "id": new_pid or pid}
                 record(n, rtype, "UPDATE_COMPLETE", pid=state[n]["id"], attrs=state[n], props=props)
             _, err = _attempt(api, n, rtype, record, "UPDATE", change, done)
-            if err:
-                return err, state
-    for n in reversed(old_order):
-        if n in last:
-            if failed := destroy([(n, was[n], state[n]["id"])], api, record):
-                return failed[0], state
-            del state[n]
-    return None, state
+        return err
+    names = [n for n in order(new_template) if n not in state or how[n] == "update"]
+    if errors := _together(names, needed(new_template), {n: r["type"] for n, r in new_template["resources"].items()}, step, api, depth):
+        return errors[0], state
+    failed = drop({n for n in last if n in state})
+    return (failed[0] if failed else None), state
 
 
 def _last(old_template, new_template, new_params, stack_name, how, state, was, made) -> set[str]:
@@ -1313,7 +1578,17 @@ def look(api, rtype: str, pid: str, props: dict, attrs: dict | None = None) -> t
         r = api.call(svc, "GET", path, ok=(200, 404))
         return None if r is None or str(r.get("status", "")).lower() == "deleted" else r
     try:
-        if rtype == "OS::Heat::RandomString":
+        if rtype in ("OS::Heat::RandomString", "OS::Heat::WaitCondition"):
+            diff = []
+        elif rtype == "OS::Heat::WaitConditionHandle":
+            from . import signals
+            if not signals.there(pid):
+                return "DELETED", []
+            diff = []
+        elif rtype == "OS::Barbican::Order":
+            o = get("secret", f"/orders/{pid}")
+            if o is None or o.get("secret_ref") and get("secret", f"/secrets/{o['secret_ref']}") is None:
+                return "DELETED", []
             diff = []
         elif rtype == "OS::Cinder::VolumeAttachment":
             vol, server = pid.split("/")

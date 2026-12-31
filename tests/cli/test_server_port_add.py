@@ -51,7 +51,7 @@ def test_a_new_port_takes_its_address_from_the_named_subnet(monkeypatch):
     assert [c[:2] for c in calls] == [
         ("get", f"{NET}/subnets/rack2"), ("post", f"{NET}/ports"), ("post", f"{COMPUTE}/servers/vm1/ports")]
     assert made(calls) == [{"network": "net1", "fixed_ips": [{"subnet_id": "sub-2"}]}]
-    assert calls[-1][2] == {"port": "port-9"}
+    assert calls[-1][2] == {"port": "port-9", "keep": False}   # made here, so it goes with the server
 
 
 def test_without_a_subnet_the_request_is_as_before(monkeypatch):
