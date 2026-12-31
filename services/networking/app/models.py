@@ -291,7 +291,7 @@ class VPNGateway(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 class PortForwarding(Base):
-    """DNAT per-port forwarding rule attached to a floating IP."""
+    """A port of a floating IP that leads to a port of a server (port_forwards.py)."""
     __tablename__ = "networking_port_forwardings"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
@@ -300,6 +300,7 @@ class PortForwarding(Base):
     external_port: Mapped[int] = mapped_column(Integer)
     internal_port: Mapped[int] = mapped_column(Integer)
     internal_ip_address: Mapped[str] = mapped_column(String)
+    internal_port_id: Mapped[str | None] = mapped_column(String, nullable=True)   # the port with that address
     description: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 

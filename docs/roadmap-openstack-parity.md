@@ -516,10 +516,9 @@ POST /floatingips/{id}/port_forwardings {
 
 **Work in OVN:**
 ```python
-# DNAT rule for port forwarding
-ovn_nbctl("lr-nat-add", router_name, "dnat",
-          f"{fip}:{ext_port}", f"{internal_ip}:{int_port}",
-          protocol="tcp")
+# one load balancer for each floating IP and protocol, on the router and on the switches of the servers
+ovn_nbctl("create", "load_balancer", f"name=pf-{fip_id}-tcp", "protocol=tcp",
+          f'vips={{"{fip}:{ext_port}"="{internal_ip}:{int_port}"}}')
 ```
 
 ---

@@ -655,7 +655,7 @@ A service that calls another one for a user (compute asking networking for a por
 | `networking:router:set-gateway` | `POST /routers/{ref}/gateway` |
 | `networking:floating-ip:create` | `POST /floating-ips` |
 | `networking:floating-ip:delete` | `DELETE /floating-ips/{ref}` |
-| `networking:floating-ip:associate` | `POST /floating-ips/{ref}/associate` |
+| `networking:floating-ip:associate` | `POST /floating-ips/{ref}/associate`, `POST /floatingips/{fip}/port_forwardings`, `DELETE /floatingips/{fip}/port_forwardings/{id}` |
 | `networking:security-group:create` | `POST /security-groups` |
 | `networking:security-group:delete` | `DELETE /security-groups/{ref}` |
 | `networking:security-group-rule:create` | `POST /security-groups/{ref}/rules` |

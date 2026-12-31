@@ -337,7 +337,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 | Disassociate FIP | `POST /floating-ips/{ref}/disassociate` | ✅ |
 | Delete FIP | `DELETE /floating-ips/{ref}` | ✅ |
 | List / Show FIP | `GET /floating-ips` | ✅ |
-| Port forwarding on a FIP | `/floatingips/{fip}/port_forwardings` | ✅ |
+| Port forwarding on a FIP | `/floatingips/{fip}/port_forwardings`, `cloudx floating-ip port-forwarding` | ✅ |
 | OVN DNAT+SNAT NAT rule | OVN backend | ✅ |
 
 #### Security Group

@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from . import qos_ovn, reconciler
 from .bootstrap import (bootstrap_announcements, bootstrap_default_security_group, bootstrap_metadata_nat_exemption, bootstrap_metadata_ports,
-                        bootstrap_orphan_snat, bootstrap_router_advertisements,
+                        bootstrap_orphan_snat, bootstrap_port_forwardings, bootstrap_router_advertisements,
                         report_misplaced_floating_ips)
 from .config import log
 from .db import DB, SessionLocal, engine
@@ -78,6 +78,10 @@ def startup():
         bootstrap_announcements()
     except Exception as exc:
         print(f"floating IP announcement skipped: {exc}", flush=True)
+    try:
+        bootstrap_port_forwardings()
+    except Exception as exc:
+        print(f"port forwarding repair skipped: {exc}", flush=True)
     try:
         report_misplaced_floating_ips()
     except Exception as exc:

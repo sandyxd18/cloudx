@@ -8,7 +8,7 @@ from shared import policy
 from shared.auth_middleware import CurrentUser
 from sqlalchemy import select
 
-from .. import ovn_cli, qos_ovn
+from .. import ovn_cli, port_forwards, qos_ovn
 from ..config import METADATA_LINK_LOCAL, PROVIDER_HOST_IP_RAW, metadata_mode
 from ..access import require_owned, scope
 from ..db import DB
@@ -206,6 +206,8 @@ def remove_router_interface(ref: str, subnet_ref: str, current: Annotated[dict, 
     iface = db.scalar(select(RouterInterface).where(RouterInterface.router_id == router.id, RouterInterface.subnet_id == subnet.id))
     if not iface:
         raise HTTPException(status_code=404, detail="router interface not found")
+    if port_forwards.leading_through(db, router, subnet):
+        raise HTTPException(status_code=409, detail="port forwarding rules of a floating IP lead to this subnet; delete them first")
     network = db.get(Network, subnet.network_id)
     # Remove peering routes for this subnet on peered routers
     from .routing import delete_peering_routes_for_subnet

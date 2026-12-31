@@ -3,7 +3,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, AliasChoices, BaseModel, Field, field_validator
+from pydantic import AfterValidator, AliasChoices, BaseModel, Field, field_validator, model_validator
 from shared.dns_validate import LABEL, normalize_zone_name
 
 
@@ -377,11 +377,19 @@ class AddressScopeUpdate(BaseModel):
 
 
 class PortForwardingIn(BaseModel):
-    protocol: str = "tcp"                # tcp | udp
-    external_port: int
-    internal_port: int
-    internal_ip_address: str
+    """`internal_port_id`, `internal_ip_address` or both: networks of a project may use the same addresses."""
+    protocol: Literal["tcp", "udp"] = "tcp"
+    external_port: int = Field(ge=1, le=65535)
+    internal_port: int = Field(ge=1, le=65535)
+    internal_ip_address: str | None = None
+    internal_port_id: str | None = None
     description: str | None = None
+
+    @model_validator(mode="after")
+    def _names_a_server(self):
+        if not (self.internal_port_id or self.internal_ip_address):
+            raise ValueError("internal_port_id or internal_ip_address is required")
+        return self
 
 
 class SegmentIn(BaseModel):

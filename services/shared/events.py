@@ -77,6 +77,8 @@ TYPES: dict[str, EventType] = {
     "network.floating_ip.create": _fip("A floating IP was allocated"),
     "network.floating_ip.associate": _fip("A floating IP was associated with a port"),
     "network.floating_ip.disassociate": _fip("A floating IP was disassociated"),
+    "network.port_forwarding.create": _fip("A port of a floating IP leads to a server"),
+    "network.port_forwarding.delete": _fip("A port of a floating IP leads nowhere again"),
     "network.floating_ip.delete": _fip("A floating IP was released", ends_resource=True),
     "image.upload.end": EventType("image", "image_id", "An image was uploaded"),
     "load_balancer.create": EventType("load_balancer", "id", "A load balancer was created"),

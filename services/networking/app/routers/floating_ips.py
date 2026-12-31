@@ -9,7 +9,7 @@ from shared.auth_middleware import UserOrInternal, require_user_or_internal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import ovn_cli, qos_ovn
+from .. import ovn_cli, port_forwards, qos_ovn
 from ..access import own, require_owned, scope
 from ..db import DB
 from ..quota import check_quota
@@ -36,6 +36,8 @@ def _dns(fip: FloatingIP) -> None:
 
 def _detach(db: Session, fip: FloatingIP) -> None:
     """Take the floating IP's NAT row (and its QoS rows, which need the router) away and clear the association."""
+    if not fip.port_id and port_forwards.rules(db, fip):
+        return   # it has no server, and its router is that of the rules
     qos_ovn.clear_fip_qos(db, fip)  # while the router is still known: the rows hang on its external switch
     router = db.get(Router, fip.router_id) if fip.router_id else None
     if router and fip.floating_ip:
@@ -50,6 +52,8 @@ def _attach(db: Session, current: dict, fip: FloatingIP, port: Port, router_ref:
     fixed_ip = port.fixed_ip or port.ip_address
     if not fixed_ip:
         raise HTTPException(status_code=400, detail="port has no fixed IP")
+    if port_forwards.rules(db, fip):
+        raise HTTPException(status_code=409, detail="the floating IP has port forwarding rules; delete them first, or use another one")
     router = find_router_for_fip(db, current, port, fip.external_network_id, router_ref)
     _detach(db, fip)   # a move: OVN takes one row per external IP on a router, and the old router must not keep one
     ovn_cli.ovn(*nat_rule_args(router.ovn_name, fip.floating_ip, fixed_ip))
@@ -154,6 +158,7 @@ def disassociate_floating_ip(ref: str, current: UserOrInternal, db: DB):
 @router.delete("/floating-ips/{ref}")
 def delete_floating_ip(ref: str, current: Annotated[dict, Depends(policy.require("networking:floating-ip:delete", require_user_or_internal))], db: DB):
     fip = own(current, require_floating_ip(db, ref, current), "floating-ip")
+    port_forwards.drop(db, fip)
     _detach(db, fip)
     db.delete(fip)
     db.commit()
