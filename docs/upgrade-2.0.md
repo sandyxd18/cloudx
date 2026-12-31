@@ -64,8 +64,9 @@ SQL
    ```bash
    sudo systemctl stop nginx        # HAProxy sends the requests to the others after 9 seconds
    sleep 10
+   sockets=$(ls /run/cloudx/*.sock)  # before the restart: they are gone for a moment during it
    # ... install, "db sync" on the first one, systemctl restart 'cloudx-*' ...
-   for s in /run/cloudx/*.sock; do
+   for s in $sockets; do
      until curl -fsS -m 5 -o /dev/null --unix-socket "$s" http://x/health; do sleep 2; done 2>/dev/null; echo "$s"
    done
    sudo systemctl start nginx
