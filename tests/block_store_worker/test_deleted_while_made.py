@@ -23,8 +23,7 @@ def env(monkeypatch):
     monkeypatch.setattr(w.images, "base_parent", lambda lv: None)
     monkeypatch.setattr(w, "conductor_update_volume", lambda vid, f: seen.updates.append(f["status"]))
     monkeypatch.setattr(w, "conductor_delete_volume", lambda vid: None)
-    monkeypatch.setattr(w, "_mc_alias", lambda: None)
-    monkeypatch.setattr(w, "_mc", lambda *a, **k: None)
+    monkeypatch.setattr(w.backup_store, "get", lambda key, target: None)
     monkeypatch.setattr(w, "_import_file_to_volume", lambda *a, **k: "rbd:volumes/vol-abc")
     return seen
 
@@ -58,7 +57,7 @@ def test_a_volume_that_may_be_there_is_kept(env, make, answer):
 def upload(env, monkeypatch):
     env.objects = []
     monkeypatch.setattr(w, "_upload_backup", lambda args, target: env.objects.append(target))
-    monkeypatch.setattr(w, "_mc", lambda cmd, **k: env.objects.remove(cmd[1]) if cmd[0] == "rm" else None)
+    monkeypatch.setattr(w.backup_store, "delete", env.objects.remove)
     monkeypatch.setattr(w, "conductor_update_backup", lambda bid, f: env.updates.append(f["status"]))
     return env
 

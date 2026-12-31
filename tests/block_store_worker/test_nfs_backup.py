@@ -16,12 +16,9 @@ def env(monkeypatch, tmp_path):
     share.mkdir()
     bucket.mkdir()
 
-    def mc(args, **k):
-        side = lambda p: bucket / p.split("/")[-1] if p.startswith("cloudx/") else p  # noqa: E731
-        shutil.copyfile(side(args[1]), side(args[2]))
     monkeypatch.setattr(w.nfs, "STORAGE_NFS_DIR", str(share))
-    monkeypatch.setattr(w, "_mc_alias", lambda: None)
-    monkeypatch.setattr(w, "_mc", mc)
+    monkeypatch.setattr(w.backup_store, "put", lambda source, key: shutil.copyfile(source, bucket / key.split("/")[-1]))
+    monkeypatch.setattr(w.backup_store, "get", lambda key, target: shutil.copyfile(bucket / key.split("/")[-1], target))
     monkeypatch.setattr(w, "conductor_update_backup", lambda bid, f: seen.append(("backup", f["status"])))
     monkeypatch.setattr(w, "conductor_mark_backup_error", lambda bid, msg: seen.append(("backup", "error", msg)))
     monkeypatch.setattr(w, "conductor_update_volume", lambda vid, f: seen.append(("volume", f["status"], f["path"])))

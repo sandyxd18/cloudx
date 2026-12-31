@@ -27,7 +27,6 @@ import time
 import uuid
 from pathlib import Path
 from typing import Callable
-from urllib.parse import quote
 
 import requests
 
@@ -65,12 +64,7 @@ INTERNAL_TOKEN = os.getenv("INTERNAL_TOKEN", "") or _worker_cfg.get("internal_to
 REPLICATION_PORT = int(os.getenv("REPLICATION_PORT", "") or _worker_cfg.get("replication_port", 9870))
 REPLICATION_PEERS = os.getenv("REPLICATION_PEERS", "") or _worker_cfg.get("replication_peers", "")
 
-from . import cold_copy, luks, replica_sync, replication
-
-MINIO_ENDPOINT   = os.getenv("MINIO_ENDPOINT", "http://127.0.0.1:9000").rstrip("/")
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "minioadmin")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin")
-BACKUP_BUCKET    = os.getenv("BACKUP_BUCKET", "cloudx-backups")
+from . import backup_store, cold_copy, luks, replica_sync, replication
 
 logging.basicConfig(
     level=getattr(logging, LOG_LEVEL.upper(), logging.INFO),
@@ -946,23 +940,6 @@ def handle_abort_online_migration(args: dict) -> None:
 # Volume backup → MinIO/S3 (Block Store S3 backup driver)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def _mc_env() -> dict[str, str]:
-    """mc reads the `cloudx` alias from MC_HOST_cloudx, so the credentials never appear on a command line (`ps`)."""
-    endpoint = MINIO_ENDPOINT if "://" in MINIO_ENDPOINT else f"http://{MINIO_ENDPOINT}"
-    scheme, rest = endpoint.split("://", 1)
-    creds = f"{quote(MINIO_ACCESS_KEY, safe='')}:{quote(MINIO_SECRET_KEY, safe='')}"
-    return {**os.environ, "MC_HOST_cloudx": f"{scheme}://{creds}@{rest}"}
-
-
-def _mc(args: list[str], **kwargs):
-    return run(["mc", *args], env=_mc_env(), secrets=[MINIO_SECRET_KEY, quote(MINIO_SECRET_KEY, safe="")], **kwargs)
-
-
-def _mc_alias() -> None:
-    """Make sure the backup bucket exists (the `cloudx` mc alias itself comes from the environment, see _mc_env)."""
-    _mc(["mb", "--ignore-existing", f"cloudx/{BACKUP_BUCKET}"], check=False)
-
-
 def _export_volume_to_file(volume_path: str, backend: str, dest_file: str) -> None:
     """Export a volume's raw data to a local file using the right backend tool."""
     if backend == "ceph":
@@ -999,28 +976,27 @@ def handle_backup_volume(args: dict) -> None:
     backend     = args.get("backend", "lvm")
     object_key  = args["object_key"]
 
-    log.info("Backing up volume %s (%s) → %s/%s", args.get("volume_id"), backend, BACKUP_BUCKET, object_key)
+    log.info("Backing up volume %s (%s) → %s/%s", args.get("volume_id"), backend, backup_store.BUCKET, object_key)
     try:
-        _upload_backup(args, f"cloudx/{BACKUP_BUCKET}/{object_key}")
+        _upload_backup(args, object_key)
         if _deleted_meanwhile(backup_id, "backup"):   # that delete came before there was an object to remove
-            _mc(["rm", f"cloudx/{BACKUP_BUCKET}/{object_key}"], check=False)
+            backup_store.delete(object_key)
             return
         # only now, without the snapshot: a volume may be deleted or moved once its backup is done
         conductor_update_backup(backup_id, {"status": "available", "object_key": object_key})
-        log.info("Backup %s uploaded to %s/%s", backup_id, BACKUP_BUCKET, object_key)
+        log.info("Backup %s uploaded to %s/%s", backup_id, backup_store.BUCKET, object_key)
     except Exception as exc:
         log.error("Backup %s failed: %s", backup_id, exc, exc_info=True)
         conductor_mark_backup_error(backup_id, str(exc))
 
 
-def _upload_backup(args: dict, target: str) -> None:
+def _upload_backup(args: dict, object_key: str) -> None:
     """Upload the volume as it is at one moment (crash-consistent: a volume in use changes under a plain copy), from a snapshot that
     is removed again."""
     backend, volume_path = args.get("backend", "lvm"), args.get("volume_path", "")
     name, snap_name = volume_path.split("/")[-1], _snap_lv_name(args["backup_id"])
     tmp = snap = None
     try:
-        _mc_alias()
         with tempfile.NamedTemporaryFile(suffix=".raw", delete=False) as f:
             tmp = f.name
         source = volume_path
@@ -1035,7 +1011,7 @@ def _upload_backup(args: dict, target: str) -> None:
         if backend != "nfs":   # an NFS snapshot is a qcow2 file, uploaded as it is
             _export_volume_to_file(source, backend, tmp)
             source = tmp
-        _mc(["cp", source, target], timeout=7200)
+        backup_store.put(source, object_key)
     finally:
         if tmp:
             Path(tmp).unlink(missing_ok=True)
@@ -1057,10 +1033,9 @@ def handle_restore_backup(args: dict) -> None:
     log.info("Restoring backup %s → volume %s (%s)", backup_id, volume_id, backend)
     tmp = None
     try:
-        _mc_alias()
         with tempfile.NamedTemporaryFile(suffix=".raw", delete=False) as f:
             tmp = f.name
-        _mc(["cp", f"cloudx/{BACKUP_BUCKET}/{object_key}", tmp], timeout=7200)
+        backup_store.get(object_key, tmp)
         new_path = _import_file_to_volume(tmp, backend, volume_id, size_gb, encrypted=bool(args.get("encrypted")))
         if _deleted_meanwhile(volume_id):
             return handle_delete_volume(args)
@@ -1140,8 +1115,7 @@ def handle_delete_backup(args: dict) -> None:
     log.info("Deleting backup %s (%s)", backup_id, object_key)
     try:
         if object_key:
-            _mc_alias()
-            _mc(["rm", f"cloudx/{BACKUP_BUCKET}/{object_key}"], check=False)
+            backup_store.delete(object_key)
     except Exception as exc:
         log.warning("Backup object delete for %s: %s", backup_id, exc)
     conductor_delete_backup(backup_id)

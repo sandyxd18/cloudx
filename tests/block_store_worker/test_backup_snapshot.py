@@ -6,8 +6,7 @@ from services.block_store_worker.app import main as w
 @pytest.fixture
 def calls(monkeypatch):
     c = []
-    monkeypatch.setattr(w, "_mc_alias", lambda: None)
-    monkeypatch.setattr(w, "_mc", lambda *a, **k: c.append(("upload",)))
+    monkeypatch.setattr(w.backup_store, "put", lambda source, key: c.append(("upload",)))
     monkeypatch.setattr(w, "conductor_update_backup", lambda *a: c.append(("ok",)))
     monkeypatch.setattr(w, "conductor_mark_backup_error", lambda *a: c.append(("err",)))
     monkeypatch.setattr(w.lvm, "snapshot", lambda lv, snap, gb: c.append(("snap", lv, gb)) or f"/dev/vg/{snap}")
