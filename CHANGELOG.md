@@ -4,7 +4,7 @@ All notable changes to CloudX. Each release from 0.7.0 on has full notes, includ
 `docs/releases/<tag>.md`; this file is the short version. Versions before 1.0.0 may change configuration and database
 schema between releases, so read the upgrade steps before moving a running cloud.
 
-## 2.0.0 (not released yet)
+## 2.0.0 (2026-12-31)
 
 The services that 1.0 had only in part are finished: single sign-on, encrypted disks, load balancers on two nodes, Kubernetes with three masters, databases with replicas, stacks that can be taken back, bills with budgets, and much more. Go to the newest 1.0.x first and read `docs/upgrade-2.0.md`; the list of what is new is in `docs/releases/v2.0.0.md`.
 
@@ -13,6 +13,10 @@ The services that 1.0 had only in part are finished: single sign-on, encrypted d
 - Scaling groups are kept at their minimum, and leases are billed.
 - What shows the nodes and networks of the whole cloud is for admins.
 - Volume backups no longer need the program `mc` on the storage node.
+
+## 1.0.50 (2026-12-31)
+
+For clouds with three controllers: what a worker reports while PostgreSQL changes its primary is no longer lost, and HAProxy lets go of database sessions whose client is gone. No schema change. See `docs/releases/v1.0.50.md`.
 
 ## 1.0.49 (2026-12-31)
 

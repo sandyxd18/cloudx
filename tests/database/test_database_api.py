@@ -339,7 +339,7 @@ def test_restore_refuses_unfinished_backup_and_duplicate_name(db):
         s.commit()
     assert db.post(f"/backups/{bid}/restore", json={**RESTORE, "name": "d1"}).status_code == 409
 
-def test_a_restart_goes_on_with_a_backup_that_is_creating(db):
+def test_a_restart_goes_on_with_a_backup_that_is_creating(db, monkeypatch):
     iid = active_block(db)
     bid = db.post(f"/instances/{iid}/backups", json={}).json()["id"]
     with db.m.SessionLocal() as s:
@@ -347,6 +347,7 @@ def test_a_restart_goes_on_with_a_backup_that_is_creating(db):
         b.status, b.beat_at = "creating", None
         s.commit()
     db.m.require_schema = lambda *a: None  # sqlite test db has no alembic version table
+    monkeypatch.setattr(db.m, "_sweeps", lambda: None)   # its thread would go on, and work in the tests after this one
     db.m.startup()
     assert db.get(f"/backups/{bid}").json()["status"] == "available"
 
