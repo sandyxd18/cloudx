@@ -216,11 +216,11 @@ def sweep() -> None:
         return or_(model.beat_at.is_(None), model.beat_at < datetime.utcnow() - provision.LOST)
     with SessionLocal() as db:
         db.execute(update(Instance).where(Instance.status.in_(("building", "deleting")), silent(Instance)).values(
-            status="error", error="interrupted by a database-api restart; delete it, and create it again if you need it"))
+            status="error", error="interrupted: database-api was restarted, or had no database for long; delete it, and create it again if you need it"))
         db.execute(update(Instance).where(Instance.status == "updating", silent(Instance)).values(
             status="error", error=provision.AGAIN + "database-api restarted"))
         db.execute(update(Backup).where(Backup.status == "creating", Backup.volume_backup_id.is_(None), silent(Backup)).values(
-            status="error", error="interrupted by a database-api restart"))
+            status="error", error="interrupted: database-api was restarted, or had no database for long"))
         db.commit()
         follow = [bid for bid in db.scalars(select(Backup.id).where(Backup.status == "creating", silent(Backup)))]
     for bid in follow:   # block-store makes the copy; only the one that waited for it is gone

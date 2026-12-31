@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_, text, update
 
 from shared import catalog
+from shared.db import database_away
 from shared.db_cloudinit import PORTS, READY, render, verifier
 from shared.db_validate import check_cidr
 from shared.events import about
@@ -38,6 +39,7 @@ INIT_DONE = {"postgresql": "init process complete", "mariadb": "init process don
 
 BEAT = 15                       # seconds between two signs of life of a thread
 LOST = timedelta(minutes=2)     # after which its work is taken for abandoned
+AWAY = 120   # seconds that a build waits for a service or a PostgreSQL that does not answer: a controller goes and another one takes over
 
 AGAIN = "the change did not end, ask for it again: "   # how the error of such an instance begins
 
@@ -62,6 +64,9 @@ def event(i, current: dict | None = None, **more) -> dict:
 class Failure(RuntimeError):
     pass
 
+class Away(Failure):
+    """A service does not answer, or cannot now."""
+
 class Stopped(Exception):
     """The instance is not to be built any more: it is being deleted, or was given up."""
 
@@ -73,20 +78,27 @@ class Api:
         try:
             r = requests.request(method, catalog.url(SERVICES[svc]) + path, headers=self.headers, json=body, timeout=60)
         except requests.RequestException as exc:
-            raise Failure(f"{method} {svc}{path}: {type(exc).__name__}, the service does not answer") from None
+            raise Away(f"{method} {svc}{path}: {type(exc).__name__}, the service does not answer") from None
         if r.status_code in (404, 409) and r.status_code in ok:
             return None
         if r.status_code not in ok:
-            raise Failure(f"{method} {svc}{path} -> {r.status_code} {r.text[:150]}")
+            raise (Away if r.status_code >= 500 else Failure)(f"{method} {svc}{path} -> {r.status_code} {r.text[:150]}")
         return r.json() if r.content else {}
 
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 def wait(fn, timeout: float, what: str):
-    end = time.monotonic() + timeout
+    end, since = time.monotonic() + timeout, None
     while True:
-        r = fn()
+        try:
+            r, since = fn(), None
+        except Exception as exc:
+            since = since or time.monotonic()
+            if not (isinstance(exc, Away) or database_away(exc)) or time.monotonic() - since > AWAY:
+                raise
+            log.warning("still waiting for %s: %s", what, exc)
+            r = None
         if r:
             return r
         if time.monotonic() >= end:

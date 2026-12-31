@@ -3,6 +3,7 @@ import json
 from datetime import timedelta
 
 import pytest
+from sqlalchemy.exc import OperationalError
 from fastapi import HTTPException
 
 from tests.orchestration.test_stack_safety import SG, SRV, VOL, changed, cloud, nested, stack  # noqa: F401
@@ -239,3 +240,15 @@ def test_taking_back_goes_on_too(lab):
     assert lab.later() == 1 and lab.status() == "UPDATE_ROLLBACK_COMPLETE" and "ERROR" in lab.why()
     [net] = lab.left()
     assert lab.things[net]["mtu"] == 1500
+
+
+def test_a_database_that_is_away_does_not_end_a_run(lab, monkeypatch):
+    real, todo = lab.call, [OperationalError("select 1", {}, Exception("the database system is shutting down"))]
+
+    def call(svc, m, p, *a, **k):
+        if m == "GET" and "/servers/" in p and todo:
+            raise todo.pop()
+        return real(svc, m, p, *a, **k)
+    monkeypatch.setattr(lab, "call", call)
+    assert lab.create(stack(net=NET, vm={**SRV, "depends_on": "net"})) == "CREATE_IN_PROGRESS"
+    assert lab.later() == 1 and lab.status() == "CREATE_COMPLETE"

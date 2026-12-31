@@ -130,7 +130,7 @@ spec:
 
 **The volumes stay when the cluster is deleted**, and go on counting in the quota. `cloudx cluster delete <id> --volumes` deletes them too. One that you attached to another server stays in any case.
 
-The driver is a service on every node, `cloudx-csi`; it comes from the API like the agent, and starts again by itself when the API has another version. Three helpers of Kubernetes run in the pods `cloudx-csi` on the masters. They are part of the K3s image, so a cluster needs an image that was built with this release: build one, and [upgrade](#upgrades) the cluster to a template with it. Clusters of an older image go on without volumes.
+The driver is a service on every node, `cloudx-csi`; it comes from the API like the agent, and starts again by itself when the API has another version. Three helpers of Kubernetes run in the pods `cloudx-csi` on the masters. They are part of the K3s image, so a cluster needs an image that was built with this release: build one, and [upgrade](#upgrades) the cluster to a template with it. Clusters of an older image go on without volumes. Do not upgrade a cluster that has volumes to an image that was built before this release, also when its K3s is newer: CloudX does not notice, the new nodes have no driver, and pods with a claim stay `Pending`. The data is safe; upgrade once more, to a good image, and the pods start again.
 
 ## Agent
 

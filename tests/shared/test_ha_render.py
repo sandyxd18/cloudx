@@ -192,11 +192,12 @@ def listeners(rendered, path):
 def test_the_data_tier_listeners_use_cluster_backends_and_the_database_is_restricted(split):
     blocks = listeners(split, "ctl01/etc/haproxy/haproxy.cfg")
     pg, mq = blocks["postgres"], blocks["rabbitmq"]
-    assert "bind 172.20.0.170:5432" in pg
     assert "acl allowed src 172.20.0.171 172.20.0.172 172.20.0.173 172.20.0.177 172.20.0.178 172.20.0.170" in pg
     assert "tcp-request connection reject if !allowed" in pg
     assert "server ctl02 192.168.29.2:5432 check port 8008" in pg
     assert "bind 172.20.0.170:5672 tcp-ut 30s" in mq and "option clitcpka" in mq and "option srvtcpka" in mq
+    # Without them HAProxy keeps the database sessions of a controller that lost power for 30 minutes, and PostgreSQL runs out of connections.
+    assert "bind 172.20.0.170:5432 tcp-ut 30s" in pg and "option clitcpka" in pg and "option srvtcpka" in pg
     assert "server ctl03 192.168.29.3:5672 check" in mq
 
 
@@ -207,8 +208,16 @@ def test_the_api_listeners_follow_the_frontend_of_each_unit(split):
     assert "bind 172.20.0.170:8005" in auth and "option httpchk GET /health" in auth
     assert "server ctl02 172.20.0.172:8005 check" in auth      # API backends stay on the management network
     assert "balance source" in blocks["api_8080_dashboard"]
-    assert not any("httpchk" in line for line in blocks["api_8080_dashboard"] + blocks["api_8775_metadata"])
+    # a port that listens while the program behind it still starts is not a healthy one, with or without nginx in front
+    assert all("option httpchk GET /health" in b and "http-check expect status 200" in b for b in blocks.values())
     assert list(blocks) == sorted(blocks, key=lambda n: int(n.split("_")[1]))
+
+
+def test_a_request_that_one_controller_cannot_take_goes_to_another(split):
+    """While a controller is upgraded nginx answers 502 for each API that restarts, and HAProxy sees that only after some seconds."""
+    for name, block in listeners(split, "ctl01/etc/haproxy/conf.d/api.cfg").items():
+        assert "option redispatch 1" in block and "retry-on conn-failure empty-response 502" in block, name
+        assert "http-request disable-l7-retry unless METH_GET" in block, name   # anything else may have been done already
 
 
 def test_haproxy_reads_the_conf_d_directory(files):

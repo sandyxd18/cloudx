@@ -3,6 +3,7 @@ import re
 import time
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from shared.db_cloudinit import render, verifier
 from tests.database.test_database_api import RESTORE, VM, active_block, db, vm_ready  # noqa: F401
@@ -196,3 +197,45 @@ def test_mariadb_does_not_look_up_the_names_of_its_clients(restore):
     ud = render("mariadb", "block", "Abcdefghijk1_-x", "http://1.2.3.4:8019/internal/db-agent/x", "t", cidr="10.0.0.0/24", restore=restore)
     conf = ud[ud.index("99-cloudx.cnf"):ud.index("\n      CNF")]
     assert "[mysqld]" in conf and "skip-name-resolve" in conf
+
+
+def away_for(db, monkeypatch, error, times):  # noqa: F811
+    """What a build asks while it waits for its server fails so many times."""
+    real, left = db.fake.call, [times]
+
+    def call(svc, method, path, body=None, ok=(200, 201, 202, 204)):
+        if method == "GET" and path.startswith("/servers/") and left[0]:
+            left[0] -= 1
+            raise error(db.m.provision)
+        return real(svc, method, path, body, ok)
+    monkeypatch.setattr(db.fake, "call", call)
+    return left
+
+
+AWAY = {"service": lambda p: p.Away("GET compute/servers/s1 -> 503"),
+        "database": lambda p: OperationalError("select 1", {}, Exception("the database system is shutting down"))}
+
+
+@pytest.mark.parametrize("error", AWAY)
+def test_a_build_outlives_a_failover_of_the_controller(db, monkeypatch, error):  # noqa: F811
+    left = away_for(db, monkeypatch, AWAY[error], 5)
+    r, _ = vm_ready(db, VM)
+    i = db.get(f"/instances/{r.json()['id']}").json()
+    assert (i["status"], i["error"], left) == ("active", None, [0])
+
+
+def test_a_build_does_not_wait_for_ever_for_a_service(db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(db.m.provision, "AWAY", 0.05)
+    away_for(db, monkeypatch, AWAY["service"], 10 ** 6)
+    i = db.get(f"/instances/{db.post('/instances', json=VM).json()['id']}").json()
+    assert i["status"] == "error" and "503" in i["error"]
+
+
+@pytest.mark.parametrize("status,kind", [(502, "Away"), (500, "Away"), (404, "Failure"), (409, "Failure")])
+def test_which_answers_mean_that_a_service_is_away(db, monkeypatch, status, kind):  # noqa: F811
+    p = db.m.provision
+    monkeypatch.setattr(p.catalog, "url", lambda name: "http://x")
+    monkeypatch.setattr(p.requests, "request", lambda *a, **k: type("R", (), {"status_code": status, "text": "t", "content": b""})())
+    with pytest.raises(p.Failure) as e:
+        p.Api({}).call("compute", "GET", "/servers/x")
+    assert type(e.value).__name__ == kind

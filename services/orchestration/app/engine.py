@@ -22,9 +22,11 @@ import requests
 import yaml
 from fastapi import HTTPException
 from shared import catalog, proc
+from shared.db import database_away
 from shared.refs import path_ref
 
 POLL = 3  # seconds between status polls (tests set 0)
+AWAY = 120   # seconds that a run asks a service again that does not answer
 WIDTH = 5   # resources of one stack that are worked on at the same time; those of a nested stack one after another
 SERVICES = {"net": "network", "compute": "compute", "block": "volume", "lb": "load-balancer", "dns": "dns", "messaging": "messaging", "object": "object-store",
             "share": "file-store", "container": "container", "reservation": "reservation", "scaling": "orchestration",
@@ -65,7 +67,19 @@ class Api:
         self.renew = None   # gives another Authorization: a long run outlives the token that began it
 
     def call(self, svc, method, path, body=None, ok=(200, 201, 202, 204)):
-        ask = lambda: requests.request(method, catalog.url(SERVICES[svc]) + path, headers=self.headers, json=body, timeout=60)  # noqa: E731
+        end = time.monotonic() + (AWAY if self.renew and method == "GET" else 0)
+
+        def ask():
+            """In a long run a question is asked again while the service is away: a controller goes, and another one takes over."""
+            while True:
+                try:
+                    r = requests.request(method, catalog.url(SERVICES[svc]) + path, headers=self.headers, json=body, timeout=60)
+                    if r.status_code < 500 or time.monotonic() >= end:
+                        return r
+                except requests.RequestException:
+                    if time.monotonic() >= end:
+                        raise
+                time.sleep(POLL)
         r = ask()
         if r.status_code == 401 and self.renew:
             self.headers = {"Authorization": self.renew()}
@@ -1310,6 +1324,8 @@ def _attempt(api, name, rtype, record, verb: str, fn, done):
         done(pid, attrs)
         return pid, None
     except Exception as exc:  # best-effort: any handler failure fails the stack, never the worker
+        if database_away(exc):
+            raise   # nothing can be written down now: the run stops, and goes on when the database is back
         pid = (seen or [None])[-1]
         record(name, rtype, f"{verb}_FAILED", str(exc)[:250], pid=pid)
         return pid, f"{name}: {exc}"
