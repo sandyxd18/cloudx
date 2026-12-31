@@ -6,7 +6,7 @@ from typing import Annotated
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Request
 from shared import policy
-from shared.auth_middleware import CurrentUser, InternalAuth, UserOrInternal, require_user_or_internal
+from shared.auth_middleware import AdminOrInternal, CurrentUser, InternalAuth, UserOrInternal, require_user_or_internal
 from shared.internal import internal_headers
 from shared.refs import path_ref
 from sqlalchemy import select, update
@@ -224,7 +224,7 @@ def _service(row: ComputeService | None, host: str) -> dict:
 
 
 @router.get("/os-services")
-def list_services(_: UserOrInternal, db: DB):
+def list_services(_: AdminOrInternal, db: DB):
     rows = {r.host: r for r in db.scalars(select(ComputeService))}
     return {"services": [_service(rows.get(h), h) for h in sorted(set(rows) | set(compute_hosts()))]}
 

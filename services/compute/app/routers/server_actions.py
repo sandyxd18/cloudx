@@ -3,7 +3,7 @@ from urllib.parse import urlencode
 import requests
 from fastapi import APIRouter, Depends, HTTPException
 from shared import policy
-from shared.auth_middleware import AdminOrInternal, CurrentUser, require_user_or_internal
+from shared.auth_middleware import AdminOrInternal, AdminUser, CurrentUser, require_user_or_internal
 from shared.catalog import CatalogError
 from shared.events import about
 from shared.internal import internal_headers
@@ -315,7 +315,7 @@ def delete_server(ref: str, current: Annotated[dict, Depends(policy.require("com
 
 
 @router.get("/servers/{ref}/migration-candidates")
-def list_migration_candidates(ref: str, current: CurrentUser, db: DB):
+def list_migration_candidates(ref: str, current: AdminUser, db: DB):
     """List possible target hosts for live migration."""
     server = require_server(db, ref, current)
     try:

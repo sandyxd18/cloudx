@@ -231,11 +231,11 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 #### Aggregates, Zones, Quotas & Services
 | Feature | Endpoint | Status |
 |---|---|:---:|
-| Host aggregates | `/os-aggregates` | ✅ |
+| Host aggregates (admins) | `/os-aggregates` | ✅ |
 | Availability zones | `GET /os-availability-zone`, `availability_zone` on create | ✅ |
 | Compute quota | `GET\|PUT /os-quota-sets/{project}` | ✅ |
 | Absolute limits | `GET /limits` | ✅ |
-| Compute service list and update | `GET /os-services`, `PUT /os-services/{host}` | ✅ |
+| Compute service list and update (admins) | `GET /os-services`, `PUT /os-services/{host}` | ✅ |
 
 #### Network & Volume Hotplug
 | Feature | Endpoint | Status |
@@ -384,7 +384,7 @@ Status: ✅ shipped and used in the native (.deb) deployment, ✗ not available.
 #### OVN Diagnostics
 | Feature | Endpoint | Status |
 |---|---|:---:|
-| Show the whole OVN topology | `GET /ovn/show` | ✅ |
+| Show the whole OVN topology (admins) | `GET /ovn/show` | ✅ |
 
 ### ❌ Missing Features (vs. the real Networking service)
 | Feature | Notes |
