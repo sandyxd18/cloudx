@@ -185,7 +185,7 @@ The same day a cloud with three controllers and two compute nodes was upgraded n
 | Load balancers | 14144 requests, none failed; longest pause 0.4 seconds |
 | Kubernetes API of the cluster | 2455 requests, none failed |
 | The share | 3975 writes, no error |
-| APIs, through HAProxy | 4 to 12 of about 2350 requests failed for each API, nearly all while the first controller was upgraded with the HAProxy file of before and with nginx running. With the lines above: no more `502`, 15 requests that took 10 to 23 seconds. With nginx stopped too: one |
-| Dashboard | away for 41 seconds with the first controller; not with the other two |
+| APIs, through HAProxy | 4 to 12 of about 2350 requests failed for each API, nearly all while the first controller was upgraded with the HAProxy file of before and with nginx running. With the lines above: no more `502`, 15 requests that took 10 to 23 seconds. With nginx stopped too: one. From the release candidate to 2.0.0, with all of this: none of about 600 for each API |
+| Dashboard | away for 41 seconds with the first controller; not with the other two. With the lines above about 12 seconds, for the users of the controller that is upgraded; they stay signed in |
 
 **Not tried:** a cloud with several controllers that comes from 1.0, and a VPN tunnel during the upgrade.
