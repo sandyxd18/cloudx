@@ -30,6 +30,7 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Callable
 
 import pika
 import pika.exceptions
@@ -294,7 +295,12 @@ class RPCConsumer:
         }
         consumer = RPCConsumer("compute", HANDLERS)
         consumer.run()   # blocks forever
+
+    A message that nobody waits for is kept and tried again while its handler fails with an error for which ``again(exc)`` is
+    true. What was done is done already, and only this message says so.
     """
+
+    AGAIN = (3, 200)   # seconds between two tries, and how many
 
     def __init__(
         self,
@@ -304,6 +310,7 @@ class RPCConsumer:
         exchange: str = EXCHANGE,
         prefetch: int = 1,
         extra_queues: tuple[str, ...] = (),
+        again: Callable[[Exception], bool] | None = None,
     ):
         self.queue_name = queue_name
         self.extra_queues = tuple(extra_queues)
@@ -311,6 +318,7 @@ class RPCConsumer:
         self._url = rabbitmq_url or RABBITMQ_URL
         self._exchange = exchange
         self._prefetch = prefetch
+        self._again = again
         self.logger = logging.getLogger(f"cloudx.rpc.{queue_name}")
 
     def run(self) -> None:
@@ -342,10 +350,21 @@ class RPCConsumer:
         self.logger.info("Consuming from queues %s (exchange=%s, prefetch=%d)",
                          [self.queue_name, *self.extra_queues], self._exchange, self._prefetch)
 
+        def _result(ch, handler, method, body, reply_to):
+            pause, tries = self.AGAIN
+            while True:
+                try:
+                    return handler(json.loads(body).get("args", {}))
+                except Exception as exc:
+                    tries -= 1
+                    if reply_to or tries < 0 or not (self._again and self._again(exc)):
+                        raise
+                    self.logger.warning("%s is tried again in %d s: %s", method, pause, exc)
+                    ch.connection.sleep(pause)   # the connection stays alive meanwhile
+
         def _on_message(ch, method_frame, props, body):
             msg = json.loads(body)
             method = msg.get("method", "?")
-            args = msg.get("args", {})
             msg_id = msg.get("id", "?")
 
             handler = self.handlers.get(method)
@@ -357,7 +376,7 @@ class RPCConsumer:
 
             self.logger.info("Handling %s (msg %s)", method, msg_id)
             try:
-                result = handler(args)
+                result = _result(ch, handler, method, body, props.reply_to)
 
                 # If this was an RPC Call, send reply
                 if props.reply_to:

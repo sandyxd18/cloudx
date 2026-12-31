@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 
 from sqlalchemy import Engine, create_engine
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
 
 def get_db_url(default_db_name: str = "cloudx", env_var: str = "DATABASE_URL") -> str:
@@ -20,6 +21,14 @@ def get_db_url(default_db_name: str = "cloudx", env_var: str = "DATABASE_URL") -
         f"Database configuration error: {env_var} and DATABASE_URL are unset. "
         "Set DATABASE_URL in environment/cloudx.conf, or set CLOUDX_ALLOW_DEFAULT_DB=1 to allow default credentials."
     )
+
+
+def database_away(exc: Exception) -> bool:
+    """PostgreSQL does not answer, or has just become a standby: a restart, or a cluster that changes its primary. The same works in a moment."""
+    if not isinstance(exc, DBAPIError):
+        return False
+    state = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+    return isinstance(exc, (OperationalError, InterfaceError)) or state == "25006"   # read_only_sql_transaction
 
 
 def make_engine(url: str, most: int = 15) -> Engine:

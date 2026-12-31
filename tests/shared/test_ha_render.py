@@ -192,11 +192,12 @@ def listeners(rendered, path):
 def test_the_data_tier_listeners_use_cluster_backends_and_the_database_is_restricted(split):
     blocks = listeners(split, "ctl01/etc/haproxy/haproxy.cfg")
     pg, mq = blocks["postgres"], blocks["rabbitmq"]
-    assert "bind 172.20.0.170:5432" in pg
     assert "acl allowed src 172.20.0.171 172.20.0.172 172.20.0.173 172.20.0.177 172.20.0.178 172.20.0.170" in pg
     assert "tcp-request connection reject if !allowed" in pg
     assert "server ctl02 192.168.29.2:5432 check port 8008" in pg
     assert "bind 172.20.0.170:5672 tcp-ut 30s" in mq and "option clitcpka" in mq and "option srvtcpka" in mq
+    # Without them HAProxy keeps the database sessions of a controller that lost power for 30 minutes, and PostgreSQL runs out of connections.
+    assert "bind 172.20.0.170:5432 tcp-ut 30s" in pg and "option clitcpka" in pg and "option srvtcpka" in pg
     assert "server ctl03 192.168.29.3:5672 check" in mq
 
 
