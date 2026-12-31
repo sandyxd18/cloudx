@@ -37,6 +37,8 @@ Kept as history. New installs use the packages above.
 |---|---|
 | `architecture.md` | High-level architecture |
 | `code-structure.md` | Code layout, rules, tests, error handling, running commands |
+| `development.md` | How a change goes from an idea to a release; working with coding agents |
+| `future-work.md` | What is not built, above all what needs hardware (bare metal, power control, Fibre Channel, GPUs, SR-IOV), and where the work would start |
 | `feature-comparison.md`, `roadmap-openstack-parity.md` | Feature comparison with OpenStack and the roadmap |
 
 ## Identity
