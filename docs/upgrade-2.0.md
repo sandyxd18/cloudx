@@ -82,6 +82,8 @@ SQL
        retry-on conn-failure empty-response 502
    ```
 
+   In `haproxy.cfg`, give `listen postgres` what `listen rabbitmq` has: `tcp-ut 30s` at the end of its `bind` line, `option clitcpka` and `option srvtcpka`. HAProxy otherwise keeps the database sessions of a controller that lost power for 30 minutes, and PostgreSQL may have no connection left for the new ones ("too many clients already"). This one needs `sudo systemctl restart haproxy`; the sessions that are open during a reload keep the old settings.
+
 5. **The compute and storage nodes**, one after the other: the same without `db sync`. Until then `cloudx hypervisor list` shows them as `unknown`; they are used as before. The servers on them keep running.
 
 6. **Optional packages** that a part of 2.0 needs. `apt` brings the recommended ones unless you turned that off.

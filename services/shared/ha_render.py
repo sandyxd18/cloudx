@@ -347,15 +347,17 @@ def _listen(name: str, body: list[str]) -> str:
 def _haproxy(inv: Inventory) -> str:
     allowed = " ".join([*[c.address for c in inv.controllers], *inv.clients, inv.vip])
     postgres = _listen("postgres", [
-        f"bind {inv.vip}:5432",
+        f"bind {inv.vip}:5432 tcp-ut 30s",   # with the two keepalive lines: the sessions of a node that lost power do not use up max_connections
         f"acl allowed src {allowed}",   # the database user is a superuser and pg_hba sees every client as a controller
         "tcp-request connection reject if !allowed",
+        "option clitcpka",
+        "option srvtcpka",
         "option httpchk GET /primary",
         "http-check expect status 200",
         "default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions",
         *_servers(inv, 5432, f"check port {PATRONI}", cluster=True)])
     rabbitmq = _listen("rabbitmq", [
-        f"bind {inv.vip}:5672 tcp-ut 30s",   # these three lines close the sessions of a compute node that lost power
+        f"bind {inv.vip}:5672 tcp-ut 30s",   # the same three lines, for a compute node that lost power
         "option tcp-check",
         "option clitcpka",
         "option srvtcpka",
