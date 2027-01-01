@@ -12,9 +12,10 @@ description: Check a CloudX branch before a pull request and write the pull requ
    `git add .`.
 3. **Ask of each new route and lookup:** can another project reach it with an ID? What does a second worker do at the
    same moment? What is left when the service stops in the middle? What happens when the check itself fails?
-4. **Run**, in the background if your tool limits the time of a command:
+4. **Run**, the suite in the background and without a time limit of a few minutes, which would cut it off:
    ```bash
-   pytest -q                                   # 10 to 45 minutes
+   AUTH_API_URL=http://127.0.0.1:9 pytest -q --ignore=tests/auth/test_catalog_sync.py   # 10 to 45 minutes
+   pytest -q tests/auth/test_catalog_sync.py   # the one file that needs a run without the variable
    make lint                                   # after the last edit
    cd services/dashboard/frontend && npm test && npm run build   # if the dashboard changed
    ```

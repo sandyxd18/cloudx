@@ -80,12 +80,14 @@ by hand on every cloud (`SETUP.md`).
 
 ```bash
 make lint
-pytest -q
+AUTH_API_URL=http://127.0.0.1:9 pytest -q --ignore=tests/auth/test_catalog_sync.py
+pytest -q tests/auth/test_catalog_sync.py
 cd services/dashboard/frontend && npm ci && npm test && npm run build   # if you changed the dashboard
 ```
 
-Merge the newest `main` first, and run the lint again after the last edit. The suite takes 10 to 45 minutes. A failure
-that you think has nothing to do with your change is still yours to explain in the pull request.
+Merge the newest `main` first, and run the lint again after the last edit. The suite takes 10 to 45 minutes;
+`AUTH_API_URL` saves the DNS timeouts for an auth-api that is not there. A failure that you think has nothing to do with
+your change is still yours to explain in the pull request.
 
 ## 6. Try it on a real node
 
