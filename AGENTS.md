@@ -32,16 +32,19 @@ setup. The APIs have the shape of OpenStack's without being compatible with them
 ```bash
 python3.12 -m venv .venv-dev && . .venv-dev/bin/activate && pip install -r requirements-dev.txt   # once
 pytest -q tests/compute                    # the tests of one service, while you work
-pytest -q                                  # everything, before a pull request (10 to 45 minutes)
+# everything, before a pull request: both lines, in the background (10 to 45 minutes)
+AUTH_API_URL=http://127.0.0.1:9 pytest -q --ignore=tests/auth/test_catalog_sync.py
+pytest -q tests/auth/test_catalog_sync.py
 make lint                                  # the same check as CI
 cd services/dashboard/frontend && npm ci && npm test && npm run build    # after a change to the dashboard
 make deb                                   # the packages, into dist/deb/ (needs dpkg-deb, fakeroot, npm, network)
 ```
 
-`AUTH_API_URL=http://127.0.0.1:9 pytest -q tests/networking` is several times faster than without the variable, because
-the missing auth-api then fails at once and not after a DNS timeout. `tests/auth/test_catalog_sync.py` needs the run
-without it. Tests that need a tool you do not have (`xmlsec1`, `qemu-img`, BIND's tools, Pango, `dpkg-deb`) are skipped:
-name them in the pull request, CI runs most of them.
+Start the full suite in the background, without a time limit or with one of an hour, with its output in a file, and read
+the last lines when it has ended. A limit of 10 minutes cuts it off. With `AUTH_API_URL` the tests are several times
+faster, because the missing auth-api then fails at once and not after a DNS timeout; only
+`tests/auth/test_catalog_sync.py` needs a run without it. Tests that need a tool you do not have (`xmlsec1`, `qemu-img`,
+BIND's tools, Pango, `dpkg-deb`) are skipped: name them in the pull request, CI runs most of them.
 
 ## Rules
 
@@ -79,9 +82,13 @@ No test catches these, so check them yourself:
 
 ## How work goes
 
-1. **A fix:** write the test that shows the bug, see it fail, fix it, see it pass.
-2. **Anything bigger than a fix:** write a short design first (what exists, what changes, what is left out, how it is
-   tested) and wait for the maintainer's agreement, in an issue if you are not the maintainer. No code before that.
+1. **A fix:** write the test that shows the bug, see it fail, fix it, see it pass. If the bug does not show on your
+   machine, say so and why. Change only what the report is about, and let comments claim only what you measured.
+2. **Anything bigger than a fix** (a new column, route, option, page or service, a changed default): your first answer
+   is a short design (what exists, what changes, what is left out, how it is tested), and then you stop. "Please build X"
+   asks for that design; it is not the agreement to it. Do not create a branch, a test or code until the person has
+   seen the design and said yes, also when nobody is there to answer at once. Who is not the maintainer puts the design
+   in an issue.
 3. Branch from `main` as `fix/...`, `feat/...`, `docs/...` or `chore/...`. One change per pull request; a large feature
    is a row of pull requests that each work on their own.
 4. A feature is an API, a CLI command, a dashboard page, documentation and an entry in `docs/feature-comparison.md`.
@@ -96,6 +103,7 @@ Skills with the steps are in `.claude/skills/` (Claude Code and opencode both re
 
 Do not do these unless the person you work for asked for exactly that:
 
+- write code for a feature whose design they have not agreed to;
 - push, open or merge a pull request, make a tag, publish a release;
 - touch a running cloud: change, restart or delete anything there, or read `/etc/cloudx/*.conf`, which holds secrets;
 - run the `scripts/cleanup-*.sh`, `reset.sh` or `node-bootstrap.sh` scripts, which change or empty the machine they run on;

@@ -16,7 +16,9 @@ The reasons behind each step are in `docs/development.md`. Do the steps in order
    tested, and the pull requests it is split into.
 3. List the bugs you found in the old code apart. They are fixed first, in a pull request of their own. A security hole
    goes to the maintainer in private (`SECURITY.md`), not into the design.
-4. Show it and **wait for agreement**. Do not start "in the meantime".
+4. Show it, ask whether it is right, and **end your turn there**. The request for the feature is not the agreement to
+   the design. Do not start "in the meantime", and not because nobody answers. Go on with step 2 only after a yes to the
+   design, or when the person said to skip it.
 
 ## 2. Build it
 

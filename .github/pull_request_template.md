@@ -10,7 +10,10 @@
 - [ ] `make lint` after the last edit
 - [ ] `pytest -q`, the whole suite
 - [ ] There is a test that fails without this change
-- [ ] Tried on a real node (which packages, one node or several, LVM, Ceph or NFS), or it needs none because:
+- [ ] Tried on a real node: which packages, one node or several, LVM, Ceph or NFS
+
+<!-- A change to VMs, networks, storage or packages needs a real node, however small it is. If you have none, leave the
+     box empty and write it below; the maintainer tries it. Any other change: write "needs no node" beside the box. -->
 
 **Not tested:**
 
